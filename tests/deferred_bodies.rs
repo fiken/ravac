@@ -544,3 +544,47 @@ fn forks_without_other_threads() {
     );
     assert_children_succeeded(&result, &result.stderr);
 }
+
+/// A killed child cannot remove its temporary files, so the parent does.
+#[cfg(unix)]
+#[test]
+fn killed_child_leaves_no_temporary_files() {
+    let workspace = Workspace::new("killed-child");
+    let out = workspace.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let mut files = vec![];
+    for i in 0..60 {
+        let path = format!("T{i}.java");
+        let source = format!("class T{i} {{ int f(int a) {{ return a * {i}; }} }}\n");
+        fs::write(workspace.0.join(&path), source).unwrap();
+        fs::write(out.join(format!("T{i}.class")), "old").unwrap();
+        files.push(path);
+    }
+    // The name of a temporary file ends in the writing process, a number and `.tmp`.
+    let temporary = || {
+        let names = fs::read_dir(&out).unwrap().flatten();
+        let mut names = names.map(|entry| entry.file_name().into_string().unwrap());
+        names.find(|name| name.ends_with(".tmp"))
+    };
+    let killed = (0..50).any(|_| {
+        let mut compiler = ravac()
+            .env("RAVAC_JOBS", "3")
+            .current_dir(&workspace.0)
+            .args(["-d", "out"])
+            .args(&files)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut killed = false;
+        while compiler.try_wait().unwrap().is_none() {
+            if !killed && let Some(name) = temporary() {
+                let pid = name.rsplit('.').nth(2).unwrap().parse().unwrap();
+                // SAFETY: no preconditions.
+                killed = pid != compiler.id() as i32 && unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
+            }
+        }
+        assert_eq!(temporary(), None);
+        killed
+    });
+    assert!(killed, "no temporary file was seen during compilation");
+}

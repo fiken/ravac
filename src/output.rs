@@ -18,6 +18,16 @@ pub(crate) fn class_path(dest: &Path, class: &crate::syntax::Class, name: &str) 
     }
 }
 
+/// What a draft has created on disk.
+#[derive(Clone, Copy)]
+pub enum Created {
+    Dir = 1,
+    File,
+    Temp,
+}
+
+type Log = Option<fn(Created, &Path)>;
+
 struct PendingFile {
     dest: PathBuf,
     temp: PathBuf,
@@ -25,10 +35,14 @@ struct PendingFile {
 }
 
 impl PendingFile {
-    fn stage(dest: &Path, bytes: &[u8], next_id: &AtomicU64) -> io::Result<Self> {
+    fn stage(dest: &Path, bytes: &[u8], next_id: &AtomicU64, log: Log) -> io::Result<Self> {
         loop {
             let id = next_id.fetch_add(1, Ordering::Relaxed);
             let temp = dest.with_extension(format!("class.{}.{id}.tmp", std::process::id()));
+            // Logged first, so that a child killed in between leaves nothing unknown.
+            if let Some(log) = log {
+                log(Created::Temp, &temp);
+            }
             let mut file = match File::create_new(&temp) {
                 Ok(file) => file,
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -63,12 +77,15 @@ impl Drop for PendingFile {
 }
 
 /// Writes a new file in place. Returns `Ok(false)` without writing if the file already exists.
-fn create(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+fn create(path: &Path, bytes: &[u8], log: Log) -> io::Result<bool> {
     let mut file = match File::create_new(path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(err) => return Err(err),
     };
+    if let Some(log) = log {
+        log(Created::File, path);
+    }
     let result = file.write_all(bytes);
     drop(file);
     if result.is_err() {
@@ -100,8 +117,8 @@ fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
 pub struct Draft {
     known: HashSet<PathBuf>,
     pub dirs: Vec<PathBuf>,
-    /// Called for each directory created by the draft.
-    pub on_dir: Option<fn(&Path)>,
+    /// Called for each path created by the draft.
+    pub log: Log,
     created: Vec<(u64, PathBuf)>,
     pending: Vec<(u64, PendingFile)>,
     next_id: AtomicU64,
@@ -117,8 +134,10 @@ impl Draft {
             if !self.known.contains(parent) {
                 let before = self.dirs.len();
                 let made = create_dirs(parent, &mut self.dirs);
-                if let Some(on_dir) = self.on_dir {
-                    self.dirs[before..].iter().for_each(|d| on_dir(d));
+                if let Some(log) = self.log {
+                    self.dirs[before..]
+                        .iter()
+                        .for_each(|d| log(Created::Dir, d));
                 }
                 if made.is_err() {
                     self.undo(created, pending);
@@ -126,9 +145,9 @@ impl Draft {
                 }
                 self.known.insert(parent.to_owned());
             }
-            match create(path, bytes) {
+            match create(path, bytes, self.log) {
                 Ok(true) => self.created.push((key, path.clone())),
-                Ok(false) => match PendingFile::stage(path, bytes, &self.next_id) {
+                Ok(false) => match PendingFile::stage(path, bytes, &self.next_id, self.log) {
                     Ok(file) => self.pending.push((key, file)),
                     Err(_) => {
                         self.undo(created, pending);
@@ -337,9 +356,9 @@ pub fn write_keyed(
                     dirs.insert(parent);
                 }
             }
-            result = result.and_then(|()| match create(path, bytes).map_err(fail)? {
+            result = result.and_then(|()| match create(path, bytes, None).map_err(fail)? {
                 true => Ok(()),
-                false => PendingFile::stage(path, bytes, &next_id)
+                false => PendingFile::stage(path, bytes, &next_id, None)
                     .map_err(fail)?
                     .publish(),
             });

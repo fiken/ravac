@@ -307,7 +307,7 @@ pub use unix::{Child, Parent, start};
 #[cfg(unix)]
 mod unix {
     use super::{CLEAN, Split};
-    use crate::output::Draft;
+    use crate::output::{Created, Draft};
     use std::cell::Cell;
     use std::fs::File;
     use std::io::{self, Read, Write};
@@ -340,7 +340,7 @@ mod unix {
             .spawn(move || {
                 WRITING.set(true);
                 let mut draft = Draft::default();
-                draft.on_dir = Some(log_dir);
+                draft.log = Some(log_path);
                 let mut failed = Vec::new();
                 for (file, files) in receiver {
                     if !draft.write(&files) {
@@ -371,8 +371,11 @@ mod unix {
     /// Commit response is empty or contains a key and error message.
     const WROTE: u32 = 0x5752_4f54;
 
-    /// Shared board space for directories created by children. Pages are touched only on write.
-    const DIR_LOG: usize = 1 << 20;
+    /// Shared board space for paths created by children. Pages are touched only on write.
+    const PATH_LOG: usize = 1 << 24;
+
+    /// Bytes before the path in a log entry.
+    const ENTRY: usize = 9;
 
     /// Log in the child's board for its writer thread.
     static LOG: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
@@ -382,27 +385,31 @@ mod unix {
         unsafe { &*log.cast() }
     }
 
-    /// Records a directory for parent cleanup if the build fails after the child exits. A child
-    /// cannot remove it while siblings have files there.
-    fn log_dir(dir: &Path) {
+    /// Records a path for parent cleanup: files if the child dies, and directories if the build
+    /// fails, since a child cannot remove one while siblings have files there.
+    fn log_path(kind: Created, path: &Path) {
         let log = LOG.load(Ordering::Relaxed);
-        let bytes = dir.as_os_str().as_bytes();
-        let size = bytes.len() + 5;
-        if log.is_null() || size > DIR_LOG {
+        let bytes = path.as_os_str().as_bytes();
+        let size = bytes.len() + ENTRY;
+        if log.is_null() || size > PATH_LOG {
             return;
         }
         let start = log_cursor(log).fetch_add(size as u32, Ordering::Relaxed) as usize + 4;
-        if start + size > DIR_LOG {
+        if start + size > PATH_LOG {
             return;
         }
-        // SAFETY: this entry has reserved space for the length, ready byte and path.
+        // SAFETY: this entry has reserved space for the length, process, ready byte and path.
         unsafe {
             let entry = log.add(start);
             entry
                 .cast::<[u8; 4]>()
                 .write((bytes.len() as u32).to_le_bytes());
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.add(5), bytes.len());
-            (*entry.add(4).cast::<AtomicU8>()).store(1, Ordering::Release);
+            entry
+                .add(4)
+                .cast::<[u8; 4]>()
+                .write(std::process::id().to_le_bytes());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.add(ENTRY), bytes.len());
+            (*entry.add(8).cast::<AtomicU8>()).store(kind as u8, Ordering::Release);
         }
     }
 
@@ -422,7 +429,7 @@ mod unix {
             let ptr = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
-                    Self::log_offset(len) + DIR_LOG,
+                    Self::log_offset(len) + PATH_LOG,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED | libc::MAP_ANON,
                     -1,
@@ -447,26 +454,34 @@ mod unix {
             (len + 8).next_multiple_of(8)
         }
 
-        /// Directories children reported via `log_dir`.
-        fn logged_dirs(&self) -> Vec<PathBuf> {
-            let end = (log_cursor(self.log).load(Ordering::Relaxed) as usize + 4).min(DIR_LOG);
-            let mut dirs = Vec::new();
+        /// Paths of one kind that children reported via `log_path`, with the child's process id.
+        fn logged(&self, wanted: Created) -> Vec<(libc::pid_t, PathBuf)> {
+            let end = (log_cursor(self.log).load(Ordering::Relaxed) as usize + 4).min(PATH_LOG);
+            let mut paths = Vec::new();
             let mut at = 4;
-            while at + 5 <= end {
+            while at + ENTRY <= end {
                 // SAFETY: within the log. Entries are read only after their ready byte is set.
                 unsafe {
                     let entry = self.log.add(at);
+                    let kind = (*entry.add(8).cast::<AtomicU8>()).load(Ordering::Acquire);
                     let len = u32::from_le_bytes(entry.cast::<[u8; 4]>().read()) as usize;
-                    let done = (*entry.add(4).cast::<AtomicU8>()).load(Ordering::Acquire);
-                    if done != 1 || at + 5 + len > end {
+                    if kind == 0 || at + ENTRY + len > end {
                         break;
                     }
-                    let bytes = std::slice::from_raw_parts(entry.add(5), len);
-                    dirs.push(std::ffi::OsString::from_vec(bytes.to_vec()).into());
-                    at += 5 + len;
+                    if kind == wanted as u8 {
+                        let pid = i32::from_le_bytes(entry.add(4).cast::<[u8; 4]>().read());
+                        let bytes = std::slice::from_raw_parts(entry.add(ENTRY), len);
+                        paths.push((pid, std::ffi::OsString::from_vec(bytes.to_vec()).into()));
+                    }
+                    at += ENTRY + len;
                 }
             }
-            dirs
+            paths
+        }
+
+        fn remove_empty_dirs(&self) {
+            let dirs: Vec<_> = self.logged(Created::Dir).into_iter().map(|d| d.1).collect();
+            crate::output::remove_empty_dirs(&dirs);
         }
 
         fn failed(&self) -> &AtomicU64 {
@@ -498,7 +513,7 @@ mod unix {
     impl Drop for Board {
         fn drop(&mut self) {
             // SAFETY: the same mapping as in `new`.
-            unsafe { libc::munmap(self.failed.cast(), Self::log_offset(self.len) + DIR_LOG) };
+            unsafe { libc::munmap(self.failed.cast(), Self::log_offset(self.len) + PATH_LOG) };
         }
     }
 
@@ -796,37 +811,11 @@ mod unix {
         None
     }
 
-    /// Messages from a child. `read` waits for them.
-    struct Report {
-        pipe: File,
-        watch: Watch,
-    }
-
-    impl Read for Report {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            loop {
-                let mut fd = libc::pollfd {
-                    fd: self.pipe.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: `fd` is one valid descriptor.
-                if unsafe { libc::poll(&mut fd, 1, CHECK.as_millis() as _) } == 0 {
-                    self.watch.check();
-                    continue;
-                }
-                match self.pipe.read(buffer) {
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                    result => return result,
-                }
-            }
-        }
-    }
-
     struct Worker {
         id: u8,
         pid: libc::pid_t,
-        report: Option<Report>,
+        watch: Watch,
+        report: Option<File>,
         /// Build outcome for the child. It holds the other end open until it exits.
         commit: Option<UnixStream>,
         buffer: Vec<u8>,
@@ -842,6 +831,8 @@ mod unix {
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         pub(super) escapes: crate::hash::HashMap<usize, Vec<u8>>,
         committed: bool,
+        /// A child died, so its files may need cleaning up.
+        died: bool,
         stats: Option<Stats>,
     }
 
@@ -1009,11 +1000,9 @@ mod unix {
             workers.push(Worker {
                 id: (k + 1) as u8,
                 pid,
+                watch: Watch::new(pid),
                 // SAFETY: the parent exclusively owns these ends.
-                report: Some(Report {
-                    pipe: unsafe { File::from_raw_fd(report_read) },
-                    watch: Watch::new(pid),
-                }),
+                report: Some(unsafe { File::from_raw_fd(report_read) }),
                 commit: Some(unsafe { UnixStream::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
                 ended: false,
@@ -1053,6 +1042,7 @@ mod unix {
             carried: Default::default(),
             escapes: Default::default(),
             committed: false,
+            died: false,
             stats,
         })
     }
@@ -1109,8 +1099,8 @@ mod unix {
                 .iter()
                 .filter(|w| !w.ended)
                 .filter_map(|w| w.report.as_ref())
-                .map(|r| libc::pollfd {
-                    fd: r.pipe.as_raw_fd(),
+                .map(|f| libc::pollfd {
+                    fd: f.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 })
@@ -1126,9 +1116,7 @@ mod unix {
             }
             if ready == 0 {
                 for worker in self.workers.iter_mut().filter(|w| !w.ended) {
-                    if let Some(report) = &mut worker.report {
-                        report.watch.check();
-                    }
+                    worker.watch.check();
                 }
                 return true;
             }
@@ -1140,13 +1128,13 @@ mod unix {
                 if worker.ended
                     || !fds
                         .iter()
-                        .any(|p| p.fd == report.pipe.as_raw_fd() && p.revents != 0)
+                        .any(|p| p.fd == report.as_raw_fd() && p.revents != 0)
                 {
                     continue;
                 }
                 let mut chunk = [0; 4096];
                 let closed = loop {
-                    match report.pipe.read(&mut chunk) {
+                    match report.read(&mut chunk) {
                         Ok(0) => break true,
                         Ok(n) => worker.buffer.extend_from_slice(&chunk[..n]),
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -1214,6 +1202,7 @@ mod unix {
         /// The child died. Unreported files are dirty and previously reported clean files are lost.
         fn fail(&mut self, k: usize) {
             let worker = &mut self.workers[k];
+            self.died = true;
             worker.ended = true;
             worker.report = None;
             worker.commit = None;
@@ -1276,6 +1265,7 @@ mod unix {
                     if commit.write_all(&[1]).is_ok() {
                         committed.push(k);
                     } else {
+                        self.died = true;
                         errors.push(lost());
                     }
                 }
@@ -1284,6 +1274,9 @@ mod unix {
             for k in committed {
                 let worker = &mut self.workers[k];
                 let report = worker.report.as_mut().unwrap();
+                // A child that renames files is never killed, since nobody could finish its work.
+                // SAFETY: the descriptor is valid and the response is read in blocking mode.
+                unsafe { libc::fcntl(report.as_raw_fd(), libc::F_SETFL, 0) };
                 let buffer = &mut worker.buffer;
                 let result = loop {
                     if buffer.len() >= 12 {
@@ -1312,6 +1305,7 @@ mod unix {
                         Err(_) => break Some(lost()),
                     }
                 };
+                self.died |= result.as_ref().is_some_and(|(key, _)| *key == u64::MAX);
                 errors.extend(result);
             }
             let error = errors.into_iter().min_by_key(|(key, _)| *key);
@@ -1327,7 +1321,7 @@ mod unix {
                         let _ = io::copy(report, &mut io::sink());
                     }
                 }
-                crate::output::remove_empty_dirs(&self.board.logged_dirs());
+                self.board.remove_empty_dirs();
             }
             if let Some(stats) = &mut self.stats {
                 stats.wrote = start.elapsed().as_secs_f64();
@@ -1335,16 +1329,54 @@ mod unix {
             error.map_or(Ok(()), |(_, message)| Err(message))
         }
 
+        /// Tells the children that nothing more follows. Before commit, waits until each has closed
+        /// its end by exiting.
+        fn close(&mut self) {
+            for worker in &mut self.workers {
+                worker.report = None;
+                if let Some(commit) = &worker.commit {
+                    let _ = commit.shutdown(std::net::Shutdown::Write);
+                }
+            }
+            while !self.committed {
+                let mut open: Vec<_> = self
+                    .workers
+                    .iter_mut()
+                    .filter(|w| w.commit.is_some())
+                    .collect();
+                if open.is_empty() {
+                    return;
+                }
+                let mut fds: Vec<_> = open
+                    .iter()
+                    .filter_map(|w| w.commit.as_ref())
+                    .map(|commit| libc::pollfd {
+                        fd: commit.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    })
+                    .collect();
+                // SAFETY: `fds` is a valid array of the specified length.
+                let ready =
+                    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, CHECK.as_millis() as _) };
+                for (worker, fd) in open.iter_mut().zip(&fds) {
+                    match ready {
+                        0 => worker.watch.check(),
+                        1.. if fd.revents != 0 => worker.commit = None,
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         fn wait(&mut self) {
             let mut peak = 0;
             let mut total = 0;
             let mut faults = 0;
             let mut abnormal = 0;
+            let mut dead = Vec::new();
+            self.close();
             for worker in self.workers.drain(..) {
-                drop(worker.report);
-                if let Some(commit) = worker.commit {
-                    await_exit(commit, worker.pid);
-                }
                 let mut status = 0;
                 // SAFETY: a zero-initialized rusage is valid.
                 let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
@@ -1365,6 +1397,20 @@ mod unix {
                 total += rss;
                 faults += usage.ru_minflt as u64;
                 abnormal += usize::from(status != 0);
+                // Other children remove their files themselves.
+                if libc::WIFSIGNALED(status) || libc::WEXITSTATUS(status) == 101 {
+                    dead.push(worker.pid);
+                }
+            }
+            if !dead.is_empty() {
+                // The parent has compiled the files again. Without commit nothing is kept.
+                let mut files = self.board.logged(Created::Temp);
+                if !self.committed {
+                    files.extend(self.board.logged(Created::File));
+                }
+                for (_, path) in files.iter().filter(|(pid, _)| dead.contains(pid)) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
             if let Some(stats) = &self.stats {
                 let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
@@ -1386,25 +1432,9 @@ mod unix {
         }
     }
 
-    /// Tells the child that nothing more follows and waits until it closes its end by exiting.
-    fn await_exit(mut commit: UnixStream, pid: libc::pid_t) {
-        let _ = commit.shutdown(std::net::Shutdown::Write);
-        if commit.set_read_timeout(Some(CHECK)).is_err() {
-            return;
-        }
-        let mut watch = Watch::new(pid);
-        while let Err(error) = commit.read(&mut [0]) {
-            match error.kind() {
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => watch.check(),
-                io::ErrorKind::Interrupted => {}
-                _ => break,
-            }
-        }
-    }
-
     impl Drop for Parent {
         fn drop(&mut self) {
-            if self.committed && self.stats.is_none() {
+            if self.committed && !self.died && self.stats.is_none() {
                 // The children have responded and are exiting. Waiting for memory teardown takes
                 // time.
                 for worker in self.workers.drain(..) {
@@ -1417,7 +1447,7 @@ mod unix {
             }
             self.wait();
             if !self.committed {
-                crate::output::remove_empty_dirs(&self.board.logged_dirs());
+                self.board.remove_empty_dirs();
             }
         }
     }
