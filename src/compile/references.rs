@@ -1524,7 +1524,10 @@ impl<'a> Context<'a, '_> {
         }
         // Captures in javac order, by first body occurrence and at `new` for local class captures.
         let mut used: Vec<&str> = vec![];
+        // Variables that classes created in the body capture.
+        let mut created: HashSet<&str> = HashSet::default();
         for name in &lambda.names {
+            let start = used.len();
             if let Some(binary) = name.strip_prefix("<new>") {
                 if let Some(class) = self.classes.find(binary)?
                     && !self.captures_via_this(class)?
@@ -1542,29 +1545,49 @@ impl<'a> Context<'a, '_> {
                 }
             } else {
                 used.push(name);
+                continue;
             }
+            created.extend(&used[start..]);
         }
         let mut seen = HashSet::default();
         let mut field_captures = HashMap::default();
+        // Enclosing variables the body names, a local of this method with its slot.
+        let mut outer = vec![];
         for &name in &used {
             if name == "this" || lambda.params.iter().any(|p| p == name) || !seen.insert(name) {
                 continue;
             }
-            // A name in the body can be a variable the body declares, as in a class body.
-            let captured = |ctx: &Self| -> Result<bool> {
-                Ok(!lambda.names.contains(name)
-                    || used.iter().filter(|n| **n == name).count() > 1
-                    || local_classes::lambda_reads(ctx.classes, ctx.class, lambda, name)?)
-            };
             let Some((slot, ty)) = self.slot(name) else {
                 // javac captures a local from an enclosing local class as a lambda parameter, read
                 // here from `val$x`.
                 if self.lexical_method.flags & STATIC == 0
                     && let Some(field) = self.lexical_field(name)?
                     && let Some(capture) = field.capture
-                    && captured(self)?
                 {
-                    let ty = capture.field.ty.clone();
+                    outer.push((name, capture.field.ty.clone(), Err(capture)));
+                }
+                continue;
+            };
+            match self.local_constants.get(name) {
+                Some(value) => constants.push((name.to_owned(), ty, value.clone())),
+                None => outer.push((name, ty, Ok(slot))),
+            }
+        }
+        // A name in the body can be a variable the body declares, as in a class body.
+        let reads = match outer.iter().all(|(name, ..)| created.contains(name)) {
+            true => Default::default(),
+            false => {
+                let names = outer.iter().map(|(name, ..)| *name).collect();
+                local_classes::lambda_reads(self.classes, self.class, lambda, names)?
+            }
+        };
+        for (name, ty, source) in outer {
+            if !created.contains(name) && !reads.contains(name) {
+                continue;
+            }
+            match source {
+                Ok(slot) => self.code.load(slot, &ty)?,
+                Err(capture) => {
                     match self.slot(&format!("<capture:{name}>")) {
                         Some((slot, ty)) if self.before_super => self.code.load(slot, &ty)?,
                         _ => {
@@ -1572,19 +1595,8 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                     field_captures.insert(name.to_owned(), capture);
-                    captures.push(ty.clone());
-                    method_params.push((name.to_owned(), ty));
                 }
-                continue;
-            };
-            if let Some(value) = self.local_constants.get(name) {
-                constants.push((name.to_owned(), ty, value.clone()));
-                continue;
             }
-            if !captured(self)? {
-                continue;
-            }
-            self.code.load(slot, &ty)?;
             captures.push(ty.clone());
             method_params.push((name.to_owned(), ty));
         }

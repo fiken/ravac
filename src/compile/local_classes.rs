@@ -314,22 +314,22 @@ pub(super) fn free_variables<'a>(
     Ok((inherited, free.used.into_iter().collect()))
 }
 
-/// Whether a lambda in `class` reads the enclosing variable `name`, not one of its own.
+/// The enclosing variables among `names` that a lambda in `class` reads, not ones of its own.
 pub(super) fn lambda_reads<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
     lambda: &Lambda,
-    name: &str,
-) -> Result<bool> {
+    names: HashSet<&str>,
+) -> Result<indexmap::IndexSet<String>> {
     let mut free = FreeNames {
         classes,
         root: class,
-        visible: HashSet::from_iter([name]),
+        visible: names,
         hidden: vec![],
         used: indexmap::IndexSet::new(),
     };
     free.lambda(lambda)?;
-    Ok(!free.used.is_empty())
+    Ok(free.used)
 }
 
 struct FreeNames<'a, 'b> {
@@ -342,7 +342,10 @@ struct FreeNames<'a, 'b> {
 
 impl FreeNames<'_, '_> {
     fn name(&mut self, n: &str) {
-        if self.visible.contains(n) && !self.hidden.iter().any(|h| h == n) {
+        if self.visible.contains(n)
+            && !self.used.contains(n)
+            && !self.hidden.iter().any(|h| h == n)
+        {
             self.used.insert(n.into());
         }
     }
@@ -551,12 +554,13 @@ impl FreeNames<'_, '_> {
         Ok(())
     }
     fn hide_patterns(&mut self, expr: &Expr, outcome: bool) {
-        self.hidden.extend(
-            self.visible
-                .iter()
-                .filter(|n| expr.any_binding(outcome, &|bound| bound == **n))
-                .map(|n| (*n).to_owned()),
-        );
+        let mut bindings = vec![];
+        expr.collect_bindings(outcome, true, &mut bindings);
+        for local in bindings {
+            if self.visible.contains(local.name.as_str()) {
+                self.hidden.push(local.name.clone());
+            }
+        }
     }
     fn binds(&self, expr: &Expr, outcome: bool) -> bool {
         expr.any_binding(outcome, &|bound| self.visible.contains(bound))
