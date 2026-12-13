@@ -2146,7 +2146,9 @@ impl Context<'_, '_> {
                     }
                     CaseLabel::Pattern(Pattern::Record(record), _) => {
                         count += 1;
-                        if !group.arrow && declares_locals(&group.body)
+                        // Guards of a switch that ravac lowers itself reserve no hoisted slots.
+                        if self.hoist_disabled
+                            || !group.arrow && declares_locals(&group.body)
                             || !self.indy_record(record)?
                         {
                             return Ok(false);

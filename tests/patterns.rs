@@ -749,6 +749,42 @@ fn yielded_conditions_leave_their_bindings_before_the_branch() {
 }
 
 #[test]
+fn record_cases_in_guards_of_tested_switches_compile() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object a, Object b) {}
+            record Q(int x, Object y) {}
+            static int guarded(Object o, Object p) {
+                int h = 0;
+                switch (o) {
+                    case P(Object a, Q(int x, String s)) when switch (p) {
+                        case P(Integer i, Integer j) -> i > j;
+                        case P(Integer i, String t) when t.length() > 1 -> a instanceof Integer;
+                        case Q(int y, P(Object q, var r)) -> y > x;
+                        default -> s.isEmpty();
+                    }:
+                        int k = x + s.length();
+                        h += k;
+                        break;
+                    case Q(int x, Object y) when !(p instanceof P(Object a, Integer i)) || i > x:
+                        long l = x;
+                        h -= (int) l;
+                        break;
+                    default:
+                        h += 100;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                Object[] values = { new P(1, new Q(2, "ab")), new P("a", new Q(3, "")), new P(2, 1), new P(1, 2), new P(1, "abc"),
+                    new Q(1, 2), new Q(5, new P(1, 2)), "s" };
+                for (Object o : values) for (Object p : values) System.out.print(guarded(o, p) + " ");
+            }
+        }"#;
+    compare_program("pattern-guard-record-cases", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {
