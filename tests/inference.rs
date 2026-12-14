@@ -4537,6 +4537,52 @@ class Main {
 }
 
 #[test]
+fn dependent_lambda_results_keep_the_more_specific_enclosing_target() {
+    let output = compare_program(
+        "dependent-lambda-overload",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T> U mix(T t, Function<T,U> f) { return f.apply(t); }
+    static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return f.apply(t); }
+    static String text(Object o) { return "object"; }
+    static String text(String o) { return "string"; }
+    static String number(Object o) { return "object"; }
+    static String number(Number o) { return "number"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(text(mix(1, x -> any())));
+        System.out.println(number(mix(value(), x -> flag ? value() : null)));
+        System.out.println(number(deep(value(), null, x -> flag ? value() : null)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"string\nnumber\nobject\n");
+}
+
+#[test]
+fn a_concrete_sibling_still_constrains_the_dependent_callback_result() {
+    let workspace = Workspace::new("dependent-callback-sibling");
+    let file = workspace.0.join("Negative.java");
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Negative {
+    static <X extends List<X>> X list() { return null; }
+    static <T,U extends T> U side(T t, U u, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object o) {}
+    static void pick(Number o) {}
+    void test(boolean flag) { pick(side(list(), 1, x -> flag ? list() : null)); }
+}"#;
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{compiler:?}: {output:?}");
+    }
+}
+
+#[test]
 fn null_lambda_results_preserve_fresh_inputs_during_overload_selection() {
     let output = compare_program(
         "fresh-input-null-result",

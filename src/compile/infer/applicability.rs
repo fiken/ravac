@@ -42,6 +42,21 @@ pub(in crate::compile) fn more_specific(
 }
 
 impl Solver<'_, '_, '_> {
+    // A recursive result fixed by equality, an already lifted variable
+    // without its declaration, or a narrower class bound still needs
+    // the ordinary applicability check against the callback input.
+    fn fixed_callback_result(&self, start: usize, target: &Type) -> bool {
+        self.vars.iter_from(start).enumerate().any(|(i, var)| {
+            var.declared_upper_count == 0
+                || var.recursive_upper(start + i) && var.eq.iter().any(proper)
+                || var.upper.iter().take(var.declared_upper_count).any(|bound| {
+                    matches!(bound, Type::Object(name) if !is_object(bound)
+                        && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                        && !self.assignable(target, bound))
+                })
+        })
+    }
+
     // An inherited type or a component of an intersection can impose a
     // second instantiation of the same interface, even for a wildcard.
     fn repeats_bound(
@@ -1517,8 +1532,40 @@ pub(super) fn argument_target_uncached(
             nodes.push(Deferred::outer(later, &param_for(index + k)?));
         }
     }
+    // For a nested call with U extends T, fixing T at its first lower
+    // bound can discard the enclosing target before a lambda from T to U
+    // contributes its result. Resolve that pair together first.
+    // Another concrete argument or a chain of declared bounds
+    // can independently constrain the pair and needs ordinary inference.
+    let dependent = target.filter(|target| {
+        ctx.argument_call.is_some() && !solver.uninferred_nodes
+            && matches!(target, Type::Object(_)) && !is_object(target)
+            && args.len() == 1 && implicit_lambda(arg)
+            && prefix.iter().skip(1).all(|ty| *ty == Type::Null)
+            && ivar(&result_type).is_some_and(|r| {
+                let var = &solver.vars[r];
+                var.upper.iter().take(var.declared_upper_count).any(|bound| {
+                    ivar(bound).is_some_and(|i| {
+                        let input = &solver.vars[i];
+                        input.upper.iter().take(input.declared_upper_count).all(is_object)
+                    }) && params.first() == Some(bound)
+                        && ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| inputs.contains(bound))
+                })
+            })
+    });
     let mut attempt = solver.clone();
-    let failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+    if dependent.is_some() {
+        attempt.fresh_prefix = Some(super::fresh_prefix(""));
+        attempt.uninferred_nodes = true;
+    }
+    let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+    if let Some(target) = dependent
+        && (failed.as_ref().is_none_or(|failures| !failures.is_empty())
+            || attempt.fixed_callback_result(solver.vars.len(), target))
+    {
+        attempt = solver.clone();
+        failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+    }
     if poly(arg)
         && failed
             .as_ref()
