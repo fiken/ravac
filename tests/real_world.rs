@@ -217,3 +217,65 @@ fn openjdk_enum_constants_implement_generic_interface_methods() {
             }
         }"#);
 }
+
+#[test]
+fn openjdk_recursive_layout_bound_supplies_covariant_return() {
+    compare_program("recursive-layout", r#"package demo;
+        interface Layout { Layout named(); }
+        abstract class Base<L extends Base<L> & Layout> {
+            public L named() { return null; }
+        }
+        class Main extends Base<Main> implements Layout {
+            public static void main(String[] args) {
+                Layout value = new Main();
+                System.out.println(value.named());
+            }
+        }"#);
+}
+
+#[test]
+fn openjdk_collector_lifts_generic_return_inside_if() {
+    compare_program("collector-if", r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Col<T,A,R> {
+            Col(Supplier<A> f, BiConsumer<A,T> g, BinaryOperator<A> h, Function<A,R> j) {}
+            static <T> List<T> copy(Object[] a) { return null; }
+            static <T> Col<T,?,List<T>> make() {
+                return new Col<>(ArrayList::new, List::add, (a,b) -> { a.addAll(b); return a; },
+                    list -> {
+                        if (list.getClass() == ArrayList.class) { return copy(list.toArray()); }
+                        else throw new IllegalArgumentException();
+                    });
+            }
+        }
+        class Main {
+            public static void main(String[] args) { System.out.println(Col.make() != null); }
+        }"#);
+}
+
+#[test]
+fn openjdk_collector_keeps_lambda_scope_in_if() {
+    compare_program("collector-scope", r#"package demo;
+        import java.util.function.Supplier;
+        class Main {
+            static Object z;
+            static <X> X id(X x) { return x; }
+            static class Box<T> {
+                T value;
+                Box(Supplier<T> f) { value = f.get(); }
+            }
+            public static void main(String[] args) {
+                Object arg = "test";
+                var a = new Box<>(() -> {
+                    if (arg instanceof String z) return id(z);
+                    else throw new Error();
+                });
+                var b = new Box<>(() -> {
+                    if (true) { String z = "local"; return id(z); }
+                    else throw new Error();
+                });
+                System.out.println(a.value.length() + b.value.length());
+            }
+        }"#);
+}

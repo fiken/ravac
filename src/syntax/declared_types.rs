@@ -136,6 +136,7 @@ impl Parser<'_> {
             previous = word;
         }
         let header_start = self.checks.header_types.len();
+        let intersection_start = self.checks.intersections.len();
         let mut signature = String::from("<");
         let formals_offset = self.words[self.pos - 1].0;
         let mut names = HashMap::default();
@@ -511,6 +512,13 @@ impl Parser<'_> {
                 self.type_variables.get(name)?.bound.clone(),
             ))
         };
+        // Recursive references in a compound bound initially see a placeholder.
+        // Member return types must see every bound when checked for conflicts.
+        for (_, parents, _) in &mut self.checks.intersections[intersection_start..] {
+            for parent in parents {
+                *parent = map_variable_bounds(parent, &mut resolve);
+            }
+        }
         for header in &mut self.checks.header_types[header_start..] {
             header.ty = map_variable_bounds(&header.ty, &mut resolve);
             for application in &mut header.applications {

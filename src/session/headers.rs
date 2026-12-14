@@ -210,6 +210,11 @@ impl<'s> Headers<'s> {
         let note = |fact| facts.borrow_mut().push(fact);
         let direct_projections = Default::default();
         let bad_classes = libraries.bad_class_count();
+        // During the first header pass the package index has not yet been built.
+        // Invalidate saved import results if access may change once it is available.
+        let retry_access = |access: Result<()>| {
+            access.inspect_err(|_| note(HeaderFact::Failed))
+        };
         let direct = syntax::Lookup {
             import_roots,
             historical_signatures: libraries.historical_signatures(),
@@ -234,8 +239,8 @@ impl<'s> Headers<'s> {
                 }
                 found
             },
-            check_package: &|p| libraries.check_package(p),
-            check_import: &|p| libraries.check_import(p),
+            check_package: &|p| retry_access(libraries.check_package(p)),
+            check_import: &|p| retry_access(libraries.check_import(p)),
             package_type: &|n, mode| declared.package_type(libraries, n, mode),
             project: &|ty, owner, entering| match entering {
                 Some((decl, _)) => Ok(note_projection(&direct_projections, decl, ty)),

@@ -306,6 +306,21 @@ impl<'e> Solver<'_, '_, 'e> {
                             specificity::return_expressions(std::slice::from_ref(only), &mut out);
                             match (&only.kind, out.as_slice()) {
                                 (Stmt::Return { .. }, [value]) => Some(*value),
+                                // This probe only knows the lambda parameters. Avoid
+                                // lifting through a declaration or pattern binding.
+                                (Stmt::If(condition, yes, no, _), [value])
+                                    if [yes, no].iter().any(|branch| {
+                                        let mut body = branch.as_slice();
+                                        while body.len() == 1 && let Stmt::Block(inner) = &body[0].kind {
+                                            body = inner;
+                                        }
+                                        body.len() == 1
+                                            && matches!(body[0].kind, Stmt::Return { value: Some(_), .. })
+                                    }) && condition.recovered_bindings(true).is_empty()
+                                        && condition.recovered_bindings(false).is_empty() =>
+                                {
+                                    Some(*value)
+                                }
                                 _ => None,
                             }
                         }

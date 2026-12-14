@@ -673,6 +673,8 @@ impl<'a> Parser<'a> {
                 self.invalid_type_use(offset, error);
             }
         }
+        self.warnings
+            .scope(&alternatives[0].annotations, catch_type..name_offset);
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
         let type_offset = catch_type;
         self.local_variable_issues(modifier_issues, first_issue, type_offset, name_offset);

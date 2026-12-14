@@ -1541,7 +1541,7 @@ fn openjdk_unresolved_export_targets_follow_options_lint() {
 fn openjdk_system_none_can_compile_java_base_from_source() {
     let w = Workspace::new("jdk-system-none");
     write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
-    write(&w.0, "java/lang/Object.java", "package java.lang; public class Object {}");
+    write(&w.0, "java/lang/Object.java", "package java.lang; public class Object { public final native int tag(); }");
     write(&w.0, "Foo.java", "package java.lang; class Foo { Object o; }");
     accepted(&w, "base", &["--system", "none", "module-info.java", "java/lang/Object.java", "Foo.java"]);
     let object = w.0.join("base-ravac/java/lang/Object.class");
@@ -1565,4 +1565,29 @@ fn openjdk_export_target_on_module_source_path() {
     rejected(&w, "missing", &args);
     write(&w.0, "src/n/module-info.java", "module n {}");
     accepted(&w, "present", &args);
+}
+
+#[test]
+fn openjdk_wildcard_import_from_source_type_in_hidden_package() {
+    let w = Workspace::new("jdk-interim-import-type");
+    write(&w.0, "module-info.java", "module jdk.compiler.interim {}");
+    write(&w.0, "DiagnosticFormatter.java", r#"package com.sun.tools.javac.api;
+        import com.sun.tools.javac.api.DiagnosticFormatter.*;
+        public interface DiagnosticFormatter { interface Member {} }
+    "#);
+    accepted(&w, "interim", &["module-info.java", "DiagnosticFormatter.java"]);
+}
+
+#[test]
+fn openjdk_suppression_on_multi_catch_parameter() {
+    let w = Workspace::new("jdk-removal-catch");
+    write(&w.0, "Test.java", r#"class Test {
+        @Deprecated(forRemoval=true) static class Old extends RuntimeException {}
+    }
+    class Use {
+        void read() {
+            try {} catch (@SuppressWarnings("removal") Test.Old | IllegalStateException e) {}
+        }
+    }"#);
+    accepted(&w, "catch", &["-Xlint:removal", "-Werror", "Test.java"]);
 }
