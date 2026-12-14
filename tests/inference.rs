@@ -3631,3 +3631,31 @@ fn array_lambda_result_cannot_replace_a_nested_type_variable_with_a_wildcard() {
         assert!(!output.status.success());
     }
 }
+
+#[test]
+fn nested_overload_with_recursive_bound_beats_applicable_object_overload() {
+    let output = compare_program("nested-overload-recursive-specific", r#"package demo;
+        import java.util.Optional;
+        abstract class Kind<E extends Kind<E>> {
+            static class Base<T> {
+                static <X> Base<X> of(Object a, Object b) { throw new AssertionError(); }
+            }
+            static class Desc<E extends Kind<E>> extends Base<E> {
+                static <E extends Kind<E>> Desc<E> of(String a, String b) { return new Desc<>(); }
+            }
+            Optional<Desc<E>> typed(Optional<String> value) {
+                return value.map(s -> Desc.of(s, "name"));
+            }
+            Optional<Object> wide(Optional<String> value) {
+                return value.map(s -> Desc.of(s, "name"));
+            }
+        }
+        class Main extends Kind<Main> {
+            public static void main(String[] args) {
+                var value = Optional.of("x");
+                var m = new Main();
+                System.out.println(m.typed(value).get().getClass() == m.wide(value).get().getClass());
+            }
+        }"#);
+    assert_eq!(output, b"true\n");
+}
