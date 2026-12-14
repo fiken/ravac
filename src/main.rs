@@ -196,6 +196,7 @@ fn compile_inputs(
         deduplicate_lambdas,
         dump_lambda_deduplication,
         debug,
+        module_names,
         mut module_options,
         mut paths,
         mut source_roots,
@@ -226,7 +227,7 @@ fn compile_inputs(
     let mut staged = None;
     let mut header_names = None;
     let mut generation_started = None;
-    let files = if let Some(batch) = batch {
+    let mut files = if let Some(batch) = batch {
         inputs = batch.inputs;
         siblings = batch.modules;
         staged = Some(batch.output);
@@ -340,6 +341,38 @@ fn compile_inputs(
         let lines: Vec<_> = found.into_iter().flat_map(|(_, lines)| lines).collect();
         (print_path_lines(&lines, 0, lint, draw_diagnostics), opened)
     };
+    if !single_module && !fault && let Some(names) = module_names {
+        let layout = module_options.module_source_path.as_ref();
+        let issue = if !explicit_dest {
+            Some("compiler.err.output.dir.must.be.specified.with.dash.m.option")
+        } else if layout.is_none() {
+            Some("compiler.err.modulesourcepath.must.be.specified.with.dash.m.option")
+        } else {
+            None
+        };
+        if let Some(key) = issue {
+            diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
+            return Ok(ExitCode::from(2));
+        }
+        let layout = layout.unwrap();
+        let names = if names.is_empty() { names } else { names.trim_end_matches(',') };
+        for name in names.split(',') {
+            if name.is_empty() || name.contains(['/', '\\']) || matches!(name, "." | "..")
+                || !layout.contains_module(name)
+            {
+                let key = "compiler.err.module.not.found.in.module.source.path";
+                diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[&name]));
+                return Ok(ExitCode::from(2));
+            }
+            for (path, metadata) in layout.outdated(name, &dest)? {
+                inputs.push(path);
+                files.push(Some(metadata));
+            }
+        }
+        if inputs.is_empty() {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     if inputs.is_empty() {
         let module_path = &module_options.module_path;
         let ((errors, _), _) =
@@ -773,33 +806,45 @@ fn compile_inputs(
     } else {
         None
     };
-    let module = match module::ModuleUnit::locate(
-        &mut inputs,
-        source_roots.as_deref(),
-        load_module,
-        multi_module_layout,
-        versions,
-        draw_diagnostics,
-    )? {
-        Ok(module) => module,
-        Err(error) => {
-            let report = match &selection {
-                Some(selection) => selection.descriptor_error(error, draw_diagnostics),
-                None => module::Report::failure(error),
-            };
-            let status = report.print(&mut lint);
-            print_counts!();
-            return Ok(lint.expected.finish(status));
+    // A current module-info.class supplies the graph for an incremental
+    // module build, unless the descriptor is explicit or source is preferred.
+    let current_descriptor = !prefer_source && selection.as_ref().is_some_and(|item| {
+        !item.explicit && module_options.module_source_path.as_ref().is_some_and(|layout| {
+            layout.current_output(&item.name, &dest.join("module-info.class"))
+        })
+    });
+    let module = if current_descriptor {
+        None
+    } else {
+        let unit = match module::ModuleUnit::locate(
+            &mut inputs,
+            source_roots.as_deref(),
+            load_module,
+            multi_module_layout,
+            versions,
+            draw_diagnostics,
+        )? {
+            Ok(module) => module,
+            Err(error) => {
+                let report = match &selection {
+                    Some(selection) => selection.descriptor_error(error, draw_diagnostics),
+                    None => module::Report::failure(error),
+                };
+                let status = report.print(&mut lint);
+                print_counts!();
+                return Ok(lint.expected.finish(status));
+            }
+        };
+        if let Some(selection) = &selection {
+            let report = selection.check(unit.as_ref(), draw_diagnostics);
+            if !report.errors.is_empty() {
+                let status = report.print(&mut lint);
+                print_counts!();
+                return Ok(lint.expected.finish(status));
+            }
         }
+        unit
     };
-    if let Some(selection) = &selection {
-        let report = selection.check(module.as_ref(), draw_diagnostics);
-        if !report.errors.is_empty() {
-            let status = report.print(&mut lint);
-            print_counts!();
-            return Ok(lint.expected.finish(status));
-        }
-    }
     // The kernel reads sources one at a time regardless of thread count. Start reading while
     // setting up the search path.
     let early_sources = (selection.is_none() && parallel_reads(inputs.len())).then(|| {
@@ -815,7 +860,7 @@ fn compile_inputs(
     module_options.suppress_option_warnings = !lint.enabled(lint::Category::Options, true);
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
-        None if versions.source >= 9 && !multi_module_layout => {
+        None if versions.source >= 9 && (!multi_module_layout || current_descriptor) => {
             match classpath::compiled_module(&dest, versions.latest, draw_diagnostics) {
                 Ok(module) => module,
                 Err(classpath::CompiledModuleError::Read(error)) => return Err(error),

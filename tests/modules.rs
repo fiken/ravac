@@ -2200,3 +2200,52 @@ fn an_earlier_native_header_collision_survives_a_later_type_error() {
         "src/a/module-info.java", "src/a/p/A_B.java", "src/a/p/A.java", "src/a/p/Bad.java",
         "src/b/module-info.java", "src/b/q/Tail.java"]);
 }
+
+#[test]
+fn module_option_selects_sources_and_checks_missing_modules() {
+    let w = Workspace::new("module-names");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A {}");
+    write(&w.0, "src/lib/api/B.java", "package api; public class B {}");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    accepted(&w, "one", &["-m", "lib", "--module-source-path", "src"]);
+    accepted(&w, "both", &["--module-source-path", "src", "--module=app,lib"]);
+    accepted(&w, "specific", &["--module", "lib", "--module-source-path", "lib=src/lib"]);
+    rejected(&w, "absent", &["-m", "lib,absent", "--module-source-path", "src"]);
+    rejected(&w, "missing-path", &["-m", "lib"]);
+}
+
+#[test]
+fn incremental_module_selection_preserves_current_classes() {
+    use std::time::{Duration, SystemTime};
+    let w = Workspace::new("incremental-module-names");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A {}");
+    write(&w.0, "src/lib/api/B.java", "package api; public class B {}");
+    let timestamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_640_000_000);
+    let set_time = |path: &str, time| {
+        fs::File::open(w.0.join(path)).unwrap().set_modified(time).unwrap();
+    };
+    for path in walk(&w.0.join("src")) {
+        set_time(&format!("src/{path}"), timestamp);
+    }
+    for tool in ["javac", "ravac"] {
+        let compile = |args: &[&str]| {
+            let mut compiler = if tool == "javac" { jdk("javac") } else { ravac() };
+            success(compiler.current_dir(&w.0).args(["-d", tool, "--module-source-path", "src",
+                "-m", "lib"]).args(args));
+        };
+        compile(&[]);
+        for path in walk(&w.0.join(tool)) {
+            set_time(&format!("{tool}/{path}"), timestamp);
+        }
+        let modified = |name: &str| fs::metadata(w.0.join(tool).join(name)).unwrap().modified().unwrap();
+        compile(&[]);
+        assert_eq!(modified("lib/api/A.class"), timestamp);
+        compile(&["src/lib/api/A.java"]);
+        assert!(modified("lib/api/A.class") > timestamp);
+        assert_eq!(modified("lib/api/B.class"), timestamp);
+        assert_eq!(modified("lib/module-info.class"), timestamp);
+    }
+}

@@ -17,12 +17,12 @@ use std::{
 const NOT_UNICODE: &str = "option value is not valid Unicode";
 
 /// javac options that ravac does not implement.
-const UNSUPPORTED: [&str; 22] = [
+const UNSUPPORTED: [&str; 20] = [
     "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
     "-Xbootclasspath/a:", "-Xbootclasspath:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
     "-Djava.endorsed.dirs=", "-profile", "--full-version", "-fullversion",
     "--default-module-for-created-files", "-moreinfo", "-prompt", "-warnunchecked",
-    "-XXuserPathsFirst", "--debug", "--add-opens", "--module", "-m",
+    "-XXuserPathsFirst", "--debug", "--add-opens",
     "--multi-release",
 ];
 
@@ -175,6 +175,7 @@ pub struct Options<'a> {
     pub deduplicate_lambdas: bool,
     pub dump_lambda_deduplication: bool,
     pub debug: classfile::DebugOptions,
+    pub module_names: Option<&'a str>,
     pub module_options: classpath::ModuleOptions,
     pub paths: Vec<PathBuf>,
     pub source_roots: Option<Vec<PathBuf>>,
@@ -233,6 +234,7 @@ impl<'a> Options<'a> {
         let mut dump_lambda_deduplication = false;
         let mut debug = classfile::DebugOptions::default();
         let mut custom_debug = false;
+        let mut module_names = None;
         let mut module_options = classpath::ModuleOptions::default();
         let mut paths: Vec<_> = env::split_paths(&arguments::default_class_path()).collect();
         let mut source_roots = None;
@@ -391,6 +393,10 @@ impl<'a> Options<'a> {
                 }
             } else if arg == "-XDrawDiagnostics" {
                 draw_diagnostics = true;
+            } else if arg == "--module" || arg == "-m" {
+                module_names = Some(text!("--module"));
+            } else if let Some(names) = arg.to_str().and_then(|s| s.strip_prefix("--module=")) {
+                module_names = Some(names);
             } else if arg == "--module-source-path"
                 || arg
                     .to_str()
@@ -728,6 +734,7 @@ impl<'a> Options<'a> {
             deduplicate_lambdas,
             dump_lambda_deduplication,
             debug,
+            module_names,
             module_options,
             paths,
             source_roots,

@@ -104,6 +104,45 @@ impl ModuleSourcePath {
             .collect()
     }
 
+    /// -m adds source files whose corresponding class file is absent or
+    /// older. Explicit operands are always compiled, including duplicates
+    /// later removed by the normal file identity check.
+    pub fn outdated(&self, name: &str, output: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+        let mut sources = Vec::new();
+        let mut seen = HashSet::default();
+        for root in self.roots(name) {
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                if !dir.is_dir() || !seen.insert(canonical(&dir)) {
+                    continue;
+                }
+                let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                for entry in entries {
+                    let path = entry.map_err(|e| e.to_string())?.path();
+                    if path.is_dir() {
+                        if path.file_name().and_then(|n| n.to_str()).is_some_and(crate::syntax::valid_identifier) {
+                            stack.push(path);
+                        }
+                        continue;
+                    }
+                    if path.extension().is_none_or(|ext| ext != "java") {
+                        continue;
+                    }
+                    let metadata = path.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+                    let relative = path.strip_prefix(&root).unwrap().with_extension("class");
+                    let class = output.join(name).join(relative);
+                    let current = class.metadata().and_then(|m| m.modified()).ok()
+                        .zip(metadata.modified().ok()).is_some_and(|(class, source)| class >= source);
+                    if !current && metadata.is_file() {
+                        sources.push((path, metadata));
+                    }
+                }
+            }
+        }
+        sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Ok(sources)
+    }
+
     pub fn contains_module(&self, name: &str) -> bool {
         self.roots(name)
             .iter()
