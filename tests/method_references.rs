@@ -1280,3 +1280,69 @@ fn unbound_generic_method_preserves_explicit_wildcard_qualifier() {
         &[],
     );
 }
+
+#[test]
+fn explicit_unbound_qualifier_controls_method_lookup() {
+    compare_diagnostics(
+        "mref-wildcard-parameter",
+        &[(
+            "Main.java",
+            r#"import java.util.function.BiConsumer;
+            class Main<E> {
+                void put(E v) {}
+                static BiConsumer<Main<String>, String> f = Main<?>::put;
+            }"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "mref-raw-parameter",
+        r#"package demo;
+        import java.util.function.BiFunction;
+        class Main<E> {
+            <U extends E> U echo(U u) { return u; }
+            static <A,B,C> C apply(A a, B b, BiFunction<A,B,C> f) { return f.apply(a, b); }
+            static String test(Main a, String b) { return apply(a, b, Main<String>::echo); }
+            public static void main(String[] args) {
+                System.out.println(test(new Main<>(), "value"));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"value\n");
+}
+
+#[test]
+fn unbound_overload_compares_the_lower_bound_of_the_captured_parameter() {
+    let output = compare_program(
+        "mref-capture-specificity",
+        r#"package demo;
+        import java.util.function.BiFunction;
+        class Main<E> {
+            Integer pick(E x) { return 42; }
+            String pick(CharSequence x) { return "other"; }
+            static class Child extends Main<Object> {}
+            public static void main(String[] args) {
+                BiFunction<Child, String, Integer> f = Main<? super String>::pick;
+                BiFunction<Main<? super String>, String, Integer> g = Main::pick;
+                System.out.println(f.apply(new Child(), "a") + g.apply(new Child(), "b"));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"84\n");
+}
+
+#[test]
+fn expanded_varargs_keep_captured_elements_during_specificity() {
+    compare_diagnostics(
+        "mref-capture-varargs",
+        &[(
+            "Main.java",
+            r#"class Main<E> {
+                Integer pick(E... xs) { return 1; }
+                String pick(CharSequence... xs) { return ""; }
+                static Object test(Main<?> o) { return o.pick(null, null); }
+            }"#,
+        )],
+        &[],
+    );
+}

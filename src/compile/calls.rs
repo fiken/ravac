@@ -5521,6 +5521,28 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(false);
         }
+        // Resolve.signatureMoreSpecific takes capture lower bounds before
+        // expanding varargs. A captured element of an array is not itself a
+        // captured formal parameter.
+        let fixed = if expand {
+            method.params.len().saturating_sub(1)
+        } else {
+            params.len()
+        };
+        let mut lowered = std::borrow::Cow::Borrowed(params);
+        for (i, param) in params.iter().take(fixed).enumerate() {
+            if matches!(param, Type::Capture(_)) {
+                let mut ty = param;
+                while let Type::Capture(capture) = ty {
+                    ty = match &capture.wildcard {
+                        Type::Super(lower) => lower,
+                        _ => &Type::Null,
+                    };
+                }
+                lowered.to_mut()[i] = ty.clone();
+            }
+        }
+        let params = &lowered[..];
         if (args.is_some() || (other.generic() && !other.raw_receiver))
             && let Some(specific) =
                 infer::more_specific(self, receiver, params, other, other_params, expand, args)

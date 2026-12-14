@@ -2184,6 +2184,17 @@ impl<'a> Context<'a, '_> {
         Ok(methods)
     }
 
+    // For a raw qualifier the first descriptor parameter supplies the
+    // parameterization. An explicit qualifier retains its own wildcards.
+    fn unbound_reference_receiver<'t>(
+        &self,
+        base: &Expr,
+        owner: &'t Type,
+        first: &'t Type,
+    ) -> &'t Type {
+        if self.raw_reference_qualifier(base, owner, true) { first } else { owner }
+    }
+
     pub(super) fn referenced_method(
         &self,
         base: &Expr,
@@ -2234,7 +2245,7 @@ impl<'a> Context<'a, '_> {
                     self.reference_search(
                         base,
                         (owner, owner_type),
-                        first,
+                        self.unbound_reference_receiver(base, owner_type, first),
                         (name, explicit),
                         rest,
                         (true, qualified),
@@ -2288,7 +2299,7 @@ impl<'a> Context<'a, '_> {
             return Err(self.reference_failure(
                 unbound,
                 (owner, owner_type),
-                &params[0],
+                self.unbound_reference_receiver(base, owner_type, &params[0]),
                 (name, explicit),
                 (&params[1..], params),
             ));
@@ -4351,7 +4362,7 @@ impl<'a> Context<'a, '_> {
         Some(RawConstructor::Infer)
     }
 
-    /// A raw qualifier takes its type arguments from the unbound receiver (JLS 15.13.1).
+    /// Use the same receiver and capture sites as the unbound lookup (JLS 15.13.1).
     pub(super) fn reference_inference_types<'t>(
         &self,
         owner: &'t Type,
@@ -4361,13 +4372,8 @@ impl<'a> Context<'a, '_> {
     ) -> (Cow<'t, Type>, Vec<Type>) {
         let (receiver, actual) = if unbound {
             let (first, rest) = params.split_first().expect("unbound reference has a receiver");
-            // An explicit qualifier such as Box<?> retains its own type arguments.
-            let receiver = if self.raw_reference_qualifier(base, owner, true) {
-                first
-            } else {
-                owner
-            };
-            (Cow::Owned(types::capture_receiver(self.classes, receiver.clone(), base)), rest)
+            let ty = self.unbound_reference_receiver(base, owner, first);
+            (Cow::Owned(types::capture_receiver(self.classes, ty.clone(), base)), rest)
         } else {
             (Cow::Borrowed(owner), params)
         };
