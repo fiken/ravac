@@ -4968,9 +4968,17 @@ impl<'a> Context<'a, '_> {
                 )
             };
             let inferred = match context {
-                CallContext::Target(_) | CallContext::ReferenceResult(_) | CallContext::Evidence => {
-                    inferred
-                }
+                // Object gives an unbounded variable no constraint beyond its
+                // declared upper bound. Resolve nested calls together here too,
+                // or a standalone argument can force an extra cast or a narrower
+                // varargs array. Skip the repeated solve once the whole signature
+                // has already widened to Object.
+                CallContext::Target(t) if !infer::is_object(t)
+                    || inferred.as_ref().is_some_and(|call| {
+                        infer::is_object(&call.result) && call.exceptions.is_none()
+                            && call.params.iter().all(infer::is_object)
+                    }) => inferred,
+                CallContext::ReferenceResult(_) | CallContext::Evidence => inferred,
                 _ if inferred.as_ref().is_none_or(|call| call.unchecked) => inferred,
                 _ => {
                     let args = match check {

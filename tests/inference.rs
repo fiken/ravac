@@ -4550,3 +4550,26 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn object_target_keeps_nested_generic_arguments_unconstrained() {
+    let output = compare_program("object-target-nested-bounds", r#"package demo;
+        public class Main {
+            static <N extends Number> N num() { return null; }
+            static <T> T id(T value) { return value; }
+            @SuppressWarnings("unchecked")
+            static <T> T replace(T value) { return (T) "ok"; }
+            @SafeVarargs static <T> Object component(T... values) {
+                return values.getClass().getComponentType();
+            }
+            public static void main(String[] args) {
+                var value = id(id(replace(num())));
+                System.out.println(value);
+                Object wide = component(id(num()), null);
+                Object narrow = component(id(1), null);
+                System.out.println(wide);
+                System.out.println(narrow);
+            }
+        }"#);
+    assert_eq!(output, b"ok\nclass java.lang.Object\nclass java.lang.Integer\n");
+}
