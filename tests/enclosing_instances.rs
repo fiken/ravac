@@ -400,6 +400,43 @@ public class Main<T> {
 }
 
 #[test]
+fn qualified_new_checks_the_qualifiers_enclosing_classes() {
+    let api = r#"package p;
+        public class B {
+            private static class A {
+                public class M {}
+                public static class Nested { public class N<T> {} }
+            }
+            public static class Visible extends A {}
+            public static A get() { return null; }
+            public static A.Nested nested() { return null; }
+            public static Hidden hidden() { return null; }
+            public static Hidden.Box<String> box() { return null; }
+        }
+        class Hidden {
+            public class M {}
+            public static class Box<T> { public class N {} }
+        }"#;
+    let source = r#"import p.B;
+        class Use { void run() {
+            new B.Visible().new M();
+            B.get().new M();
+            B.nested().new N<>();
+            B.get().new Missing();
+            B.hidden().new M();
+            B.box().new N();
+        }}"#;
+    assert!(
+        compare_diagnostics(
+            "qualified-new-enclosing-access",
+            &[("p/B.java", api), ("Use.java", source)],
+            &[]
+        )
+        .contains("5 errors")
+    );
+}
+
+#[test]
 fn qualified_new_checks_the_captured_qualifiers_type_arguments() {
     let api = r#"package p;
         public class Box<T extends Hidden> {

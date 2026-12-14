@@ -6363,6 +6363,26 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(false)
     }
 
+    /// javac attributes the qualified-new receiver as a type, from the outside in.
+    /// A hidden top-level class fails at member selection instead.
+    fn hidden_qualifier(&self, mut class: &'a Class) -> Result<Option<&'a Class>> {
+        let mut hidden = None;
+        while class.member_name.is_some()
+            && let Some(name) = &class.enclosing
+            && name.len() < class.name.len()
+        {
+            if !self.type_accessible(class)? {
+                hidden = Some(class);
+            }
+            let Some(parent) = self.classes.find(name)? else { break };
+            class = parent;
+        }
+        if hidden.is_none() && !self.type_accessible(class)? {
+            hidden = Some(class);
+        }
+        Ok(hidden)
+    }
+
     fn member_new(
         &mut self,
         base: &Expr,
@@ -6401,18 +6421,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.default_value(&Type::Null);
             return Ok(Type::Error(None));
         }
-        let argument_error = if !self.probing_types
-            && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
-        {
-            let captured = types::capture_conversion(self.classes, receiver.clone(), base);
-            self.qualifier_argument_error(&captured)?
-        } else {
-            None
-        };
-        let invalid_arguments = argument_error.is_some();
-        if let Some(error) = argument_error {
-            self.recover_access_error(*type_site, error)?;
-        }
         let error = match &receiver {
             Type::Null if matches!(base, Expr::Null) => Some((
                 *base_site,
@@ -6430,12 +6438,45 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => None,
         };
         let mut found = None;
-        let mut site_class = None;
+        let mut inaccessible_site = None;
+        let mut invalid_arguments = false;
         let error = match error {
             Some(error) => Some(error),
             None => {
                 let owner = self.object(receiver.clone())?;
-                site_class = Some(owner);
+                if let Some(hidden) = self.hidden_qualifier(owner)? {
+                    let error = if hidden.member_name.is_some() {
+                        Some(BodyError::inaccessible_type(self.classes, hidden))
+                    } else if matches!(receiver, Type::Parameterized(..) | Type::Member(..))
+                        && let Some(enclosing) = &owner.enclosing
+                    {
+                        Some(BodyError::InaccessibleEnclosingType(
+                            self.classes.qualified_name(&owner.name),
+                            self.classes.qualified_name(enclosing),
+                        ))
+                    } else {
+                        inaccessible_site = Some(owner);
+                        None
+                    };
+                    if let Some(error) = error {
+                        self.flush_qualifier(&mut base_code)?;
+                        self.recover_access_error(*type_site, error)?;
+                        self.diagnose_argument_expressions(&args.values, false);
+                        self.failed_value_site = Some(*type_site);
+                        self.code.op(0x57, -1);
+                        self.code.op(0x01, 1);
+                        return Ok(Type::Error(None));
+                    }
+                }
+                if !self.probing_types
+                    && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
+                {
+                    let captured = types::capture_conversion(self.classes, receiver.clone(), base);
+                    if let Some(error) = self.qualifier_argument_error(&captured)? {
+                        self.recover_access_error(*type_site, error)?;
+                        invalid_arguments = true;
+                    }
+                }
                 found = self.classes.member_type(&owner.name, member)?;
                 if let Type::Intersection(parts) = &receiver {
                     for part in parts {
@@ -6452,6 +6493,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
                 found.is_none().then(|| {
+                    if inaccessible_site.is_some() {
+                        let name = self.classes.qualified_name(&owner.name);
+                        return (*type_site, format!("compiler.err.doesnt.exist: {name}"));
+                    }
                     let kind = if owner.flags & INTERFACE != 0 {
                         "interface"
                     } else {
@@ -6493,17 +6538,14 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Object(binary.into()));
         }
         // javac's `isAccessible(env, site, sym)` also needs the qualifier's class.
-        if let Some(site) = site_class
-            && !self.type_accessible(site)?
-        {
+        if let Some(site) = inaccessible_site {
             self.flush_qualifier(&mut base_code)?;
-            let msg = format!(
-                "compiler.err.not.def.access.class.intf.cant.access: {}, {}",
+            let error = BodyError::InaccessibleEnclosingType(
                 self.classes.qualified_name(&binary),
-                self.classes
-                    .qualified_name(inner.enclosing.as_deref().unwrap_or(&site.name))
+                self.classes.qualified_name(inner.enclosing.as_deref().unwrap_or(&site.name)),
             );
-            self.case_error(name_site, BodyError::Invocation(msg))?;
+            self.recover_access_error(*type_site, error)?;
+            self.diagnose_argument_expressions(&args.values, false);
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary.into()));
