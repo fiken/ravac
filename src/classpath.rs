@@ -2776,26 +2776,21 @@ impl<'a> Classes<'a> {
             return Ok(true);
         }
         let mut path = self.path.borrow_mut();
-        // A hidden subpackage in another module does not establish the
-        // parent package in the source module (e.g. java.util.logging).
-        let subpackage = |p: &str| include_subpackages
-            && self.modules.get().is_none_or(|m| !m.hides(p));
-        if path
-            .signatures
-            .as_ref()
-            .is_some_and(|s| s.has_package(&prefix, subpackage))
+        let modules = if self.source_level >= 9 {
+            Some(path.modules(self.platform())?)
+        } else {
+            None
+        };
+        // A package hidden by its module only exists here if the class path
+        // also provides it. This applies equally to ct.sym and the JDK image.
+        let visible = |p: &str| modules.is_none_or(|m| !m.hides(p));
+        if let Some(signatures) = &path.signatures
+            && signatures.has_package(&prefix, |p| (p == package || include_subpackages) && visible(p))
         {
             return Ok(true);
         }
-        let platform = self.platform();
-        let modules = match platform.unnamed {
-            true => Some(path.modules(platform)?),
-            false => None,
-        };
-        // A package that its module hides from the sources exists only on the class path.
         let exists = |package: &str, entries: &[usize]| {
-            entries.last().is_some_and(|&i| i >= self.module_count)
-                || modules.is_none_or(|m| !m.hides(package))
+            entries.last().is_some_and(|&i| i >= self.module_count) || visible(package)
         };
         let SearchPath {
             index,
@@ -2819,7 +2814,7 @@ impl<'a> Classes<'a> {
             .is_some_and(|entries| exists(package, entries))
             || include_subpackages
                 && index.packages.iter().any(|(p, entries)| {
-                    p.starts_with(&prefix) && entries[0] < self.system_count && subpackage(p)
+                    p.starts_with(&prefix) && entries[0] < self.system_count && visible(p)
                 })
         {
             return Ok(true);

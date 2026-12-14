@@ -996,6 +996,35 @@ class A {
 }
 
 #[test]
+fn missing_types_in_unreadable_platform_packages() {
+    let source = ("T.java", "package p; class T { java.sql.Missing x; java.sql.Date d; }");
+    let hidden = compare_diagnostics(
+        "missing-platform-unreadable",
+        &[("module-info.java", "module app {}"), source],
+        &[],
+    );
+    assert!(hidden.contains("compiler.err.doesnt.exist: java.sql"));
+    assert!(hidden.contains("compiler.err.package.not.visible: java.sql"));
+    for release in ["9", "10"] {
+        let flags = ["--release", release, "-Xlint:-options"];
+        let legacy = compare_diagnostics(
+            "missing-platform-legacy",
+            &[("T.java", "class T { javax.annotation.Missing x; java.sql.Missing y; }")],
+            &flags,
+        );
+        assert!(legacy.contains("compiler.err.doesnt.exist: javax.annotation"));
+        assert!(legacy.contains("compiler.misc.location: kindname.package, java.sql"));
+        let limited = compare_diagnostics(
+            "missing-platform-limited",
+            &[source],
+            &[&flags[..], &["--limit-modules", "java.base"]].concat(),
+        );
+        assert!(limited.contains("compiler.err.doesnt.exist: java.sql"));
+        assert!(limited.contains("compiler.err.package.not.visible: java.sql"));
+    }
+}
+
+#[test]
 fn legacy_wildcard_imports_enter_parent_packages_in_file_order() {
     let legacy = &["--release", "8", "-Xlint:-options"];
     let first = ("First.java", "import org.w3c.dom.*; class First {}");

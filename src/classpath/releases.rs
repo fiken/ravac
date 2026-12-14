@@ -29,11 +29,9 @@ pub(super) struct Signatures {
 }
 
 impl Signatures {
-    pub(super) fn has_package(&self, prefix: &str, subpackage: impl Fn(&str) -> bool) -> bool {
+    pub(super) fn has_package(&self, prefix: &str, visible: impl Fn(&str) -> bool) -> bool {
         self.classes.keys().any(|n| {
-            n.starts_with(prefix) && n.rsplit_once('/').is_some_and(|(package, _)| {
-                package.len() + 1 == prefix.len() || subpackage(package)
-            })
+            n.starts_with(prefix) && n.rsplit_once('/').is_some_and(|(package, _)| visible(package))
         })
     }
 
