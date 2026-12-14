@@ -518,6 +518,17 @@ pub(super) fn arguments_applicable<'e>(
                     !matches!(part, Expr::Erroneous(..))
                         && (poly_argument(ctx, part) || ctx.evidence(part).is_some())
                 });
+            // A pattern binding can make an otherwise unresolved arm valid.
+            // Only apply error recovery if the arm is unresolved in its own scope.
+            let erroneous = erroneous && (!scoped_branch(arg)
+                || BranchScopes::collect(ctx, arg).is_none_or(|scopes| {
+                    !specificity::all_results(arg, &mut |part| {
+                        scopes.with_scope(ctx, part, |ctx| {
+                            !matches!(part, Expr::Erroneous(..))
+                                && (poly_argument(ctx, part) || ctx.evidence(part).is_some())
+                        })
+                    })
+                }));
             if erroneous {
                 // Like javac's error type, an erroneous result fits any target.
                 let fits = specificity::all_results(arg, &mut |part| {

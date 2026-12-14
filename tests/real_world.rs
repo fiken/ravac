@@ -279,3 +279,73 @@ fn openjdk_collector_keeps_lambda_scope_in_if() {
             }
         }"#);
 }
+
+#[test]
+fn openjdk_switch_overload_uses_pattern_bindings() {
+    compare_program("switch-overload-pattern", r#"package demo;
+        class Main {
+            interface Entry {}
+            record IntEntry(int value) implements Entry {}
+            record TextEntry(String value) implements Entry {}
+            static int of(Entry entry) { return 1; }
+            static int of(String text) { return 2; }
+            static IntEntry number(int i) { return new IntEntry(i); }
+            static TextEntry text(String s) { return new TextEntry(s); }
+            static int convert(Object value) {
+                return of(switch (value) {
+                    case Integer i -> number(i);
+                    case String s -> text(s);
+                    default -> throw new IllegalArgumentException();
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(convert(2) + convert("text"));
+            }
+        }"#);
+}
+
+#[test]
+fn openjdk_switch_capture_skips_initializer_on_direct_case_entry() {
+    compare_program("switch-case-write", r#"package demo;
+        class Main {
+            static Runnable test(int n) {
+                switch (n) {
+                    case 0:
+                        int x = 2;
+                        return new Runnable() { public void run() { System.out.println(x); } };
+                    default:
+                        x = 1;
+                        return () -> System.out.println(x);
+                }
+            }
+            public static void main(String[] args) {
+                test(0).run();
+                test(1).run();
+            }
+        }"#);
+}
+
+#[test]
+fn openjdk_recursive_enum_descriptor_overload() {
+    compare_program("enum-descriptor", r#"package demo;
+        import java.util.Optional;
+        class Base<T> {
+            static <X> Base<X> of(Integer n, Object... args) { return null; }
+        }
+        abstract class Kind<E extends Kind<E>> {
+            static class Desc<E extends Kind<E>> extends Base<E> {
+                static <E extends Kind<E>> Desc<E> of(String c, String name) {
+                    return new Desc<>();
+                }
+            }
+            String name = "name";
+            Optional<Desc<E>> describe(Optional<String> value) {
+                return value.map(c -> Desc.of(c, name));
+            }
+        }
+        class Main extends Kind<Main> {
+            public static void main(String[] args) {
+                System.out.println(new Main().describe(Optional.of("a")).isPresent());
+            }
+        }"#);
+}

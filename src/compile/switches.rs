@@ -3368,7 +3368,9 @@ impl Context<'_, '_> {
                 }) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
-                        if init.is_some() {
+                        // A later case bypasses this initializer unless control can
+                        // fall through. Explicitly final locals still forbid writes.
+                        if init.is_some() && (falls || local.readonly) {
                             direct.local_writes.insert(local.name.clone());
                         }
                         let index = self.locals[keep..]

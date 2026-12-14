@@ -1270,6 +1270,18 @@ impl<'e> Solver<'_, '_, 'e> {
             expand = true;
             found = applicable(true);
         }
+        // Enclosing inference variables need not be solvable while choosing
+        // the nested overload. Standalone inputs allow an independent check.
+        if found.is_empty()
+            && methods.len() > 1
+            && self.vars.len() != 0
+            && args.iter().all(|a| !poly_argument(ctx, a))
+        {
+            let (index, _, None) = ctx.applicable_overload(receiver, methods, args).ok()?? else {
+                return None;
+            };
+            return methods.get(index);
+        }
         let maximal = calls::maximally_specific(&found, |a, b| {
             let (pa, pb) = if expand {
                 let mut pa = a.params.clone();

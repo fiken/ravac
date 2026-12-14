@@ -199,6 +199,7 @@ fn colon_cases_share_local_declarations_and_check_every_entry() {
     let file = w.0.join("Bad.java");
     for cases in [
         "case 0: int v=1; case 1: return v;",
+        "case 0: int v=1; case 1: v=2; Runnable r=()->System.out.println(v); break;",
         "case 0: int v=1; break; case 1: int v=2; return v;",
         "case 0: final int v=1; break; case 1: v=2; return v;",
         "case 0: final int v; v=1; case 1: v=2; return v;",
