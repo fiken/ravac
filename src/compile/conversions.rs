@@ -290,8 +290,24 @@ impl Context<'_, '_> {
         if !self.method.name.starts_with("lambda$") {
             return;
         }
+        // Errors in the body of a class created here stand alone.
+        let mut bodies = vec![];
+        if self.diagnostics.as_ref().is_some_and(|d| d.len() > first) {
+            for (name, host) in &self.classes.local_hosts {
+                if name == host
+                    && let Some(class) = self.classes.source_class(name)
+                    && class.enclosing.as_ref() == Some(&self.class.name)
+                    && let Some(sites) = &class.hierarchy_sites
+                {
+                    bodies.push(sites.declaration..sites.end);
+                }
+            }
+        }
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             for error in errors.iter_mut().skip(first) {
+                if bodies.iter().any(|body| body.contains(&error.offset)) {
+                    continue;
+                }
                 match &mut error.kind {
                     BodyError::TypeMismatch(from, to) => {
                         error.kind =

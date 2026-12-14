@@ -525,6 +525,10 @@ impl Parser<'_> {
                 .enumerate()
                 .any(|(i, name)| self.bad_binary(last_dot - (qualifiers.len() - i) * 2, name))
             {
+                let bad = self.checks.enter_issues.last();
+                if let Some((issue, name)) = bad.and_then(|issue| Some((issue, issue.bad_class()?))) {
+                    self.checks.bad_imports.push((issue.offset, name.to_owned()));
+                }
                 if member.is_some() {
                     self.checks.imports.push((offset, Check::StaticOwner));
                 }
@@ -664,6 +668,7 @@ pub fn check(
     sources: &[SourceChecks],
     classes: &Classes<'_>,
     raw: bool,
+    bad_classes: &mut HashSet<String>,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut packages = HashMap::default();
@@ -713,7 +718,15 @@ pub fn check(
                     let Some(c) = classes.find(owner)? else {
                         continue;
                     };
-                    if has_static(classes, c, member, package)? {
+                    let found = has_static(classes, c, member, package)?;
+                    // javac looks for the member in all supertypes.
+                    if let Some(bad) = classes.bad_member_owner(c)? {
+                        if bad_classes.insert(bad.clone()) {
+                            report(file, *offset, classes.bad_class_message(&bad, raw));
+                        }
+                        continue;
+                    }
+                    if found {
                         continue;
                     }
                     let name = classes.qualified_name(owner);

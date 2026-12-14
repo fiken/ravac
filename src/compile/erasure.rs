@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct ErasedRead {
     pub(super) offset: usize,
     pub(super) descriptor: Type,
-    /// The type frames give the value. An assignment leaves its right side on the stack.
+    /// Type javac has on the stack: an assigned value keeps its own.
     pub(super) stacked: Type,
     actual: Type,
 }
@@ -99,14 +99,15 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<()> {
+    /// Returns the type left on the stack.
+    pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<Type> {
         let target = if target.reference() {
             target.erased()
         } else {
             read.actual.erased()
         };
         if !target.reference() || self.needless_checkcast(&read.descriptor, &target)? {
-            return Ok(());
+            return Ok(read.stacked.clone());
         }
         if let Type::Object(name) = &target
             && let Some(class) = self.classes.find(name)?
@@ -122,7 +123,8 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push((read.offset, message));
         }
-        self.checkcast(&target)
+        self.checkcast(&target)?;
+        Ok(target)
     }
 }
 

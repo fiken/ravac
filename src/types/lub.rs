@@ -1,7 +1,9 @@
 use super::*;
 
 pub(crate) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
-    common_type(classes, inputs, &mut HashSet::default())
+    classes.pass_first(inputs, || {
+        common_type(classes, inputs, &mut HashSet::default())
+    })
 }
 
 pub(crate) fn common_argument(

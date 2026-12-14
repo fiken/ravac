@@ -95,6 +95,7 @@ impl Parser<'_> {
             let outer = std::mem::replace(&mut self.static_boundary, self.generic_owners.len());
             let initializer = self.initializer_lambda.replace(InitializerContext {
                 is_static: true,
+                written_static: false,
                 outer_lambdas: self.lambda_names.len(),
                 field: Some(offset),
             });

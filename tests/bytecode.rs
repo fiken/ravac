@@ -1766,6 +1766,295 @@ public class Main {
 }
 
 #[test]
+fn record_patterns_in_dropped_operands_leave_no_handler() {
+    let source = r#"package demo;
+public class Main {
+    record P(int x, Object y) {}
+    static int or(Object o) { int s = 0; if (true || (o instanceof P(int x, Object y) && x > 100)) s++; return s; }
+    static int and(Object o, String n) {
+        int s = Integer.parseInt(n);
+        if (false && (o instanceof P(int x, Object y) && x > s)) { s++; }
+        s += Integer.parseInt(n);
+        if (o instanceof P(int x, Object y) && x > s) s += 2;
+        return s;
+    }
+    public static void main(String[] args) {
+        System.out.println(or(1) + and(new P(9, 3), "1"));
+        try { and(1, "x"); } catch (RuntimeException e) { System.out.println(e.getClass()); }
+    }
+}
+"#;
+    compare_program("dropped-record-pattern", source);
+}
+
+/// `i++` statements of 3 bytes each.
+fn increments(count: usize) -> String {
+    let lines = vec!["i++;".repeat(100); count / 100];
+    lines.join("\n") + &"i++;".repeat(count % 100)
+}
+
+/// Methods with a jump beyond 16 bits get wide jumps throughout, as javac generates them again.
+#[test]
+fn wide_jumps_match_javac() {
+    let body = increments(10930);
+    let half = increments(5500);
+    let source = r#"package demo;
+import java.util.function.IntBinaryOperator;
+public class Main {
+    record P(int x, Object y) {}
+    sealed interface S permits A, B {}
+    record A(int x) implements S {}
+    record B(P p, String s) implements S {}
+    static int calls;
+    static boolean t(int x) { calls++; return (x & 1) == 0; }
+
+    static int loop(int n, int i) { while (n-- > 0) { if (n == 7) continue; BODY } return i; }
+    static int counted(int n, int i) { for (int k = 0; k < n; k++) { if (t(k)) break; BODY } return i; }
+    static int until(int n, int i) { do { BODY } while (n-- > 0 && t(n)); return i; }
+    static int otherwise(int n, int i) { if (t(n)) { BODY } else { i--; } if (i > n) i++; return i; }
+    static int chain(int n, int i) { if (t(n) && i > 3 || !t(i) && n < 9) { BODY } return n > 2 ? i : -i; }
+    static int choose(int n, int i) {
+        boolean b = t(n) ? i > 2 : t(i);
+        switch (n) { case 1: HALF break; case 2: i--; case 3: HALF default: i += 1000; }
+        return b ? i : n;
+    }
+    static int text(String s, int i) {
+        switch (s) { case "Aa" -> i--; case "BB" -> { HALF } default -> { HALF } }
+        return i;
+    }
+    static int guarded(int n, int i) {
+        try { if (t(n)) return i; BODY } catch (IllegalStateException e) { i--; } finally { calls++; }
+        return i;
+    }
+    static int patterns(Object o, int i) {
+        if (o instanceof P(int x, String y) && x > i) { BODY i += y.length(); }
+        return i;
+    }
+    static int sealed(S s, int i) {
+        return switch (s) {
+            case A(int x) when x > 3 -> { HALF yield i; }
+            case A a -> a.x();
+            case B(P(int x, Integer y), var z) -> { HALF yield i + y; }
+            case B b -> -1;
+        };
+    }
+    // Not compared: ravac keeps 7 wide jumps of constant conditions that javac drops.
+    static int negated(int n, int i) {
+        while (n-- > 0) {
+            if (!((0 > 0 && i > 3))) i++; else i--;
+            if ((!(1 > 0 || i > 3)) || t(i)) i++;
+            boolean b = (!(0 > 0 && i > 3)) || i > 5;
+            i += (!(0 > 0 && i > 3)) ? n : i;
+            i += ((!(0 > 0 && i > 3)) ? t(n) : t(i)) ? n : b ? 1 : 2;
+            if ((t(n) && 5 < 4) ? t(i) : t(3)) i++;
+            if ((t(n) || 5 > 4) ? t(i) : t(3)) i++;
+            boolean c = (t(n) || 5 > 4) || t(i);
+            BODY
+        }
+        return i;
+    }
+    static IntBinaryOperator lambda() { return (n, i) -> { while (n-- > 0) { BODY } return i; }; }
+
+    public static void main(String[] args) {
+        for (int n = 0; n < 4; n++) {
+            int r = loop(n, 1) ^ counted(n, 2) * 3 ^ until(n, 3) * 5 ^ otherwise(n, 4) * 7 ^ chain(n, n * 2) * 11
+                ^ choose(n, n) * 13 ^ guarded(n, 5) * 17 ^ negated(n, 7) * 19 ^ lambda().applyAsInt(n, 6);
+            System.out.println(r);
+        }
+        for (String s : new String[] {"Aa", "BB", "C"}) System.out.println(text(s, 1));
+        for (Object o : new Object[] {1, new P(9, "s"), new P(1, "s"), new P(9, 2)}) System.out.println(patterns(o, 2));
+        for (S s : new S[] {new A(1), new A(9), new B(new P(1, 2), "s"), new B(new P(1, "t"), null)}) System.out.println(sealed(s, 2));
+        System.out.println(calls);
+    }
+}
+"#;
+    compare_methods(
+        "wide-jumps",
+        &source.replace("BODY", &body).replace("HALF", &half),
+        &[
+            "loop", "counted", "until", "otherwise", "chain", "choose", "text", "guarded",
+            "patterns", "sealed", "lambda$lambda$0", "main",
+        ],
+    );
+}
+
+/// Frames after wide jumps hold only the locals that the code before them assigned.
+#[test]
+fn patterns_and_constant_tests_in_wide_code_verify() {
+    let bodies = [
+        "return switch (o) { case P(int a, String b) -> 1; case P(int d, Integer e) -> 2; default -> 3; };",
+        "i = switch (o) { case P(int a, String b) when true -> 1; case P(int d, Integer e) -> d; default -> 3; }; return i;",
+        "switch (o) { case P(int a, String b) -> { try { i = a; } finally { i++; } } case P(int d, Integer e) -> i = e; default -> {} } return i;",
+        "return switch (o) { case P(int a, P(int b, String c)) -> b; case P(int d, P(int e, Integer f)) -> f; default -> 3; };",
+        "switch (o) { case Q(P(var a, var b), var c) when a > 1 -> i = a; case Q(String s, Integer n) -> i = n; case Q q -> i = 7; default -> {} } return i;",
+        "boolean v = null == null; return v ? 1 : 2;",
+        "boolean v = null != null || o == null; if (null != null) i++; return v ? i : 2;",
+        "i += null == null ? 3 : i; while (null != null || i < 0) i++; return i;",
+        "boolean v = !(o instanceof String s) ? T : o instanceof P(int c, Object d); return v ? 1 : 2;",
+        "boolean v = !(o instanceof P(int a, Object b)) ? T : o instanceof P(int c, Object d); return v ? 1 : 2;",
+        "if (!(o instanceof P(int a, Object b)) ? T : o instanceof P(int c, Object d) && c > 1) i++; return i;",
+        "if (!(o instanceof P(int a, Object b)) || a < 2 || !(b instanceof P(var c, String d))) return i; return c + d.length();",
+        "boolean v = (o instanceof Q(Object a, String b) && b.isEmpty()) == (o instanceof P(int c, var d) || o instanceof String); return v ? 1 : 2;",
+        "while (i-- > 0 && !(o instanceof P(int a, Object b) && b instanceof Integer n && n > 1)) calls++; return i;",
+        "if (NUMBERS.get(0) instanceof Integer n) i += n; return NUMBERS.get(1) instanceof Integer n && n > 3 ? n : i;",
+        "if (RECORDS.get(0) instanceof P(int a, String s) && a > 1) i += a; return !(RECORDS.get(1) instanceof P(int a, P(int b, Object c))) ? i : b;",
+        "return switch (RECORDS.get(1)) { case P(int a, String s) -> a; case P(int a, P(int b, Integer c)) when b > 4 -> c; case P(int a, Object b) -> i; };",
+        "int u = switch (o) { case Q(Object b, Object f) -> 1; default -> i; }; switch (o) { case P(int x, Object y) -> { long v = new W(switch (o) { case P(int c, Object d) -> { try { yield i; } catch (RuntimeException e) { yield u; } } default -> i; }, 1, i > 1 ? 1 : 2).l; return (int) v; } default -> { return u; } }",
+        "Object q = new Q(switch (i) { case 4 -> { try { yield o; } catch (RuntimeException e) { yield i; } } default -> i; }, o instanceof P(int a, var b) && b != null ? b : i); boolean v = q == null || i > 5; if (q instanceof Q(P(int a, Object b), Integer c) && !v) i += a + c; return i;",
+    ];
+    let pad = increments(11000);
+    let (mut methods, mut runs) = (String::new(), String::new());
+    for (n, body) in bodies.iter().enumerate() {
+        methods += &format!(
+            "static int f{n}(Object o, int i) {{ for (int z = 0; z < 1; z++) {{ {pad} }} i = 4; {body} }}\n"
+        );
+        runs += &format!("System.out.println(f{n}(o, 1)); ");
+    }
+    let source = format!(
+        r#"package demo;
+public class Main {{
+    record P(int x, Object y) {{}}
+    record Q(Object x, Object y) {{}}
+    record W(long l, double d, int i) {{}}
+    static java.util.List<Number> NUMBERS = java.util.List.of(5, 6L);
+    static java.util.List<P> RECORDS = java.util.List.of(new P(3, "r"), new P(3, new P(5, 6)));
+    static boolean T = true;
+    static int calls;
+    {methods}
+    public static void main(String[] args) {{
+        Object[] values = {{ "x", new P(1, 2), new P(3, "q"), new P(3, new P(1, "zzz")), new P(3, new P(1, 2)),
+            new Q("", ""), new Q("s", 5), new Q(new P(2, 2), 1) }};
+        for (Object o : values) {{ {runs} }}
+        System.out.println(calls);
+    }}
+}}
+"#
+    );
+    compare_output("wide-patterns", &source);
+}
+
+/// Field initializers after `super` keep the prologue's unassigned bindings out of frames.
+#[test]
+fn prologues_in_wide_code_verify() {
+    if common::javac_major() < 25 {
+        return;
+    }
+    let pad = increments(11000);
+    let classes = [
+        ("so instanceof String s && s.length() > 1 ? so : null", "while (!(v instanceof P(int a, Object b))) v = new P(n, \"w\");", "a"),
+        ("so == null ? 1 : 2", "if (!(v instanceof P(int a, Object b)) || a > n) throw new IllegalStateException();", "a + 1"),
+        ("so instanceof P(int a, Object b) ? a : so", "final long q = 5; while (!(v instanceof String s)) v = \"q\";", "(int) q + s.length()"),
+    ];
+    let (mut members, mut runs) = (String::new(), String::new());
+    for (n, (field, prologue, argument)) in classes.iter().enumerate() {
+        members += &format!(
+            "static class C{n} extends B {{ final Object g = {field}; C{n}(int n, Object v) {{ {prologue} if (n > 99) {{ int i = n; {pad} }} super({argument}); if (v == so) k++; }} }}\n"
+        );
+        runs += &format!("show(new C{n}(1, o).g); ");
+    }
+    let source = format!(
+        r#"package demo;
+public class Main {{
+    record P(int x, Object y) {{}}
+    static Object so = "so";
+    static int k;
+    static class B {{ B(int i) {{ k += i; }} }}
+    {members}
+    static void show(Object g) {{ System.out.println(g + " " + k); }}
+    public static void main(String[] args) {{
+        for (Object o : new Object[] {{ new P(1, 2), new P(0, "q") }}) {{ {runs} }}
+    }}
+}}
+"#
+    );
+    compare_output("wide-prologues", &source);
+}
+
+fn compare_output(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let outputs = [(ravac(), "ours"), (jdk("javac"), "reference")].map(|(mut compiler, name)| {
+        let out = workspace.0.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        execute(&out).stdout
+    });
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+/// The longest jumps that fit stay short, also next to a method that needs wide ones, and the
+/// lambdas are numbered once.
+#[test]
+fn jumps_at_the_16_bit_limit_match_javac() {
+    for (pad, count) in [("", 10920), ("i = i;", 10920), ("", 10921), ("", 10922)] {
+        let source = format!(
+            r#"package demo;
+public class Main {{
+    static int forward(int n, int i) {{
+        if (n > 0) {{
+            {pad}{body}
+        }}
+        return i;
+    }}
+    static int backward(int n, int i) {{
+        while (n-- > 0) {{
+            {pad}{body}
+        }}
+        return i;
+    }}
+    static int small(int n) {{
+        Runnable a = () -> System.out.println("a");
+        while (n-- > 0) a.run();
+        Runnable b = () -> System.out.println("b");
+        b.run();
+        return n;
+    }}
+    public static void main(String[] args) {{
+        System.out.println(forward(0, 1) + forward(1, 2) + backward(2, 3) + small(2));
+    }}
+}}
+"#,
+            body = increments(count),
+        );
+        let name = format!("jump-limit-{}-{count}", pad.len());
+        let methods = ["forward", "backward", "small", "main", "lambda$small$0", "lambda$small$1"];
+        compare_methods(&name, &source, &methods);
+    }
+}
+
+#[test]
+fn code_size_limit_errors_match_javac() {
+    // Short jumps fit in 64 KB, but not the wide ones that a loop needs.
+    let branches = "if (i > 3) i++;\n".repeat(6400);
+    let source = format!(
+        r#"package demo;
+class Main {{
+    static int wide(int i) {{ while (i < 5) {{ {branches} }} return i; }}
+    static int guarded(int i, Object o) {{
+        {body}
+        try {{ i++; }} catch (RuntimeException e) {{ i--; }} finally {{ i++; }}
+        synchronized (o) {{ i++; }}
+        return i;
+    }}
+    static Runnable lambda() {{ return () -> {{ int i = 0; {body} }}; }}
+    static int j = 1;
+    static {{ int i = 0; {body} }}
+    record P(int x) {{}}
+    static void patterns(Object o, int i) {{
+        {body}
+        switch (o) {{ case P(int x) -> i++; default -> {{}} }}
+    }}
+}}
+"#,
+        body = increments(22000),
+    );
+    let errors = common::compare_diagnostics("code-size", &[("demo/Main.java", &source)], &[]);
+    assert_eq!(errors.matches("limit.code.too.large.for.try.stmt").count(), 4);
+    // On JDK 21, the lambda's error has the position of the record handler's.
+    assert!(errors.matches("compiler.err.limit.code\n").count() >= 4);
+}
+
+#[test]
 fn conditionals_unbox_type_variables_bounded_by_boxes() {
     compare_methods(
         "conditionals-unbox-type-variables",

@@ -57,7 +57,7 @@ impl Context<'_, '_> {
         self.primitive_test_misses(slot, from, to, &mut misses)?;
         if misses.is_empty() {
             self.code.op(0x04, 1);
-            misses.push(self.code.jump(0x99, -1));
+            misses.push(self.jump_if(0x99, -1));
         }
         if local.name != "_" {
             self.primitive_binding_value(slot, from, to)?;
@@ -90,7 +90,7 @@ impl Context<'_, '_> {
             .ok_or("expected a class")?
             .into_owned();
         self.code.indexed(0xc1, self.pool.class(&class), 0);
-        let misses = vec![self.code.jump(0x99, -1)];
+        let misses = vec![self.jump_if(0x99, -1)];
         self.code.load(operand, from)?;
         self.checkcast(from)?;
         self.code.store(temp, from)?;
@@ -104,7 +104,7 @@ impl Context<'_, '_> {
         let erased = self.erased_test.take();
         self.primitive_test_value(from, to)?;
         if let Some((_, mut misses)) = erased {
-            misses.push(self.code.jump(0x99, -1));
+            misses.push(self.jump_if(0x99, -1));
             self.code.op(0x04, 1);
             let end = self.code.jump(0xa7, -1);
             self.code
@@ -132,7 +132,7 @@ impl Context<'_, '_> {
         self.code.load(current, from)?;
         self.code.store(tmp, from)?;
         self.exactness_value(tmp, from, to, &[(current, from), (tmp, from)])?;
-        Ok(vec![self.code.jump(0x99, -1)])
+        Ok(vec![self.jump_if_within(0x99, -1, &[(current, from)])])
     }
 
     /// javac 25's exactness check of `tmp`, as a value.
@@ -153,20 +153,20 @@ impl Context<'_, '_> {
             return self.exactness_call(from, to);
         }
         self.code.load(tmp, from)?;
-        let mut misses = vec![self.code.jump(0xc6, -1)];
+        let mut misses = vec![self.jump_if_within(0xc6, -1, temps)];
         match types::unboxed(from) {
             Some(primitive) if unconditionally_exact(self.classes, &primitive, to)? => {}
             Some(primitive) => {
                 self.code.load(tmp, from)?;
                 self.convert(from, &primitive)?;
                 self.exactness_call(&primitive, to)?;
-                misses.push(self.code.jump(0x99, -1));
+                misses.push(self.jump_if_within(0x99, -1, temps));
             }
             None => {
                 self.code.load(tmp, from)?;
                 let (wrapper, _) = types::wrapper(to).ok_or("expected primitive pattern")?;
                 self.code.indexed(0xc1, self.pool.class(wrapper), 0);
-                misses.push(self.code.jump(0x99, -1));
+                misses.push(self.jump_if_within(0x99, -1, temps));
             }
         }
         self.code.op(0x04, 1);
@@ -209,7 +209,7 @@ impl Context<'_, '_> {
             if unboxed.is_none() {
                 let (wrapper, _) = types::wrapper(to).ok_or("expected primitive pattern")?;
                 self.code.indexed(0xc1, self.pool.class(wrapper), 0);
-                misses.push(self.code.jump(0x99, -1));
+                misses.push(self.jump_if(0x99, -1));
                 return Ok(());
             }
             self.code.indexed(
@@ -218,7 +218,7 @@ impl Context<'_, '_> {
                     .class(types::wrapper(primitive).ok_or("expected wrapper type")?.0),
                 0,
             );
-            misses.push(self.code.jump(0x99, -1));
+            misses.push(self.jump_if(0x99, -1));
         }
         if unconditionally_exact(self.classes, primitive, to)? {
             return Ok(());
@@ -241,7 +241,7 @@ impl Context<'_, '_> {
             &descriptor,
         );
         self.code.indexed(0xb8, method, 1 - parameter.width());
-        misses.push(self.code.jump(0x99, -1));
+        misses.push(self.jump_if(0x99, -1));
         Ok(())
     }
 
@@ -286,10 +286,15 @@ fn exact_name(ty: &Type) -> Result<&'static str> {
 }
 
 /// Frame locals with javac's `let` temporaries assigned.
-fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Type> {
+pub(super) fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Type> {
     // One entry per slot; `None` continues a two-slot type.
     let mut slots: Vec<Option<Type>> = vec![];
+    let mut slotless = vec![];
     for ty in locals {
+        if ty == Type::Void {
+            slotless.push(slots.len());
+            continue;
+        }
         let wide = ty.width() == 2;
         slots.push(Some(ty));
         if wide {
@@ -317,6 +322,9 @@ fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Type> {
             }
             slots[at + 1] = None;
         }
+    }
+    for at in slotless.into_iter().rev() {
+        slots.insert(at, Some(Type::Void));
     }
     slots.into_iter().flatten().collect()
 }

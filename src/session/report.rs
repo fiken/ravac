@@ -362,6 +362,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
         } else {
             0
         };
+        if has_bound_errors {
+            // javac checks the bounds of a class right before its bodies.
+            let mut attr = diagnostics.split_off(attr_start);
+            attr.sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
+            let mut seen = HashSet::default();
+            attr.retain(|(.., msg)| msg.bad_class.clone().is_none_or(|name| seen.insert(name)));
+            diagnostics.append(&mut attr);
+        }
         let error_count = diagnostics.len() + errors.len() + module_errors;
         let has_located_errors = !diagnostics.is_empty() || module_errors != 0;
         for (_, _, msg) in &diagnostics {

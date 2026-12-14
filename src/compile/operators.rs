@@ -159,7 +159,7 @@ impl Context<'_, '_> {
     /// Branch emitted for a rejected condition to keep the stack and control flow valid.
     pub(super) fn rejected_condition_jump(&mut self, when_true: bool) -> usize {
         self.code.integer(0, self.pool);
-        self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)
+        self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)
     }
 
     /// Reports an invalid unary operation and replaces the operand with a default value.
@@ -196,6 +196,11 @@ impl Context<'_, '_> {
     pub(super) fn condition_operand(&self, value: &Expr) -> Option<Type> {
         self.diagnostics.as_ref()?;
         self.probe_value_type(value)
+    }
+
+    /// Whether a condition to diagnose has another type than `boolean`.
+    pub(super) fn mistyped_condition(&self, value: &Expr) -> bool {
+        self.condition_operand(value).is_some_and(|ty| !boolean(&ty))
     }
 
     pub(super) fn discard(&mut self, ty: &Type) {
@@ -238,7 +243,7 @@ impl Context<'_, '_> {
         }
         match op {
             UnaryOp::Not => {
-                let on_true = self.code.jump(0x9a, -1);
+                let on_true = self.jump_if(0x9a, -1);
                 self.code.op(0x04, 1);
                 let end = self.code.jump(0xa7, -1);
                 self.code

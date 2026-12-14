@@ -427,7 +427,9 @@ impl<'a> Parser<'a> {
         if self.release >= 17 && class.flags & ENUM == 0 && class.components.is_none() {
             self.permits_clause(&mut class, Sealing::Open)?;
         }
-        class.hierarchy_sites.as_mut().unwrap().start = start;
+        let sites = class.hierarchy_sites.as_mut().unwrap();
+        sites.start = start;
+        sites.in_static_field = initializer_lambda.is_some_and(|init| init.written_static);
         class.member_name = None;
         class.local = Some(Box::new(LocalClass {
             omitted: Default::default(),
@@ -787,7 +789,8 @@ impl<'a> Parser<'a> {
             self.need("(")?;
             let monitor = self.expr(0)?;
             self.need(")")?;
-            return Ok(Stmt::Synchronized(monitor, self.block()?));
+            let body = self.words[self.pos].0;
+            return Ok(Stmt::Synchronized(monitor, self.block()?, body));
         }
         if self.peek() == "{" {
             return Ok(Stmt::Block(self.block()?));
@@ -920,6 +923,7 @@ impl<'a> Parser<'a> {
                 }
                 self.accept(")");
             }
+            let mut body_offset = self.words[self.pos].0;
             let body = self.block();
             if body.is_err()
                 && !has_resource
@@ -939,6 +943,7 @@ impl<'a> Parser<'a> {
                     body_end: self.words[self.pos - 1].0,
                 };
                 body = vec![Stmt::Resource(local.map(Box::new), init, body, site).into()];
+                body_offset = try_offset;
             }
             let mut catches = vec![];
             while self.take("catch") {
@@ -952,7 +957,11 @@ impl<'a> Parser<'a> {
             }
             return if self.take("finally") {
                 let cleanup = self.block()?;
-                Ok(Stmt::Finally(body, cleanup, self.words[self.pos - 1].0))
+                let site = FinallySite {
+                    body: body_offset,
+                    end: self.words[self.pos - 1].0,
+                };
+                Ok(Stmt::Finally(body, cleanup, site))
             } else {
                 Ok(Stmt::Block(body))
             };

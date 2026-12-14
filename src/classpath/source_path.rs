@@ -1,8 +1,11 @@
 use crate::messages::msg;
-use super::{ArchiveIndex, Entry, EntryKind};
+use super::{ArchiveIndex, Entry, EntryKind, ReadError, archive};
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::Result;
 use std::{fs, path::PathBuf};
+
+/// The content of a source file, or the message of the exception from reading it.
+pub(crate) type SourceBytes = std::result::Result<Vec<u8>, String>;
 
 pub(crate) struct BadSource {
     path: String,
@@ -41,7 +44,7 @@ pub(super) struct SourcePath {
     requested: HashSet<String>,
     prefer_source: bool,
     pub fail_complete: Option<String>,
-    pub pending: Vec<(PathBuf, Vec<u8>)>,
+    pub pending: Vec<(PathBuf, SourceBytes)>,
 }
 
 impl SourcePath {
@@ -200,9 +203,16 @@ impl SourcePath {
             return Ok(true);
         }
         if self.requested.insert(name.to_owned()) {
-            let bytes = entries[i]
-                .read(&member, &member)?
-                .ok_or_else(|| format!("missing source {}", path.display()))?;
+            let entry = &mut entries[i];
+            let bytes = entry.read(&member, &member).transpose().unwrap_or_else(|| {
+                let missing = entry.unreadable(&member, std::io::ErrorKind::NotFound.into());
+                Err(ReadError::File(missing))
+            });
+            let bytes = match bytes {
+                Ok(bytes) => Ok(bytes),
+                Err(ReadError::File(file)) => Err(archive::message(file.cause)),
+                Err(e) => return Err(e.into()),
+            };
             self.pending.push((path, bytes));
         }
         Ok(true)
@@ -213,10 +223,8 @@ fn modified(entry: &mut Entry, member: &str) -> Result<i64> {
     use chrono::{DateTime, Local, TimeZone, Utc};
     if matches!(entry.kind, EntryKind::Directory) {
         let path = entry.path.join(member);
-        let stamp = fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        return Ok(DateTime::<Utc>::from(stamp).timestamp_millis());
+        let stamp = fs::metadata(&path).and_then(|m| m.modified());
+        return Ok(stamp.map_or(0, |stamp| DateTime::<Utc>::from(stamp).timestamp_millis()));
     }
     let archive = entry.archive()?;
     let index = archive

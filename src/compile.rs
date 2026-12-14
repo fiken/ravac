@@ -50,6 +50,7 @@ use switches::YieldContext;
 mod type_access;
 use type_access::TypeAccess;
 mod updates;
+pub(crate) mod wide;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
 use crate::diagnostics::{
@@ -324,6 +325,13 @@ fn value_site(expr: &Expr) -> Option<usize> {
     }
 }
 
+fn bad_class_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Call(.., Some(site)) => Some(site.selector),
+        _ => value_site(expr),
+    }
+}
+
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     matches!(ty, Type::Error(_))
         || *ty == Type::Null
@@ -394,6 +402,10 @@ impl FinalAssignments {
         self.definite.extend(path.definite.iter().cloned());
         self.unassigned
             .retain(|n| path.unassigned.contains(n) || !entry.unassigned.contains(n));
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        self.unassigned != other.unassigned || self.definite != other.definite
     }
 
     fn record(&mut self, name: &str) {
@@ -631,6 +643,11 @@ struct Context<'a, 'p> {
     attribution_site: Option<usize>,
     in_initializer_block: bool,
     before_super: bool,
+    /// The variables a lambda body's captured parameters stand for, by index in `locals`.
+    captured_variables: HashMap<usize, String>,
+    /// Names the lambda body also declares, with the parameter each means outside their scope. Such
+    /// a parameter is named after its variable, which keeps their flow state apart.
+    captured_names: HashMap<String, usize>,
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
@@ -695,6 +712,10 @@ struct Context<'a, 'p> {
     /// no code for them without `-g`.
     virtual_locals: HashMap<String, usize>,
     probing_types: bool,
+    /// A probe for the assignments of an expression, which a cached type skips.
+    probing_assignments: bool,
+    /// Whether a yielded condition, by address and position, assigns in one outcome only.
+    one_outcome: HashMap<(usize, Option<usize>), bool>,
     /// The argument parenthesis of a call typed against the formal of an inapplicable
     /// generic method.
     nested_argument_reason: Option<usize>,
@@ -742,6 +763,8 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// The slots of the synthetic locals of the records matched in the current statement.
+    wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
     /// Erased static type of the last type test's operand after TransTypes, where a read has its
@@ -772,6 +795,8 @@ struct Context<'a, 'p> {
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
     lower_conditional: bool,
+    /// The value whose state when false is wanted, and that state.
+    false_outcome: Option<(usize, Option<FinalAssignments>)>,
     /// Checks the receiver of a constant field read by simple name without using it, as javac's
     /// `Gen.genExpr` loads only the value.
     constant_receiver: bool,
@@ -812,6 +837,8 @@ impl<'a, 'p> Context<'a, 'p> {
             attribution_site: method.source_span.as_deref().map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
+            captured_variables: Default::default(),
+            captured_names: Default::default(),
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
@@ -856,6 +883,8 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::default(),
             virtual_locals: HashMap::default(),
             probing_types: false,
+            probing_assignments: false,
+            one_outcome: HashMap::default(),
             nested_argument_reason: None,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             preselected_overloads: None,
@@ -887,6 +916,7 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::default(),
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
+            wide_records: vec![],
             declared_bindings: HashMap::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
@@ -901,6 +931,7 @@ impl<'a, 'p> Context<'a, 'p> {
             dead_code: false,
             lower_condition: false,
             lower_conditional: false,
+            false_outcome: None,
             constant_receiver: false,
             early_lambda: false,
             discarded_catch: false,
@@ -1183,11 +1214,24 @@ impl<'a, 'p> Context<'a, 'p> {
                 width += ty.width();
             }
             for local in &super_init.captures {
-                let (slot, ty) = self
-                    .slot(&format!("<capture:{local}>"))
+                let own = self.class.local_captures().find(|c| c.variable == *local);
+                if let Some((slot, ty)) =
+                    own.and_then(|c| self.slot(&format!("<capture:{}>", c.local)))
+                {
+                    self.code.load(slot, &ty)?;
+                    width += ty.width();
+                    continue;
+                }
+                // A superclass declared later, whose free variables javac 25 did not know.
+                let parent = self.classes.superclasses(&self.class.name)?[0];
+                let capture = parent
+                    .local_captures()
+                    .find(|c| c.variable == *local)
                     .ok_or("missing superclass capture")?;
-                self.code.load(slot, &ty)?;
-                width += ty.width();
+                let before_super = std::mem::replace(&mut self.before_super, true);
+                self.load_captured(capture)?;
+                self.before_super = before_super;
+                width += capture.field.ty.width();
             }
             let descriptor = if let Some((bridge, index)) = &super_init.bridge {
                 self.code.constructor_access(parent, *index);
@@ -1309,9 +1353,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                         return Ok(None);
                     }
-                    if self.classes.compiler_level >= 24
-                        && self.class.local_crosses_static(owner, false)
-                    {
+                    if self.crosses_static_member(owner, false)? {
                         self.case_error(
                             if explicit_super {
                                 constructor_site
@@ -1341,8 +1383,11 @@ impl<'a, 'p> Context<'a, 'p> {
                                 return Ok(None);
                             }
                             Some((_, true)) => {
-                                self.non_static_variable("this", Some(site))?;
-                                return Ok(None);
+                                self.missing_instance(owner, required, site)?;
+                                if owner.local.is_none() || self.classes.compiler_level < 24 {
+                                    return Ok(None);
+                                }
+                                None
                             }
                             Some(_) if self.class.flags & STATIC != 0 => {
                                 self.classes.lower_errors.borrow_mut().push(BodyDiagnostic {
@@ -1584,10 +1629,21 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if self.class.has_instance_initializers() {
             self.code.record_accessors = Some(Vec::new());
             let start = self.code.annotation_counts();
-            let names: Vec<_> = self.locals[1..]
-                .iter_mut()
-                .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
-                .collect();
+            // Reserved slots keep their names: frames record unassigned bindings as `top`.
+            let mut hidden = vec![];
+            for i in 1..self.locals.len() {
+                if !self.reserved_slot(i) {
+                    hidden.push((i, self.rename_local(i, format!("<constructor:{i}>"))));
+                }
+            }
+            let state = (
+                std::mem::take(&mut self.reassigned),
+                std::mem::take(&mut self.capture_uses),
+                std::mem::take(&mut self.final_locals),
+                std::mem::take(&mut self.local_constants),
+                std::mem::take(&mut self.finals.unassigned),
+                std::mem::take(&mut self.finals.local_writes),
+            );
             let mut blocks = self.class.initializer_blocks.iter().peekable();
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
@@ -1603,6 +1659,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.attribution_at(field.offset, |ctx| {
                         ctx.initialize_field_value(field, init)
                     })?;
+                    self.wide_records.clear();
                     if let Some(before) = before {
                         let stmt = Statement {
                             offset: init.offset,
@@ -1617,9 +1674,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             *initializer_annotations = Some((start, self.code.annotation_counts()));
-            for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
-                *name = original;
+            for (i, name) in hidden {
+                self.rename_local(i, name);
             }
+            (
+                self.reassigned,
+                self.capture_uses,
+                self.final_locals,
+                self.local_constants,
+                self.finals.unassigned,
+                self.finals.local_writes,
+            ) = state;
         }
         Ok(Some(body))
     }
@@ -1689,7 +1754,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.locals.iter().any(|(_, ty)| ty.is_error())
                 || self.classes.stop.defer_flow()
             {
-                self.classes.plain_flow.borrow_mut().push((offset, plain()));
+                let mut message = crate::diagnostics::keys::Message::from(plain());
+                if let BodyError::FlowBadClass(name) = kind {
+                    message.bad_class = Some(name.into());
+                }
+                self.classes.plain_flow.borrow_mut().push((offset, message));
                 return Ok(());
             }
         }
@@ -1704,6 +1773,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types {
             return Ok(());
         }
+        let name = local_classes::variable_name(name);
         if error.requires_flow() {
             self.flow_errors += 1;
         }
@@ -1764,8 +1834,41 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.lambda_site.is_some())
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
-        let index = self.locals.iter().rposition(|(n, _)| n == name)?;
+        let index = self.local_index(name)?;
         Some((self.slot_at(index), self.locals[index].1.clone()))
+    }
+    fn local_index(&self, name: &str) -> Option<usize> {
+        let index = self.locals.iter().rposition(|(n, _)| n == name);
+        index.or_else(|| match name.contains('@') {
+            true => {
+                let mut captured = self.captured_variables.iter();
+                captured.find(|(_, v)| *v == name).map(|(index, _)| *index)
+            }
+            false => self.captured_names.get(name).copied(),
+        })
+    }
+    /// The name that holds the flow state of the local `name`.
+    fn local_key<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
+        if self.captured_variables.is_empty() {
+            return name.into();
+        }
+        match self.local_index(name).map(|index| &self.locals[index].0) {
+            Some(key) if key != name => key.clone().into(),
+            _ => name.into(),
+        }
+    }
+    /// The local a declaration of `name` would duplicate, not a variable that a lambda here
+    /// captures from outside the class.
+    fn own_local(&self, name: &str) -> Option<usize> {
+        let index = self.local_index(name)?;
+        let captured = self.captured_variables.get(&index);
+        let outside = captured.is_some_and(|v| self.outside_variable(v));
+        (!outside).then_some(index)
+    }
+    /// Whether an enclosing class's method declares the variable.
+    fn outside_variable(&self, variable: &str) -> bool {
+        let class = variable.split_once('@').map(|(_, class)| class);
+        class.is_some_and(|class| class != self.class.name)
     }
     fn local_width(&self, index: usize) -> usize {
         let (name, ty) = &self.locals[index];
@@ -1814,10 +1917,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn local_slots(&self) -> usize {
         self.positional_slots()
     }
+    fn parameter_slots(&self) -> usize {
+        self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0)
+    }
     fn scratch_slot(&self) -> usize {
-        self.local_slots().max(
-            self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0),
-        )
+        self.local_slots().max(self.parameter_slots())
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
@@ -1877,7 +1981,7 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
         binding: bool,
     ) -> Result<()> {
-        let existing = self.locals.iter().rposition(|(n, _)| n == name);
+        let existing = self.own_local(name);
         // Like javac's `duplicateError`, an existing variable with an error type suppresses the
         // duplicate error.
         let erroneous = match existing {
@@ -1999,9 +2103,19 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = &mut self.diagnostics {
             errors.push(BodyDiagnostic { offset, kind });
         } else if self.pool.emitting {
+            // javac reports a class it cannot load where attribution first needs it.
+            if let BodyError::BadClass(name) = &kind
+                && let attr = self.classes.plain_attr.borrow()
+                && attr.iter().any(|(.., m)| m.bad_class.as_deref() == Some(name))
+            {
+                return;
+            }
             let mut message =
                 crate::diagnostics::keys::Message::from(kind.plain_message(self.classes));
             message.source_feature = kind.source_feature();
+            if let BodyError::BadClass(name) = &kind {
+                message.bad_class = Some(name.as_str().into());
+            }
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
@@ -2168,7 +2282,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut errors = vec![];
         for value in values {
-            if !value.references_local(|name| probe.locals.iter().rev().any(|(n, _)| n == name)) {
+            if !value.references_local(|name| probe.local_index(name).is_some()) {
                 continue;
             }
             let constant = probe.constant(&value.expr).unwrap_or(None);
@@ -2235,7 +2349,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         self.field_assignment_value(value, ty, ty)?;
-        Ok(())
+        self.report_passed_bad_class(bad_class_site(&value.expr).or(value.offset))
     }
     fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
         let instance = field.flags & STATIC == 0;
@@ -2273,18 +2387,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty));
         self.assignment_value_site = saved;
         let actual = actual?;
-        let read = self.take_erased_read(&value.expr);
-        let stacked = match &read {
-            Some(read) if self.needless_checkcast(&read.descriptor, erased_target)? => {
-                read.stacked.clone()
-            }
-            None if actual.reference() && actual != Type::Null => actual.erased(),
-            None if actual != Type::Null => ty.erased(),
-            _ => erased_target.clone(),
+        let stacked = match self.take_erased_read(&value.expr) {
+            Some(read) => self.coerce_read(&read, erased_target)?,
+            None if actual == Type::Null => erased_target.clone(),
+            None if actual.reference() => actual.erased(),
+            None => ty.erased(),
         };
-        if let Some(read) = read {
-            self.coerce_read(&read, erased_target)?;
-        }
         let actual = types::capture_value(self.classes, actual, &value.expr);
         self.convert_assignment_at(&actual, ty, &value.expr, value.offset)?;
         Ok(stacked)
@@ -2481,6 +2589,13 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
+    /// The state on an edge that a constant condition never takes.
+    fn unreachable_state(&mut self, state: FinalAssignments) -> FinalAssignments {
+        let finals = std::mem::replace(&mut self.finals, state);
+        let unreachable = self.enter_condition_arm(Some(true), false);
+        self.finals = finals;
+        unreachable
+    }
     fn enter_condition_arm(&mut self, value: Option<bool>, reverse: bool) -> FinalAssignments {
         let mut other = self.finals.clone();
         if let Some(value) = value {
@@ -2584,11 +2699,21 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
+        let split = self.false_outcome(condition).is_some();
+        let (mut yes_false, mut no_false) = (None, None);
         let (left, mut left_code) = self.arm_code(yes, dropped == Some(true), 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
-                s.deferring_read(yes, |s| s.conditional_arm(yes, context))
+                s.deferring_read(yes, |s| {
+                    if split {
+                        let (ty, state) =
+                            s.value_outcomes(yes, |s| s.conditional_arm(yes, context))?;
+                        yes_false = Some(state);
+                        return Ok(ty);
+                    }
+                    s.conditional_arm(yes, context)
+                })
             });
             s.truncate_locals(scope);
             left
@@ -2600,7 +2725,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut left = left?;
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
         let mut left_erased = self.take_erased_read(yes);
-        let yes_state = std::mem::replace(&mut self.finals, before);
+        let mut yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.arm_code(no, dropped == Some(false), ahead, |s| {
@@ -2611,7 +2736,15 @@ impl<'a, 'p> Context<'a, 'p> {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
-                s.deferring_read(no, |s| s.conditional_arm(no, context))
+                s.deferring_read(no, |s| {
+                    if split {
+                        let (ty, state) =
+                            s.value_outcomes(no, |s| s.conditional_arm(no, context))?;
+                        no_false = Some(state);
+                        return Ok(ty);
+                    }
+                    s.conditional_arm(no, context)
+                })
             });
             s.truncate_locals(scope);
             right
@@ -2644,6 +2777,15 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let left_failed = left_failed && untargeted;
+        if let (Some(yes_false), Some(mut no_false)) = (yes_false, no_false) {
+            if left == Type::Boolean && right == Type::Boolean {
+                no_false.merge(yes_false);
+                *self.false_outcome(condition).unwrap() = Some(no_false);
+            } else {
+                yes_state.merge(yes_false);
+                self.finals.merge(no_false);
+            }
+        }
         let context = match context {
             ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
             _ => context,
@@ -3350,9 +3492,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Whether `ty` names a class that javac recovered as missing; members on it are erroneous.
     fn none_receiver(&self, expr: &Expr) -> bool {
         matches!(expr, Expr::Name(name, _) if self
-            .locals
-            .iter()
-            .rposition(|(n, _)| n == name)
+            .local_index(name)
             .is_some_and(|index| self.locals[index].1 == Type::None))
     }
 
@@ -4958,7 +5098,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if inaccessible
             && !inaccessible_array
             && let Some(Expr::Name(name, _)) = receiver
-            && match self.locals.iter().rposition(|(n, _)| n == name) {
+            && match self.local_index(name) {
                 Some(index) => self.locals[index].1.is_error(),
                 None => self
                     .class
@@ -5040,6 +5180,12 @@ impl<'a, 'p> Context<'a, 'p> {
             candidates = self.inaccessible_call_candidates(owner, receiver_type.as_ref(), name)?;
         }
         if candidates.is_empty() {
+            if let Some(site) = site
+                && let Some(bad) = self.classes.bad_member_owner(owner)?
+            {
+                self.case_error(site.selector, BodyError::BadClass(bad))?;
+                return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+            }
             if let Some(site) = site
                 && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
                 && self.missing_call(
@@ -5715,7 +5861,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
                 self.code.load(slot, &ty)?;
                 self.code
-                    .mark_uninitialized_local(self.frame_index(scope), allocation);
+                    .mark_uninitialized_local(self.slot_at(scope), allocation);
             }
             saved.names.as_slice()
         } else {
@@ -6823,7 +6969,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn constructor_call(&mut self, owner: &Class, method: &Method) -> Result<(String, i32)> {
         for c in owner.local_captures() {
-            self.load_capture_argument(owner, c)?;
+            self.load_captured(c)?;
         }
         self.constructor_target(owner, method)
     }
@@ -6855,11 +7001,7 @@ impl<'a, 'p> Context<'a, 'p> {
         constructor: Option<infer::DiamondConstructor>,
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
-        if self.classes.compiler_level >= 24
-            && self
-                .class
-                .local_crosses_static(owner, self.lexical_method.flags & STATIC != 0)
-        {
+        if self.crosses_static_member(owner, self.lexical_method.flags & STATIC != 0)? {
             self.case_error(
                 args.offset,
                 BodyError::LocalInStatic(owner.local.as_ref().unwrap().name.clone()),
@@ -7050,14 +7192,28 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
-        match self.typing_key(expr) {
+        let result = match self.typing_key(expr) {
             Some(key) => self.typed_once(key, |s| {
                 let ty = s.computed_expr(expr)?;
                 s.keep_conditions(expr, key);
                 Ok(ty)
             }),
             None => self.computed_expr(expr),
+        };
+        self.report_passed_bad_class(bad_class_site(expr))?;
+        result
+    }
+
+    /// javac's `attribTree` reports a class that cannot be completed at the innermost tree.
+    fn report_passed_bad_class(&mut self, site: Option<usize>) -> Result<()> {
+        if !self.probing_types
+            && self.pool.emitting
+            && let Some(site) = site.or(self.attribution_site)
+            && let Some(name) = self.classes.take_passed_bad_class()
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
         }
+        Ok(())
     }
 
     fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -7416,7 +7572,17 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    /// Whether this is a field initializer or initializer block, outside lambdas.
+    fn in_initializer(&self) -> bool {
+        self.method.name == "<init>"
+            && (self.in_initializer_block || self.initializing_field.is_some())
+    }
+    /// Initializers compile in a constructor, but its parameters are not in scope there.
+    fn final_parameter(&self, name: &str) -> bool {
+        self.method.final_params.contains(name) && !self.in_initializer()
+    }
     fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        let name = &*self.local_key(name);
         if let Some(sites) = self.lambda_inputs.get_mut(name) {
             if let Some(&(_, error)) = self.final_locals.get(name) {
                 return self.assignment_error(error, name, offset);
@@ -7426,7 +7592,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.reassigned.insert(name.into());
             return Ok(());
         }
-        if self.method.final_params.contains(name) {
+        if self.final_parameter(name) {
             self.assignment_error(AssignmentError::FinalParameter, name, offset)
         } else if self.resources.iter().any(|r| {
             r.resource_name.as_deref() == Some(name)
@@ -7502,6 +7668,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn capture_error(&mut self, name: &str, kind: CaptureKind, offset: usize) -> Result<()> {
+        let name = local_classes::variable_name(name);
         self.flow_issue(
             Some(offset),
             BodyError::InvalidCapture(kind, name.into()),
@@ -7510,6 +7677,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn mark_reassigned(&mut self, name: &str) -> Result<()> {
+        let name = &*self.local_key(name);
         self.reassigned.insert(name.into());
         if let Some(sites) = self.capture_uses.remove(name) {
             for (offset, kind) in sites {
@@ -7524,6 +7692,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         sites: impl Iterator<Item = (usize, CaptureKind)>,
     ) -> Result<()> {
+        let name = &*self.local_key(name);
         if let Some(input) = self.lambda_inputs.get_mut(name) {
             input.extend(sites);
         } else if self.reassigned.contains(name) {
@@ -7692,11 +7861,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    let name = &*self.local_key(name);
                     // AssignAnalyzer checks a blank final after the right side.
-                    let blank_final = !self.lambda_inputs.contains_key(name.as_str())
+                    let blank_final = !self.lambda_inputs.contains_key(name)
                         && !self.erroneous_local(name)
                         && matches!(
-                            self.final_locals.get(name.as_str()),
+                            self.final_locals.get(name),
                             Some((_, AssignmentError::AlreadyAssigned))
                         );
                     if !blank_final {
@@ -7852,8 +8022,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if keep && result.descriptor() != field.ty.descriptor() {
             self.read_cast(&result, &field.ty, site)?;
             if !bridged
-                && let Some(read) = &mut self.erased_read
-                && Some(read.offset) == site
+                && let Some(read) = self.erased_read.as_mut().filter(|r| Some(r.offset) == site)
             {
                 read.stacked = stacked;
             }
@@ -8052,6 +8221,21 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(());
         }
         self.code.land(branch, self.frame_locals())
+    }
+    /// Emits a conditional jump.
+    fn jump_if(&mut self, opcode: u8, delta: i32) -> usize {
+        self.jump_if_within(opcode, delta, &[])
+    }
+    /// Like `jump_if`, with javac's `let` temporaries in scope.
+    fn jump_if_within(&mut self, opcode: u8, delta: i32, temps: &[(usize, &Type)]) -> usize {
+        let jump = self.code.jump(opcode, delta);
+        if self.code.wide() {
+            let records = self.wide_records.iter().map(|(slot, ty)| (*slot, ty));
+            let temps: Vec<_> = records.chain(temps.iter().copied()).collect();
+            let locals = primitive_tests::with_temps(self.frame_locals(), &temps);
+            self.code.fall_through(locals, self.parameter_slots());
+        }
+        jump
     }
     fn join_elided(&mut self) {
         let locals = self.frame_locals();
@@ -8483,7 +8667,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
-        self.code.local(0x3a, array_slot, -1)?;
+        self.code.store(array_slot, &array)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
         self.code.op(0xbe, 0);
@@ -8494,7 +8678,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let head = self.loop_head();
         self.code.local(0x15, index_slot, 1)?;
         self.code.local(0x15, length_slot, 1)?;
-        let end = self.code.jump(0xa2, -2);
+        let end = self.jump_if(0xa2, -2);
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
@@ -8518,10 +8702,18 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        // javac's `endScopes` for the loop's synthetic locals reads the position.
-        self.code.resolve_pending();
         self.finals = initial;
+        self.finish_for_each()
+    }
+    fn finish_for_each(&mut self) -> Result<()> {
+        // javac's `endScopes` for the loop's synthetic locals reads the position.
+        if !self.code.wide() {
+            self.code.resolve_pending();
+        }
         self.finish_break_target(true)?;
+        if self.code.wide() {
+            self.code.resolve_pending();
+        }
         Ok(())
     }
     fn for_each_iterable(
@@ -8548,6 +8740,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        if let Some(site) = self.attribution_site
+            && let Some(name) = self.classes.bad_signature_type(&element)?
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+        }
         if !erroneous {
             self.check_foreach_var_access(local, &element)?;
         }
@@ -8563,7 +8760,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "hasNext", "()Z");
         self.code.invoke_interface(has_next, 0, 0)?;
-        let end = self.code.jump(0x99, -1);
+        let end = self.jump_if(0x99, -1);
         self.code.load(slot, &iterator)?;
         let next = self
             .pool
@@ -8601,11 +8798,8 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        // javac's `endScopes` for the loop's synthetic locals reads the position.
-        self.code.resolve_pending();
         self.finals = initial;
-        self.finish_break_target(true)?;
-        Ok(())
+        self.finish_for_each()
     }
     /// Like javac's Lower, call `iterator()` as resolved in the erased collection type, which is
     /// also the call's binary qualifier.
@@ -8817,7 +9011,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.mark_erroneous_local(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);
-            return Ok(vec![self.code.jump(0x99, -1)]);
+            return Ok(vec![self.jump_if(0x99, -1)]);
         }
         // TransPatterns declares the binding and a temporary before the tested expression.
         let reserved = (local.name != "_" && !matches!(value, Expr::Name(..)) && value.branches())
@@ -8852,7 +9046,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.store(next, &source)?;
             self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
             let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
-            misses.push(self.code.jump(0x99, -1));
+            misses.push(self.jump_if_within(0x99, -1, &[(current, &source)]));
             if local.name != "_" {
                 self.primitive_binding_value(current, &source, ty)?;
                 self.store_binding(local, ty)?;
@@ -8862,7 +9056,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
-            return Ok(vec![self.code.jump(0x99, -1)]);
+            return Ok(vec![self.jump_if(0x99, -1)]);
         }
         let source = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
@@ -8890,13 +9084,18 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(())
         };
         if source.is_none() && !captured {
-            self.code.local(0x3a, temp, -1)?;
+            let object = || Type::Object("java/lang/Object".into());
+            let stored = self.type_test_source.clone().unwrap_or_else(object);
+            self.code.store(temp, &stored)?;
             reload(self)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
-        let no = self.code.jump(0x99, -1);
         // javac 21 compares a local variable's type before erasure, with all its bounds.
         let unerased = self.classes.compiler_level < 22 && (source.is_some() || captured);
+        let stored = self.type_test_source.clone();
+        let stored = stored.filter(|_| source.is_none() && !captured);
+        let temps: Vec<_> = stored.iter().map(|ty| (temp, ty)).collect();
+        let no = self.jump_if_within(0x99, -1, &temps);
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -8928,7 +9127,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let scoped_start = self.scoped_locals.len();
         let taken = false;
         let branch = self.condition_jumps(expr, taken)?;
-        self.finals.merge(branch.taken);
+        if let Some(outcome) = self.false_outcome(expr) {
+            *outcome = Some(branch.taken);
+        } else {
+            self.finals.merge(branch.taken);
+        }
         self.code.op(if taken { 0x03 } else { 0x04 }, 1);
         let end = self.code.jump(0xa7, -1);
         self.finish_scoped_locals(scoped_start)?;
@@ -9029,7 +9232,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         expr: &Expr,
         when_true: bool,
-        arm: Option<(usize, &'static str)>,
+        offset: Option<usize>,
     ) -> Result<ConditionBranch> {
         let statement = std::mem::take(&mut self.lower_condition);
         if (statement || std::mem::take(&mut self.lower_conditional))
@@ -9038,7 +9241,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // javac's Lower drops the condition. In an `if`, it also drops the untaken branch.
             let start = self.code.position();
             let (alive, max_stack) = (self.code.alive(), self.code.max_stack);
-            let mut branch = self.condition_jumps_lowered(expr, when_true, arm)?;
+            let mut branch = self.condition_jumps_lowered(expr, when_true, offset)?;
             if self.code.discard_since(start) {
                 self.code.set_alive(alive);
                 self.code.max_stack = max_stack;
@@ -9049,13 +9252,13 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(branch);
         }
-        self.condition_jumps_lowered(expr, when_true, arm)
+        self.condition_jumps_lowered(expr, when_true, offset)
     }
     fn condition_jumps_lowered(
         &mut self,
         expr: &Expr,
         when_true: bool,
-        arm: Option<(usize, &'static str)>,
+        offset: Option<usize>,
     ) -> Result<ConditionBranch> {
         let start = self.code.position();
         let mut value_jump = false;
@@ -9088,7 +9291,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let erased = self.erased_test.take();
                 self.primitive_test_value(&source, ty)?;
                 let mut jumps = erased.map(|(_, misses)| misses).unwrap_or_default();
-                jumps.push(self.code.jump(0x99, -1));
+                jumps.push(self.jump_if(0x99, -1));
                 (jumps, true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
@@ -9167,8 +9370,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Expr::Conditional(condition, yes, no, offsets)
-                if !matches!(**yes, Expr::Null) && !matches!(**no, Expr::Null) =>
+                if !matches!(**yes, Expr::Null)
+                    && !matches!(**no, Expr::Null)
+                    && !(self.mistyped_condition(expr)
+                        && infer::standalone_conditional(self, yes, no)) =>
             {
+                let first = self.diagnostic_count();
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
@@ -9177,11 +9384,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let yes_branch = self.scoped(scope, |s| {
-                    s.condition_jumps_at(
-                        yes,
-                        when_true,
-                        Some((offsets.arms[usize::from(reverse)].value, "conditional")),
-                    )
+                    let offset = offsets.arms[usize::from(reverse)].value;
+                    s.condition_jumps_at(yes, when_true, Some(offset))
                 })?;
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
@@ -9190,14 +9394,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
                 let mut result = self.scoped(scope, |s| {
-                    s.condition_jumps_at(
-                        no,
-                        when_true,
-                        Some((offsets.arms[usize::from(!reverse)].value, "conditional")),
-                    )
+                    let offset = offsets.arms[usize::from(!reverse)].value;
+                    s.condition_jumps_at(no, when_true, Some(offset))
                 })?;
                 self.truncate_locals(scope);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                for (expr, arm) in [yes, no].into_iter().zip(offsets.arms) {
+                    let (at, parent) = (Some(arm.value), offsets.question);
+                    self.wrap_arm_mismatches(first, expr, at, parent, "conditional");
+                }
                 let clashed =
                     self.conditional_binding_clashes(condition, yes, no, offsets.question)?;
                 self.land(end)?;
@@ -9246,14 +9451,6 @@ impl<'a, 'p> Context<'a, 'p> {
             value => {
                 let ty = self.target_expr(value, &Type::Boolean)?;
                 if ty == Type::Void
-                    && let Some((pos, kind)) = arm
-                {
-                    self.report_body_error(
-                        pos,
-                        BodyError::ArmMismatch(kind, Type::Void, Type::Boolean),
-                    )?;
-                    self.code.default_value(&Type::Boolean);
-                } else if ty == Type::Void
                     && let Expr::Call(.., Some(site)) = value
                 {
                     if !self.report_mismatch(&Type::Void, &Type::Boolean, Some(site.arguments)) {
@@ -9262,12 +9459,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     self.failed_value_site = Some(site.arguments);
                 } else {
-                    let site = erasure::read_site(value).or(value_site(value));
+                    let site = erasure::read_site(value).or(value_site(value)).or(offset);
                     self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
                 (
-                    vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                    vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
                     ty == Type::Boolean,
                 )
             }
@@ -9393,6 +9590,8 @@ impl<'a, 'p> Context<'a, 'p> {
         self.probes.get_or_init(Default::default);
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
+        probe.captured_variables.clone_from(&self.captured_variables);
+        probe.captured_names.clone_from(&self.captured_names);
         probe.locals.clone_from(&self.locals);
         probe.match_bindings.clone_from(&self.match_bindings);
         probe.binding_scope = self.binding_scope;
@@ -9471,7 +9670,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
             let left = prepare_left(self, &left, &right)?;
-            let outer = std::mem::take(&mut self.code);
+            let outer = self.code.take();
             let context = ConditionalContext::Coerce(&left);
             let right = self.conditional_value(condition, yes, no, Some(offsets), context);
             let code = std::mem::replace(&mut self.code, outer);
@@ -9480,7 +9679,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok((left, right));
         }
         if self.speculative() || !rhs.contains_switch() {
-            let outer = std::mem::take(&mut self.code);
+            let outer = self.code.take();
             // Record accessors in the operand join the enclosing handler.
             self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());
             let right = self.expr(rhs);
@@ -9561,10 +9760,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let operands = |s: &mut Self| {
             s.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
                 if let Some(read) = left_read {
-                    if right.reference() {
+                    if !right.reference() {
+                        ctx.coerce_read(&read, left)?;
+                    } else if !failed_left {
                         return Ok(read.stacked);
                     }
-                    ctx.coerce_read(&read, left)?;
                 }
                 if failed_left {
                     return Ok(left.clone());
@@ -9601,7 +9801,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.discard(&declared_right);
             self.discard(&left);
             self.code.integer(0, self.pool);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(self.jump_if(0x99, -1));
         }
         let mut right = declared_right.clone();
         if !equality || !left.reference() {
@@ -9621,7 +9821,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.discard(&right);
             self.discard(&left);
             self.code.integer(0, self.pool);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(self.jump_if(0x99, -1));
         }
         if !equality && !operators::OperatorKind::Relational.accepts(&left, &right)
             || comparable.is_none()
@@ -9664,7 +9864,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Compare::Gt => 0x9e,
                 Compare::Ge => 0x9b,
             };
-            return Ok(self.code.jump(inverse, -1));
+            return Ok(self.jump_if(inverse, -1));
         }
         let inverse = if left.reference() && right.reference() {
             if equality {
@@ -9678,7 +9878,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             // javac's `Gen.completeBinop` tests a null literal operand with ifnull/ifnonnull.
             if matches!(rhs, Expr::Null) && self.code.retract_push(0x01) {
-                return Ok(self.code.jump(
+                return Ok(self.jump_if(
                     match op {
                         Compare::Eq => 0xc7,
                         _ => 0xc6,
@@ -9709,7 +9909,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => false,
             };
             if zero && self.code.retract_push(0x03) {
-                return Ok(self.code.jump(
+                return Ok(self.jump_if(
                     match op {
                         Compare::Eq => 0x9a,
                         Compare::Ne => 0x99,
@@ -9730,7 +9930,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Compare::Ge => 0xa1,
             }
         };
-        Ok(self.code.jump(inverse, -2))
+        Ok(self.jump_if(inverse, -2))
     }
     fn source_line(&mut self, offset: Option<usize>) {
         let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
@@ -9755,7 +9955,8 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
-        let result = self.attribution_at(site, |ctx| {
+        let records = self.wide_records.len();
+        let mut result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
             }
@@ -9764,6 +9965,19 @@ impl<'a, 'p> Context<'a, 'p> {
             ctx.analyze(stmt, &before);
             Ok(falls_through)
         });
+        self.wide_records.truncate(records);
+        let value = match &stmt.kind {
+            Stmt::Eval(expr) => bad_class_site(expr),
+            _ => None,
+        };
+        let failure = self.classes.plain_failure.borrow();
+        let bad_class = failure.as_ref().is_some_and(|(_, m)| m.bad_class.is_some());
+        drop(failure);
+        if value.is_none() && result.is_err() && bad_class {
+            self.classes.take_passed_bad_class();
+        } else if let Err(error) = self.report_passed_bad_class(value.or(site)) {
+            result = Err(error);
+        }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),
@@ -9781,6 +9995,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let hoisted = self.hoist_statement(stmt);
         let result = self.compile_statement_inner(stmt);
         if let Some(start) = hoisted {
+            self.pool.pattern_site = stmt.offset.unwrap_or_default();
             self.end_hoisted_statement(start);
         }
         result

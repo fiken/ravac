@@ -391,6 +391,7 @@ impl Context<'_, '_> {
             let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
                 Expr::Name(n, _) if let Some((_, ty)) = self.slot(n) => {
+                    let n = &*self.local_key(n);
                     if self.finals.unassigned.contains(n) {
                         return Ok(None);
                     }

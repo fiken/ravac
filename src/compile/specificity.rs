@@ -251,7 +251,7 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
             Stmt::Empty => falls,
             Stmt::Return { value: Some(_), .. } | Stmt::Throw(_) => false,
             Stmt::If(_, a, b, _) => simple_fallthrough(a)? | simple_fallthrough(b)?,
-            Stmt::Block(body) | Stmt::Synchronized(_, body) | Stmt::Resource(_, _, body, _) => {
+            Stmt::Block(body) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
                 simple_fallthrough(body)?
             }
             Stmt::Try(body, catches) => {
@@ -322,7 +322,7 @@ fn exit_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>, yi
             }
             Stmt::Block(body)
             | Stmt::For(body)
-            | Stmt::Synchronized(_, body)
+            | Stmt::Synchronized(_, body, _)
             | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body)
             | Stmt::DoWhile(body, _)

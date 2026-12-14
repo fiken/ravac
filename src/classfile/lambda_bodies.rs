@@ -218,7 +218,7 @@ impl Tree {
                 op("try", nodes)
             }
             Stmt::Finally(b, f, _) => op("finally", vec![block(b)?, block(f)?]),
-            Stmt::Synchronized(lock, b) => op("synchronized", vec![value(lock)?, block(b)?]),
+            Stmt::Synchronized(lock, b, _) => op("synchronized", vec![value(lock)?, block(b)?]),
             Stmt::Assert(c, msg) => {
                 let mut nodes = vec![value(c)?];
                 nodes.extend(msg.iter().map(value).collect::<Option<Vec<_>>>()?);

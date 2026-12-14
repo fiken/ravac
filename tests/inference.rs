@@ -3528,6 +3528,41 @@ public class Main {{
 }
 
 #[test]
+fn nested_calls_without_arguments_resolve_their_own_overload() {
+    let errors = compare_diagnostics(
+        "nested-calls-without-arguments",
+        &[(
+            "T.java",
+            "import java.util.*; import java.util.function.*; class T {
+    static <A, R> R fold(A a, Function<? super A, ? extends R> f, Function<? super A, ? extends R> g) { return null; }
+    static <A> List<A> id(List<A> a) { return a; }
+    Object o = id(id(List.of())).equals(1);
+    Object p = fold(List.of(), Function.isEqualTo(), String::valueOf);
+}",
+        )],
+        &[],
+    );
+    assert!(errors.contains("isEqualTo"), "{errors}");
+    let output = compare_program(
+        "nested-overloads-without-arguments",
+        "package demo; import java.util.*; class Main {
+            static <X> Set<X> a(X... x) { return null; }
+            static <X> List<X> a() { return new ArrayList<>(); }
+            static <X> List<X> b() { return new LinkedList<>(); }
+            static <X> Set<X> b(X... x) { return null; }
+            static <X> X pick(X x, X y) { return y; }
+            static <X> X one(X x) { return x; }
+            public static void main(String[] args) {
+                List<String> l = pick(one(a()), one(b()));
+                List<String> m = pick(a(), b());
+                System.out.print(l.getClass().getName() + m.getClass().getName());
+            }
+        }",
+    );
+    assert_eq!(output, b"java.util.LinkedListjava.util.LinkedList");
+}
+
+#[test]
 fn null_results_exclude_primitive_parameters() {
     let output = compare_program(
         "null-results-primitive-parameters",

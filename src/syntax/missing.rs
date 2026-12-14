@@ -171,6 +171,12 @@ pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result
                 _ => context.iter().rev().cloned().collect(),
             };
             for owner in &owners {
+                if let Some(owner) = classes.find(owner)?
+                    && let Some(bad) = classes.bad_member_owner(owner)?
+                {
+                    issue.problem = Problem::BadClass(bad);
+                    break;
+                }
                 if let Some(member) = inherited_member(classes, owner, name)? {
                     let class = classes.get(&member)?;
                     if !accessible(classes, class, context, package_of(&context[0]))? {
@@ -1467,6 +1473,13 @@ impl Parser<'_> {
                         self.lookup.member
                     };
                     if member(&owner, next)?.is_none() {
+                        let site = match i {
+                            0 => start,
+                            _ => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
+                        };
+                        if self.bad_binary(site, &owner) {
+                            return Ok(());
+                        }
                         simple = next;
                         location = Location::Class(owner);
                         break;

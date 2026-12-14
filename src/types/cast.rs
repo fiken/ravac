@@ -559,12 +559,18 @@ pub(crate) fn may_share_subtype<'a>(
         }
         // Before javac 24, `areDisjoint` takes unrelated classes below a sealed type as
         // overlapping.
-        let unrelated = classes.compiler_level >= 24 || a.name == left.name && b.name == right.name;
+        let initial = a.name == left.name && b.name == right.name;
+        let unrelated = initial || classes.compiler_level >= 24;
         if a.flags & FINAL != 0
             || b.flags & FINAL != 0
             || unrelated && (a.flags | b.flags) & INTERFACE == 0
         {
             continue;
+        }
+        if initial {
+            // javac's `sideCast` visits the supertypes of the interface.
+            let interface = if b.flags & INTERFACE != 0 { b } else { a };
+            classes.pass_supertypes(&interface.name)?;
         }
         // Before Java 17 an enum with constant bodies is not sealed.
         let sealed = classes.source_level >= 17;

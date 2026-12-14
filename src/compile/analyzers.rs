@@ -15,7 +15,7 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
             }
         }
         Stmt::Yield { value: v, .. } => each(&mut v.expr),
-        Stmt::Synchronized(e, _)
+        Stmt::Synchronized(e, _, _)
         | Stmt::Resource(_, e, ..)
         | Stmt::Throw(e)
         | Stmt::Eval(e)
@@ -122,7 +122,7 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
             }
         });
         match &stmt.kind {
-            Stmt::Synchronized(_, b)
+            Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
             | Stmt::ForEach(_, _, b)
             | Stmt::Labeled(_, _, b)
@@ -151,7 +151,7 @@ fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
             _ => {}
         }
         match &stmt.kind {
-            Stmt::Synchronized(_, b)
+            Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
             | Stmt::ForEach(_, _, b)
             | Stmt::Labeled(_, _, b)
@@ -178,7 +178,7 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
             }
         });
         match &stmt.kind {
-            Stmt::Synchronized(_, b)
+            Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
             | Stmt::ForEach(_, _, b)
             | Stmt::Labeled(_, _, b)
@@ -574,7 +574,7 @@ fn dead_classes(statements: &[Statement], found: &mut Vec<String>) {
         });
         match &stmt.kind {
             Stmt::LocalClass(name) => found.push(name.clone()),
-            Stmt::Synchronized(_, b)
+            Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
             | Stmt::ForEach(_, _, b)
             | Stmt::Labeled(_, _, b)
@@ -634,7 +634,7 @@ fn collect_lambdas(statements: &[Statement], found: &mut Vec<Lambda>) {
             }
         });
         match &stmt.kind {
-            Stmt::Synchronized(_, b)
+            Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
             | Stmt::ForEach(_, _, b)
             | Stmt::Labeled(_, _, b)

@@ -651,6 +651,7 @@ impl<'a> Parser<'a> {
                 if default_method {
                     return Err("invalid field modifier".into());
                 }
+                let written_static = is_interface && flags & STATIC != 0;
                 if is_interface {
                     flags |= PUBLIC | STATIC | FINAL;
                     self.static_boundary = self.generic_owners.len();
@@ -701,11 +702,15 @@ impl<'a> Parser<'a> {
                     }
                     let mut initializer = None;
                     if self.take("=") {
+                        if written_static && let Some(sites) = &mut class.hierarchy_sites {
+                            sites.static_fields.push(name_offset);
+                        }
                         let first = self.peek();
                         let missing_start = self.checks.enter_issues.len();
                         self.initializer_depth += 1;
                         let outer = self.initializer_lambda.replace(InitializerContext {
                             is_static: is_interface || flags & STATIC != 0,
+                            written_static,
                             outer_lambdas: self.lambda_names.len(),
                             field: Some(name_offset),
                         });
@@ -1754,6 +1759,7 @@ impl<'a> Parser<'a> {
     fn initializer_block(&mut self, is_static: bool) -> Result<Vec<Statement>> {
         let outer = self.initializer_lambda.replace(InitializerContext {
             is_static,
+            written_static: false,
             outer_lambdas: self.lambda_names.len(),
             field: None,
         });
