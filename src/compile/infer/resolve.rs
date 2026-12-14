@@ -1004,6 +1004,49 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    /// Check the entire dependency node after an exact method reference
+    /// constrains a lifted invocation. Resolving only the remaining variables
+    /// can lose an incompatible bound on a previously instantiated input.
+    pub(super) fn reference_node_failure(
+        &mut self,
+        input: usize,
+        own: usize,
+        values: Option<&[Type]>,
+    ) -> Option<String> {
+        let n = self.vars.len();
+        let node = self.merged_node(input, &(0..n).collect::<Vec<_>>());
+        // An unrelated sibling can require a fresh type or make the
+        // entire solve fail. Neither implies a conflict on this input.
+        if values.is_none() && node.len() != n {
+            return None;
+        }
+        if !node.iter().any(|&i| i >= own && values.is_none_or(|values| {
+            matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+        })) {
+            return None;
+        }
+        if let Err(Uninferred::Upper(failed)) =
+            self.clone().uninferred_cycle(&node, vec![None; n], true, true)
+        {
+            // Substitution can expose an upper bound conflict before we
+            // check a concrete lower bound on a fresh variable. javac
+            // reports the lower bound in that case.
+            if let Err(Uninferred::Lower(i, _, _)) =
+                self.clone().uninferred_cycle(&node, vec![None; n], true, false)
+            {
+                let lower = self.vars[i].lower.iter()
+                    .map(|b| self.show(b)).collect::<Vec<_>>().join(",");
+                return Some(format!(
+                    "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {lower})",
+                    self.vars[i].name
+                ));
+            }
+            self.uninferred_bounds(failed);
+            return self.failure_message();
+        }
+        None
+    }
+
     /// javac's `instantiateAsUninferredVars` for a cycle: a variable whose upper bounds mention
     /// the cycle becomes a fresh type variable, any other the glb of its upper bounds.
     fn uninferred_cycle(

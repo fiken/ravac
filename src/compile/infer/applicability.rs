@@ -1755,7 +1755,24 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             }
             let mut solved = attempt.clone();
-            if solved.solve().is_some() {
+            let values = solved.solve();
+            if attempt.trace.is_some() && attempt.vars.len() > self.vars.len()
+                && values.as_ref().is_none_or(|values| values.iter().skip(self.vars.len())
+                    .any(|t| matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))))
+                && let Some(reason) = args.iter().zip(&params).find_map(|(arg, param)| {
+                    if !matches!(arg, Expr::MethodReference(..)) || !pertinent(ctx, arg, param) {
+                        return None;
+                    }
+                    let (_, inputs, _) = ctx.functional_signature(param).ok()?;
+                    input_variables(&inputs).into_iter().find_map(|i| {
+                        attempt.reference_node_failure(i, self.vars.len(), values.as_deref())
+                    })
+                })
+            {
+                rejection = Rejection { reason: Some(reason), unsolvable: true };
+                continue;
+            }
+            if values.is_some() {
                 return Some(Ok((attempt, params, expand)));
             }
             let mut node = attempt;

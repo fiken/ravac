@@ -2609,3 +2609,32 @@ class Test {
     let output = common::ravac().current_dir(&workspace.0).arg("Test.java").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+fn exact_reference_returns_preserve_lifted_bounds_on_fresh_inputs() {
+    let errors = compare_diagnostics(
+        "exact-reference-fresh-input-bounds",
+        &[("T.java", r#"import java.util.List;
+import java.util.function.Function;
+class T {
+    static <X extends CharSequence> X text() { return null; }
+    static <X extends Comparable<? super X>> X other() { return null; }
+    static <A,B> A use(A a, B b, Function<A,A> f) { return a; }
+    String independent() { return use(first(other(), ""), other(), String::trim); }
+    static <X extends List<X>> X list() { return null; }
+    static <T> T id(T a) { return a; }
+    static <T> T first(T a, T b) { return a; }
+    static <A> A same(A a, Function<A,A> f) { return a; }
+    static String[] array(Object a) { return null; }
+    static Integer number(java.io.Serializable a) { return 1; }
+    void test() {
+        var good = same(first(text(), ""), T::array);
+        var upper = same(id(text()), T::array);
+        var lower = same(first(list(), ""), T::number);
+    }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X"));
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: T"));
+}
