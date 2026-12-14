@@ -2941,13 +2941,29 @@ impl<'a> Context<'a, '_> {
             let infer_target = |target| {
                 infer::argument_target(self, method, receiver_type, &actual, &args[index..], target)
             };
+            // The nested calls before the argument are typed on their own, which may not give
+            // the types that javac finds with the variables of this call. They have to fit those.
+            let joint_target = || {
+                if index == 0 {
+                    return None;
+                }
+                let call = infer::undetermined_invocation(self, method, receiver_type, args)?;
+                actual
+                    .iter()
+                    .enumerate()
+                    .all(|(i, ty)| {
+                        call.parameter(i)
+                            .is_some_and(|param| self.convertible(ty, param, true).unwrap_or(false))
+                    })
+                    .then(|| call.parameter(index).cloned())?
+            };
             if !method.fixed_parameters
                 && (declared || guessed)
                 && let Some(target) = match context {
                     CallContext::Target(target) if method.generic() => {
                         infer_target(Some(target)).or_else(|| infer_target(None))
                     }
-                    _ => infer_target(None),
+                    _ => joint_target().or_else(|| infer_target(None)),
                 }
                 .map(|target| {
                     // A variable-arity argument's target is the element type.
@@ -4233,6 +4249,7 @@ impl<'a> Context<'a, '_> {
                     _ => None,
                 },
             )
+            .or_else(|| infer::unsolvable_callbacks(self, method, receiver_type, args))
         {
             self.case_error(
                 paren,
@@ -4674,6 +4691,34 @@ impl<'a> Context<'a, '_> {
                     offset.is_some() && offset == self.argument_call,
                 )
             };
+            let inferred = match context {
+                CallContext::Target(_) | CallContext::ReferenceResult(_) | CallContext::Evidence => {
+                    inferred
+                }
+                _ if inferred.as_ref().is_none_or(|call| call.unchecked) => inferred,
+                _ => {
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    match infer::undetermined_invocation(self, method, receiver_type, args) {
+                        // The arguments are already typed on their own, and may not fit.
+                        Some(call)
+                            if self.accepts_inferred_arguments(
+                                actual,
+                                &call.params,
+                                call.expanded,
+                            )? =>
+                        {
+                            Some(call)
+                        }
+                        _ => inferred,
+                    }
+                }
+            };
             if inferred.is_none()
                 && let Some(params) =
                     method.generic_member_parameters(self.classes, receiver_type)?
@@ -4709,12 +4754,13 @@ impl<'a> Context<'a, '_> {
                         ) {
                             Some(infer::InvocationFailure::Target(reason)) => Some(reason),
                             // Argument typing checks a branch only against the erased formal.
-                            Some(infer::InvocationFailure::Inapplicable(reason))
-                                if args.iter().any(|arg| {
-                                    matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                                }) =>
+                            Some(infer::InvocationFailure::Inapplicable(rejection))
+                                if rejection.unsolvable
+                                    || args.iter().any(|arg| {
+                                        matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                    }) =>
                             {
-                                method.driver_inapplicable = reason;
+                                method.driver_inapplicable = rejection.reason;
                                 None
                             }
                             _ => None,
@@ -4736,6 +4782,19 @@ impl<'a> Context<'a, '_> {
                     };
                     method.driver_inapplicable =
                         infer::applicability_failure(self, method, receiver_type, args);
+                    None
+                }
+                CallContext::Evidence => None,
+                _ if !method.fixed_parameters && method.generic() => {
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    method.driver_inapplicable =
+                        infer::unsolvable_bounds(self, method, receiver_type, args);
                     None
                 }
                 _ => None,

@@ -534,6 +534,14 @@ impl<'e> Solver<'_, '_, 'e> {
             // variables join this bound set (JLS 18.5.2.2).
             let mut attempt = self.clone();
             if let Some(result) = attempt.lift_call(ctx, arg) {
+                // No array implements a parameterized interface or extends
+                // a parameterized class. Retry a varargs call by element.
+                if matches!(f, Type::Array(..))
+                    && let Some(a) = ivar(&result)
+                    && attempt.vars[a].upper.iter().any(|u| matches!(u, Type::Parameterized(..)))
+                {
+                    return None;
+                }
                 *self = attempt;
                 self.return_compatible(&result, f).ok()?;
                 return Some(Some(result));
@@ -619,7 +627,9 @@ impl<'e> Solver<'_, '_, 'e> {
             return f.reference().then_some(());
         }
         let actual = types::capture_conversion(ctx.classes, actual, arg);
-        let actual = self.lift(&actual)?;
+        // The fresh variables of a standalone expression are types; a nested generic call
+        // leaves its own open.
+        let actual = self.lift(&actual, super::poly_argument(ctx, arg))?;
         self.compatible(&actual, f).ok()
     }
 
@@ -1107,21 +1117,20 @@ impl<'e> Solver<'_, '_, 'e> {
         if result == Type::Void {
             return None;
         }
-        // An eagerly instantiated result (JLS 18.5.2.1) is resolved from all of its bounds.
-        if ivar(&result).is_none() {
-            let mut roots = vec![];
-            let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
-            root(&result);
+        let mut roots = vec![];
+        let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
+        root(&result);
+        if !self.overload_phase {
             for node in &self.deferred[deferred..] {
                 root(&node.formal);
             }
-            for call in self.captured_calls.iter().flatten().skip(captured) {
-                root(&call.target);
-                root(&call.actual);
-            }
-            roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
-            self.minimize(first, roots);
         }
+        for call in self.captured_calls.iter().flatten().skip(captured) {
+            root(&call.target);
+            root(&call.actual);
+        }
+        roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
+        self.minimize(first, roots);
         Some((result, std::ptr::from_ref(method.method) as usize))
     }
 
@@ -1175,7 +1184,21 @@ impl<'e> Solver<'_, '_, 'e> {
             Bound::Upper => Bound::Lower,
             Bound::Lower => Bound::Upper,
         };
+        // javac compares the bounds by identity, and a declared bound read from a class file is
+        // not the instance a source file refers to.
+        if self.vars[a].binary != self.vars[b].binary {
+            return false;
+        }
         let (a_type, b_type) = (me(a), me(b));
+        // A declared recursive bound on a and the same bound propagated
+        // to b refer to a, not to each variable in turn.
+        if self.vars[a].upper.iter().any(|t| {
+            let mut recursive = false;
+            visit(t, &mut |i| recursive |= i == a);
+            recursive
+        }) {
+            return false;
+        }
         [Bound::Eq, Bound::Upper, Bound::Lower]
             .into_iter()
             .all(|k| {
@@ -1212,6 +1235,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.applicability_only,
                 self.infer_captures,
                 self.unchecked,
+                self.fresh_prefix.is_some() || self.uninferred_nodes,
             ),
             &[],
         );
@@ -1340,7 +1364,7 @@ impl<'e> Solver<'_, '_, 'e> {
             } else {
                 let mut ready = true;
                 let mut check =
-                    |i: usize| ready &= determined.get_or_insert_with(|| self.determined())[i];
+                    |i: usize| ready &= determined.get_or_insert_with(|| self.determined(true))[i];
                 visit(&c.wildcard, &mut check);
                 visit(&c.upper, &mut check);
                 if !ready {
@@ -1395,32 +1419,31 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Replaces the legacy inference's `#name` placeholders, which stand for the
     /// still uninferred type parameters of a nested generic call, by fresh
     /// inference variables (JLS 18.5.2.2).
-    pub(super) fn lift(&mut self, t: &Type) -> Option<Type> {
-        fn markers(t: &Type, out: &mut Vec<(String, Type)>) {
+    pub(super) fn lift(&mut self, t: &Type, fresh: bool) -> Option<Type> {
+        fn markers(t: &Type, fresh: bool, out: &mut Vec<(String, Type)>) {
             match t {
-                // A fresh variable from an already resolved call is a proper type,
-                // not a legacy placeholder. Keep its identity across arguments.
                 Type::Variable(name, bound)
-                    if name.starts_with('#') && !name.starts_with(crate::syntax::FRESH_VARIABLE) =>
+                    if name.starts_with('#')
+                        && (fresh || !name.starts_with(crate::syntax::FRESH_VARIABLE)) =>
                 {
                     if !out.iter().any(|(n, _)| **n == **name) {
                         out.push((name.to_string(), (**bound).clone()));
-                        markers(bound, out);
+                        markers(bound, fresh, out);
                     }
                 }
-                Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => markers(e, out),
+                Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => markers(e, fresh, out),
                 Type::Parameterized(_, args) | Type::Intersection(args) => {
-                    args.iter().for_each(|a| markers(a, out));
+                    args.iter().for_each(|a| markers(a, fresh, out));
                 }
                 Type::Member(o, i) => {
-                    markers(o, out);
-                    markers(i, out);
+                    markers(o, fresh, out);
+                    markers(i, fresh, out);
                 }
                 _ => {}
             }
         }
         let mut found = vec![];
-        markers(t, &mut found);
+        markers(t, fresh, &mut found);
         if found.is_empty() {
             return Some(t.clone());
         }

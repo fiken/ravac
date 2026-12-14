@@ -2123,3 +2123,116 @@ class Test {
     let diagnostics = compare_diagnostics("recursive-reference-bound", &[("Test.java", source)], &[]);
     assert!(diagnostics.contains("compiler.misc.incompatible.upper.bounds"));
 }
+
+#[test]
+fn undetermined_nested_calls_take_the_upper_bound_of_the_enclosing_parameter() {
+    compare_diagnostics(
+        "undetermined-nested-call-types",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T {
+    static <T extends Number> T num() { return null; }
+    static <T extends Comparable<? super T>> T col(String s) { return null; }
+    static <T> List<T> lst(T t) { return null; }
+    static void two(String s) {}
+    static void two(StringBuffer s) {}
+    void m() {
+        Optional.of(num()).get().intValue();
+        Number n = lst(num()).get(0);
+        Comparable<?> c = Optional.of(col("a")).get();
+        two(Optional.of(col("a")).get());
+        two(col("a"));
+        var v = lst(col("a")).get(0);
+        v.compareTo(null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn ambiguous_calls_with_undetermined_arguments_do_not_fail_the_enclosing_call() {
+    compare_diagnostics(
+        "undetermined-ambiguous-nested-calls",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.stream.*;
+class T {
+    static <V> V attr(String k) { return null; }
+    static int f(String s) { return 0; }
+    static <E> List<E> f(List<E> s) { return null; }
+    static <T> void g(T t) {}
+    void m() {
+        g(f(attr("s")));
+        Optional.of(f(attr("s"))).get();
+        Stream.of(f(attr("s"))).toList();
+        List.of("a").stream().collect(Collectors.groupingBy(
+            e -> e.lengthx(), Collectors.mapping(e -> e, Collectors.toList())));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn recursive_bounds_below_two_undetermined_variables_have_no_solution() {
+    compare_diagnostics(
+        "recursive-bound-below-two-variables",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <C extends Comparable<? super C>> C col(String s) { return null; }
+    static <X> X id(X x) { return x; }
+    static <O> O either(O a, O b) { return a; }
+    static <O> O either(O a, O b, O... c) { return a; }
+    static <G> void g(G g) {}
+    static <S> S call(Supplier<S> s) { return s.get(); }
+    static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+    void m() {
+        g(id(col("id")));
+        g(either(col("a"), col("b")));
+        call(() -> id(col("id")));
+        let(1, x -> id(col("id")));
+        Objects.requireNonNullElse(id(col("id")), null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+/// javac drops a variable equivalent to another one from the enclosing inference, but takes
+/// no variable of a class file for equivalent to one of a source file.
+#[test]
+fn equivalent_variables_of_nested_calls_are_left_out_of_bound_errors() {
+    compare_diagnostics(
+        "equivalent-nested-variables",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <T> T keep(T t, int i) { return t; }
+    static <T> T id(T t) { return t; }
+    static <W> void fn(Function<? super Integer, ? extends W> f) {}
+    void m(Function<String, Integer> f) {
+        fn(keep(id(f), 1));
+        fn(keep(id(id(f)), 1));
+        fn(keep(Objects.requireNonNull(f), 1));
+        fn(Objects.requireNonNull(Objects.requireNonNull(f)));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Var {
     pub(super) diamond_parameter: bool,
+    /// Declared in a class file.
+    pub(super) binary: bool,
     pub(super) name: String,
     pub(super) eq: Bounds,
     pub(super) upper: Bounds,
@@ -273,6 +275,10 @@ impl std::ops::IndexMut<usize> for Vars {
 }
 
 impl Var {
+    pub(super) fn has_upper_target(&self) -> bool {
+        self.upper.iter().skip(self.declared_upper_count).any(|u| proper(u) && !is_object(u))
+    }
+
     pub(super) fn bounds(&self, kind: Bound) -> &Bounds {
         match kind {
             Bound::Eq => &self.eq,

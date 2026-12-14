@@ -3613,3 +3613,296 @@ public class Main {
     let output = String::from_utf8(output).unwrap();
     assert_eq!(output.matches("IntSupplier").count(), 1, "{output}");
 }
+
+#[test]
+fn calls_with_undetermined_arguments_select_the_overload_javac_selects() {
+    compare_program(
+        "undetermined-argument-overloads",
+        r#"package demo;
+        import java.util.*;
+        public class Main {
+            static Object value = "v";
+            @SuppressWarnings("unchecked")
+            static <V> V attr(Object o, String k) { return (V) value; }
+            @SuppressWarnings("unchecked")
+            static <T extends Comparable<? super T>> T col(String s) { return (T) value; }
+            @SuppressWarnings("unchecked")
+            static <T extends Number> T num() { return (T) (Object) 7; }
+            static <T> List<T> lst(T t) { return Arrays.asList(t); }
+            static <T extends Comparable<? super T>> T maxOf(Collection<? extends T> c) {
+                return c.iterator().next();
+            }
+            static void c2(Comparable<?> c) { System.out.println("Comparable"); }
+            static void c2(Object c) { System.out.println("Object"); }
+            static void n2(Number n) { System.out.println("Number"); }
+            static void n2(Object n) { System.out.println("Object"); }
+            static void s3(String s) { System.out.println("String"); }
+            static void s3(StringBuffer s) { System.out.println("StringBuffer"); }
+            static void s3(Object s) { System.out.println("Object"); }
+            public static void main(String[] args) {
+                var sb = new StringBuilder();
+                sb.append(lst(maxOf(lst(attr(3, "k")))).get(0));
+                sb.append(Optional.of(maxOf(lst(attr(3, "k")))).get());
+                sb.append(Optional.of(col("a")).get());
+                System.out.println(sb);
+                System.out.println(Optional.of(col("a")).get());
+                System.out.println(String.valueOf(lst(col("a")).get(0)));
+                s3(Optional.of(col("a")).get());
+                s3(lst(lst(col("a"))).get(0).get(0));
+                c2(Optional.of(col("a")).get());
+                c2(lst(maxOf(lst(attr(3, "k")))).get(0));
+                n2(Optional.of(num()).get());
+                n2(lst(num()).get(0));
+                var v = Optional.of(num()).get();
+                n2(v);
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn undetermined_arguments_keep_their_enclosing_calls_applicable() {
+    compare_program(
+        "undetermined-argument-applicability",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.function.*;
+        import java.util.stream.*;
+        public class Main {
+            static Object value = 7;
+            @SuppressWarnings("unchecked")
+            static <V> V attr(String k) { return (V) value; }
+            @SuppressWarnings("unchecked")
+            static <N extends Number> N num() { return (N) value; }
+            static <T> T id(T t) { return t; }
+            static <T> T first(T a, T b) { return a; }
+            static <T> List<T> lst(T t) { return Arrays.asList(t); }
+            static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+            static <A> A tap(A a, Consumer<? super A> f) { f.accept(a); return a; }
+            static <A> void pair(A a, List<A> l) { System.out.println(a + " " + l); }
+            interface Matcher<T> {}
+            static <T> Matcher<T> equalTo(T t) { return null; }
+            static <T> void assertThat(T a, Matcher<? super T> m) { System.out.println(a); }
+            static void o(Object x) { System.out.println(x); }
+            public static void main(String[] args) {
+                List<Integer> li = new ArrayList<>(List.of(1, 2));
+                List<String> ls = List.of("a");
+                Collections.fill(new ArrayList<>(li), attr("i"));
+                assertThat(num(), equalTo(attr("s")));
+                o(let(first(li, List.of()), x -> x.size()));
+                o(let(num(), x -> "a"));
+                var r = tap(num(), x -> o(x));
+                o(ls.stream().reduce(num(), (a, b) -> a, (a, b) -> a));
+                o(CompletableFuture.completedFuture(1)
+                    .thenCombine(CompletableFuture.completedFuture(num()), (x, y) -> "s").join());
+                pair(num(), List.of());
+                o(Collections.max(lst(id(attr("i")))));
+                o(lst(Collections.max(lst(id(attr("i"))))).get(0));
+                o(let(let("a", wid(x -> 1)), id(y -> y)));
+                o(let(let("a", wid(x -> 1)), y -> y));
+                Collector<? super String, ?, ?> c = first(
+                    sorted(Comparator.reverseOrder()), Collectors.groupingBy((String x) -> "k"));
+                o(ls.stream().collect(c));
+            }
+            static <X extends Function<? super String, ? extends Integer>> X wid(X x) { return x; }
+            static <T> Collector<T, ?, List<T>> sorted(Comparator<? super T> c) {
+                return Collectors.toList();
+            }
+            static <T> Collector<T, ?, List<T>> sorted(Predicate<? super T> p) {
+                return Collectors.filtering(p, Collectors.toList());
+            }
+        }"#,
+    );
+}
+
+/// javac finds no common bound for `T` below another variable below a third one, so the
+/// `Callable` is not applicable.
+#[test]
+fn recursive_bounds_of_undetermined_arguments_select_the_overload_of_javac() {
+    compare_program(
+        "recursive-bound-arguments",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.Callable;
+        import java.util.function.*;
+        public class Main {
+            @SuppressWarnings("unchecked")
+            static <T extends Comparable<? super T>> T col(String s) { return (T) s; }
+            @SuppressWarnings("unchecked")
+            static <V> V setting(String s) { return (V) s; }
+            static <E> List<E> one(E e) { return Arrays.asList(e); }
+            static <T extends Comparable<? super T>> T largest(Collection<? extends T> c) {
+                return c.iterator().next();
+            }
+            static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+            static void submit(Runnable r) { System.out.println("Runnable"); }
+            static <T> void submit(Callable<T> c) { System.out.println("Callable"); }
+            static void show(Comparable<?> c) { System.out.println("Comparable"); }
+            static void show(Object o) { System.out.println("Object"); }
+            public static void main(String[] args) {
+                submit(() -> Objects.requireNonNull(col("id")));
+                submit(() -> col("id"));
+                var r = let(largest(one(setting("k"))), x -> Optional.of(x));
+                r.ifPresent(x -> show(x));
+                String waiting = largest(one(with(x -> "lambda")));
+                System.out.println(waiting);
+                show(fold(col("fold"), List.of(), x -> x));
+            }
+            @SuppressWarnings("unchecked")
+            static <M> M with(Function<M, String> f) { return (M) f.apply(null); }
+            static <X> X fold(X x, List<X> l, Function<X, X> f) { return f.apply(x); }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_recursive_bounds_keep_concrete_targets_and_sibling_constraints() {
+    compare_program(
+        "nested-recursive-siblings",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.Callable;
+        import java.util.function.*;
+        public class Main {
+            @SuppressWarnings("unchecked") static <T> T any(String s) { return (T) s; }
+            @SuppressWarnings("unchecked") static <T extends Comparable<? super T>> T key(String s) { return (T) s; }
+            static <K extends Comparable<? super K>, V extends K> V get(String k) { return (V) k; }
+            static <T extends Comparable<? super T>> T max(T a, T b) { return a; }
+            static <X> X fold(X x, List<X> xs, Function<X, X> f) { return x; }
+            static <T> T tx(Supplier<T> s) { return s.get(); }
+            static <T> T first(T a, T b) { return a; }
+            static void submit(Runnable r) { System.out.println("runnable"); }
+            static <T> void submit(Callable<T> c) { System.out.println("callable"); }
+            static void show(Object o) { System.out.println("object"); }
+            static void show(String s) { System.out.println("string"); }
+            static void show(Collection<?> c) { System.out.println("collection"); }
+            static void check(Object o) { System.out.println("object"); }
+            static void check(Number o) { System.out.println("number"); }
+            static void check(CharSequence o) { System.out.println("chars"); }
+            static void check(Comparable<?> o) { System.out.println("comparable"); }
+            public static void main(String[] args) {
+                show(Objects.requireNonNull(max(any("a"), any("b"))));
+                show(first(max(any("a"), any("b")), any("c")));
+                show(tx(() -> max(any("a"), any("b"))));
+                check(first(max(any("a"), any("b")), any("c")));
+                submit(() -> fold(Objects.requireNonNull(key("id")), List.of(), Object::toString));
+                System.out.println(Arrays.asList("a", Objects.requireNonNullElse(get("b"), null)));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_recursive_arguments_use_the_expanded_varargs_target() {
+    compare_program(
+        "recursive-expanded-varargs",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.Consumer;
+        public class Main {
+            @SuppressWarnings("unchecked") static <T extends Comparable<? super T>> T key(String s) { return (T) s; }
+            static <T> T any(String s) { return null; }
+            static <E extends Enum<E>> E enm(String s) { return null; }
+            static <A> A also(A a, Consumer<? super A> f) { f.accept(a); return a; }
+            static void show(Object o) { System.out.println("object"); }
+            static void show(Comparable<?> o) { System.out.println("comparable"); }
+            static <O> O either(O a, O b, O... c) { return a; }
+            static <T extends Comparable<? super T>> void check(T t) { System.out.println("comparable"); }
+            static <T> void check(List<? extends T> t) { System.out.println("list"); }
+            static <T> void check(T t) { System.out.println("object"); }
+            static void check(String t) { System.out.println("string"); }
+            public static void main(String[] args) {
+                Arrays.asList(key("a"), also(any("b"), p -> show(p)));
+                try { check(either(key("a"), key("b"), enm("c"))); }
+                catch (ClassCastException e) { System.out.println("cast"); }
+                check(Objects.requireNonNull(max(key("a"), key("b"))));
+            }
+            static <T extends Comparable<? super T>> T max(T a, T b) { return a; }
+        }"#,
+    );
+}
+
+#[test]
+fn grouping_lambda_with_recursive_result_keeps_its_input_type() {
+    compare_program(
+        "grouping-recursive-result",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        public class Main {
+            @SuppressWarnings("unchecked")
+            static <T extends Comparable<? super T>> T key(String s) { return (T) s; }
+            @SuppressWarnings("unchecked")
+            static <T> T any(String s) { return (T) s; }
+            static <T> T either(T a, T b) { return a; }
+            public static void main(String[] args) {
+                var a = Stream.of(1, 2).collect(Collectors.groupingBy(x -> {
+                    if (x == 1) return "one";
+                    return either(any("two"), key("b"));
+                }));
+                var b = Stream.of(1, 2).collect(Collectors.groupingBy(x -> {
+                    if (x == 1) return "one";
+                    return Objects.requireNonNull(key("two"));
+                }));
+                System.out.println(a.get("two"));
+                System.out.println(b.get("one"));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn concrete_and_dependent_bounds_survive_nested_overload_resolution() {
+    compare_program(
+        "nested-call-bound-dependencies",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.Callable;
+        import java.util.function.Function;
+        public class Main {
+            static class X extends ArrayList<X> {}
+            @SuppressWarnings("unchecked")
+            static <T extends List<T>> T list() { return (T) new X(); }
+            static <T extends Number & Comparable<T>> T num() { return null; }
+            static <K extends Comparable<? super K>, V extends K> V sub() { return null; }
+            static <T> T any() { return null; }
+            static <T extends CharSequence> T cs() { return null; }
+            static <T extends Comparable<? super T>> T max(T a, T b) { return a; }
+            static <T> T id(T a) { return a; }
+            static <T> T first(T a, T b) { return a; }
+            static <T> T same(T a, Function<T, T> f) { return a; }
+            static void task(Runnable r) { System.out.println("runnable"); }
+            static <T> void task(Callable<T> c) { System.out.println("callable"); }
+            static void show(Object x) { System.out.println("object"); }
+            static void show(Comparable<?> x) { System.out.println("comparable"); }
+            static void text(Object x) { System.out.println("object"); }
+            static void text(CharSequence x) { System.out.println("chars"); }
+            public static void main(String[] args) {
+                var v = first(list(), "s");
+                text(v);
+                task(() -> first(list(), "s"));
+                task(() -> id(num()));
+                task(() -> same(sub(), Object::toString));
+                task(() -> same(max(cs(), any()), Object::toString));
+                show(id(sub()));
+                show(max(cs(), any()));
+                text(max(any(), any()));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn nested_identity_calls_retain_the_target_and_value() {
+    let chain = "id(".repeat(100) + "s" + &")".repeat(100);
+    let source = format!(
+        r#"package demo;
+        public class Main {{
+            static <T> T id(T t) {{ return t; }}
+            static Object f(String s) {{ return {chain}; }}
+            public static void main(String[] args) {{ System.out.println(f("ok")); }}
+        }}"#
+    );
+    compare_program("nested-identity-target", &source);
+}

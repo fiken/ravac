@@ -255,6 +255,72 @@ fn invocation(
     })
 }
 
+/// Invocation type inference without a target for a method with a type parameter that only the
+/// type parameters of nested generic calls bound from below. javac solves them together, where
+/// the parameter gets its upper bound, and not the type of the argument on its own. Fails when
+/// the bounds have no solution.
+pub(in crate::compile) fn undetermined_invocation(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<generics::InferredCall> {
+    if !method.generic()
+        || !args.iter().any(has_implicit_call_result)
+        || types::hidden_parameters(method.owner, method) != 0
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.fresh_prefix = Some(super::fresh_prefix(""));
+    let MethodType {
+        params,
+        result,
+        thrown,
+    } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let (mut solver, formals, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    if solver.unchecked || solver.vars.len() == own {
+        return None;
+    }
+    let known = solver.determined(false);
+    if known[..own].iter().all(|known| *known) {
+        return None;
+    }
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&formals) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    solver
+        .reduce_nodes(ctx, nodes, &BranchScopes::default())?
+        .is_empty()
+        .then_some(())?;
+    let values = solver.solve()?;
+    // The arguments are already typed against fresh variables of their own.
+    if values[..own].iter().any(|t| {
+        t.contains_variable(&|v| {
+            matches!(v, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+        })
+    }) {
+        return None;
+    }
+    let inferred = params.iter().map(|p| Solver::apply(p, &values)).collect();
+    let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
+    Some(generics::InferredCall {
+        unchecked: false,
+        expanded,
+        params: inferred,
+        result: Solver::apply(&result, &values),
+        exceptions: (!thrown.is_empty()).then_some(thrown),
+        target_error: None,
+        forced_target: false,
+    })
+}
+
 /// The phases of JLS 15.12.2.2–.4.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::compile) enum Phase {
@@ -988,6 +1054,7 @@ pub(super) fn argument_target_uncached(
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.uninferred_nodes = true;
+    solver.fresh_prefix = Some(super::fresh_prefix(""));
     // A diamond target is checked against the remaining arguments below. Resolve
     // their wildcard return types using the invocation solver's capture rules.
     solver.infer_captures = diamond;
@@ -1028,7 +1095,24 @@ pub(super) fn argument_target_uncached(
     }
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     for (j, actual) in prefix.iter().enumerate() {
-        solver.argument_compatible(actual, &param_for(j)?).ok()?;
+        let param = param_for(j)?;
+        // Siblings can constrain a fresh result through a shared formal.
+        // Reopening dependent or intersection bounds for a functional
+        // argument would lose constraints on the lambda or reference.
+        if let Type::Variable(name, bound) = actual
+            && name.starts_with(crate::syntax::FRESH_VARIABLE)
+            && (!poly(arg) || matches!(&**bound, Type::Parameterized(..)))
+            && ivar(&param).is_some_and(|a| {
+                let mut used = false;
+                visit(&f, &mut |i| used |= i == a);
+                used && solver.vars[a].upper.iter().all(is_object)
+            })
+        {
+            let lifted = solver.lift(actual, true)?;
+            solver.argument_compatible(&lifted, &param).ok()?;
+        } else {
+            solver.argument_compatible(actual, &param).ok()?;
+        }
     }
     // Arguments that are pertinent to applicability first, then the target type,
     // then the remaining (functional) arguments.
@@ -1231,6 +1315,15 @@ pub(super) fn argument_target_uncached(
         .map(|i| targets.swap_remove(i))
 }
 
+/// Why a method is not applicable (JLS 18.5.1).
+#[derive(Default)]
+pub(in crate::compile) struct Rejection {
+    pub(in crate::compile) reason: Option<String>,
+    /// The arguments fit, but javac finds no glb for the bounds of a variable
+    /// (`instantiateAsUninferredVars`).
+    pub(in crate::compile) unsolvable: bool,
+}
+
 impl<'e> Solver<'_, '_, 'e> {
     /// JLS 18.5.1 for the driver: the bounds of the first applicable arity, or why the last
     /// one fails. `None` when the arity cannot be expanded.
@@ -1240,8 +1333,8 @@ impl<'e> Solver<'_, '_, 'e> {
         method: &calls::Candidate<'_>,
         params: &[Type],
         args: &'e [Expr],
-    ) -> Option<std::result::Result<(Self, Vec<Type>, bool), Option<String>>> {
-        let mut rejection = None;
+    ) -> Option<std::result::Result<(Self, Vec<Type>, bool), Rejection>> {
+        let mut rejection = Rejection::default();
         for expand in [false, true] {
             let mut params = params.to_vec();
             if expand {
@@ -1254,19 +1347,37 @@ impl<'e> Solver<'_, '_, 'e> {
             if params.len() != args.len() {
                 continue;
             }
+            let lift = |solver: &mut Self| {
+                args.iter().zip(&params).all(|(arg, param)| {
+                    poly(arg) && !pertinent(ctx, arg, param)
+                        || solver.argument(ctx, arg, param).is_some()
+                })
+            };
             let mut attempt = self.clone();
-            if !args.iter().zip(&params).all(|(arg, param)| {
-                poly(arg) && !pertinent(ctx, arg, param)
-                    || attempt.argument(ctx, arg, param).is_some()
-            }) {
-                rejection = attempt.failure_message();
+            if !lift(&mut attempt) {
+                rejection = Rejection {
+                    reason: attempt.failure_message(),
+                    unsolvable: false,
+                };
                 continue;
             }
             let mut solved = attempt.clone();
             if solved.solve().is_some() {
                 return Some(Ok((attempt, params, expand)));
             }
-            rejection = solved.failure_message();
+            let mut node = attempt;
+            if !node.deferred.is_empty() {
+                node = self.clone();
+                node.overload_phase = true;
+                lift(&mut node);
+            }
+            node.uninferred_nodes = true;
+            node.solve();
+            let failed = if node.uninferred_upper { &node } else { &solved };
+            rejection = Rejection {
+                reason: failed.failure_message(),
+                unsolvable: node.uninferred_upper,
+            };
         }
         Some(Err(rejection))
     }
