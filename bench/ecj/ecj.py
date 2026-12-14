@@ -159,8 +159,11 @@ def disassemble(javac, jdk, out, target):
 
 
 def run_java(jdk, out, main, vm, timeout=20):
+    # Concurrent short-lived VMs can print hsperfdata lock warnings to stdout.
+    # Keep the program output comparable without filtering either stream.
     try:
-        r = subprocess.run([JDKS[jdk] / "bin/java", *JAVA_OPTS, "-Xshare:auto", *vm, "-cp", out, main],
+        r = subprocess.run([JDKS[jdk] / "bin/java", *JAVA_OPTS, "-XX:-UsePerfData",
+                            "-Xshare:auto", *vm, "-cp", out, main],
                            capture_output=True, timeout=timeout, cwd=out, stdin=subprocess.DEVNULL)
         return {"rc": r.returncode, "out": r.stdout.decode(errors="replace")[:20000],
                 "err": r.stderr.decode(errors="replace")[:20000]}
