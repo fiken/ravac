@@ -13,6 +13,7 @@ mod diagnostics;
 pub(super) use diagnostics::*;
 mod diamond;
 pub(super) use diamond::*;
+mod fresh;
 mod functional;
 pub(super) use functional::*;
 mod memo;

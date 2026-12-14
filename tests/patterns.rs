@@ -2409,6 +2409,36 @@ class Main {
 }
 
 #[test]
+fn fresh_variables_of_raw_record_patterns_follow_all_classes() {
+    let diagnostics = compare_diagnostics(
+        "record-raw-fresh-variables",
+        &[("Main.java", r#"import java.util.List;
+interface Nm {} interface Lg {}
+class A0 {}
+class A1 extends A0 implements Nm, Comparable<A1> { public int compareTo(A1 a) { return 0; } }
+sealed interface S<T extends A0 & Comparable<? super T>> permits R {}
+record R<X extends A0 & Comparable<? super X>, Y extends X>(X x, Y y) implements S<Y> {}
+sealed interface L<T extends List<? super T>, U> permits P {}
+record P<X extends List<? super X>, Y extends X>(X x, Y y) implements L<X, Y> {}
+sealed interface C<T extends Comparable<? super T>> permits Q {}
+record Q<Y extends X, X extends Comparable<? super X>>(X x) implements C<X> {}
+sealed interface W<T extends List<? extends Nm>> permits V {}
+record V<X extends List<? extends Nm> & Lg, Y extends X>(X x, Y y) implements W<X> {}
+class Main {
+    static Object a(S<? extends Nm> s) { return s instanceof R(var x, var y) ? x : null; }
+    static Object b(S<?> s) { return s instanceof R(var x, var y) ? x : null; }
+    static Object c(S<A1> s) { return s instanceof R(var x, var y) ? x : null; }
+    static <M, K extends M> Object d(L<? extends K, ? extends List<A1>> s) { return s instanceof P(var x, var y) ? x : null; }
+    static <M extends Nm> Object e(C<? extends M> s) { return s instanceof Q(var x) ? x : null; }
+    static <M> Object f(W<? extends M> s) { return s instanceof V(var x, var y) ? x : null; }
+}
+"#)],
+        &[],
+    );
+    assert!(diagnostics.contains("compiler.err.pattern.type.cannot.infer"));
+}
+
+#[test]
 fn intersections_that_start_with_a_type_variable_erase_to_object() {
     compare_program(
         "variable-first-intersections",

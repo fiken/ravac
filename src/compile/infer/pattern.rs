@@ -80,61 +80,9 @@ pub(in crate::compile) fn pattern_type(
         .iter()
         .map(|var| var.eq.iter().find(|t| proper(t)).cloned())
         .collect();
-    // A variable without a proper instantiation becomes a fresh type variable, opaque here.
-    let fresh: Vec<_> = (0..solver.vars.len())
-        .map(|i| {
-            let variable = || Type::Variable(format!("#pattern.{i}").into(), object().into());
-            Some(instantiated[i].clone().unwrap_or_else(variable))
-        })
-        .collect();
-    // javac's `replaceTypeVarsInBounds`: upper bounds that mention other variables need a glb
-    // once those are instantiated or fresh.
-    for i in (0..solver.vars.len()).filter(|i| instantiated[*i].is_none()) {
-        let upper = &solver.vars[i].upper;
-        if upper.iter().all(proper) {
-            continue;
-        }
-        let mut bounds: Vec<Type> = vec![];
-        let upper = solver.vars[i].diagnostic_bounds(Bound::Upper, false);
-        for bound in upper.map(|t| substitute(t, &instantiated)) {
-            let flat = match bound {
-                Type::Intersection(bounds) => bounds,
-                bound => vec![bound],
-            };
-            for bound in flat {
-                if !bounds.contains(&bound) {
-                    bounds.push(bound);
-                }
-            }
-        }
-        // javac takes all fresh variables for one class, but counts `Object` next to it unless an
-        // interface or type variable comes first.
-        let (variables, others): (Vec<_>, Vec<_>) = bounds.iter().partition(|b| ivar(b).is_some());
-        if !others.is_empty()
-            && others.iter().all(|b| match b {
-                Type::Variable(..) | Type::Capture(_) => {
-                    variables.iter().all(|v| below(&solver, &fresh, v, b, 0))
-                }
-                _ => !class_bound(classes, b),
-            })
-        {
-            continue;
-        }
-        let classes = bounds
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| class_bound(classes, b))
-            .filter(|(j, b)| {
-                !bounds.iter().enumerate().any(|(k, o)| {
-                    k != *j
-                        && (below(&solver, &fresh, o, b, 0)
-                            || k < *j && has_superclass(&solver, &fresh, o, b, 0))
-                })
-            })
-            .count();
-        if classes > 1 {
-            return None;
-        }
+    // A variable without a proper instantiation becomes a fresh type variable.
+    if !fresh::FreshVariables::bounded(classes, &solver.vars, parameters, &instantiated) {
+        return None;
     }
     // The type argument is the upward projection of the fresh type variable.
     let args = (0..parameters)
@@ -222,66 +170,5 @@ fn projected(
             Type::Parameterized(name, args)
         }
         _ => object(),
-    }
-}
-
-/// javac's `glbFlattened` counts every bound that is not an interface type as a class.
-fn class_bound(classes: &Classes<'_>, bound: &Type) -> bool {
-    match bound.declared_name() {
-        Some(name) if !matches!(bound, Type::Array(..)) => classes
-            .get(name)
-            .is_ok_and(|class| class.flags & INTERFACE == 0),
-        _ => true,
-    }
-}
-
-/// Whether a supertype of bound `a` has the class of bound `b`. javac's `glb` keeps the first
-/// parameterization of a class.
-fn has_superclass(
-    solver: &Solver<'_, '_, '_>,
-    fresh: &[Option<Type>],
-    a: &Type,
-    b: &Type,
-    depth: usize,
-) -> bool {
-    let Some(name) = b.declared_name() else {
-        return false;
-    };
-    match ivar(a) {
-        Some(i) => {
-            depth < solver.vars.len()
-                && solver.vars[i]
-                    .upper
-                    .iter()
-                    .any(|u| has_superclass(solver, fresh, u, b, depth + 1))
-        }
-        None => matches!(
-            types::as_super(solver.classes, &substitute(a, fresh), name),
-            Ok(Some(_))
-        ),
-    }
-}
-
-/// Whether bound `a` is a subtype of bound `b`, where `fresh` holds the type each inference
-/// variable stands for.
-fn below(
-    solver: &Solver<'_, '_, '_>,
-    fresh: &[Option<Type>],
-    a: &Type,
-    b: &Type,
-    depth: usize,
-) -> bool {
-    if a == b || is_object(b) {
-        return true;
-    }
-    match ivar(a) {
-        Some(i) => {
-            depth < solver.vars.len()
-                && solver.vars[i]
-                    .upper
-                    .iter()
-                    .any(|u| below(solver, fresh, u, b, depth + 1))
-        }
-        None => solver.assignable(&substitute(a, fresh), &substitute(b, fresh)),
     }
 }
