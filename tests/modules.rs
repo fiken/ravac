@@ -2593,6 +2593,7 @@ fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
         ("field", "return a.box.item;"),
         ("field-chain", "return a.box.next.items.get(0);"),
         ("reference", "return (Runnable) a.values::clear;"),
+        ("field-reference", "return (Runnable) (a.box.item)::toString;"),
         ("chained", "var v = a.values.iterator(); return v;"),
         ("argument", "return java.util.List.copyOf(a.values);"),
         ("left", "return b ? a.values : null;"),

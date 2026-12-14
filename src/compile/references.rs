@@ -4232,6 +4232,15 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         name: &str,
     ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
+        self.reference_receiver_at(base, name, None)
+    }
+
+    fn reference_receiver_at(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        reference_site: Option<usize>,
+    ) -> std::result::Result<(Type, bool, Option<SuperReceiver<'a>>), ReceiverError> {
         if let Expr::Super(qualifier, offset) = base {
             let target = self.super_receiver(qualifier.as_deref(), *offset, &[])?;
             return self.super_reference_receiver(target);
@@ -4290,7 +4299,7 @@ impl<'a> Context<'a, '_> {
                 Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
         } else {
-            self.materialized_qualifier(base, CallContext::standalone(base), None)?
+            self.materialized_qualifier(base, CallContext::standalone(base), reference_site)?
         };
         match qualifier {
             // javac types a simple inner class name as a member of the enclosing class or supertype
@@ -4575,7 +4584,7 @@ impl<'a> Context<'a, '_> {
         };
         let receiver = match interface_super {
             Some(receiver) => self.super_reference_receiver(receiver),
-            None => self.reference_receiver(base, name),
+            None => self.reference_receiver_at(base, name, Some(offset)),
         };
         let (owner_type, qualified, super_target) = match receiver {
             Ok(receiver) => receiver,
