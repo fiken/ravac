@@ -119,7 +119,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     || schedule_output
                     || binary.dump_lambda_deduplication
                     || lint.listener_messages.needs_schedule(lint.werror)
-                    || classes.this_escape.is_some() && lint.werror)
+                    || classes.this_escape.is_some() && lint.werror
+                        && (!session.ordered_output || binary.sibling_output))
                     .then(Default::default)
             })
             // A signature pass has no public outputs. It must continue
@@ -987,7 +988,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
         // preserve the classes and headers preceding the first error.
         if session.ordered_output && schedule.is_none()
             && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
-                || !erasure_errors.is_empty() || !pending.is_empty())
+                || !erasure_errors.is_empty() || !pending.is_empty()
+                || classes.this_escape.is_some() && lint.werror
+                    && super::native_headers::obstructed(session, units, origins, classes))
         {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
         }

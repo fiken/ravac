@@ -515,6 +515,55 @@ public class U{i} implements java.io.Serializable {{
     assert!(stats.contains("clean 12/12 files"), "{stats}");
 }
 
+#[test]
+fn this_escape_with_werror_replays_ordered_outputs_only_on_failure() {
+    let workspace = Workspace::new("forked_this_escape");
+    let files = ["First.java", "Middle.java", "Last.java"];
+    for warning in [false, true] {
+        for file in files {
+            let name = file.trim_end_matches(".java");
+            let call = if warning && name == "Middle" { "hook();" } else { "" };
+            fs::write(workspace.0.join(file), format!(
+                "public class {name} {{ public {name}() {{ {call} }} public void hook() {{}} public native int f(); }}"
+            )).unwrap();
+        }
+        let run = |jobs| {
+            let mut compiler = ravac_with(&[("RAVAC_JOBS", jobs)]);
+            let out = format!("out-{jobs}-{warning}");
+            let headers = format!("headers-{jobs}-{warning}");
+            compiler.args(["-h", &headers, "-Werror", "-Xlint:this-escape"]);
+            let mut result = build(&workspace, compiler, &out, &files);
+            let dir = workspace.0.join(headers);
+            collect(&dir, &dir, &mut result.classes);
+            if jobs == "3" && !warning {
+                assert!(result.stderr.contains("clean 3/3 files"), "{}", result.stderr);
+            }
+            result.stderr = result.stderr.lines().filter(|s| !s.starts_with("ravac-jobs:"))
+                .map(|s| format!("{s}\n")).collect();
+            result
+        };
+        let serial = run("1");
+        let parallel = run("3");
+        assert_eq!(parallel.code, Some(i32::from(warning)), "{}", parallel.stderr);
+        assert_eq!(parallel.code, serial.code);
+        assert_eq!(parallel.stderr, serial.stderr);
+        assert!(parallel.classes == serial.classes, "classes or headers differ");
+        assert_eq!(parallel.classes.contains_key("Last.class"), !warning);
+        assert_eq!(parallel.classes.contains_key("Last.h"), !warning);
+        if !warning {
+            fs::create_dir_all(workspace.0.join("blocked/Middle.h")).unwrap();
+            let mut compiler = ravac_with(&[("RAVAC_JOBS", "3")]);
+            compiler.args(["-h", "blocked", "-Werror", "-Xlint:this-escape"]);
+            let failed = build(&workspace, compiler, "partial", &files);
+            assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+            assert!(failed.stderr.contains("Middle.h"), "{}", failed.stderr);
+            assert_eq!(failed.classes.keys().collect::<Vec<_>>(), ["First.class"]);
+            assert!(workspace.0.join("blocked/First.h").is_file());
+            assert!(!workspace.0.join("blocked/Last.h").exists());
+        }
+    }
+}
+
 /// Token lists of this size are unmapped by a separate thread. Debug builds check that no such
 /// thread is alive at fork, since a child could inherit a lock it holds.
 #[test]

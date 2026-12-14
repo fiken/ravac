@@ -165,6 +165,45 @@ fn filename(class: &Class) -> String {
     format!("{}.h", class.name.replace(['/', '$'], "_"))
 }
 
+/// Detect obstructions before publishing headers so a retry in generation
+/// order can preserve the class files preceding a failed write. Check after
+/// compilation when the names of synthetic helpers are also available.
+pub(super) fn obstructed(
+    session: &super::Session<'_>, units: &[Class], origins: &[usize], classes: &Classes<'_>,
+) -> bool {
+    #[cfg(unix)]
+    fn blocked(path: PathBuf) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        for (depth, p) in path.ancestors().enumerate() {
+            let p = if p.as_os_str().is_empty() { std::path::Path::new(".") } else { p };
+            match p.symlink_metadata() {
+                Ok(m) if depth == 0 && !m.is_file() => return true,
+                Ok(_) => {
+                    let Ok(name) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return true };
+                    let mode = if depth == 0 { libc::W_OK } else { libc::W_OK | libc::X_OK };
+                    // SAFETY: name is a live NUL-terminated string.
+                    return unsafe { libc::access(name.as_ptr(), mode) } != 0;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return true,
+            }
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    fn blocked(_: PathBuf) -> bool { true }
+    let helpers = classes.synthetic_helpers.borrow();
+    units.iter().zip(origins).any(|(c, &file)| {
+        file < session.emit_count && (blocked(crate::output::class_path(session.dest, c, &c.name))
+            || helpers.get(&c.name).is_some_and(|h| {
+                blocked(crate::output::class_path(session.dest, c, &h.name))
+            })
+            || session.header_dir.is_some_and(|dir| {
+                declares_native(c) && host(c, classes).is_some() && blocked(dir.join(filename(c)))
+            }))
+    })
+}
+
 /// A collision must be diagnosed in generation order, after earlier classes
 /// have been written. Keep the parallel path for the usual collision-free build.
 pub(super) fn collides(units: &[Class], classes: &Classes<'_>) -> bool {
