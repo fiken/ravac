@@ -42,6 +42,82 @@ pub(in crate::compile) fn more_specific(
 }
 
 impl Solver<'_, '_, '_> {
+    // An inherited type or a component of an intersection can impose a
+    // second instantiation of the same interface, even for a wildcard.
+    fn repeats_bound(
+        &self,
+        start: usize,
+        target: &Type,
+        check: impl Fn(usize, &Var, usize, &Type, bool) -> bool,
+    ) -> bool {
+        let Type::Parameterized(name, _) = target else { return false };
+        self.vars.iter_from(start).enumerate().any(|(offset, var)| {
+            let declared = var.declared_upper_count;
+            var.upper.iter().skip(declared).any(|ty| ty == target)
+                && var.upper.iter().take(declared).enumerate().any(|(index, ty)| {
+                    matches!(ty, Type::Parameterized(bound, _)
+                        if self.classes.is_subtype(name, bound).unwrap_or(false)
+                            && check(start + offset, var, index, ty, name == bound))
+                })
+        })
+    }
+
+    // javac checks the inferred wildcard against an inherited bound.
+    // For a lifted result, an intersection can also retain the wildcard
+    // instead of the first declared parameterization. A concrete sibling
+    // can fix the type before that happens.
+    fn incompatible_wildcard(&self, start: usize, target: &Type) -> bool {
+        matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard))
+            && self.repeats_bound(start, target, |i, var, index, bound, same| {
+                let links = || var.upper.iter().filter_map(ivar);
+                if same && (index + 1 == var.declared_upper_count || links().next().is_none()) {
+                    return false;
+                }
+                if !var.eq.is_empty() || !var.lower.is_empty() || self.assignable(target, bound) {
+                    return false;
+                }
+                let mut dependent = false;
+                visit(bound, &mut |j| dependent |= j != i);
+                if dependent {
+                    return false;
+                }
+                let recursive = var.recursive_upper(i);
+                if !same {
+                    // An inherited wildcard can lose the declared parameterization.
+                    // A subtype that fixes the argument itself, e.g. Child<X>
+                    // extends Parent<Child<X>>, needs ordinary bound checking.
+                    let Some(parent) = bound.declared_name().and_then(|name| self.supertype(target, name)) else {
+                        return false;
+                    };
+                    let args = parent.direct_arguments();
+                    if args.is_empty() || !args.iter().all(Type::unbounded_wildcard) {
+                        return false;
+                    }
+                }
+                links().all(|j| {
+                    let outer = &self.vars[j];
+                    if same && !recursive && (outer.lower.len() != 1
+                        || outer.upper.iter().any(|t| ivar(t).is_some()))
+                    {
+                        return false;
+                    }
+                    outer.lower.iter().filter(|t| ivar(t).is_none()).all(|t| {
+                        let lower = if proper(t) {
+                            t.clone()
+                        } else {
+                            let mut sibling = self.clone();
+                            if sibling.resolve_some(&input_variables(std::slice::from_ref(t)), false).is_none() {
+                                return false;
+                            }
+                            sibling.instantiate(t)
+                        };
+                        let required = crate::syntax::map_inference(bound, &mut |_| Some(lower.clone()));
+                        self.assignable(&lower, target) && !self.assignable(&lower, &required)
+                    })
+                })
+            })
+    }
+
     pub(super) fn parameters_more_specific(
         &mut self,
         ctx: &Context<'_, '_>,
@@ -646,7 +722,9 @@ pub(super) fn arguments_applicable<'e>(
             attempt.unchecked = false;
             let lifted = poly_argument(ctx, arg).then(|| attempt.argument(ctx, arg, formal));
             if lifted == Some(None)
-                || lifted.is_some() && attempt.wildcard_intersection(formal, false).is_some()
+                || lifted.is_some()
+                    && (attempt.wildcard_intersection(formal, false).is_some()
+                        || attempt.incompatible_wildcard(solver.vars.len(), formal))
             {
                 return Some(false);
             }
@@ -1380,22 +1458,14 @@ pub(super) fn argument_target_uncached(
             .all(|(n, var)| var.recursive_upper(original_vars + n));
     let wildcard_target = nullary && matches!(target, Some(Type::Parameterized(_, args))
         if args.iter().all(Type::unbounded_wildcard));
-    // An inherited type or a component of an intersection may impose a
-    // second instantiation of the same generic bound, even for a wildcard.
-    let repeats_bound = || {
-        let Some(target @ Type::Parameterized(name, _)) = target else {
-            return false;
-        };
-        solver.vars.iter_from(original_vars).any(|var| {
-            let declared = var.declared_upper_count;
-            var.upper.iter().skip(declared).any(|ty| ty == target)
-                && var.upper.iter().take(declared).any(|ty| {
-                    matches!(ty, Type::Parameterized(bound, _)
-                        if (name != bound || declared > 1)
-                            && ctx.classes.is_subtype(name, bound).unwrap_or(true))
-                })
+    // For a lambda with inputs the lifted variable can stay fresh even
+    // if its own interface also appears in an intersection.
+    let repeats_bound = || target.is_some_and(|target| {
+        solver.repeats_bound(original_vars, target, |_, var, _, _, same| {
+            !same || var.declared_upper_count > 1
+                && !(direct_recursive && target.direct_arguments().iter().all(Type::unbounded_wildcard))
         })
-    };
+    });
     if (wildcard_target || direct_recursive) && !repeats_bound() {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;

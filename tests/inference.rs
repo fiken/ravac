@@ -4463,3 +4463,44 @@ fn value_lambda_keeps_the_selected_overload_with_recursive_inputs() {
         }"#);
     assert_eq!(output, b"Callable\nRunnable\n");
 }
+
+#[test]
+fn lifted_wildcard_overloads_check_inherited_and_repeated_bounds() {
+    let output = compare_program("lifted-wildcard-overloads", r#"package demo;
+        import java.util.List;
+        import java.util.function.*;
+        @SuppressWarnings("unchecked")
+        public class Main {
+            interface Parent<X> {}
+            interface Raw<X> extends Parent {}
+            static <A extends Parent<A>> A direct() { return null; }
+            static String raw(Object o) { return "object"; }
+            static String raw(Raw<?> o) { return "raw"; }
+            interface Child<X> extends Parent<Child<X>> {}
+            static <A extends Parent<? super A>> A value() { return null; }
+            static String child(Object o) { return "object"; }
+            static String child(Child<?> o) { return "child"; }
+            static <A extends Iterable<? extends A>> A seq() { return null; }
+            static <A extends Iterable<?>> A any() { return null; }
+            static <A extends Comparable<? super A> & java.io.Serializable> A key() { return null; }
+            static <T> T get(Supplier<T> s) { return s.get(); }
+            static <T,R> R map(T x, Function<? super T,? extends R> f) { return f.apply(x); }
+            static <T> T first(T t, T u) { return t; }
+            static String list(Object o) { return "object"; }
+            static String list(List<?> o) { return "list"; }
+            static String pick(Object o) { return "object"; }
+            static String pick(Comparable<?> o) { return "comparable"; }
+            public static void main(String[] args) {
+                System.out.println(child(value()));
+                System.out.println(raw(direct()));
+                System.out.println(list(seq()));
+                System.out.println(list(get(() -> seq())));
+                System.out.println(list(get(() -> any())));
+                System.out.println(pick(key()));
+                System.out.println(pick(get(() -> key())));
+                System.out.println(pick(map(1, x -> key())));
+                System.out.println(pick(first(key(), 1)));
+            }
+        }"#);
+    assert_eq!(output, b"child\nraw\nobject\nobject\nlist\ncomparable\nobject\ncomparable\ncomparable\n");
+}
