@@ -1682,6 +1682,22 @@ fn openjdk_module_need_not_appear_in_every_source_root() {
 }
 
 #[test]
+fn module_selection_reports_errors_in_argument_order_for_large_batches() {
+    let w = Workspace::new("module-selection-order");
+    write(&w.0, "src/m/module-info.java", "module m {}");
+    let mut files = Vec::new();
+    for i in (0..96).rev() {
+        let path = format!("src/m/p/C{i}.java");
+        let package = if matches!(i, 4 | 53 | 91) { "" } else { "package p; " };
+        write(&w.0, &path, &format!("{package}class C{i} {{}}"));
+        files.push(path);
+    }
+    let mut args = vec!["--module-source-path", "src"];
+    args.extend(files.iter().map(String::as_str));
+    rejected(&w, "order", &args);
+}
+
+#[test]
 fn openjdk_reads_java_base_from_shared_module_output() {
     let w = Workspace::new("jdk-base-output");
     write(&w.0, "src/java.base/module-info.java", "module java.base { exports java.lang; }");

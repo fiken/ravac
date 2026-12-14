@@ -257,9 +257,17 @@ impl ModuleSourcePath {
     ) -> Result<std::result::Result<Vec<Selection>, Report>> {
         let mut selected: Vec<Selection> = Vec::new();
         let mut report = Report::default();
-        for (position, path) in inputs.into_iter().enumerate() {
+        enum Unit {
+            Skip,
+            Error(String),
+            Module(String, bool),
+        }
+        // Tokenization and module ownership are independent for each input.
+        // Merge in source order to preserve diagnostics and the generation schedule.
+        let units = crate::map_source_files(inputs.len(), |i| {
+            let path = &inputs[i];
             let descriptor = path.file_name().is_some_and(|n| n == SOURCE);
-            let text = &texts[&path];
+            let text = &texts[path];
             let names = elsa::sync::FrozenVec::new();
             let source = Source::new(text, release, &names)?;
             // Malformed numbers leave a token to parse, so the file's other errors follow.
@@ -268,27 +276,24 @@ impl ModuleSourcePath {
                 .iter()
                 .find(|e| !matches!(e.2, crate::diagnostics::LexicalError::Number(_)));
             if let Some((_, offset, issue)) = lexical {
-                report.errors.push(super::located(
-                    &path,
+                return Ok(Unit::Error(super::located(
+                    path,
                     text,
                     *offset,
                     &issue.message(raw),
                     raw,
-                ));
-                continue;
+                )));
             }
             let header = source.module_source_package();
             if header.is_none() && !descriptor {
-                continue;
+                return Ok(Unit::Skip);
             }
-            let owner = self.owner(&path);
-            let roots = owner.as_deref().map(|n| self.roots(n)).unwrap_or_default();
+            let owner = self.owner(path);
             let issue = if descriptor && (header.is_none() || source.ordinary_module_source()) {
                 Some("expected.module")
             } else if descriptor
-                && !roots
-                    .iter()
-                    .any(|root| canonical(&root.join(SOURCE)) == canonical(&path))
+                && !owner.as_deref().into_iter().flat_map(|n| self.roots(n))
+                    .any(|root| canonical(&root.join(SOURCE)) == canonical(path))
             {
                 Some("module.not.found.on.module.source.path")
             } else if owner.is_none() {
@@ -300,13 +305,21 @@ impl ModuleSourcePath {
             };
             if let Some(key) = issue {
                 let message = diag!(raw, &format!("compiler.err.{key}"));
-                report
-                    .errors
-                    .push(super::located(&path, text, source.start(), &message, raw));
-                continue;
+                return Ok(Unit::Error(super::located(path, text, source.start(), &message, raw)));
             }
-            let name = owner.unwrap();
+            Ok(Unit::Module(owner.unwrap(), descriptor))
+        })?;
+        for (position, (path, unit)) in inputs.into_iter().zip(units).enumerate() {
+            let (name, descriptor) = match unit {
+                Unit::Skip => continue,
+                Unit::Error(message) => {
+                    report.errors.push(message);
+                    continue;
+                }
+                Unit::Module(name, descriptor) => (name, descriptor),
+            };
             let index = selected.iter().position(|item| item.name == name).unwrap_or_else(|| {
+                let roots = self.roots(&name);
                 selected.push(Selection {
                     name, roots, explicit: false, implicit: false, unit: None, inputs: Vec::new(), first_class: usize::MAX,
                 });
