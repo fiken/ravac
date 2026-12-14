@@ -934,3 +934,24 @@ fn missing_controlled_statements_match_javac() {
     .collect();
     compare_each("missing-statements", &sources, &[], &[]);
 }
+
+#[test]
+fn restricted_names_are_checked_before_recognizing_constructors() {
+    compare(
+        "restricted-constructor-names",
+        "T.java",
+        r#"class record { record(int i) {} }
+class yield { public <T> yield(T t) {} }
+class T { sealed() {} }
+enum permits { A; permits() {} }
+record var(int x) { var {} }
+"#,
+        &[],
+    );
+    compare(
+        "future-constructor-names",
+        "T.java",
+        "class record { record(int i) {} } class sealed { sealed() {} }",
+        &["--release", "11", "-Xlint:-options"],
+    );
+}

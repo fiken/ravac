@@ -450,8 +450,16 @@ impl<'a> Parser<'a> {
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
             let (ty, name, name_offset) = if constructor {
+                // javac parses the name as a type before recognizing the
+                // constructor, even when it differs from the class name.
+                self.restricted_type_warning(self.pos);
                 if !self.check_underscore_identifier() {
-                    if self.peek() != simple || class.implicitly_declared() {
+                    if restricted_type(self.peek(), self.release).is_some() {
+                        self.declaration_errors.push((
+                            return_offset,
+                            DeclarationError::RestrictedType(self.peek().into(), RestrictedUse::Here),
+                        ));
+                    } else if self.peek() != simple || class.implicitly_declared() {
                         self.report_syntax_error(
                             return_offset,
                             DeclarationError::MissingReturnType,
