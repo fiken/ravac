@@ -34,17 +34,52 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// `a` and the unresolved variables it depends on transitively.
     pub(super) fn cycle(&self, a: usize, remaining: &[usize]) -> Vec<usize> {
+        let mut available = vec![false; self.vars.len()];
+        for &i in remaining {
+            available[i] = true;
+        }
+        available[a] = false;
         let mut set = vec![a];
         let mut i = 0;
         while let Some(&b) = set.get(i) {
-            for d in self.depends(b) {
-                if remaining.contains(&d) && !set.contains(&d) {
-                    set.push(d);
-                }
+            let var = &self.vars[b];
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |d| {
+                    if d < available.len() && std::mem::take(&mut available[d]) {
+                        set.push(d);
+                    }
+                });
             }
             i += 1;
         }
         set
+    }
+
+    /// Every unresolved dependency of a must also reach a. Paths back
+    /// may pass through resolved variables, so reverse the full graph once.
+    fn closed_cycle(&self, a: usize, remaining: &[usize]) -> bool {
+        let cycle = self.cycle(a, remaining);
+        if cycle.len() <= 3 {
+            return cycle[1..].iter().all(|&d| self.depends_on(d, a));
+        }
+        let mut reverse = vec![vec![]; self.vars.len()];
+        for (i, var) in self.vars.iter().enumerate() {
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |j| {
+                    if let Some(edges) = reverse.get_mut(j) {
+                        edges.push(i);
+                    }
+                });
+            }
+        }
+        let mut seen = vec![false; self.vars.len()];
+        let mut pending = vec![a];
+        while let Some(i) = pending.pop() {
+            if !std::mem::replace(&mut seen[i], true) {
+                pending.extend_from_slice(&reverse[i]);
+            }
+        }
+        cycle.iter().all(|&d| seen[d])
     }
 
     // Resolve proper equality and lower bounds together before instantiating dependent captures.
@@ -380,11 +415,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .iter()
                             .copied()
                             .filter(free)
-                            .find(|&a| {
-                                self.cycle(a, &remaining)
-                                    .iter()
-                                    .all(|&d| d == a || self.depends_on(d, a))
-                            })
+                            .find(|&a| self.closed_cycle(a, remaining))
                             .or_else(|| remaining.iter().copied().find(free))
                     })
                     .unwrap_or(remaining[0]);

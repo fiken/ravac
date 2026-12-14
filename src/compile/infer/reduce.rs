@@ -1162,10 +1162,21 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             }
             let var = &self.vars[a];
+            // A declared recursive bound on a and the same bound propagated
+            // to b refer to a, not to each variable in turn.
+            let recursive = var.upper.iter().any(|t| {
+                let mut recursive = false;
+                visit(t, &mut |i| recursive |= i == a);
+                recursive
+            });
             for kind in [Bound::Eq, Bound::Upper, Bound::Lower] {
                 for bound in var.bounds(kind) {
                     match ivar(bound) {
-                        Some(b) if all.contains(&b) && self.equivalent(a, b, kind, &me) => {}
+                        Some(b) if all.contains(&b) => {
+                            if !reached[b] && (recursive || !self.equivalent(a, b, kind, &me)) {
+                                pending.push(b);
+                            }
+                        }
                         _ => visit(bound, &mut |i| pending.push(i)),
                     }
                 }
@@ -1202,15 +1213,6 @@ impl<'e> Solver<'_, '_, 'e> {
             return false;
         }
         let (a_type, b_type) = (me(a), me(b));
-        // A declared recursive bound on a and the same bound propagated
-        // to b refer to a, not to each variable in turn.
-        if self.vars[a].upper.iter().any(|t| {
-            let mut recursive = false;
-            visit(t, &mut |i| recursive |= i == a);
-            recursive
-        }) {
-            return false;
-        }
         [Bound::Eq, Bound::Upper, Bound::Lower]
             .into_iter()
             .all(|k| {
