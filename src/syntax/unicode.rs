@@ -411,13 +411,23 @@ pub(crate) fn surrogate_char(unit: u16) -> char {
     char::from_u32(SURROGATE_BASE + u32::from(unit - 0xD800)).unwrap()
 }
 
-pub(crate) fn is_reserved(ch: char) -> bool {
+fn is_reserved(ch: char) -> bool {
     u32::from(ch) >= SURROGATE_BASE
 }
 
-fn has_reserved(s: &str) -> bool {
+/// Encode a real character in the placeholder range as two surrogate placeholders.
+/// This is applied once, at the source and class-file input boundaries.
+pub(crate) fn push_scalar(out: &mut String, ch: char) {
+    if is_reserved(ch) {
+        out.extend(ch.encode_utf16(&mut [0; 2]).iter().copied().map(surrogate_char));
+    } else {
+        out.push(ch);
+    }
+}
+
+pub(crate) fn has_reserved(s: &str) -> bool {
     // U+10F800..=U+10FFFF is F4 8F A0..BF xx in UTF-8.
-    s.as_bytes()
+    s.as_bytes().contains(&0xF4) && s.as_bytes()
         .windows(3)
         .any(|w| w[0] == 0xF4 && w[1] == 0x8F && w[2] >= 0xA0)
 }

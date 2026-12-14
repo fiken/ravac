@@ -255,29 +255,18 @@ pub(super) fn finish_type(
 impl<'a> Parser<'a> {
     /// The value of the string literal just taken, with its unpaired surrogates restored.
     fn string_with_surrogates(&self, token: &str, value: String) -> Result<String> {
-        if let Some(ch) = value.chars().find(|&ch| unicode::is_reserved(ch)) {
-            return Err(format!(
-                "character U+{:X} in a string literal is unsupported",
-                u32::from(ch)
-            ));
-        }
         let start = self.words[self.pos - 1].0;
-        let mut surrogates = self
-            .source
-            .surrogates
-            .range(start..start + token.len())
-            .peekable();
-        if surrogates.peek().is_none() {
+        let mut surrogates = self.source.surrogates.range(start..start + token.len()).peekable();
+        if surrogates.peek().is_none() && !unicode::has_reserved(&value) {
             return Ok(value);
         }
-        let mut text = token.to_string();
-        for (&at, &unit) in surrogates.rev() {
-            let at = at - start;
-            let len = text[at..].chars().next().map_or(0, char::len_utf8);
-            text.replace_range(
-                at..at + len,
-                unicode::surrogate_char(unit).encode_utf8(&mut [0; 4]),
-            );
+        let mut text = String::with_capacity(token.len());
+        for (offset, ch) in token.char_indices() {
+            if let Some((_, &unit)) = surrogates.next_if(|&(&at, _)| at == start + offset) {
+                text.push(unicode::surrogate_char(unit));
+            } else {
+                unicode::push_scalar(&mut text, ch);
+            }
         }
         strings::decode(&text)
     }

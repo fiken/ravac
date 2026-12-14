@@ -95,7 +95,10 @@ pub(crate) fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     let Some(Slot::Utf(s)) = pool.get(usize::from(index)) else {
         return Err("invalid UTF-8 constant index".into());
     };
-    if let Ok(text) = cesu8::from_java_cesu8(s) {
+    use crate::syntax::unicode;
+    if let Ok(text) = cesu8::from_java_cesu8(s)
+        && !unicode::has_reserved(&text)
+    {
         return Ok(text);
     }
     // Modified UTF-8 can encode isolated UTF-16 surrogates.
@@ -111,15 +114,14 @@ pub(crate) fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     }
     let tail = cesu8::from_java_cesu8(&s[start..]).map_err(|e| e.to_string())?;
     units.extend(tail.encode_utf16());
-    Ok(Cow::Owned(
-        char::decode_utf16(units)
-            .map(|ch| {
-                ch.unwrap_or_else(|e| {
-                    crate::syntax::unicode::surrogate_char(e.unpaired_surrogate())
-                })
-            })
-            .collect(),
-    ))
+    let mut text = String::with_capacity(s.len());
+    for ch in char::decode_utf16(units) {
+        match ch {
+            Ok(ch) => unicode::push_scalar(&mut text, ch),
+            Err(e) => text.push(unicode::surrogate_char(e.unpaired_surrogate())),
+        }
+    }
+    Ok(Cow::Owned(text))
 }
 
 /// Callbacks from `walk_pairs` and `walk_element`, in the order of the bytes.

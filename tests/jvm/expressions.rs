@@ -782,7 +782,7 @@ fn unicode_identifiers_link_across_compilers() {
         r#"
         pub\u0000lic class Libr\u200dary {
             // An isolated surrogate in a comment: \udfff
-            public static final String S = "\ud800😀\u0000\udfff";
+            public static final String S = "\ud800😀\u0000\udfff\udbff\udfff";
             public static final int OK = 42;
             public static int €x = 3;
             public static int Ⅹá = 5;
@@ -844,7 +844,7 @@ fn unicode_identifiers_link_across_compilers() {
                     .args(["-Xverify:all", "-cp", out, "Main"])
             )
             .stdout,
-            b"15\n55297\n3\n42\n55296\n55357\n56832\n0\n57343\n"
+            b"15\n55297\n3\n42\n55296\n55357\n56832\n0\n57343\n56319\n57343\n"
         );
     }
 }
