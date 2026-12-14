@@ -1469,3 +1469,36 @@ public class X {
         &[],
     );
 }
+
+#[test]
+fn exhaustiveness_infers_the_enclosing_types_of_permitted_inner_classes() {
+    let diagnostics = compare_diagnostics(
+        "switch-exhaustive-inner-sealed",
+        &[(
+            "X.java",
+            r#"class X<T> {
+    static abstract sealed class J<T1, T2> permits X.S, A {}
+    static final class A extends J<Integer, String> {}
+    final class S<U> extends J<T, U> {}
+    static int missing(J<Integer, String> j) { return switch (j) { case A a -> 42; }; }
+    static int covered(J<Integer, String> j) { return switch (j) { case A a -> 42; case X.S s -> 1; }; }
+    static abstract sealed class K<T1> permits N.I, N.M.D, N.Q, N.P, B {}
+    static final class B extends K<String> {}
+    static class N<V extends Number> {
+        final class I extends K<V> {}
+        class M<W> { final class D extends K<W> {} }
+        static final class P extends K<Integer> {}
+        sealed class Q<Z> extends K<V> {}
+        final class R<Z> extends Q<Z> {}
+    }
+    static int bounded(K<String> k) { return switch (k) { case B b -> 1; case N.M.D d -> 2; }; }
+    static int nested(K<String> k) { return switch (k) { case B b -> 1; }; }
+    static int number(K<Integer> k) { return switch (k) { case N.I i -> 1; case N.M.D d -> 2; case N.P p -> 3; }; }
+    static int wildcard(K<? extends Number> k) { return switch (k) { case N.I i -> 1; case N.M.D d -> 2; case N.Q q -> 3; case N.P p -> 4; }; }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("not.exhaustive").count(), 3);
+}

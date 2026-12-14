@@ -1382,7 +1382,8 @@ fn covers_columns(
     let mut exhaustive = true;
     for child in children {
         let subclass = classes.get(child)?;
-        let ty = if matches!(subclass.declaration_type(), Type::Parameterized(..)) {
+        let instance = types::instance_type(classes, subclass)?;
+        let ty = if matches!(instance, Type::Parameterized(..) | Type::Member(..)) {
             match infer::pattern_type(classes, subclass, &selector) {
                 Some(ty) => ty,
                 None => continue,

@@ -22,16 +22,35 @@ pub(in crate::compile) fn pattern_type(
     }
     let mut solver = Solver::new(classes);
     solver.variable_supertypes = true;
-    let pattern = solver.constructor_type(class, None, None)?.result;
+    let pattern = solver.open_type(class)?;
     let parameters = solver.vars.len();
     let mut expressions = vec![];
     components(source, &mut expressions);
     for expression in &expressions {
-        let Type::Parameterized(name, args) = expression else {
-            continue;
+        let (outer, leaf) = match expression {
+            Type::Member(outer, inner) => (Some(&**outer), &**inner),
+            expression => (None, expression),
         };
-        let Type::Parameterized(_, projected) = solver.supertype(&pattern, name)? else {
-            return None;
+        let (name, args): (_, &[Type]) = match leaf {
+            Type::Parameterized(name, args) => (name, args),
+            Type::Object(name) if outer.is_some() => (name, &[]),
+            _ => continue,
+        };
+        let projected = types::as_super(classes, &pattern, name).ok()??;
+        let projected = match (projected, outer) {
+            // Wildcards of an enclosing type are captured, but are no inference variables.
+            (Type::Member(from, inner), Some(to)) => {
+                let to = types::capture_at(classes, to.clone(), CaptureSite::None);
+                solver.same_outer(&from, &to).ok()?;
+                *inner
+            }
+            (projected, None) => projected,
+            _ => return None,
+        };
+        let projected = match projected {
+            Type::Parameterized(_, args) => args,
+            _ if args.is_empty() => vec![],
+            _ => return None,
         };
         // A wildcard's capture is an inference variable too.
         let first = solver.vars.len();
@@ -59,7 +78,11 @@ pub(in crate::compile) fn pattern_type(
                 Type::Super(lower) => solver.subtype(lower, &variable).ok()?,
                 _ => {}
             }
-            if let Some(declared) = types::wildcard_upper(classes, name, &captured, i)
+            let declared = match outer {
+                Some(outer) => member_bound(classes, outer, name, &captured, i),
+                None => types::wildcard_upper(classes, name, &captured, i),
+            };
+            if let Some(declared) = declared
                 && !is_object(&declared)
             {
                 solver.subtype(&variable, &declared).ok()?;
@@ -85,32 +108,84 @@ pub(in crate::compile) fn pattern_type(
         return None;
     }
     // The type argument is the upward projection of the fresh type variable.
-    let args = (0..parameters)
+    let args: Vec<_> = (0..parameters)
         .map(|i| {
             if let Some(t) = &instantiated[i] {
-                return t.clone();
+                return Some(t.clone());
             }
             let var = &solver.vars[i];
             let bound = upper_bound(&solver, &instantiated, i, &mut vec![]);
             if !is_object(&bound) {
                 if matches!(bound, Type::Error(_)) {
-                    return Type::Wildcard;
+                    return Some(Type::Wildcard);
                 }
                 // The projection keeps no bound that the declared one implies.
                 let declared = var.upper.iter().take(var.declared_upper_count);
                 if !declared.clone().all(proper)
                     || !solver.assignable(&Type::from_bounds(declared.cloned().collect()), &bound)
                 {
-                    return Type::Extends(bound.into());
+                    return Some(Type::Extends(bound.into()));
                 }
             }
-            match var.lower.iter().find(|t| proper(t)) {
+            Some(match var.lower.iter().find(|t| proper(t)) {
                 Some(lower) => Type::Super(lower.clone().into()),
                 None => Type::Wildcard,
-            }
+            })
         })
         .collect();
-    Some(Type::Parameterized(class.name.clone().into(), args))
+    Some(substitute(&pattern, &args))
+}
+
+/// The bound of formal `index` of the inner class `name`, selected from `outer`.
+fn member_bound(
+    classes: &Classes<'_>,
+    outer: &Type,
+    name: &crate::syntax::ClassRef,
+    args: &[Type],
+    index: usize,
+) -> Option<Type> {
+    let class = classes.get(name).ok()?;
+    let inner = Type::Parameterized(name.clone(), args.to_vec());
+    let site = Type::Member(outer.clone().into(), inner.into());
+    let vars = types::bindings(classes, class, &site).ok()?;
+    let (formals, _) = formals(class.signature.as_deref()?)?;
+    let bounds = formals.get(index)?.1.iter();
+    Some(Type::from_bounds(
+        bounds.map(|bound| ty(&mut &**bound, &vars)).collect::<Option<_>>()?,
+    ))
+}
+
+impl Solver<'_, '_, '_> {
+    /// `class` with inference variables for its type parameters and, as in javac's `allparams`,
+    /// for those of its enclosing types, which come first.
+    fn open_type(&mut self, class: &Class) -> Option<Type> {
+        let enclosing = match class.outer_instance() {
+            Some(outer) => Some(self.open_type(self.classes.get(outer).ok()?)?),
+            None => None,
+        };
+        let own = match class.declaration_type() {
+            Type::Parameterized(..) => {
+                self.constructor_type(class, None, enclosing.as_ref())?.result
+            }
+            plain => plain,
+        };
+        Some(qualify_diamond(enclosing.as_ref(), own))
+    }
+
+    fn same_outer(&mut self, from: &Type, to: &Type) -> Outcome {
+        let args = |t: &Type| match t {
+            Type::Parameterized(_, args) => args.clone(),
+            _ => vec![],
+        };
+        let (from, to) = match (from, to) {
+            (Type::Member(from, a), Type::Member(to, b)) => {
+                self.same_outer(from, to)?;
+                (args(a), args(b))
+            }
+            (from, to) => (args(from), args(to)),
+        };
+        from.iter().zip(&to).try_for_each(|(from, to)| self.equal(from, to))
+    }
 }
 
 /// The upward projection of variable `i`'s fresh type variable: the glb of its projected upper
