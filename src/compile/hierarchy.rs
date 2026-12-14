@@ -464,15 +464,16 @@ fn check_cyclic_selections<'a>(
 ) -> Result<()> {
     enum Step<'a> {
         Enter(&'a str),
-        Base(&'a str, &'a SupertypeSite, usize),
-        Select(&'a str, &'a str, usize, usize),
+        Base(&'a Class, &'a str, &'a SupertypeSite, usize),
+        Cycle(&'a str),
+        Select(&'a Class, &'a [(String, usize)], &'a str, usize),
         PublishParent(&'a str),
         Finish(&'a str),
     }
     let mut steps = vec![Step::Enter(&root.name)];
     let mut active = HashMap::default();
     let mut erroneous = HashSet::default();
-    while let Some(step) = steps.pop() {
+    'steps: while let Some(step) = steps.pop() {
         match step {
             Step::Enter(name) => {
                 let Some(class) = classes.source_class(name) else {
@@ -487,24 +488,32 @@ fn check_cyclic_selections<'a>(
                 active.insert(name, false);
                 let file = locations[name].0;
                 steps.push(Step::Finish(name));
+                steps.push(Step::Cycle(name));
                 for (base, site) in class.interfaces.iter().zip(&sites.interfaces).rev() {
-                    steps.push(Step::Base(base, site, file));
+                    steps.push(Step::Base(class, base, site, file));
                 }
                 steps.push(Step::PublishParent(name));
                 if let Some((base, site)) = class.parent.as_ref().zip(sites.parent.as_ref()) {
-                    steps.push(Step::Base(base, site, file));
+                    steps.push(Step::Base(class, base, site, file));
                 }
             }
-            Step::Base(base, site, file) => {
+            Step::Base(class, base, site, file) => {
                 steps.push(Step::Enter(base));
                 let mut member = base;
-                for (owner, offset) in site.qualifiers.iter().rev() {
-                    steps.push(Step::Select(owner, member, file, *offset));
+                for (i, (owner, _)) in site.qualifiers.iter().enumerate().rev() {
+                    steps.push(Step::Select(class, &site.qualifiers[..=i], member, file));
+                    if owner == &class.name {
+                        // Looking up the class's own member forces its header immediately.
+                        steps.push(Step::Cycle(owner));
+                    }
                     steps.push(Step::Enter(owner));
                     member = owner;
                 }
             }
-            Step::Select(owner, binary, file, offset) => {
+            Step::Select(class, qualifiers, binary, file) => {
+                let Some((owner, offset)) = qualifiers.last() else {
+                    continue;
+                };
                 let Some(member) = classes.find(binary)? else {
                     continue;
                 };
@@ -518,8 +527,39 @@ fn check_cyclic_selections<'a>(
                 if owner != declaring && !visible_header_base(classes, owner, declaring, &active)? {
                     report(
                         file,
-                        offset,
+                        *offset,
                         crate::syntax::missing::member_type_message(classes, owner, simple, raw)?,
+                    );
+                } else if owner == declaring
+                    && member.flags & PRIVATE != 0
+                    && !classes.type_accessible(member, class)?
+                {
+                    // Attribute only the first inaccessible member of an independent
+                    // qualifier. A cyclic or unpublished base can invalidate the
+                    // selection before the member itself is resolved.
+                    for (name, _) in qualifiers {
+                        let Some(qualifier) = classes.find(name)? else {
+                            continue 'steps;
+                        };
+                        if depends_on(qualifier, name, classes, &HashSet::default())?
+                            || visible_header_base(classes, &class.name, name, &active)?
+                            || visible_header_base(classes, name, &class.name, &active)?
+                            || !classes.type_accessible(qualifier, class)?
+                        {
+                            continue 'steps;
+                        }
+                    }
+                    let owner = classes.qualified_name(owner);
+                    let name = classes.qualified_name(binary);
+                    let (name, owner) = if raw {
+                        (name.as_str(), owner.as_str())
+                    } else {
+                        (simple, owner.rsplit('.').next().unwrap())
+                    };
+                    report(
+                        file,
+                        *offset,
+                        crate::diagnostics::member_access_message(name, owner, member.flags, raw),
                     );
                 }
             }
@@ -528,6 +568,8 @@ fn check_cyclic_selections<'a>(
             }
             Step::Finish(name) => {
                 active.remove(name);
+            }
+            Step::Cycle(name) => {
                 if let Some(index) = cycles.iter().position(|c| c.0 == name) {
                     let (_, file, offset, message) = cycles.remove(index);
                     if erroneous.is_empty()

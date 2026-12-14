@@ -241,6 +241,50 @@ fn member_supertypes_complete_their_qualifier() {
 }
 
 #[test]
+fn private_supertype_access_is_reported_in_cycle_completion_order() {
+    let owner = "class Other { private interface I {} private static class Inner { private interface I {} } }";
+    for header in [
+        "implements X.P, Other.I",
+        "implements Other.I, X.P",
+        "extends X implements Other.I",
+        "extends X.A implements Other.Inner.I",
+    ] {
+        let source = format!(
+            "class X {header} {{ private interface P {{}} static class A {{}} }} {owner}"
+        );
+        let errors = compare_diagnostics(
+            "private-supertype-cycle",
+            &[("X.java", &source)],
+            &[],
+        );
+        assert!(errors.contains("compiler.err.report.access"));
+        assert!(errors.contains("compiler.err.cyclic.inheritance"));
+    }
+}
+
+#[test]
+fn cyclic_qualifiers_suppress_private_access_cascades() {
+    let owner = "class Q extends Q { static class Y { private interface I {} } }";
+    let user = "class X extends X implements Q.Y.I {}";
+    for source in [
+        format!("{user} {owner}"),
+        format!("{owner} {user}"),
+        format!("class R extends Q {{}} {user} class Q extends R {{ static class Y {{ private interface I {{}} }} }}"),
+        "class X extends Y implements Y.I {} class Y extends X { private interface I {} }".into(),
+        "class X extends Q implements X.P, Q.Y.I { interface P {} }
+         class Q { static class Y { private interface I {} } }".into(),
+    ] {
+        let errors = compare_diagnostics(
+            "cyclic-supertype-access",
+            &[("X.java", &source)],
+            &[],
+        );
+        assert!(errors.contains("compiler.err.cyclic.inheritance"));
+        assert!(!errors.contains("compiler.err.report.access"));
+    }
+}
+
+#[test]
 fn intersecting_member_supertype_cycles_report_one_error() {
     let text = compare_diagnostics(
         "member-supertype-intersecting-cycles",
