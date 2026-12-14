@@ -4645,6 +4645,35 @@ fn lifted_wildcard_overloads_check_inherited_and_repeated_bounds() {
 }
 
 #[test]
+fn bounded_nested_results_share_inference_with_concrete_arguments() {
+    let output = compare_program(
+        "nested-bounded-results",
+        r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends Number> X plain() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Comparable<?> o) { return "comparable"; }
+    static String serial(Object o) { return "object"; }
+    static String serial(java.io.Serializable o) { return "serial"; }
+    public static void main(String[] args) {
+        var a = first(number(), "s");
+        var b = first("s", number());
+        var c = first(text(), 1);
+        var d = first(number(), 1);
+        var e = first(text(), "s");
+        var f = first(plain(), "s");
+        System.out.println(pick(a) + " " + pick(b) + " " + pick(c));
+        System.out.println(pick(d) + " " + pick(e) + " " + serial(f));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object object object\ncomparable comparable object\n");
+}
+
+#[test]
 fn nested_calls_keep_the_common_lower_bound_until_an_argument_changes_it() {
     let mut nested = String::from("\"value\"");
     for _ in 0..16 {

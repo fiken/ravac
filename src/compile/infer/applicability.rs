@@ -395,7 +395,17 @@ pub(in crate::compile) fn undetermined_invocation(
         solver.uninferred_nodes = true;
     }
     let known = solver.determined(false);
-    if known[..own].iter().all(|known| *known) {
+    // A proper lower bound alone need not determine the return variable.
+    // In first(value(), "s"), with <X extends Number> X value(), String
+    // conflicts with X's declared upper bound. Resolve T and X together
+    // so the failed instantiation can roll back to Object.
+    if known[..own].iter().all(|known| *known)
+        && !ivar(&result).is_some_and(|r| solver.vars[r].lower.iter().filter_map(ivar).any(|x| {
+            let var = &solver.vars[x];
+            x >= own && !known[x]
+                && var.upper.iter().take(var.declared_upper_count).any(|t| !is_object(t))
+        }))
+    {
         return None;
     }
     let mut nodes = std::mem::take(&mut solver.deferred);
