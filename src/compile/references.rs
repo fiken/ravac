@@ -4590,6 +4590,11 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
+        if !qualified
+            && let Some(missing) = self.missing_class_path_argument(base, &owner_type, false)?
+        {
+            return self.reference_diagnostic(offset, false, target, BodyError::MissingClassFile(missing));
+        }
         if functional.invalid_implementation {
             if !qualified {
                 self.discard(&owner_type);

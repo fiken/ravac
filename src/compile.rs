@@ -4001,15 +4001,27 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(actual) => self.accessed_field_type(owner, actual, field, usage, offset)?,
             None => types::declared_field_type(self.classes, field).into_owned(),
         };
-        if owner.binary_on_class_path
-            && !field.ty.direct_arguments().is_empty()
-            && !field.ty.contains_variable(&|_| true)
-        {
-            self.class_path_value = offset.map(ClassPathValue::all);
-        }
-        if owner.binary_on_class_path
+        // Selecting a field can expose a class path argument just like
+        // invoking an accessor, e.g. Box<Missing>.item of type T.
+        let projected = self.class_path_value.as_ref()
+            .filter(|v| !matches!(ty, Type::Array(..)) && receiver.and_then(value_site) == Some(v.site))
+            .and_then(|v| {
+                let receiver = receiver_type.as_ref()?;
+                let projected = v.project(receiver, &ty, offset?)?;
+                if v.positions.is_some()
+                    && let Some(class) = self.classes.find(receiver.declared_name()?).ok()?
+                {
+                    let declared = class.declaration_type();
+                    let (member, _) = types::field_type(self.classes, owner, &declared, field).ok()?;
+                    return v.project(&declared, &member, offset?);
+                }
+                Some(projected)
+            });
+        if (owner.binary_on_class_path || projected.is_some())
             && let Some(site) = offset
-            && let Some(missing) = self.classes.missing_binary_result(&field.ty)?
+            && let Some(missing) = self.classes.missing_binary_result(
+                if projected.is_some() { &ty } else { &field.ty }
+            )?
         {
             if loaded {
                 self.code.op(0x57, -1);
@@ -4020,6 +4032,15 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.case_error(site, BodyError::MissingClassFile(missing))?;
             return Ok(Member::Missing);
+        }
+        if !ty.direct_arguments().is_empty() {
+            if owner.binary_on_class_path && !field.ty.direct_arguments().is_empty()
+                && !field.ty.contains_variable(&|_| true)
+            {
+                self.class_path_value = offset.map(ClassPathValue::all);
+            } else if projected.is_some() {
+                self.class_path_value = projected;
+            }
         }
         let checkpoint = self.pool.checkpoint();
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
@@ -5733,7 +5754,22 @@ impl<'a, 'p> Context<'a, 'p> {
         // argument's type into the unnamed module. Check its declaration,
         // and follow concrete receiver arguments through generic accessors.
         let projected = class_path_receiver.and_then(|v| {
-            v.project(receiver_type.as_ref()?, &result, site?.arguments)
+            let receiver = receiver_type.as_ref()?;
+            let offset = site?.arguments;
+            let projected = v.project(receiver, &result, offset)?;
+            // Receiver and inferred method arguments can have the same
+            // binary name while only one belongs to the class path.
+            if (method.generic() || v.positions.is_some())
+                && let Some(class) = self.classes.find(receiver.declared_name()?).ok()?
+            {
+                let declared = class.declaration_type();
+                if let Some(signature) = types::shared_signature(
+                    self.classes, method.owner, method.method, &declared,
+                ) {
+                    return v.project(&declared, &signature.result, offset);
+                }
+            }
+            Some(projected)
         });
         if (projected.is_some() || method.owner.binary_on_class_path)
             && let Some(site) = site

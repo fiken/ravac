@@ -2522,8 +2522,17 @@ fn class_path_exports_are_resolved_for_the_declaring_module() {
             public static <T> T id(T value) { return value; }
             public static <T> java.util.List<T> list(T value) { return java.util.List.of(value); }
             public Box<String> box;
-            public static class Box<A> {
+            public Box<hidden.H> hiddenBox;
+            public static class Box<A> extends Base<A> {}
+            public static class Base<A> {
                 public <B> java.util.Map<A, B> pair(B value) { return null; }
+                public <B> Pair<A, B> mix(B value) { return null; }
+            }
+            public static class Pair<K, V> extends Entries<V, K> {}
+            public static class Entries<V, K> {
+                public K key;
+                public V value;
+                public V getValue() { return value; }
             }
         }"#);
     success(jdk("javac").current_dir(&w.0).args(["-cp", "mods/base", "-d", "lib", "cp/Lib.java"]));
@@ -2543,8 +2552,17 @@ fn class_path_exports_are_resolved_for_the_declaring_module() {
         Object g(api.Api a) { return cp.Lib.list(a.h).get(0); }
         Object h(api.Api a) { return cp.Lib.id(a.list).get(0); }
         Object i(api.Api a, cp.Lib lib) { var x = lib.box.pair(a.h); return x; }
+        Object j(api.Api a, cp.Lib lib) { return lib.hiddenBox.mix(a.h).value; }
+        Object k(api.Api a, cp.Lib lib) { return lib.hiddenBox.mix(a.h).getValue(); }
     }"#);
-    accepted(&w, "generic", &["-p", "mods", "--add-modules", "base", "-cp", "lib", "T.java"]);
+    let args = ["-p", "mods", "--add-modules", "base", "-cp", "lib", "T.java"];
+    accepted(&w, "generic", &args);
+    // Both arguments have the binary name hidden.H, but only the key
+    // came from the class path. The inherited field swaps their order.
+    write(&w.0, "T.java", r#"class T {
+        Object f(api.Api a, cp.Lib lib) { return lib.hiddenBox.mix(a.h).key; }
+    }"#);
+    rejected(&w, "mixed", &args);
 }
 
 #[test]
@@ -2558,6 +2576,10 @@ fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
             public List<? extends Missing> wildcard;
             public Box<Missing> box;
             public static class Box<A> {
+                public A item;
+                public A[] array;
+                public List<A> items;
+                public Box<A> next;
                 public <B> Map.Entry<A, B> pair(B value) { return null; }
             }
         }"#);
@@ -2568,6 +2590,9 @@ fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
         ("wildcard", "var v = a.wildcard; return null;"),
         ("array", "return a.arrays == null;"),
         ("mixed", "return a.box.pair(1).getKey();"),
+        ("field", "return a.box.item;"),
+        ("field-chain", "return a.box.next.items.get(0);"),
+        ("reference", "return (Runnable) a.values::clear;"),
         ("chained", "var v = a.values.iterator(); return v;"),
         ("argument", "return java.util.List.copyOf(a.values);"),
         ("left", "return b ? a.values : null;"),
@@ -2582,6 +2607,9 @@ fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
     }
     write(&w.0, "T.java", r#"class T {
         Object get(Api a) { return a.values; }
+        Object field(Api a) { return a.box.items; }
+        Object array(Api a) { return a.box.array; }
+        Runnable reference(Api a) { return a.wildcard::clear; }
         boolean check(Api a) { return a.wildcard == null; }
         Object value(Api a) { return a.box.pair(1).getValue(); }
         long size(Api a) { return a.values.stream().count(); }
