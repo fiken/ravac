@@ -2186,6 +2186,37 @@ fn unrelated_classes_below_sealed_types_are_disjoint() {
 }
 
 #[test]
+fn sealed_diamonds_are_disjoint_from_unrelated_interfaces_before_javac_24() {
+    compare_diagnostics(
+        "sealed-diamond-disjoint",
+        &[(
+            "X.java",
+            r#"class X {
+    interface Plugin {}
+    sealed interface Node permits Expr, Literal, Leaf {}
+    sealed interface Expr extends Node permits Literal, Leaf {}
+    static final class Leaf implements Node, Expr {}
+    static final class Literal implements Expr, Node {}
+    static Object cast(Plugin p) { return (Node) p; }
+    static Object back(Node n) { return (Plugin) n; }
+    static boolean test(Plugin p) { return p instanceof Node; }
+    sealed interface A permits B, C {}
+    sealed interface B extends A permits D {}
+    sealed interface C extends A permits D {}
+    sealed interface D extends B, C permits E {}
+    static final class E implements D {}
+    sealed interface S permits T, U {}
+    static final class T implements S {}
+    static final class U implements S {}
+    static Object both(A a) { return (S) a; }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn erroneous_operands_of_primitive_type_tests_are_not_checked() {
     if common::javac_major() < 25 {
         return;

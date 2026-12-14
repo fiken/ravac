@@ -12,8 +12,10 @@ fn disjoint_unseen<'a>(
     seen: &mut HashSet<(&'a str, &'a str)>,
 ) -> Result<bool> {
     let interface = |c: &Class| c.flags & INTERFACE != 0;
+    // javac 24 takes a pair that it meets again as not disjoint. An earlier javac compares it again,
+    // and every answer before was that it is.
     if !seen.insert((&a.name, &b.name)) {
-        return Ok(false);
+        return Ok(classes.compiler_level < 24);
     }
     // The class comes first.
     let (a, b) = match interface(a) && !interface(b) {
@@ -41,7 +43,12 @@ fn disjoint_unseen<'a>(
         _ => return Ok(false),
     };
     for child in children {
-        if !disjoint_unseen(classes, classes.get(child)?, other, seen)? {
+        let child = classes.get(child)?;
+        let (a, b) = match classes.compiler_level < 24 {
+            true => (child, other),
+            false => (other, child),
+        };
+        if !disjoint_unseen(classes, a, b, seen)? {
             return Ok(false);
         }
     }
