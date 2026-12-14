@@ -8362,7 +8362,6 @@ NullReferenceTest.testBug304416
 NullReferenceTest.testBug305590
 NullReferenceTest.testBug313870
 NullReferenceTest.testBug313870b
-NullReferenceTest.testBug313870c
 NullReferenceTest.testBug317829a
 NullReferenceTest.testBug317829a2
 NullReferenceTest.testBug317829b

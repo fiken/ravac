@@ -49,7 +49,7 @@ Measured on December 11, 2026, on an Apple M5 Max (18 cores) with ravac 3664af5c
 |---|---:|
 | OpenJDK 21 javac tests | 3,747 of 3,747 active |
 | OpenJDK 25 javac tests | 3,931 of 3,931 active |
-| ECJ compiler tests, compared with javac | 13,274 cases |
+| ECJ compiler tests, compared with javac | 13,273 cases |
 
 Nine OpenJDK 21 tests and four OpenJDK 25 tests are marked `@ignore` and not counted. Details: [OpenJDK 21](openjdk-21-javac.json), [OpenJDK 25](openjdk-25-javac.json), [ECJ passed list](ecj/passed.txt).
 

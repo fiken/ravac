@@ -28,7 +28,9 @@ JAVA_OPTS = ["-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8"]
 # identity hash codes, so the reported interface pair varies between runs.
 # InterfaceMethodsTest._testBridge04: the order of the name clash pair follows identity hash codes
 # too (javac 21 --release 21 flips with -XX:hashCode=2).
-DISABLED = {"GenericTypeTest._test1397", "MethodVerifyTest.test140", "InterfaceMethodsTest._testBridge04"}
+# NullReferenceTest.testBug313870c: prints depending on the parity of System.currentTimeMillis().
+DISABLED = {"GenericTypeTest._test1397", "MethodVerifyTest.test140", "InterfaceMethodsTest._testBridge04",
+            "NullReferenceTest.testBug313870c"}
 
 
 def fetch(args):
