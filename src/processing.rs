@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode};
 #[derive(Default)]
 pub(crate) struct Processing<'a> {
     pub options: Vec<&'a OsString>,
+    pub source_output: Option<&'a Path>,
     pub plugins: Vec<&'a str>,
     vm: &'a [OsString],
     mode: Option<&'a str>,
@@ -51,6 +52,9 @@ impl<'a> Processing<'a> {
                     let name = if option == "-processorpath" { "--processor-path" } else { option };
                     return Err(command_error("compiler.err.req.arg", &[&name]));
                 };
+                if option == "-s" {
+                    self.source_output = Some(Path::new(value));
+                }
                 self.options.push(arg);
                 self.options.push(value);
             }

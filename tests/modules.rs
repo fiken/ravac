@@ -1908,3 +1908,16 @@ fn native_header_directory_is_checked_even_without_native_methods() {
     rejected(&w, "plain", &["-h", "headers", "T.java"]);
     assert_eq!(fs::read(w.0.join("headers")).unwrap(), b"keep");
 }
+
+#[test]
+fn output_directories_are_checked_in_javac_order() {
+    let w = Workspace::new("output-directory-order");
+    write(&w.0, "T.java", "class T {}");
+    for f in ["bad-d", "bad-s", "bad-h"] {
+        write(&w.0, f, "keep");
+    }
+    rejected(&w, "all", &["-h", "bad-h", "-s", "bad-s", "-d", "bad-d", "T.java"]);
+    rejected(&w, "two", &["-h", "bad-h", "-s", "bad-s", "T.java"]);
+    rejected(&w, "disabled", &["-s", "bad-s", "-proc:none", "T.java"]);
+    accepted(&w, "last", &["-s", "bad-s", "-s", "other", "T.java"]);
+}

@@ -356,7 +356,13 @@ fn run() -> Result<ExitCode> {
         &mut messages,
     );
     let mut invalid = resolved.is_err();
-    let invalid_output = explicit_dest.then_some(&dest).into_iter().chain(header_dir.as_ref())
+    let invalid_output = [
+        explicit_dest.then_some(dest.as_path()),
+        processing.source_output,
+        header_dir.as_deref(),
+    ]
+        .into_iter()
+        .flatten()
         .find(|path| path.exists() && !path.is_dir());
     if let Some(path) = invalid_output {
         // javac looks at the other options only after this.
