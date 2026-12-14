@@ -213,7 +213,7 @@ impl<'s> Headers<'s> {
         let direct = syntax::Lookup {
             import_roots,
             historical_signatures: libraries.historical_signatures(),
-            verify_builtins: binary.fail_complete.is_some(),
+            verify_builtins: binary.no_system || binary.fail_complete.is_some(),
             bad_class: &|n| {
                 let bad = libraries.is_bad_class(n);
                 if bad {
@@ -358,7 +358,7 @@ impl<'s> Headers<'s> {
                 let inherited = syntax::Lookup {
                     import_roots,
                     historical_signatures: libraries.historical_signatures(),
-                    verify_builtins: binary.fail_complete.is_some(),
+                    verify_builtins: binary.no_system || binary.fail_complete.is_some(),
                     bad_class: &|n| libraries.is_bad_class(n),
                     bad_sources: &libraries.bad_sources,
                     print_type: &|t| diagnostics::TypePrinter::new(libraries).print(t),

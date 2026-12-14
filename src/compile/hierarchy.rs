@@ -912,6 +912,10 @@ pub(super) fn check_implementations<'a>(
     let object = classes.find("java/lang/Object")?;
     let receiver = types::instance_type(classes, class)?;
     let unimplemented = std::cell::OnceCell::new();
+    // An enum can leave inherited abstract methods to the constant bodies.
+    let constant_bodies = class.is_enum_declaration()
+        && matches!(&class.sealing, Sealing::Sealed(children)
+            if children.len() == class.fields.iter().filter(|f| f.flags & ENUM != 0).count());
     let first_unimplemented = || {
         unimplemented
             .get_or_init(|| clashes::first_unimplemented_abstract(classes, class, raw))
@@ -925,6 +929,7 @@ pub(super) fn check_implementations<'a>(
             .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
         {
             if flags & ABSTRACT == 0
+                && !constant_bodies
                 && required.generic()
                 && matches!(required.ret, Type::Variable(..))
                 && let Some(message) = first_unimplemented()
@@ -1059,10 +1064,7 @@ pub(super) fn check_implementations<'a>(
             {
                 continue;
             }
-            if class.is_enum_declaration()
-                && matches!(&class.sealing, Sealing::Sealed(children)
-                    if children.len() == class.fields.iter().filter(|f| f.flags & ENUM != 0).count())
-            {
+            if constant_bodies {
                 flags |= ABSTRACT;
             } else if flags & ABSTRACT == 0 && searched(owner)? {
                 // javac's error types match any parameter type.

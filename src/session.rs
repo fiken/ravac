@@ -65,10 +65,23 @@ pub fn compile(
         &import_roots,
         duplicate_names,
     );
+    // With --system none the compilation itself can supply java.base.
+    // Wait for Enter to index source packages before diagnosing its absence.
+    if binary.no_system
+        && binary.system_modules()?.module("java.base").is_none()
+        && (session.module.is_none_or(|m| m.unit.name() != "java.base")
+            || !libraries.has_package("java/lang", false)?)
+    {
+        let key = "compiler.err.no.java.lang";
+        lint.expected.report(Some(key));
+        diagnosticln!("{}", crate::messages::error_line(draw_diagnostics, key, &[]));
+        lint.error_count += 1;
+        return Ok(Outcome::Done(ExitCode::FAILURE));
+    }
     let lookup = syntax::Lookup {
         import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
-        verify_builtins: binary.fail_complete.is_some(),
+        verify_builtins: binary.no_system || binary.fail_complete.is_some(),
         bad_class: &|n| libraries.is_bad_class(n),
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),

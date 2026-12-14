@@ -1518,3 +1518,51 @@ fn descriptor_sees_packages_and_services_in_its_binary_patch() {
     write(root, "module-info.java", "module client { exports p; }");
     rejected(&w, "foreign-patch", &["--patch-module", "java.base=classes", "module-info.java"]);
 }
+
+#[test]
+fn openjdk_interim_module_owns_its_source_packages() {
+    let w = Workspace::new("jdk-interim-packages");
+    write(&w.0, "module-info.java", "module java.compiler.interim { uses javax.lang.model.element.Element; }");
+    write(&w.0, "Element.java", "package javax.lang.model.element; public interface Element {}");
+    write(&w.0, "Processor.java", "package javax.annotation.processing; import javax.lang.model.element.*; public interface Processor { Element get(); }");
+    accepted(&w, "interim", &["module-info.java", "Processor.java", "Element.java"]);
+}
+
+#[test]
+fn openjdk_unresolved_export_targets_follow_options_lint() {
+    let w = Workspace::new("jdk-export-lint");
+    write(&w.0, "Test.java", "class Test {}");
+    let export = "java.base/jdk.internal.misc=missing.module";
+    accepted(&w, "suppressed", &["-Xlint:all", "-Werror", "--add-exports", export, "-Xlint:-options", "Test.java"]);
+    rejected(&w, "enabled", &["-Xlint:options", "-Werror", "--add-exports", export, "Test.java"]);
+}
+
+#[test]
+fn openjdk_system_none_can_compile_java_base_from_source() {
+    let w = Workspace::new("jdk-system-none");
+    write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "java/lang/Object.java", "package java.lang; public class Object {}");
+    write(&w.0, "Foo.java", "package java.lang; class Foo { Object o; }");
+    accepted(&w, "base", &["--system", "none", "module-info.java", "java/lang/Object.java", "Foo.java"]);
+    let object = w.0.join("base-ravac/java/lang/Object.class");
+    let info = success(jdk("javap").arg("-v").arg(object));
+    assert!(String::from_utf8(info.stdout).unwrap().contains("super_class: #0"));
+    write(&w.0, "Foo.java", "package java.lang; class Foo { String s; }");
+    rejected(&w, "no-string", &["--system", "none", "module-info.java", "java/lang/Object.java", "Foo.java"]);
+    rejected(&w, "no-base", &["--system", "none", "java/lang/Object.java"]);
+    let w = Workspace::new("jdk-no-system");
+    write(&w.0, "Test.java", "class Test {}");
+    assert!(rejected(&w, "missing", &["--system=none", "Test.java"]).contains("compiler.err.no.java.lang"));
+}
+
+#[test]
+fn openjdk_export_target_on_module_source_path() {
+    let w = Workspace::new("jdk-source-target");
+    write(&w.0, "src/m/module-info.java", "module m { exports p to n; }");
+    write(&w.0, "src/m/p/P.java", "package p; public class P {}");
+    let args = ["-Xlint:all", "-Werror", "--module-source-path", "src",
+                "src/m/module-info.java", "src/m/p/P.java"];
+    rejected(&w, "missing", &args);
+    write(&w.0, "src/n/module-info.java", "module n {}");
+    accepted(&w, "present", &args);
+}

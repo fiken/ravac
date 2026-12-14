@@ -710,6 +710,7 @@ impl<'a> Parser<'a> {
         issues.extend(bases);
         issues.extend(tail);
         self.imports.lexical_owners.push(name.clone());
+        let explicit_parent = sites.parent.is_some();
         Ok(Class {
             declaration_type_cache: Default::default(),
             field_index: Default::default(),
@@ -733,7 +734,7 @@ impl<'a> Parser<'a> {
             annotations,
             signature: generic.then_some(signature),
             definition: definition.map(Box::new),
-            parent: Some(parent),
+            parent: (name != "java/lang/Object" || explicit_parent).then_some(parent),
             interfaces,
             name,
             flags,

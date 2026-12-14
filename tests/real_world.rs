@@ -202,3 +202,18 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn openjdk_enum_constants_implement_generic_interface_methods() {
+    common::compare_program("jdk-enum-generic", r#"package demo;
+        interface Adjuster { <R extends Number> R adjust(R value); }
+        enum Field implements Adjuster {
+            DAY { public <R extends Number> R adjust(R value) { return value; } },
+            MONTH { public <R extends Number> R adjust(R value) { return value; } }
+        }
+        public class Main {
+            public static void main(String[] args) {
+                for (Field f : Field.values()) System.out.println(f.adjust(42));
+            }
+        }"#);
+}

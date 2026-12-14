@@ -1069,7 +1069,7 @@ impl<'a, 'p> Context<'a, 'p> {
         initializer_annotations: &mut Option<([usize; 2], [usize; 2])>,
     ) -> Result<Option<&'p [Statement]>> {
         let method = self.method;
-        let parent = self.class.parent.as_deref().unwrap();
+        let parent = self.class.parent.as_deref().unwrap_or(&self.class.name);
         let invocation = body
             .iter()
             .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))

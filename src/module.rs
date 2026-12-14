@@ -637,7 +637,7 @@ impl ModuleUnit {
                 }
                 let mut targets = HashSet::default();
                 for target in &directive.targets {
-                    if modules.module(&target.name).is_none() && target.name != own {
+                    if target.name != own && !modules.known_target(&target.name) {
                         let issue = Issue::ModuleNotFound(target.name.clone());
                         findings.warn(lint, Category::Module, target.offset, issue);
                     }
@@ -708,7 +708,7 @@ impl ModuleUnit {
                 return Ok(None);
             }
             if let Some((package, _)) = binary.rsplit_once('/')
-                && let Some(message) = modules.inaccessible_package(package, raw)
+                && let Some(message) = classes.invisible_package(package, raw)?
             {
                 let position = named.package_position(package);
                 findings.error(position, Issue::InaccessiblePackage(message));

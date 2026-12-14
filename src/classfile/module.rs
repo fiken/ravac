@@ -94,7 +94,8 @@ pub(crate) fn encode_module(
         let version = modules.module(name).and_then(|m| m.version.as_deref());
         version.map_or(0, |v| pool.utf(v))
     };
-    let implicit_base = !module.requires.iter().any(|r| r.module.name == "java.base");
+    let implicit_base = module.name != "java.base"
+        && !module.requires.iter().any(|r| r.module.name == "java.base");
     count(
         &mut data,
         module.requires.len() + usize::from(implicit_base),

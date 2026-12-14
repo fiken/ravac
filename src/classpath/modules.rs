@@ -21,6 +21,7 @@ pub(crate) struct ModuleOptions {
     pub module: Option<(String, Vec<String>)>,
     /// Targets 9 and 10, where `java.se` stands for the `java.*` modules among the roots.
     pub legacy_roots: bool,
+    pub suppress_option_warnings: bool,
 }
 
 /// Splits the `module=path[:path...]` argument to `--patch-module`.
@@ -226,6 +227,7 @@ pub enum ModuleImport {
 
 #[derive(Default)]
 pub(crate) struct SystemModules {
+    source_path: Option<crate::module::source_path::ModuleSourcePath>,
     internal_annotation_readers: HashSet<String>,
     pub base_exports: Option<std::sync::Arc<[String]>>,
     pub warnings: BTreeSet<String>,
@@ -428,7 +430,7 @@ impl SystemModules {
                         .filter(|t| *t != "ALL-UNNAMED" && Some(*t) != reader),
                 )
                 .filter(|m| !resolved.contains(*m));
-            for module in missing {
+            for module in missing.filter(|_| !options.suppress_option_warnings) {
                 let key = "compiler.warn.module.for.option.not.found";
                 let args: [&dyn std::fmt::Display; 2] = [&"--add-exports", &module];
                 warnings.insert(messages::warning_line(raw, None, key, &args));
@@ -509,6 +511,7 @@ impl SystemModules {
         // package.
         hidden.retain(|package, _| !visible.contains_key(package));
         Ok(Self {
+            source_path: options.module_source_path,
             reader: reader.map(str::to_owned),
             hidden,
             own_patches,
@@ -552,6 +555,12 @@ impl SystemModules {
                 || self.package_owner("jdk/internal/javac").is_some()
                     && !self.hidden.contains_key("jdk/internal/javac")
         })
+    }
+
+    /// Qualified exports can name source modules outside the resolved graph.
+    pub fn known_target(&self, name: &str) -> bool {
+        self.observable.contains_key(name)
+            || self.source_path.as_ref().is_some_and(|path| path.contains_module(name))
     }
 
     pub fn module(&self, name: &str) -> Option<&ModuleFacts> {

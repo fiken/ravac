@@ -656,6 +656,7 @@ fn run() -> Result<ExitCode> {
     });
     // javac checks a class path even if the module being compiled cannot see it.
     let mut hide_unnamed = false;
+    module_options.suppress_option_warnings = !lint.enabled(lint::Category::Options, true);
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
         None if versions.source >= 9 && !multi_module_layout => {
@@ -750,9 +751,10 @@ fn run() -> Result<ExitCode> {
         let roots = roots.get_or_init(|| source_roots.unwrap_or_else(|| class_path.paths.clone()));
         (class_path, roots.as_slice())
     };
+    let no_system = explicit_system && platform.as_deref() == Some(Path::new("none"));
     let libraries = classpath::Libraries::new(
         class_path,
-        (platform.as_deref(), versions),
+        (if no_system { None } else { platform.as_deref() }, versions),
         module_options,
         prefer_source,
         draw_diagnostics,

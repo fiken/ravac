@@ -849,6 +849,7 @@ pub struct Libraries {
     pub target_level: u8,
     pub preview: bool,
     pub fail_complete: Option<String>,
+    pub no_system: bool,
     pub concat_mode: crate::compile::ConcatMode,
     /// Null-check the enclosing instance in inner class constructors, as
     /// javac does by default from target 25.
@@ -1032,6 +1033,7 @@ impl Libraries {
             debug: output.1,
             concat_mode: output.2,
             fail_complete: None,
+            no_system: home.is_none(),
             compiler_level: versions.latest,
             source_level: versions.source,
             target_level: versions.target,
@@ -1338,13 +1340,6 @@ impl Libraries {
         Ok(self.system_modules()?.inaccessible_package(package, raw))
     }
 
-    pub fn check_import(&self, package: &str) -> Result<()> {
-        match self.invisible_import(package, false)? {
-            Some(message) => Err(message),
-            None => Ok(()),
-        }
-    }
-
     pub fn system_modules(&self) -> Result<&SystemModules> {
         match self.modules.get() {
             Some(modules) => Ok(modules),
@@ -1487,6 +1482,7 @@ impl Libraries {
             target_level: _,
             preview: _,
             fail_complete: _,
+            no_system: _,
             concat_mode: _,
             null_check_outer_this: _,
             optimize_outer_this: _,
@@ -2437,7 +2433,7 @@ impl<'a> Classes<'a> {
             &Lookup {
                 import_roots: &Default::default(),
                 historical_signatures: self.historical_signatures(),
-                verify_builtins: self.fail_complete.is_some(),
+                verify_builtins: self.no_system || self.fail_complete.is_some(),
                 bad_class: &|n| self.is_bad_class(n),
                 bad_sources: &self.bad_sources,
                 print_type: &|t| crate::diagnostics::TypePrinter::new(self).print(t),
@@ -2639,6 +2635,13 @@ impl<'a> Classes<'a> {
             return Ok(None);
         }
         self.libraries.invisible_import(package, raw)
+    }
+
+    pub fn check_import(&self, package: &str) -> Result<()> {
+        match self.invisible_import(package, false)? {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
     }
 
     pub fn has_source_package(&self, package: &str) -> bool {

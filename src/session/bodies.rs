@@ -1037,7 +1037,7 @@ impl Reparse<'_> {
         let lookup = syntax::Lookup {
             import_roots: self.import_roots,
             historical_signatures: classes.historical_signatures(),
-            verify_builtins: false,
+            verify_builtins: classes.no_system,
             bad_class: &|n| classes.is_bad_class(n),
             bad_sources: &classes.bad_sources,
             print_type: &|t| diagnostics::TypePrinter::new(classes).print(t),
