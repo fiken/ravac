@@ -1644,7 +1644,7 @@ fn openjdk_native_headers_include_constants_overloads_and_member_classes() {
     "#);
     for (name, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
         success(compiler.current_dir(&w.0).args(["--module-source-path", "src",
-            "-h", name, "-d", &format!("classes-{name}"),
+            "-Werror", "-Xlint:all", "-h", name, "-d", &format!("classes-{name}"),
             "src/m/module-info.java", "src/m/p/Api.java"]));
     }
     let expected = w.0.join("javac");
