@@ -709,10 +709,11 @@ fn static_import_checks_do_not_wait_for_an_unrelated_file() {
 fn missing_types_and_referenced_classes_share_header_phase_order() {
     for (name, header) in [
         ("base-arguments", "class X extends R<Q,M> implements I {}"),
+        ("second-base-arguments", "class X extends R<String,Integer> implements J<Q,M> {}"),
         ("type-bounds", "class X<T extends Q & M> extends Object {}"),
         ("record-components", "record X(Q q, M m) implements I {}"),
     ] {
-        let source = format!("{header} class R<A,B> {{}} @C class Q {{}} interface I {{}}");
+        let source = format!("{header} class R<A,B> {{}} @C class Q {{}} interface I {{}} interface J<A,B> {{}}");
         compare_diagnostics(name, &[("X.java", &source)], &[]);
     }
 }

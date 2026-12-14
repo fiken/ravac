@@ -705,9 +705,14 @@ impl<'a> Parser<'a> {
         }
         let issues = &mut self.checks.enter_issues;
         let supertypes: Vec<_> = issues.drain(supertypes_start..).collect();
+        // Outermost argument ranges are disjoint and in source order.
+        let in_argument = |offset: usize| {
+            let i = arguments.partition_point(|range| range.end <= offset);
+            arguments.get(i).is_some_and(|range| range.contains(&offset))
+        };
         let (mut in_arguments, bases): (Vec<_>, Vec<_>) = supertypes
             .into_iter()
-            .partition(|issue| arguments.iter().any(|r| r.contains(&issue.offset)));
+            .partition(|issue| in_argument(issue.offset));
         let self_selection = |issue: &super::super::missing::EnterIssue| {
             issue.missing_member().is_some_and(|(_, owner)| owner == name)
         };
@@ -735,7 +740,7 @@ impl<'a> Parser<'a> {
         if !arguments.is_empty() {
             for index in refs_start..self.checks.signature_refs.len() {
                 let offset = self.checks.signature_refs[index].1;
-                if arguments.iter().any(|r| r.contains(&offset)) {
+                if in_argument(offset) {
                     self.checks.delayed_refs.push((index, HeaderStage::Argument));
                 }
             }
