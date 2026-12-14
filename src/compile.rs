@@ -4300,7 +4300,7 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
     ) -> Result<Option<Type>> {
         if receiver.intersection_bounds().is_none()
-            || receiver.class_name().as_deref() == Some(&owner.name)
+            || receiver.erased().class_name().as_deref() == Some(&owner.name)
             || owner.name == "java/lang/Object"
         {
             return Ok(None);

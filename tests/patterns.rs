@@ -2405,6 +2405,40 @@ class Main {
 }
 
 #[test]
+fn intersections_that_start_with_a_type_variable_erase_to_object() {
+    compare_program(
+        "variable-first-intersections",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    interface Nm { default String nm() { return "nm"; } }
+    static class L extends ArrayList<Object> implements Nm {}
+    sealed interface S<T extends List<? super T>> permits R {}
+    record R<X extends List<? super X>, Y extends Comparable<? super Y>>(X x) implements S<X> {}
+    sealed interface W<T extends List<?>> permits V {}
+    record V<X extends List<?>>(X x) implements W<X> {}
+    static class Box<X extends List<? super X>> { X x; Box(X x) { this.x = x; } X get() { return x; } }
+    static <M extends Nm> String pattern(S<? extends M> s) { return s instanceof R(var x) ? "r" + x : "no"; }
+    static <M extends Nm> String single(W<? extends M> s) { return s instanceof V(var x) ? "v" + x : "no"; }
+    static <M extends Nm> String field(Box<? extends M> s) { var y = s.x; return "f" + y; }
+    static <M extends Nm> String uses(Box<? extends M> s) { var y = s.get(); return "u" + y.size() + y.nm(); }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        for (List l : List.of(new L(), new ArrayList<>())) {
+            System.out.println(pattern((S) new R(l)) + single((W) new V(l)) + field((Box) new Box(l)));
+            try {
+                System.out.println(uses((Box) new Box(l)));
+            } catch (ClassCastException e) {
+                System.out.println("cast");
+            }
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn record_pattern_components_keep_the_bounds_of_the_record() {
     compare_program(
         "record-component-bounds",

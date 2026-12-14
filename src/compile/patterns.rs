@@ -34,15 +34,8 @@ struct Column {
 
 impl TypedPattern {
     pub fn binding(ty: &Type) -> Self {
-        fn erased(ty: &Type) -> Type {
-            match ty {
-                Type::Array(element, _) => erased(element).array_of(1),
-                _ if ty.variable_first() => Type::Object("java/lang/Object".into()),
-                _ => ty.erased(),
-            }
-        }
         Self {
-            ty: erased(ty),
+            ty: ty.erased(),
             components: None,
         }
     }

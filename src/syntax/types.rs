@@ -885,6 +885,9 @@ impl Type {
             Self::Variable(_, bound) => bound.push_descriptor(out),
             Self::Inference(_) => out.push_str("Ljava/lang/Object;"),
             Self::Capture(c) => c.upper.push_descriptor(out),
+            Self::Intersection(_) if self.variable_first() => {
+                out.push_str("Ljava/lang/Object;");
+            }
             Self::Intersection(bounds) => bounds[0].push_descriptor(out),
             Self::Super(_) | Self::Wildcard => out.push_str("Ljava/lang/Object;"),
         }
@@ -914,6 +917,9 @@ impl Type {
             Self::Inference(_) => Self::Object("java/lang/Object".into()),
             Self::Extends(bound) => bound.erased(),
             Self::Capture(c) => c.upper.erased(),
+            Self::Intersection(_) if self.variable_first() => {
+                Self::Object("java/lang/Object".into())
+            }
             Self::Intersection(bounds) => bounds[0].erased(),
             Self::Member(_, inner) => inner.erased(),
             Self::Parameterized(name, _) | Self::Object(name) => Self::Object(name.plain()),
