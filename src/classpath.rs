@@ -2891,6 +2891,30 @@ impl<'a> Classes<'a> {
         )
     }
 
+    /// A class path member may name a class which is missing, or is only
+    /// available inside a module that does not export the package.
+    pub fn missing_binary_result(&self, ty: &Type) -> Result<Option<String>> {
+        let mut ty = ty;
+        while let Type::Array(element, ..) = ty {
+            ty = element;
+        }
+        let Some(name) = ty.declared_name() else {
+            return Ok(None);
+        };
+        let Some(found) = self.find(name)? else {
+            return Ok(Some(name.to_owned()));
+        };
+        if self.source_level >= 9
+            && !found.binary_on_class_path
+            && found.source.is_none()
+            && let Some((package, _)) = name.rsplit_once('/')
+            && self.system_modules()?.hidden_from_class_path(package)
+        {
+            return Ok(Some(name.to_owned()));
+        }
+        Ok(None)
+    }
+
     /// javac's `Resolve.isAccessible` for a type viewed from `from` or an enclosing class.
     pub fn type_accessible(&self, class: &Class, from: &Class) -> Result<bool> {
         if class.flags & PUBLIC != 0 {
@@ -3477,6 +3501,8 @@ impl<'a> Classes<'a> {
                         Box::new(BadClassFile::Malformed { member, path }),
                     );
                 }
+                let mut class = class;
+                class.binary_on_class_path = !platform && entry.is_some_and(|e| e.module_name().is_none());
                 Ok(class)
             },
         )?;
@@ -3889,6 +3915,7 @@ fn decode(
     let mut class = Class {
         declaration_type_cache: Default::default(),
         field_index: Default::default(),
+        binary_on_class_path: false,
         binary_throws_parameters: vec![],
         source: None,
         outer_this: Default::default(),

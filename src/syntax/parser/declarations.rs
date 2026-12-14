@@ -714,6 +714,7 @@ impl<'a> Parser<'a> {
         Ok(Class {
             declaration_type_cache: Default::default(),
             field_index: Default::default(),
+            binary_on_class_path: false,
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
@@ -863,6 +864,7 @@ impl<'a> Parser<'a> {
         let class = Class {
             declaration_type_cache: Default::default(),
             field_index: Default::default(),
+            binary_on_class_path: false,
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),

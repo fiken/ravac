@@ -291,6 +291,9 @@ pub(crate) struct SystemModules {
     owners: HashMap<String, String>,
     /// The module exporting each package visible to the sources.
     exporters: HashMap<String, String>,
+    /// The unnamed module keeps its own view of exports when compiling
+    /// a named module that reads classes from the class path.
+    unnamed_exports: Option<HashSet<String>>,
     /// Modules read by the named module being compiled.
     reads: Option<HashSet<String>>,
 }
@@ -504,6 +507,14 @@ impl SystemModules {
             .filter(|(pkg, _)| pkg == "jdk/internal/javac")
             .flat_map(|(_, targets)| targets.iter().cloned())
             .collect();
+        // Save the unqualified exports before --add-exports mutates the
+        // descriptors for the source module.
+        let mut unnamed_exports: Option<HashSet<String>> = reader.map(|_| {
+            descriptors.values()
+                .filter(|d| resolved.contains(&d.name))
+                .flat_map(|d| d.exports.iter().cloned())
+                .collect()
+        });
         for export in &options.exports {
             let Some((package, targets)) = export.split_once('=') else {
                 return Err(format!("invalid --add-exports: {export}"));
@@ -528,6 +539,13 @@ impl SystemModules {
             }
             if owner == "java.base" && package == "jdk.internal.javac" {
                 internal_annotation_readers.extend(targets.split(',').map(str::to_owned));
+            }
+            if let Some(exports) = &mut unnamed_exports
+                && targets.split(',').any(|t| t == "ALL-UNNAMED")
+                && resolved.contains(owner)
+                && descriptors.get(owner).is_some_and(|d| d.packages.contains(&package.replace('.', "/")))
+            {
+                exports.insert(package.replace('.', "/"));
             }
             if targets.split(',').any(|t| t == own)
                 && let Some(desc) = descriptors.get_mut(owner)
@@ -633,6 +651,7 @@ impl SystemModules {
             resolved,
             owners,
             internal_annotation_readers,
+            unnamed_exports,
             base_exports,
             reads,
             exporters: visible
@@ -748,6 +767,13 @@ impl SystemModules {
     /// Whether `package` is in modules that all hide it from the sources.
     pub(super) fn hides(&self, package: &str) -> bool {
         self.hidden.contains_key(package)
+    }
+
+    pub(super) fn hidden_from_class_path(&self, package: &str) -> bool {
+        match &self.unnamed_exports {
+            Some(exports) => self.owners.contains_key(package) && !exports.contains(package),
+            None => self.hides(package),
+        }
     }
 
     /// Follow the readable modules in declaration order so diagnostics

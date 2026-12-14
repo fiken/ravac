@@ -346,6 +346,8 @@ pub struct OuterThis {
 }
 
 pub struct Class {
+    /// Binary members refer to classes visible to their declaring module.
+    pub binary_on_class_path: bool,
     pub binary_throws_parameters: Vec<String>,
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub outer_this: OuterThis,
@@ -711,6 +713,7 @@ impl Class {
         Class {
             declaration_type_cache: Default::default(),
             field_index: Default::default(),
+            binary_on_class_path: false,
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),

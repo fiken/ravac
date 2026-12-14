@@ -491,7 +491,7 @@ enum Qualifier<'a, T = ()> {
 enum FieldUse {
     Read,
     Write,
-    Qualifier(usize),
+    Qualifier(usize, usize),
 }
 
 enum Member<'a> {
@@ -639,6 +639,9 @@ struct Context<'a, 'p> {
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
+    /// A parameterized class path value can expose an unresolved type argument
+    /// through a later selection, such as api.items.get(0).
+    class_path_value: Option<usize>,
     /// javac resolves an inaccessible field to its symbol, so an assignment checks its value.
     inaccessible_write: Option<Type>,
     assignment_value_site: Option<usize>,
@@ -830,6 +833,7 @@ impl<'a, 'p> Context<'a, 'p> {
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
+            class_path_value: None,
             inaccessible_write: None,
             assignment_value_site: None,
             own_result: false,
@@ -3464,6 +3468,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         expr: &Expr,
         context: CallContext,
+        selector: Option<usize>,
     ) -> Result<Qualifier<'a, Type>> {
         match self.qualifier(expr, QualifierMode::Diagnose)? {
             Qualifier::Class(owner) => return Ok(Qualifier::Class(owner)),
@@ -3475,7 +3480,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(receiver),
                 name,
                 Some(site.selector),
-                FieldUse::Qualifier(site.receiver),
+                FieldUse::Qualifier(site.receiver, selector.unwrap_or(site.receiver)),
             )?;
             if let Some(error) = self.leaked_super_error(Some(receiver), &member) {
                 return Ok(Qualifier::Missing(error.offset, error.kind));
@@ -3574,7 +3579,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Member<'a>> {
         let member = self.selected_field(receiver, name, offset, usage)?;
         if let Some(error) = self.leaked_super_error(receiver, &member)
-            && !matches!(usage, FieldUse::Qualifier(_))
+            && !matches!(usage, FieldUse::Qualifier(..))
         {
             if !self.probing_types {
                 self.attribution_error(error.offset, error.kind);
@@ -3730,7 +3735,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (site.unwrap_or(declaring), true, false)
                 }
             },
-            Some(base) => match self.materialized_qualifier(base, CallContext::Infer)? {
+            Some(base) => match self.materialized_qualifier(base, CallContext::Infer, offset)? {
                 Qualifier::Missing(offset, error) => {
                     self.case_error(offset, error)?;
                     return Ok(Member::Missing);
@@ -3839,7 +3844,7 @@ impl<'a, 'p> Context<'a, 'p> {
             );
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
-            if let FieldUse::Qualifier(site) = usage
+            if let FieldUse::Qualifier(site, _) = usage
                 && let Some(base) = receiver
             {
                 let candidates = self.classes.member_types(&owner.name, name)?;
@@ -3943,6 +3948,26 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(actual) => self.accessed_field_type(owner, actual, field, usage, offset)?,
             None => types::declared_field_type(self.classes, field).into_owned(),
         };
+        if owner.binary_on_class_path
+            && !field.ty.direct_arguments().is_empty()
+            && !field.ty.contains_variable(&|_| true)
+        {
+            self.class_path_value = offset;
+        }
+        if owner.binary_on_class_path
+            && let Some(site) = offset
+            && let Some(missing) = self.classes.missing_binary_result(&field.ty)?
+        {
+            if loaded {
+                self.code.op(0x57, -1);
+            }
+            let site = match usage {
+                FieldUse::Qualifier(_, selector) => selector,
+                _ => site,
+            };
+            self.case_error(site, BodyError::MissingClassFile(missing))?;
+            return Ok(Member::Missing);
+        }
         let checkpoint = self.pool.checkpoint();
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         let class = (!loaded).then_some(qualifier);
@@ -4957,7 +4982,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 // receiver.
                 let outer = self.super_leak;
                 self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
-                let qualifier = self.receiver_qualifier(expr);
+                let qualifier = self.receiver_qualifier(expr, site.map(|s| s.selector));
                 self.super_leak = outer;
                 Some(qualifier?)
             }
@@ -5019,6 +5044,8 @@ impl<'a, 'p> Context<'a, 'p> {
         context: CallContext,
         (access_frames, own_result): (usize, bool),
     ) -> Result<Type> {
+        let class_path_receiver = self.class_path_value.is_some()
+            && receiver.and_then(value_site) == self.class_path_value;
         let super_target = match receiver {
             Some(Expr::Super(qualifier, offset)) => {
                 Some(self.super_receiver(qualifier.as_deref(), *offset, args)?)
@@ -5606,6 +5633,31 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             method.result.clone().read_type()
         };
+        // A method like <T> T id(T x) does not introduce the actual
+        // argument's type into the unnamed module. Check its declaration,
+        // and follow concrete receiver arguments through generic accessors.
+        let projected = class_path_receiver && receiver_type.as_ref().is_some_and(|ty| {
+            let args = ty.direct_arguments();
+            args.contains(&result) || result.direct_arguments().iter().any(|t| args.contains(t))
+        });
+        if !result.direct_arguments().is_empty()
+            && (projected || method.owner.binary_on_class_path
+                && method.binary_signature.as_deref()
+                    .and_then(|sig| sig.split_once(')'))
+                    .is_some_and(|(_, ret)| !crate::signature::names_variable(ret)))
+        {
+            self.class_path_value = site.map(|s| s.arguments);
+        }
+        if (projected || method.owner.binary_on_class_path)
+            && let Some(site) = site
+            && let Some(missing) = self.classes.missing_binary_result(
+                if projected { &result } else { &method.ret }
+            )?
+        {
+            self.case_error(site.arguments, BodyError::MissingClassFile(missing))?;
+            self.truncate_locals(scope);
+            return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+        }
         self.source_call(site.map(|s| s.selector), &call, &result);
         let is_static = method.flags & STATIC != 0;
         let argument_errors = if saved.names.is_empty() {

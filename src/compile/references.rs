@@ -4290,7 +4290,7 @@ impl<'a> Context<'a, '_> {
                 Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
         } else {
-            self.materialized_qualifier(base, CallContext::standalone(base))?
+            self.materialized_qualifier(base, CallContext::standalone(base), None)?
         };
         match qualifier {
             // javac types a simple inner class name as a member of the enclosing class or supertype
@@ -4863,6 +4863,11 @@ impl<'a> Context<'a, '_> {
             && let Some(Type::Array(element, _)) = method.params.last()
         {
             method.warn_varargs_array(self.classes, offset, offset, element);
+        }
+        if method.owner.binary_on_class_path
+            && let Some(missing) = self.classes.missing_binary_result(&method.ret)?
+        {
+            return self.reference_diagnostic(offset, qualified, target, BodyError::MissingClassFile(missing));
         }
         // An inferred target can hold the capture of this reference's return type (JLS 18.2.1).
         if result != Type::Void

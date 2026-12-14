@@ -2472,3 +2472,72 @@ fn inaccessible_overloads_explain_the_missing_export() {
         }
     }
 }
+#[test]
+
+fn class_path_members_resolve_their_result_in_the_unnamed_module() {
+    let w = Workspace::new("class-path-hidden-result");
+    let export = "java.base/jdk.internal.misc=ALL-UNNAMED";
+    write(&w.0, "Api.java", r#"public class Api {
+        public jdk.internal.misc.Unsafe field;
+        public jdk.internal.misc.Unsafe get() { return field; }
+        public jdk.internal.misc.Unsafe[] array;
+        public java.util.List<jdk.internal.misc.Unsafe> list;
+        public int good;
+    }"#);
+    success(jdk("javac").current_dir(&w.0).args([
+        "--add-exports", export, "-d", "lib", "Api.java",
+    ]));
+    for (name, expr) in [
+        ("field", "a.field"),
+        ("member", "a.field.pageSize()"),
+        ("method", "a.get()"),
+        ("array", "a.array.length"),
+        ("reference", "(java.util.function.Supplier<Object>) a::get"),
+        ("list-get", "a.list.get(0)"),
+    ] {
+        write(&w.0, "T.java", &format!("class T {{ Object f(Api a) {{ return {expr}; }} }}"));
+        let output = rejected(&w, name, &["-cp", "lib", "T.java"]);
+        assert!(output.contains("compiler.misc.class.file.not.found: jdk.internal.misc.Unsafe"));
+    }
+    accepted(&w, "exported", &["-cp", "lib", "--add-exports", export, "T.java"]);
+    write(&w.0, "T.java", "class T { Object f(Api a) { return a.field.pageSize(); } }");
+    accepted(&w, "legacy", &["-cp", "lib", "-source", "8", "-target", "8", "-Xlint:-options", "T.java"]);
+    write(&w.0, "T.java", "class T { Object f(Api a) { return a.list; } }");
+    accepted(&w, "unused", &["-cp", "lib", "T.java"]);
+}
+
+#[test]
+fn class_path_exports_are_resolved_for_the_declaring_module() {
+    let w = Workspace::new("class-path-member-export");
+    write(&w.0, "src/base/module-info.java", "module base { exports api; }");
+    write(&w.0, "src/base/hidden/H.java", "package hidden; public class H {}");
+    write(&w.0, "src/base/api/Api.java", r#"package api;
+        public class Api { public hidden.H h; public java.util.List<hidden.H> list; }"#);
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path", "src", "-d", "mods", "-m", "base",
+    ]));
+    write(&w.0, "cp/Lib.java", r#"package cp;
+        public class Lib {
+            public hidden.H h;
+            public static <T> T id(T value) { return value; }
+            public static <T> java.util.List<T> list(T value) { return java.util.List.of(value); }
+        }"#);
+    success(jdk("javac").current_dir(&w.0).args(["-cp", "mods/base", "-d", "lib", "cp/Lib.java"]));
+    write(&w.0, "client/module-info.java", "module client { requires base; }");
+    write(&w.0, "client/p/T.java", "package p; class T { Object f(cp.Lib x) { return x.h; } }");
+    let args = |export| [
+        "-p", "mods", "-cp", "lib", "--add-reads", "client=ALL-UNNAMED",
+        "--add-exports", export, "client/module-info.java", "client/p/T.java",
+    ];
+    accepted(&w, "unnamed", &args("base/hidden=ALL-UNNAMED"));
+    rejected(&w, "client-only", &args("base/hidden=client"));
+
+    // The actual type argument is from the named module even though the
+    // generic method that passes it through is on the class path.
+    write(&w.0, "T.java", r#"class T {
+        Object f(api.Api a) { return cp.Lib.id(a.h); }
+        Object g(api.Api a) { return cp.Lib.list(a.h).get(0); }
+        Object h(api.Api a) { return cp.Lib.id(a.list).get(0); }
+    }"#);
+    accepted(&w, "generic", &["-p", "mods", "--add-modules", "base", "-cp", "lib", "T.java"]);
+}

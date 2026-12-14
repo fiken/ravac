@@ -560,12 +560,12 @@ const PLACEHOLDER: usize = 1 << 30;
 
 impl<'a> Context<'a, '_> {
     /// Evaluates a call's receiver, holding back the numbers of its access methods.
-    pub(super) fn receiver_qualifier(&mut self, expr: &Expr) -> Result<Qualifier<'a, Type>> {
+    pub(super) fn receiver_qualifier(&mut self, expr: &Expr, selector: Option<usize>) -> Result<Qualifier<'a, Type>> {
         let defer = self.pool.emitting;
         if defer {
             self.access_frames.push(AccessFrame::default());
         }
-        let qualifier = self.materialized_qualifier(expr, CallContext::standalone(expr));
+        let qualifier = self.materialized_qualifier(expr, CallContext::standalone(expr), selector);
         if defer && let Some(frame) = self.access_frames.last_mut() {
             frame.paused = true;
         }
