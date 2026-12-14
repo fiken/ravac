@@ -567,10 +567,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             if cyclic && self.uninferred_nodes && remaining.len() >= 3
-                && remaining.iter().any(|&a| self.vars[a].upper.iter().any(|t| matches!(t, Type::Array(..))))
+                && remaining.iter().any(|&a| {
+                    let var = &self.vars[a];
+                    var.upper.iter().take(var.declared_upper_count).any(|t| ivar(t).is_some())
+                })
                 && let set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
-                && self.dependent_array_result(&set)
+                && self.dependent_callback_result(&set)
                 && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, false)
             {
                 *self = solver;
@@ -862,29 +865,55 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.failure = Some((a, Bound::Upper, Bound::Upper));
     }
 
-    // U extends T can have an array target while T also depends on a
-    // recursive sibling X extends F<X>. Resolving T to Object first
-    // loses the fresh U that the deferred callback must return.
-    fn dependent_array_result(&self, set: &[usize]) -> bool {
+    // U extends T and another argument X extends F<X> constrains T.
+    // Instantiating T to Object before checking X would lose the fresh
+    // U that the deferred callback must return.
+    fn dependent_callback_result(&self, set: &[usize]) -> bool {
         let mut arrays = set.iter().copied().filter(|&a| {
             self.vars[a].upper.iter().any(|t| matches!(t, Type::Array(..)) && proper(t))
         });
-        let Some(a) = arrays.next() else { return false };
+        let array = arrays.next();
         // A further V extends U inherits the array bound and must
         // participate in ordinary bound checking.
         if arrays.next().is_some() {
             return false;
         }
-        let result = &self.vars[a];
-        result.upper.iter().take(result.declared_upper_count).filter_map(ivar).any(|t| {
-            set.contains(&t) && self.vars[t].lower.iter().filter_map(ivar).any(|x| {
-                x != a && set.contains(&x) && self.vars[x].upper.iter().any(|bound| {
+        let open = |bound: &Type| is_object(bound) || !proper(bound)
+            || matches!(bound, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard));
+        for &u in set {
+            let var = &self.vars[u];
+            if array.map_or_else(|| !var.upper.iter().all(open), |a| a != u) {
+                continue;
+            }
+            for t in var.upper.iter().take(var.declared_upper_count).filter_map(ivar) {
+                let input = &self.vars[t];
+                if !set.contains(&t) || array.is_none() && !input.upper.iter().all(open) {
+                    continue;
+                }
+                // With a wildcard target, a result lifted through another
+                // generic invocation still needs that invocation's bounds.
+                let wildcard = array.is_none() && input.has_upper_target();
+                for x in input.lower.iter().filter_map(ivar) {
+                    let bounds = &self.vars[x].upper;
+                    // A lifted intersection can retain several bounds
+                    // in one entry, unlike the original declaration.
+                    if x == u || wildcard && (self.vars[x].declared_upper_count > 1
+                        || bounds.iter().any(|b| matches!(b, Type::Intersection(..))
+                            || ivar(b).is_some_and(|i| i != t)))
+                    {
+                        continue;
+                    }
                     let mut recursive = false;
-                    visit(bound, &mut |i| recursive |= i == x);
-                    recursive
-                })
-            })
-        })
+                    for bound in bounds {
+                        visit(bound, &mut |i| recursive |= i == x);
+                    }
+                    if recursive && set.contains(&x) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {

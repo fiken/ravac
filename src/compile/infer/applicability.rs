@@ -386,6 +386,14 @@ pub(in crate::compile) fn undetermined_invocation(
     if solver.unchecked || solver.vars.len() == own {
         return None;
     }
+    // A return variable T can depend on another method variable
+    // U extends T. Keep the latter fresh when a lifted argument
+    // prevents resolving their dependency cycle.
+    if let Some(t) = ivar(&result)
+        && solver.vars[t].lower.iter().filter_map(ivar).any(|u| u < own)
+    {
+        solver.uninferred_nodes = true;
+    }
     let known = solver.determined(false);
     if known[..own].iter().all(|known| *known) {
         return None;

@@ -4101,6 +4101,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T,U extends T,V extends U> U link(T t, Function<T,U> f) { return f.apply(t); }
             static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return null; }
             static <A> A any() { return null; }
+            static <T,U extends T> T both(T t, Function<T,U> f) { return t; }
+            static <T,U extends T> T via(T t, Function<? super T,? extends U> f) { return t; }
             static <T> void all(T... values) {}
             static void use(Comparable<?> c) {}
             static void use(Object o) {}
@@ -4121,6 +4123,11 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),
         ("Comparable<A>", "Object[] x = link(value(), v -> value())"),
         ("Comparable<A>", "Integer[] x = deep(value(), null, v -> any())"),
+        ("java.io.Serializable & Comparable<A>", "Comparable<?> o = via(value(), x -> value())"),
+        ("Comparable<A>", "use(both(value(), x -> x))"),
+        ("Comparable<A>", "Comparable<?> o = both(id(value()), x -> value())"),
+        ("Comparable<A>", "Object o = both(value(), x -> 1)"),
+        ("Number & Comparable<A>", "Object o = both(value(), x -> value())"),
         ("Comparable<A>", "String[] x = with(1, null, v -> value())"),
         ("Comparable<A>", "CharSequence x = with(1, value(), v -> id(value()))"),
     ] {
