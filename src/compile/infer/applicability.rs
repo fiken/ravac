@@ -814,7 +814,7 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
             }
             _ => {}
         }
-        if poly(e) || ctx.method_variable_result(e) {
+        if poly(e) || ctx.reference_call_result(e, true) {
             return false;
         }
         // `isBooleanOrNumeric` attributes a switch without a target.

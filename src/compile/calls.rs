@@ -2058,6 +2058,10 @@ impl<'a> Context<'a, '_> {
     /// its own type parameters. JLS 15.25 classifies such an operand by the type
     /// before instantiation, so it is neither numeric nor boolean.
     pub(super) fn method_variable_result(&self, expr: &Expr) -> bool {
+        self.reference_call_result(expr, false)
+    }
+
+    pub(super) fn reference_call_result(&self, expr: &Expr, conditional: bool) -> bool {
         let Expr::Call(receiver, name, args, _, _) = expr else {
             return false;
         };
@@ -2066,6 +2070,17 @@ impl<'a> Context<'a, '_> {
         };
         !methods.is_empty()
             && methods.iter().all(|m| {
+                // If every candidate has a known non-wrapper reference result,
+                // JLS 15.25 needs no argument attribution. Probing a nested call
+                // outside its pattern scope would otherwise type it once for
+                // every subset of the enclosing bindings.
+                if conditional
+                    && m.binary_signature.is_none()
+                    && matches!(m.result, Type::Object(_) | Type::Array(..))
+                    && types::wrapper_primitive(&m.result).is_none()
+                {
+                    return true;
+                }
                 let Some((formals, rest)) = m
                     .binary_signature
                     .as_deref()

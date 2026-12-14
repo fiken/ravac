@@ -1037,3 +1037,27 @@ fn signature_polymorphic_descriptors_require_strict_branch_conversions() {
         &[],
     );
 }
+
+#[test]
+fn nested_reference_calls_in_pattern_conditionals() {
+    let mut source = String::from(r#"package demo;
+        import java.lang.invoke.MethodHandles;
+        class Main {
+            static Object identity(Object x) { return x; }
+            public static void main(String[] args) throws Throwable {
+                var mh = MethodHandles.identity(Object.class);
+                Object o = "ok";
+                Object result = "#);
+    for i in 0..30 {
+        let method = if i % 2 == 0 { "identity" } else { "mh.invokeExact" };
+        source.push_str(&format!("{method}(o instanceof String x{i} ? "));
+    }
+    source.push_str("x29");
+    source.push_str(&" : null)".repeat(30));
+    source.push_str("; System.out.println(result); } }");
+    // javac itself takes exponential time on the deeply nested form.
+    let w = Workspace::new("pattern-deep-calls");
+    fs::write(w.0.join("Main.java"), source).unwrap();
+    success(crate::common::ravac().current_dir(&w.0).args(["-d", "out", "Main.java"]));
+    assert_eq!(execute(&w.0.join("out")).stdout, b"ok\n");
+}
