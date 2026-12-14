@@ -2236,6 +2236,25 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         first: usize,
     ) -> Result<bool> {
+        if let Expr::Conditional(_, yes, no, _) = &args[index] {
+            for arm in [yes, no] {
+                if let Expr::Call(_, _, _, None, Some(site)) = &**arm
+                    && let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, arm, target)
+                {
+                    if self.diagnostics.is_none() {
+                        let reason = msg!("compiler.misc.incompatible.type.in.conditional", reason.replace('\n', "\n  "));
+                        let mut text = msg!("compiler.err.prob.found.req", reason);
+                        text.push_str(&suffix);
+                        self.plain_call_error(site.arguments, text, "compiler.err.prob.found.req")?;
+                        return Ok(true);
+                    }
+                    let reason = format!("(compiler.misc.incompatible.type.in.conditional: {reason})");
+                    return self.report_nested_argument_error(
+                        owner, receiver, method, args, index, target, first, Some((actual, reason)),
+                    );
+                }
+            }
+        }
         let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, &args[index], target)
         else {
             return Ok(false);
@@ -2523,9 +2542,18 @@ impl<'a> Context<'a, '_> {
                     } else {
                         None
                     };
+                    let display = if i == index && result.is_some() && matches!(arg, Expr::Conditional(..)) {
+                        self.diagnostic_arguments(
+                            std::slice::from_ref(arg),
+                            result.as_ref().map(std::slice::from_ref),
+                            outer,
+                        ).and_then(|mut args| args.pop()?.display)
+                    } else {
+                        ty.is_none().then(|| ArgumentDisplay::Text("<any>".into()))
+                    };
                     arguments.push(Argument {
                         expr: Some(arg),
-                        display: ty.is_none().then(|| ArgumentDisplay::Text("<any>".into())),
+                        display,
                         ty,
                         nested_error: nested.map(|why| {
                             Inapplicable::deferred_argument(

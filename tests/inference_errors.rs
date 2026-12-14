@@ -2658,3 +2658,49 @@ class T {
     );
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X"));
 }
+
+#[test]
+fn nested_lambda_bounds_survive_conditionals_inside_and_outside_the_callback() {
+    for (label, bound, target, expression) in [
+        (
+            "inner", "Comparable<X>", "Iterable",
+            r#"get(() -> map(flag ? first(value(), "s") : null, x -> x))"#,
+        ),
+        (
+            "outer", "CharSequence", "Comparable",
+            "flag ? get(() -> map(value(), x -> x)) : null",
+        ),
+        (
+            "both", "CharSequence", "Comparable",
+            "flag ? get(() -> map(flag ? id(value()) : value(), x -> x)) : null",
+        ),
+    ] {
+        let source = format!(r#"import java.util.function.*;
+class T {{
+    static <X extends {bound}> X value() {{ return null; }}
+    static <T> T id(T t) {{ return t; }}
+    static <T> T first(T a, T b) {{ return a; }}
+    static <T> T get(Supplier<T> f) {{ return f.get(); }}
+    static <T,U> U map(T t, Function<T,U> f) {{ return f.apply(t); }}
+    static void pick(Object o) {{}}
+    static void pick({target}<?> o) {{}}
+    void test(boolean flag) {{ pick({expression}); }}
+}}"#);
+        let name = format!("nested-lambda-conditional-{label}");
+        let errors = compare_diagnostics(&name, &[("T.java", &source)], &[]);
+        assert!(errors.contains("compiler.misc.incompatible.bounds"));
+        let workspace = common::Workspace::new(&name);
+        std::fs::write(workspace.0.join("T.java"), &source).unwrap();
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).arg("T.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+        if label == "outer" {
+            let unresolved = source.replace(expression, "flag ? missing : get(() -> map(value(), x -> x))");
+            std::fs::write(workspace.0.join("T.java"), unresolved).unwrap();
+            assert!(run(common::ravac()).contains("missing"));
+        }
+    }
+}

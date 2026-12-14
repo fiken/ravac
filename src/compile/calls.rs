@@ -3921,8 +3921,16 @@ impl<'a> Context<'a, '_> {
             self.own_result = false;
             // A deferred callback can fail against a fixed parameter even
             // when the standalone argument type happens to fit it.
-            if let Expr::Call(_, _, _, None, Some(site)) = arg
-                && self.forced_target_errors.contains(&site.arguments)
+            let forced_error = matches!(arg, Expr::Call(_, _, _, None, Some(site))
+                if self.forced_target_errors.contains(&site.arguments));
+            // Only retry failures from expect() against a still-generic
+            // target. Keep unrelated errors from the other conditional arm.
+            let generic_mismatch = typed.as_ref().is_err_and(|error| {
+                error.strip_prefix("expected ")
+                    .and_then(|types| types.split_once(", found "))
+                    .is_some_and(|(wanted, _)| crate::signature::names_variable(wanted))
+            });
+            if (generic_mismatch || forced_error)
                 && self.diagnostic_count() == before
                 && let Some(method) = selected.filter(|m| !m.generic() || m.fixed_parameters)
                 && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
@@ -3985,15 +3993,23 @@ impl<'a> Context<'a, '_> {
                     })
                 })
             {
-                self.report_poly_applicability(
-                    owner,
-                    receiver,
-                    method,
-                    args,
-                    index,
-                    pos,
-                    before..=before + error,
-                )?;
+                let reported = (!method.generic() || method.fixed_parameters)
+                    && self.diagnostic_count() == before + 1
+                    && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+                    && self.report_nested_callback_bounds(
+                        owner, receiver, method, args, index, target, before,
+                    )?;
+                if !reported {
+                    self.report_poly_applicability(
+                        owner,
+                        receiver,
+                        method,
+                        args,
+                        index,
+                        pos,
+                        before..=before + error,
+                    )?;
+                }
             }
             if let Some(at) = forced
                 && let Some(diagnostics) = self.diagnostics.as_deref_mut()
