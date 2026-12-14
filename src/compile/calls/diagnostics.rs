@@ -177,6 +177,119 @@ impl InapplicableMessage {
 }
 
 impl Context<'_, '_> {
+    // The second check against the signature-polymorphic descriptor is strict.
+    // A standalone numeric conditional can supply an int parameter, but a poly
+    // expression targeting Object cannot box its primitive results in this phase.
+    fn strict_polymorphic_result(
+        &self,
+        expr: &Expr,
+        offset: usize,
+        scopes: &infer::BranchScopes,
+    ) -> Option<(usize, String)> {
+        let raw = self.diagnostics.is_some();
+        match expr {
+            Expr::Conditional(_, yes, no, site)
+                if scopes.with_scope(self, expr, |ctx| infer::poly_argument(ctx, expr)) =>
+            {
+                for (arm, pos) in [(yes, site.arms[0].value), (no, site.arms[1].value)] {
+                    if let Some((at, why)) = self.strict_polymorphic_result(arm, pos, scopes) {
+                        return Some((at, messages::frag!(raw, "compiler.misc.incompatible.type.in.conditional", why)));
+                    }
+                }
+                None
+            }
+            Expr::Switch(switch) => {
+                let mut error = None;
+                for group in &switch.groups {
+                    specificity::exit_expressions(&group.body, &mut |value| {
+                        if error.is_none() {
+                            error = self.strict_polymorphic_result(
+                                &value.expr, value.offset.unwrap_or(offset), scopes,
+                            );
+                        }
+                    }, true);
+                    if let Some((at, why)) = error {
+                        return Some((at, messages::frag!(raw, "compiler.misc.incompatible.type.in.switch.expression", why)));
+                    }
+                }
+                None
+            }
+            _ => scopes.with_scope(self, expr, |ctx| {
+                let ty = if matches!(expr, Expr::Conditional(..)) {
+                    ctx.probe_value_type(expr)?
+                } else {
+                    ctx.evidence(expr)?
+                };
+                if ty.reference() || matches!(ty, Type::Void | Type::Null) {
+                    return None;
+                }
+                let found = TypePrinter::new(self.classes).print(&ty);
+                Some((offset, messages::frag!(raw, "compiler.misc.inconvertible.types", found, if raw { "java.lang.Object" } else { "Object" })))
+            }),
+        }
+    }
+
+    pub(super) fn polymorphic_mismatch(
+        &mut self,
+        method: &Candidate<'_>,
+        args: &[Expr],
+        site: CallSite,
+    ) -> Result<bool> {
+        for (i, arg) in args.iter().enumerate() {
+            if !matches!(arg, Expr::Switch(_) | Expr::Conditional(..)) || !infer::poly_argument(self, arg) {
+                continue;
+            }
+            let Some(scopes) = infer::BranchScopes::collect(self, arg) else { continue };
+            let pos = self.argument_position(i).unwrap_or(site.arguments);
+            let Some((at, why)) = self.strict_polymorphic_result(arg, pos, &scopes) else { continue };
+            let raw = self.diagnostics.is_some();
+            let compact = self.classes.compact_method_diagnostics;
+            let (at, message, key) = if compact {
+                self.classes.compressed_diagnostics.set(true);
+                (at, messages::diag!(raw, "compiler.err.prob.found.req", why), "compiler.err.prob.found.req")
+            } else {
+                let printer = TypePrinter::new(self.classes);
+                let mut printer = if raw { printer } else { printer.plain() };
+                let Some(mut inputs) = self.diagnostic_arguments(args, None, site.arguments) else {
+                    return Err(why);
+                };
+                let params = inputs.iter_mut().zip(args).map(|(input, expr)| {
+                    if matches!(expr, Expr::Switch(_)) && !raw {
+                        input.display = Some(ArgumentDisplay::Text("<none>".into()));
+                    }
+                    if matches!(expr, Expr::Switch(_) | Expr::Conditional(..))
+                        && infer::poly_argument(self, expr)
+                    {
+                        Type::Object("java/lang/Object".into())
+                    } else {
+                        match input.ty.as_ref() {
+                            None | Some(Type::Null) => Type::Object("java/lang/Void".into()),
+                            Some(ty) => ty.clone(),
+                        }
+                    }
+                }).collect::<Vec<_>>();
+                let text = messages::diag!(raw,
+                    "compiler.err.cant.apply.symbol",
+                    messages::kind(raw, "method"),
+                    method.name,
+                    printer.print_types(&params),
+                    argument_types(&mut printer, &inputs),
+                    messages::kind(raw, "class"),
+                    printer.class_name(&method.owner.name),
+                    messages::frag!(raw, "compiler.misc.no.conforming.assignment.exists", why)
+                );
+                (site.arguments, text, "compiler.err.cant.apply.symbol")
+            };
+            if self.diagnostics.is_some() {
+                self.case_error(at, BodyError::Invocation(message))?;
+            } else {
+                self.plain_call_error(at, message, key)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn diagnostic_arguments<'e>(
         &self,
         args: &'e [Expr],

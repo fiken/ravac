@@ -1847,6 +1847,11 @@ impl<'a> Context<'a, '_> {
             _ => method.ret.clone(),
         };
         let is_static = method.flags & STATIC != 0;
+        if let Some(site) = site
+            && self.polymorphic_mismatch(method, args, site)?
+        {
+            return Ok(self.failed_call_value(context, &result, Some(site), Some(!is_static)));
+        }
         let scope = self.locals.len();
         let spill = args.iter().any(Expr::branches);
         let stacked = spill && !args.iter().any(Expr::contains_switch);

@@ -277,7 +277,7 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
 }
 
 pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
-    exit_expressions(statements, out, false);
+    exit_expressions(statements, &mut |value| out.push(&value.expr), false);
 }
 
 pub(super) fn all_results<'e>(expr: &'e Expr, test: &mut impl FnMut(&'e Expr) -> bool) -> bool {
@@ -304,18 +304,22 @@ pub(super) fn lambda_results(lambda: &crate::syntax::Lambda) -> Vec<&Expr> {
 pub(super) fn switch_results(switch: &Switch) -> Vec<&Expr> {
     let mut out = vec![];
     for arm in &switch.groups {
-        exit_expressions(&arm.body, &mut out, true);
+        exit_expressions(&arm.body, &mut |value| out.push(&value.expr), true);
     }
     out
 }
 
-fn exit_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>, yields: bool) {
+pub(super) fn exit_expressions<'a>(
+    statements: &'a [Statement],
+    out: &mut impl FnMut(&'a LocatedExpr),
+    yields: bool,
+) {
     for statement in statements {
         match &statement.kind {
             Stmt::Return {
                 value: Some(value), ..
-            } if !yields => out.push(&value.expr),
-            Stmt::Yield { value, .. } if yields => out.push(&value.expr),
+            } if !yields => out(value),
+            Stmt::Yield { value, .. } if yields => out(value),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
                 exit_expressions(a, out, yields);
                 exit_expressions(b, out, yields);

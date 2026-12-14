@@ -1012,3 +1012,28 @@ fn signature_polymorphic_single_argument_can_match_fixed_array_parameter() {
         }"#;
     assert_eq!(compare_program("polymorphic-array", source), b"null null 2 3 0\n");
 }
+
+#[test]
+fn signature_polymorphic_descriptors_require_strict_branch_conversions() {
+    crate::common::compare_diagnostics(
+        "polymorphic-strict-branches",
+        &[(
+            "Main.java",
+            r#"import java.lang.invoke.*;
+            class Main {
+                Object f(MethodHandle mh, VarHandle vh, int n, boolean b) throws Throwable {
+                    mh.invokeExact(switch(n) { default -> 1; });
+                    mh.invokeExact(switch(n) { default -> b ? 1 : 2; }, 1);
+                    vh.get(b ? 1 : "s");
+                    vh.get(switch(n) { default -> { int x = 2; yield x; } });
+                    mh.invokeExact(b ? 1 : null);
+                    Object o = "abc";
+                    mh.invokeExact(switch(o) { case String x -> b ? x.length() : null; default -> null; });
+                    mh.invokeExact(o instanceof String x ? b ? x.length() : null : null);
+                    return mh.invokeExact(b ? 1 : 2);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

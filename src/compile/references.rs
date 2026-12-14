@@ -4810,6 +4810,37 @@ impl<'a> Context<'a, '_> {
             method.owner.name.as_str(),
             "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
         ) && method.flags & (NATIVE | VARARGS) == NATIVE | VARARGS;
+        // javac specializes the descriptor using all SAM parameters and then
+        // checks it against the arguments remaining after receiver removal.
+        if polymorphic && unbound && self.pool.emitting && !self.probing_types {
+            use crate::diagnostics::TypePrinter;
+            use crate::messages::{diag, frag, kind};
+            let raw = self.diagnostics.is_some();
+            let printer = TypePrinter::new(self.classes);
+            let mut printer = if raw { printer } else { printer.plain() };
+            let found = if actual.is_empty() {
+                diag!(raw, "compiler.misc.no.args")
+            } else {
+                printer.print_types(actual)
+            };
+            let message = diag!(
+                raw,
+                "compiler.err.cant.apply.symbol",
+                kind(raw, "method"),
+                name,
+                printer.print_types(&params),
+                found,
+                kind(raw, "class"),
+                printer.class_name(&method.owner.name),
+                frag!(raw, "compiler.misc.arg.length.mismatch")
+            );
+            if raw {
+                return self.reference_diagnostic(offset, qualified, target, BodyError::Invocation(message));
+            }
+            self.plain_call_error(offset, message, "compiler.err.cant.apply.symbol")?;
+            self.code.default_value(target);
+            return Ok(());
+        }
         let expand = expand && !polymorphic;
         if polymorphic && matches!(&method.ret, Type::Object(n) if n == "java/lang/Object") {
             method.result = result.clone();

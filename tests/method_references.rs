@@ -1346,3 +1346,23 @@ fn expanded_varargs_keep_captured_elements_during_specificity() {
         &[],
     );
 }
+
+#[test]
+fn unbound_signature_polymorphic_references_report_descriptor_arity() {
+    compare_diagnostics(
+        "mref-polymorphic-arity",
+        &[(
+            "Main.java",
+            r#"import java.lang.invoke.*;
+            class Main {
+                interface Get { Object call(MethodHandle m) throws Throwable; }
+                interface Set { void call(VarHandle h, long x); }
+                Get g = MethodHandle::invokeExact;
+                Set s = VarHandle::set;
+                void accept(Get g) {}
+                void test() { accept(MethodHandle::invoke); }
+            }"#,
+        )],
+        &[],
+    );
+}

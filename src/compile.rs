@@ -2539,7 +2539,9 @@ impl<'a, 'p> Context<'a, 'p> {
             (ConditionalContext::BranchScopes(scopes), Expr::Switch(switch)) => {
                 self.switch_value(switch, YieldContext::BranchScopes(scopes.clone()))
             }
-            (ConditionalContext::BranchScopes(_), Expr::Conditional(c, a, b, site)) => {
+            (ConditionalContext::BranchScopes(scopes), Expr::Conditional(c, a, b, site)) => {
+                // A nested conditional can depend on a pattern or local in a surrounding arm.
+                scopes.record(self, expr);
                 self.conditional_value(c, a, b, Some(site), context)
             }
             (ConditionalContext::BranchScopes(scopes), _) => {
