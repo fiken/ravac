@@ -173,14 +173,15 @@ impl Classes<'_> {
         result
     }
 
-    /// Like `pass_bad_class` where javac asks for all supertypes.
-    pub fn pass_supertypes(&self, name: &str) -> Result<()> {
+    /// Like `pass_bad_class` where javac asks for all supertypes. Whether one of them is bad.
+    pub fn pass_supertypes(&self, name: &str) -> Result<bool> {
         if !self.bad_classes.is_empty()
             && let Some(bad) = self.bad_supertype(name)?
         {
             self.passed_bad_class.replace(Some(bad));
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Like `pass_bad_class` for a type argument of a functional interface.

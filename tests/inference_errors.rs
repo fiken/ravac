@@ -2030,6 +2030,50 @@ fn erroneous_operators_have_no_follow_up_errors() {
 }
 
 #[test]
+fn standalone_conditionals_with_a_recovered_boolean_arm_ignore_their_target() {
+    let diagnostics = compare_diagnostics(
+        "conditional-recovered-arm",
+        &[(
+            "X.java",
+            r#"class X {
+    static void m(boolean c, String s, Integer n) {
+        int a = c ? (s instanceof Integer) : null;
+        String b = c ? null : (s == n);
+        char d = c ? true : (s instanceof Integer);
+        Boolean e = c ? (s == n) : null;
+        long f = c ? null : (c ? (s == n) : null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("incompatible.type.in.conditional").count(), 0);
+}
+
+#[test]
+fn conditionals_reading_bindings_of_their_condition_keep_their_target() {
+    let diagnostics = compare_diagnostics(
+        "conditional-recovered-binding",
+        &[(
+            "X.java",
+            r#"class X {
+    static void m(String s, Integer n, Object o) {
+        int a = (o instanceof Integer i && missing) ? i : 1L;
+        Runnable b = (s instanceof Integer i) ? i : null;
+        boolean d = (o instanceof Integer i) ? i : (s == n);
+        Integer e = (o instanceof Integer i) ? (i == s) : true;
+        char f = !(o instanceof Integer i) ? null : (i == s);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("incompatible.type.in.conditional").count(), 5);
+}
+
+#[test]
 fn conditionals_with_an_erroneous_arm_have_the_type_of_the_first() {
     let diagnostics = compare_diagnostics(
         "conditional-erroneous-arm",

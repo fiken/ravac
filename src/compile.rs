@@ -2689,6 +2689,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let lambdas = self.pool.lambda_mark();
         let split = self.false_outcome(condition).is_some();
         let (mut yes_false, mut no_false) = (None, None);
+        let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(yes, dropped == Some(true), 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
@@ -2712,8 +2713,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let lambdas = self.pool.lambda_mark();
         let mut left = left?;
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
+        let left_errors = self.diagnostic_count() > errors;
         let mut left_erased = self.take_erased_read(yes);
         let mut yes_state = std::mem::replace(&mut self.finals, before);
+        let errors = self.diagnostic_count();
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.arm_code(no, dropped == Some(false), ahead, |s| {
@@ -2742,6 +2745,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut right = right?;
         let right_failed = self.failed_value(no) || erroneous_value(no, &right);
+        let right_errors = self.diagnostic_count() > errors;
         // javac's `condType` gives a conditional the type of its first arm if the other is erroneous.
         let untargeted = matches!(
             context,
@@ -2764,7 +2768,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 right = left.clone();
             }
         }
-        let left_failed = left_failed && untargeted;
         if let (Some(yes_false), Some(mut no_false)) = (yes_false, no_false) {
             if left == Type::Boolean && right == Type::Boolean {
                 no_false.merge(yes_false);
@@ -2874,6 +2877,25 @@ impl<'a, 'p> Context<'a, 'p> {
             ConditionalContext::Argument(target) if left_erased.is_some() || right_erased => {
                 target.clone()
             }
+            ConditionalContext::Assignment(target)
+                if (left_errors || right_errors)
+                    && self.recovered_standalone(
+                        &left,
+                        yes,
+                        target,
+                        left_errors && !left_failed,
+                        &condition.recovered_bindings(true),
+                    )
+                    && self.recovered_standalone(
+                        &right,
+                        no,
+                        target,
+                        right_errors && !right_failed,
+                        &false_bindings,
+                    ) =>
+            {
+                self.conditional_type(&left, yes, &right, no, ConditionalContext::Standalone)?
+            }
             _ => self.conditional_type(&left, yes, &right, no, context)?,
         };
         // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
@@ -2936,13 +2958,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // javac 25 joins the arms in the frame instead of forcing the conditional's type.
         let joined = match (&left, &right) {
+            (Type::Null, Type::Null) => None,
             (arm, Type::Null) if left_erased.is_none() => Some(arm),
             (Type::Null, arm) if !right_erased => Some(arm),
             _ => None,
         }
-        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference())
-        .filter(|arm| **arm != Type::Null)
-        .map(Type::erased);
+        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference());
+        let joined = match joined {
+            Some(arm) if self.needless_checkcast(arm, &ty)? => Some(arm.erased()),
+            _ => None,
+        };
         let arm_site = |index| {
             offsets
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
@@ -2972,7 +2997,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code
             .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         wrap_errors(self);
-        if left_failed {
+        if left_failed && untargeted {
             self.failed_value_site = offsets.map(|o| o.question);
         }
         Ok(ty)

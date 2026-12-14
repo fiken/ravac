@@ -2294,9 +2294,10 @@ public class Main {
     static Object array(int c, int[] s) { return c > 0 ? s : null; }
     static Object read(int c, java.util.List<String> s) { return c > 0 ? s.get(0) : null; }
     static <T extends Runnable> Object variable(int c, T t) { return c > 0 ? t : null; }
+    static <M extends Number & Comparable<M>> Comparable<?> second(int c, M m) { return c > 0 ? m : null; }
     public static void main(String[] args) {
         System.out.println(binding(1.5) + " " + binding("") + " " + plain(1, "a") + " " + first(1, "b") + " " + first(0, "b"));
-        System.out.println(array(0, null) + " " + read(1, java.util.List.of("c")) + " " + variable(0, null));
+        System.out.println(array(0, null) + " " + read(1, java.util.List.of("c")) + " " + variable(0, null) + " " + second(1, 2));
     }
 }
 "#,

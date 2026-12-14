@@ -1493,7 +1493,12 @@ impl<'c, 'p> Relations<'c, 'p> {
             return false;
         };
         let sealed = |c: &Class| matches!(c.sealing, Sealing::Sealed(_));
-        (sealed(a) || sealed(b)) && disjoint_classes(self.classes, a, b).unwrap_or(false)
+        let unusable = |c: &Class| self.classes.pass_supertypes(&c.name).unwrap_or(false);
+        (sealed(a) || sealed(b))
+            && disjoint_classes(self.classes, a, b).unwrap_or(false)
+            // javac stops at an unusable supertype before it compares the hierarchies.
+            && !unusable(a)
+            && !unusable(b)
     }
 
     fn castable_in(&mut self, t: Id, s: Id) -> bool {

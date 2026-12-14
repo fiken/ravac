@@ -2174,6 +2174,10 @@ fn unrelated_classes_below_sealed_types_are_disjoint() {
     static Object cast(Other o) { return (I) o; }
     static Object free(I i) { return (Free) i; }
     static Object tested(I i) { return i instanceof Other o ? o : null; }
+    sealed interface J permits K, L {}
+    sealed interface K extends J permits L {}
+    static non-sealed class L implements J, K {}
+    static Object twice(J j) { return (Other) j; }
 }
 "#,
         )],

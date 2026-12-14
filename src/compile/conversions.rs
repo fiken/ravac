@@ -38,6 +38,33 @@ impl Context<'_, '_> {
             && (failed(left) || failed(right))
     }
 
+    /// Whether `isBooleanOrNumeric` accepts an arm, which may keep its type `ty` after an error in
+    /// it. javac attributes the arm without the `bindings` of the condition in scope.
+    pub(super) fn recovered_standalone(
+        &self,
+        ty: &Type,
+        arm: &Expr,
+        target: &Type,
+        recovered: bool,
+        bindings: &[&LocalDecl],
+    ) -> bool {
+        infer::standalone_conditional(self, arm, &Expr::Null)
+            || recovered
+                && match arm {
+                    // A poly conditional has the type of its target.
+                    Expr::Conditional(..) => ty != target,
+                    Expr::Switch(_) => false,
+                    _ => !infer::poly_argument(self, arm),
+                }
+                && {
+                    let ty = types::wrapper_primitive(ty).unwrap_or_else(|| ty.clone());
+                    ty.numeric() || ty == Type::Boolean
+                }
+                && !arm.any_operand(
+                    &|e| matches!(e, Expr::Name(name, ..) if bindings.iter().any(|b| b.name == *name)),
+                )
+    }
+
     pub(super) fn conditional_type(
         &self,
         a: &Type,
