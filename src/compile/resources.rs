@@ -50,6 +50,7 @@ struct CatchAll {
     handler: usize,
     exception: usize,
     reserved: usize,
+    first_slot: usize,
     segment: usize,
 }
 
@@ -512,7 +513,9 @@ impl Context<'_, '_> {
             segment = gap[1];
         }
         let reserved = self.locals.len();
-        while self.local_slots() < self.code.max_locals {
+        // Each segment placeholder contributes one slot. Count the existing slots only once.
+        let first_slot = self.local_slots();
+        for _ in first_slot..self.code.max_locals {
             let name = format!("<segment:{}>", self.locals.len());
             self.locals.push((name, Type::Int));
         }
@@ -525,6 +528,7 @@ impl Context<'_, '_> {
             handler,
             exception,
             reserved,
+            first_slot,
             segment,
         })
     }
@@ -548,11 +552,8 @@ impl Context<'_, '_> {
         self.code.try_site = catch_all.site;
         self.code
             .catch_all(catch_all.segment, gap, catch_all.handler);
-        let mut index = catch_all.reserved;
-        while self.locals[index].0.starts_with("<segment:") {
-            self.code
-                .mark_reserved_local(self.slot_at(index), catch_all.handler);
-            index += 1;
+        for slot in catch_all.first_slot..catch_all.exception {
+            self.code.mark_reserved_local(slot, catch_all.handler);
         }
         self.truncate_locals(catch_all.reserved);
         Ok(())

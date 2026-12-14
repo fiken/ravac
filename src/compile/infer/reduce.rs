@@ -715,11 +715,15 @@ impl<'e> Solver<'_, '_, 'e> {
             if nodes.is_empty() {
                 return Some(failed);
             }
-            let stuck: Vec<_> = nodes
-                .iter()
-                .map(|n| self.node_variables(ctx, n.expr, &n.formal, true))
-                .collect();
-            let pick = stuck.iter().position(Vec::is_empty).unwrap_or_else(|| {
+            // A ready node wins immediately. Only a fully stuck set needs the dependency graph.
+            let mut stuck = Vec::new();
+            let ready = nodes.iter().position(|n| {
+                let inputs = self.node_variables(ctx, n.expr, &n.formal, true);
+                let ready = inputs.is_empty();
+                stuck.push(inputs);
+                ready
+            });
+            let pick = ready.unwrap_or_else(|| {
                 let outputs: Vec<_> = nodes
                     .iter()
                     .map(|n| self.node_variables(ctx, n.expr, &n.formal, false))
