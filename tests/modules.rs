@@ -1591,3 +1591,72 @@ fn openjdk_suppression_on_multi_catch_parameter() {
     }"#);
     accepted(&w, "catch", &["-Xlint:removal", "-Werror", "Test.java"]);
 }
+
+#[test]
+fn openjdk_module_need_not_appear_in_every_source_root() {
+    let w = Workspace::new("jdk-sparse-source-path");
+    write(&w.0, "src/m/module-info.java", "module m { exports api; }");
+    write(&w.0, "src/m/api/Api.java", "package api; public interface Api {}");
+    fs::create_dir(w.0.join("generated")).unwrap();
+    let missing = std::env::join_paths(["src", "missing"]).unwrap();
+    rejected(&w, "missing", &["-Xlint:path", "-Werror", "--module-source-path",
+        missing.to_str().unwrap(), "src/m/module-info.java", "src/m/api/Api.java"]);
+    let path = std::env::join_paths(["src", "generated"]).unwrap();
+    accepted(&w, "sparse", &["-Xlint:all", "-Werror", "--module-source-path",
+        path.to_str().unwrap(), "src/m/module-info.java", "src/m/api/Api.java"]);
+}
+
+#[test]
+fn openjdk_reads_java_base_from_shared_module_output() {
+    let w = Workspace::new("jdk-base-output");
+    write(&w.0, "src/java.base/module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "src/java.base/java/lang/Object.java", "package java.lang; public class Object {}");
+    write(&w.0, "src/m/module-info.java", "module m {}");
+    write(&w.0, "src/m/p/C.java", "package p; class C { Object value; }");
+    let mut args = vec!["--system", "none", "--module-source-path", "src", "-implicit:none",
+        "src/java.base/module-info.java", "src/java.base/java/lang/Object.java"];
+    accepted(&w, "modules", &args);
+    for output in ["modules-javac", "modules-ravac"] {
+        write(&w.0.join(output), "stale/module-info.class", "broken");
+    }
+    args.truncate(5);
+    args.extend(["src/m/module-info.java", "src/m/p/C.java"]);
+    accepted(&w, "modules", &args);
+}
+
+#[test]
+fn openjdk_native_headers_include_constants_overloads_and_member_classes() {
+    let w = Workspace::new("jdk-native-headers");
+    write(&w.0, "src/m/module-info.java", "module m {}");
+    write(&w.0, "src/m/p/Api.java", r#"package p;
+        import java.lang.annotation.Native;
+        class Base { static final int SIZE = 23; }
+        public class Api extends Base {
+            public static final char X = 'x';
+            public static final double D = 1.2e-9;
+            public static final boolean F = true;
+            static class Child { native void run(); }
+            void local() { class Local { class Nested { native void f(); } } }
+            public native String a_b(Class<?> x, RuntimeException e, byte[][] data);
+            public static native int[] a_b(int n, String[] s, java.util.Map.Entry<?,?> e);
+        }
+        class Marker { @Native static final long N = 17; }
+    "#);
+    for (name, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+        success(compiler.current_dir(&w.0).args(["--module-source-path", "src",
+            "-h", name, "-d", &format!("classes-{name}"),
+            "src/m/module-info.java", "src/m/p/Api.java"]));
+    }
+    let expected = w.0.join("javac");
+    let actual = w.0.join("ravac");
+    let mut files = walk(&expected);
+    let mut generated = walk(&actual);
+    files.sort();
+    generated.sort();
+    assert_eq!(files, generated);
+    assert_eq!(files.len(), 3);
+    for file in files {
+        assert_eq!(fs::read_to_string(expected.join(&file)).unwrap(),
+            fs::read_to_string(actual.join(&file)).unwrap(), "{file}");
+    }
+}

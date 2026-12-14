@@ -173,6 +173,7 @@ fn run() -> Result<ExitCode> {
         explicit_dest,
         print_source,
         mut dest,
+        mut header_dir,
         mut inputs,
         files,
         fault,
@@ -600,7 +601,11 @@ fn run() -> Result<ExitCode> {
             draw_diagnostics,
         )? {
             Ok(Some(selection)) => {
+                module_options.module_output = Some(dest.clone());
                 dest.push(&selection.name);
+                if let Some(dir) = &mut header_dir {
+                    dir.push(&selection.name);
+                }
                 source_roots = Some(selection.roots.clone());
                 Some(selection)
             }
@@ -718,6 +723,19 @@ fn run() -> Result<ExitCode> {
     check(module_path, true, &classpath::Disk, &mut Vec::new());
     console::phase("args");
     let mut path_warnings = Vec::new();
+    if warn && let Some(layout) = &module_options.module_source_path {
+        for prefix in layout.prefixes().iter().filter(|p| !p.is_dir()) {
+            let key = if prefix.exists() {
+                "compiler.warn.dir.path.element.not.directory"
+            } else {
+                "compiler.warn.dir.path.element.not.found"
+            };
+            lint.expected.report(Some(key));
+            path_warnings.push(messages::warning_line(
+                draw_diagnostics, Some("path"), key, &[&prefix.display()],
+            ));
+        }
+    }
     let mut broken_archive = false;
     let mut unusable = None;
     let check_modules = versions.source >= 9;
@@ -730,7 +748,7 @@ fn run() -> Result<ExitCode> {
             broken_archive |= check(paths, class_path_pos.is_some(), probe, &mut path_warnings);
         });
         if let Some(roots) = &mut source_roots {
-            let option = source_path_pos.is_some();
+            let option = source_path_pos.is_some() || multi_module_layout;
             check(roots, option, &classpath::Disk, &mut path_warnings);
         }
         // A patched automatic module can read the unnamed module.
@@ -950,6 +968,7 @@ fn run() -> Result<ExitCode> {
                 texts: &texts,
                 binary: &libraries,
                 dest: &dest,
+                header_dir: header_dir.as_deref(),
                 emit_count,
                 draw_diagnostics,
                 duplicates: &[],

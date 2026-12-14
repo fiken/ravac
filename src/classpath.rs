@@ -956,16 +956,32 @@ impl Libraries {
         let mut entries = system;
         let system_count = entries.len();
         let mut unusable_modules = Vec::new();
-        let (located, located_entries): (Vec<_>, Vec<_>) =
-            module_path::locate(&options.module_path, versions.target, &mut unusable_modules)?
-                .into_iter()
-                .filter(|(module, _)| {
-                    options
-                        .module_source_path
-                        .as_ref()
-                        .is_none_or(|layout| !layout.contains_module(&module.name))
-                })
-                .unzip();
+        // A previous invocation may have compiled a sibling source module
+        // into the shared output tree. Its classes precede the module path.
+        let mut candidates = Vec::new();
+        if let (Some(output), Some(layout), Some((own, _))) =
+            (&options.module_output, &options.module_source_path, &options.module)
+            && let Ok(children) = std::fs::read_dir(output)
+        {
+            let mut paths: Vec<_> = children.flatten().map(|child| child.path()).collect();
+            paths.sort();
+            for path in paths {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                if name != own && layout.current_output(name, &path.join("module-info.class"))
+                    && let Ok(Some((module, entry))) =
+                        module_path::module(&path, versions.target, &mut Vec::new())
+                    && module.name == name
+                {
+                    candidates.push((module, entry));
+                }
+            }
+        }
+        let external = module_path::locate(&options.module_path, versions.target, &mut unusable_modules)?;
+        candidates.extend(external.into_iter().filter(|(module, _)| {
+            options.module_source_path.as_ref()
+                .is_none_or(|layout| !layout.contains_module(&module.name))
+        }));
+        let (located, located_entries): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
         let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
         let patch_paths = if options.patch_reader.is_some() {
             options.patch_paths()?

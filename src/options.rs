@@ -156,6 +156,7 @@ pub struct Options<'a> {
     pub explicit_dest: bool,
     pub print_source: bool,
     pub dest: PathBuf,
+    pub header_dir: Option<PathBuf>,
     pub inputs: Vec<PathBuf>,
     /// The file behind each of `inputs`. `None` for a class name.
     pub files: Vec<Option<std::fs::Metadata>>,
@@ -216,6 +217,7 @@ impl<'a> Options<'a> {
         let mut explicit_dest = false;
         let mut print_source = false;
         let mut dest = PathBuf::from(".");
+        let mut header_dir = None;
         let mut inputs = vec![];
         let mut files = vec![];
         let mut draw_diagnostics = console::raw();
@@ -526,8 +528,7 @@ impl<'a> Options<'a> {
                 explicit_system = true;
                 platform = Some(PathBuf::from(path));
             } else if arg == "-h" {
-                // Native header files are not generated.
-                value!("-h");
+                header_dir = Some(PathBuf::from(value!("-h")));
             } else if matches!(
                 arg.to_str(),
                 Some("--help" | "-help" | "-?" | "--help-extra" | "-X" | "--help-lint")
@@ -706,6 +707,7 @@ impl<'a> Options<'a> {
             explicit_dest,
             print_source,
             dest,
+            header_dir,
             inputs,
             files,
             fault,

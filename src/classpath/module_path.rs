@@ -74,7 +74,7 @@ pub(super) fn locate(
     Ok(modules)
 }
 
-fn module(
+pub(super) fn module(
     path: &Path,
     release: u8,
     unusable: &mut Vec<(&'static str, PathBuf)>,

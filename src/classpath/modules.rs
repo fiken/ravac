@@ -16,6 +16,7 @@ pub(crate) struct ModuleOptions {
     /// `--add-reads module=other[,other...]`.
     pub reads: Vec<String>,
     pub module_source_path: Option<crate::module::source_path::ModuleSourcePath>,
+    pub module_output: Option<std::path::PathBuf>,
     pub module_path: Vec<std::path::PathBuf>,
     /// The named module the sources belong to, with the modules it requires.
     pub module: Option<(String, Vec<String>)>,

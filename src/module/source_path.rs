@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(crate) struct ModuleSourcePath {
+    prefixes: Vec<PathBuf>,
     patterns: Option<Vec<(PathBuf, PathBuf)>>,
     modules: Vec<(String, Vec<PathBuf>)>,
 }
@@ -65,10 +66,24 @@ impl ModuleSourcePath {
                     prefix.push(".");
                 }
                 patterns.push((canonical(&prefix), suffix));
+                self.prefixes.push(prefix);
             }
             self.patterns = Some(patterns);
         }
         Ok(())
+    }
+
+    pub fn prefixes(&self) -> &[PathBuf] {
+        &self.prefixes
+    }
+
+    pub fn current_output(&self, name: &str, class: &Path) -> bool {
+        let Some(compiled) = class.metadata().and_then(|m| m.modified()).ok() else {
+            return false;
+        };
+        self.roots(name).iter()
+            .find_map(|root| root.join(SOURCE).metadata().ok()?.modified().ok())
+            .is_some_and(|source| source <= compiled)
     }
 
     pub fn invalid_mapping(&self) -> Option<&str> {
