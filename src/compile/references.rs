@@ -5037,7 +5037,7 @@ impl<'a> Context<'a, '_> {
                 descriptor(actual, &method.result),
                 false,
             );
-            (5, member)
+            (if method.flags & STATIC != 0 { 6 } else { 5 }, member)
         } else if name == "clone"
             && matches!(method.result, Type::Array(..))
             && method.owner.name == "java/lang/Object"

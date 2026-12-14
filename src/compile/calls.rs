@@ -1793,13 +1793,31 @@ impl<'a> Context<'a, '_> {
             }
         }
     }
-    fn polymorphic_argument(&mut self, index: usize, arg: &Expr) -> Result<Type> {
-        // javac checks deferred branches against the Object varargs element.
-        if matches!(arg, Expr::Switch(_) | Expr::Conditional(..)) && infer::poly_argument(self, arg)
+    fn polymorphic_argument(
+        &mut self,
+        index: usize,
+        arg: &Expr,
+        fixed: Option<&Type>,
+    ) -> Result<Type> {
+        // Deferred arguments first get a chance to match the fixed Object[] parameter.
+        // A generic invocation already returning an array keeps its more specific
+        // descriptor (e.g. Arrays.copyOf(String[], int) returns String[]).
+        let branch = matches!(arg, Expr::Switch(_) | Expr::Conditional(..));
+        if (branch || fixed.is_some() && matches!(arg, Expr::Call(..)))
+            && infer::poly_argument(self, arg)
         {
-            let object = Type::Object("java/lang/Object".into());
-            self.checked_argument(arg, &object, self.argument_position(index))?;
-            return Ok(object);
+            if let Some(array) = fixed
+                && (branch || !matches!(self.probe_value_type(arg), Some(Type::Array(..))))
+                && self.accepts_target(arg, array)
+            {
+                let actual = self.checked_argument(arg, array, self.argument_position(index))?;
+                return Ok(if branch { array.clone() } else { actual });
+            }
+            if branch {
+                let object = Type::Object("java/lang/Object".into());
+                self.checked_argument(arg, &object, self.argument_position(index))?;
+                return Ok(object);
+            }
         }
         match self.invocation_expr(arg, CallContext::standalone(arg))? {
             Type::Void => Err("void argument in signature-polymorphic invocation".into()),
@@ -1848,8 +1866,12 @@ impl<'a> Context<'a, '_> {
         }
         let mut descriptor = String::from("(");
         let mut slots = i32::from(!is_static);
+        let fixed = match (args, method.params.as_slice()) {
+            ([_], [array @ Type::Array(..)]) => Some(array),
+            _ => None,
+        };
         for (i, arg) in args.iter().enumerate() {
-            let ty = self.polymorphic_argument(i, arg)?;
+            let ty = self.polymorphic_argument(i, arg, fixed)?;
             descriptor.push_str(&ty.descriptor());
             slots += ty.width();
             if stacked {
@@ -5654,10 +5676,10 @@ fn polymorphic_argument_types_distinguish_reference_and_numeric_conditionals() {
     with_test_context(|ctx| {
         let strings = conditional(Expr::String("a".into()), Expr::String("b".into()));
         assert_eq!(
-            ctx.polymorphic_argument(0, &strings).unwrap(),
+            ctx.polymorphic_argument(0, &strings, None).unwrap(),
             Type::Object("java/lang/Object".into())
         );
         let ints = conditional(Expr::Int(1), Expr::Int(2));
-        assert_eq!(ctx.polymorphic_argument(1, &ints).unwrap(), Type::Int);
+        assert_eq!(ctx.polymorphic_argument(1, &ints, None).unwrap(), Type::Int);
     });
 }

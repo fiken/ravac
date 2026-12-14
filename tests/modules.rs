@@ -1686,6 +1686,8 @@ fn static_signature_polymorphic_calls_keep_argument_and_result_descriptors() {
     write(&w.0, source, r#"package java.lang.invoke;
         import static java.lang.invoke.MethodHandle.linkToStatic;
         class Link {
+            interface Target { long f(long x, Object y) throws Throwable; }
+            static Target reference() { return MethodHandle::linkToStatic; }
             static Object imported(Object o) throws Throwable {
                 return linkToStatic(o);
             }
@@ -1699,8 +1701,9 @@ fn static_signature_polymorphic_calls_keep_argument_and_result_descriptors() {
     for (mut compiler, dir) in [(jdk("javac"), "jdk"), (ravac(), "ours")] {
         success(compiler.current_dir(&w.0).args(["--patch-module", "java.base=src", "-d", dir, source]));
         let class = w.0.join(dir).join("java/lang/invoke/Link.class");
-        let output = success(jdk("javap").arg("-c").arg(class));
+        let output = success(jdk("javap").arg("-v").arg(class));
         let code = String::from_utf8(output.stdout).unwrap();
+        assert!(code.contains("REF_invokeStatic java/lang/invoke/MethodHandle.linkToStatic:(JLjava/lang/Object;)J"), "{code}");
         assert!(code.contains("MethodHandle.linkToStatic:([Ljava/lang/Object;)Ljava/lang/Object;"), "{code}");
         for ret in ["I", "V"] {
             let descriptor = format!("MethodHandle.linkToStatic:(Ljava/lang/Object;ILjava/lang/invoke/MemberName;){ret}");

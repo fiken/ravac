@@ -992,3 +992,23 @@ class Bad extends Base {
         assert_eq!(diagnostics[0], diagnostics[1]);
     }
 }
+
+#[test]
+fn signature_polymorphic_single_argument_can_match_fixed_array_parameter() {
+    let source = r#"package demo;
+        import java.lang.invoke.MethodHandles;
+        class Main {
+            static <T> T id(T x) { return x; }
+            public static void main(String[] args) throws Throwable {
+                var array = MethodHandles.identity(Object[].class);
+                Object[] a = (Object[]) array.invokeExact(switch (args.length) { default -> null; });
+                Object[] b = (Object[]) array.invokeExact(id(null));
+                Object[] c = (Object[]) array.invokeExact(args.length == 0 ? new String[2] : null);
+                var strings = MethodHandles.identity(String[].class);
+                String[] d = (String[]) strings.invokeExact(java.util.Arrays.copyOf(args, 3));
+                Object[] e = (Object[]) array.invokeExact(args.length == 0 ? args : d);
+                System.out.println(a + " " + b + " " + c.length + " " + d.length + " " + e.length);
+            }
+        }"#;
+    assert_eq!(compare_program("polymorphic-array", source), b"null null 2 3 0\n");
+}
