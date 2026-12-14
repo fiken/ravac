@@ -543,7 +543,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     self.conflicting_throws_cycle(batch[0], &remaining, &values)
             {
                 match self.clone().uninferred_cycle(&set, values.clone(), true, narrower) {
-                    Ok((solver, saved)) if solver.upper_glb_violation(&saved).is_none() => {
+                    Ok((solver, saved)) if solver.upper_glb_violation(&saved, false).is_none() => {
                         *self = solver;
                         values = saved;
                         remaining.retain(|&i| values[i].is_none());
@@ -689,24 +689,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             // javac's `SubstBounds` checks that the proper upper bounds of every variable have a
             // glb once another variable is instantiated.
-            if let Some(bad) = self.upper_glb_violation(&values) {
+            if let Some(bad) = self.upper_glb_violation(&values, cyclic) {
                 // javac's GraphSolver rolls a failed dependency cycle back and instantiates it
                 // with `instantiateAsUninferredVars`.
-                if let Some((solver, saved, mut rest)) = before
-                    && let set = solver.cycle(batch[0], &rest)
-                    && let Ok((solver, saved)) = solver.uninferred_cycle(&set, saved, true, false)
+                if let Some((solver, saved, rest)) = &before
+                    && let set = solver.cycle(batch[0], rest)
+                    && let Ok((solver, saved)) = solver.clone().uninferred_cycle(&set, saved.clone(), true, false)
                 {
                     *self = solver;
                     values = saved;
-                    rest.retain(|&r| values[r].is_none());
-                    remaining = rest;
+                    remaining = rest.iter().copied().filter(|&r| values[r].is_none()).collect();
                     continue;
                 }
-                if self.failure.is_none() {
-                    self.failure = Some((bad, Bound::Upper, Bound::Upper));
-                    self.upper_glb_failure = true;
+                // Array conflicts can trigger a retry, but if that fails
+                // leave them to subtype reduction for argument diagnostics.
+                // Keep the snapshot for later rollbacks in that case.
+                let failure = if cyclic { self.upper_glb_violation(&values, false) } else { Some(bad) };
+                if let Some(bad) = failure {
+                    if self.failure.is_none() {
+                        self.failure = Some((bad, Bound::Upper, Bound::Upper));
+                        self.upper_glb_failure = true;
+                    }
+                    return None;
                 }
-                return None;
             }
             if let Some(before) = before
                 && !remaining.is_empty()
@@ -843,7 +848,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.failure = Some((a, Bound::Upper, Bound::Upper));
     }
 
-    fn upper_glb_violation(&self, values: &[Option<Type>]) -> Option<usize> {
+    fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {
         (0..self.vars.len()).find(|&v| {
             if self.vars[v].capture.is_some() || self.vars[v].upper.len() < 2 {
                 return false;
@@ -865,7 +870,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !proper(&u) || is_object(&u) {
                     continue;
                 }
-                if !matches!(&*u, Type::Object(_) | Type::Parameterized(..)) {
+                if !matches!(&*u, Type::Object(_) | Type::Parameterized(..))
+                    && !(retry && matches!(&*u, Type::Array(..)) && !self.vars[v].recursive_upper(v))
+                {
                     return false;
                 }
                 different |= uppers.first().is_some_and(|t| t != &u);
@@ -1017,7 +1024,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
         }
-        if self.upper_glb_violation(&values).is_some() {
+        if self.upper_glb_violation(&values, false).is_some() {
             return Err(Uninferred::Other);
         }
         Ok((self, values))

@@ -1537,6 +1537,13 @@ pub(super) fn argument_target_uncached(
         && solver.vars.len() > original_vars
         && solver.vars.iter_from(original_vars).enumerate()
             .all(|(n, var)| var.recursive_upper(original_vars + n));
+    // A failed instantiation may already have introduced a fresh result
+    // constrained by the array target. Keep it when a nested invocation
+    // in the lambda body introduces more variables.
+    let fresh_array_result = matches!(target, Some(Type::Array(..))) && implicit_lambda(arg)
+        && ivar(&result_type).is_some_and(|i| solver.vars[i].eq.iter().any(|e| {
+            matches!(e, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+        }));
     let wildcard_target = nullary && matches!(target, Some(Type::Parameterized(_, args))
         if args.iter().all(Type::unbounded_wildcard));
     // For a lambda with inputs the lifted variable can stay fresh even
@@ -1547,7 +1554,7 @@ pub(super) fn argument_target_uncached(
                 && !(direct_recursive && target.direct_arguments().iter().all(Type::unbounded_wildcard))
         })
     });
-    if (wildcard_target || direct_recursive) && !repeats_bound() {
+    if fresh_array_result || (wildcard_target || direct_recursive) && !repeats_bound() {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
     }

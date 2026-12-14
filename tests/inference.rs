@@ -4116,6 +4116,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
         ("Number & Comparable<A>", r#"Comparable<?> x = map("s", (String v) -> value())"#),
         ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),
+        ("Comparable<A>", "String[] x = with(1, null, v -> value())"),
         ("Comparable<A>", "CharSequence x = with(1, value(), v -> id(value()))"),
     ] {
         std::fs::write(&source, template.replace("BOUND", bound).replace("CALL", call)).unwrap();
@@ -4413,6 +4414,30 @@ class Main {
     }
 }"#,
     );
+}
+
+#[test]
+fn dependent_lambda_results_keep_the_fixed_arity_array_target() {
+    let output = compare_program(
+        "dependent-array-target",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T,U extends T> U mix(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "object"; }
+    static String pick(Object... a) { return a == null ? "null" : "length " + a.length; }
+    public static void main(String[] args) {
+        System.out.println(pick(mix(new int[0], x -> null)));
+        System.out.println(pick(mix(1, x -> null)));
+        System.out.println(pick(mix(1, x -> value())));
+        System.out.println(pick(mix(1, x -> id(value()))));
+        System.out.println(pick(mix("s", x -> args.length == 0 ? value() : null)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"null\nnull\nnull\nnull\nnull\n");
 }
 
 #[test]

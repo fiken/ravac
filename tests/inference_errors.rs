@@ -797,6 +797,9 @@ class T {
         Object[] i = task != null ? get(run) : null;
         Object[][] j = {get(run)};
     }
+    void scalar(List<Integer> values) {
+        Number[] k = get(values);
+    }
 }"#,
         )],
         &[],
