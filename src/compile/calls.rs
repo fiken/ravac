@@ -3128,7 +3128,7 @@ impl<'a> Context<'a, '_> {
                 {
                     return None;
                 }
-                let call = infer::undetermined_invocation(self, method, receiver_type, args)?;
+                let (call, _) = infer::undetermined_invocation(self, method, receiver_type, args, false)?;
                 actual
                     .iter()
                     .enumerate()
@@ -4387,7 +4387,7 @@ impl<'a> Context<'a, '_> {
         )? {
             return Ok(selected);
         }
-        self.prepare_candidates(
+        if let Some((reason, plain)) = self.prepare_candidates(
             owner,
             methods,
             args,
@@ -4397,7 +4397,18 @@ impl<'a> Context<'a, '_> {
             receiver_type,
             &actual,
             &captured,
-        )?;
+        )? && let Some(paren) = self.call_parens.last().copied().flatten()
+            && self.diagnostic_count() == first
+            && self.classes.plain_failure.borrow().is_none()
+        {
+            let raw = || format!("compiler.err.prob.found.req: {reason}");
+            if let Some(message) = plain {
+                self.classes.plain_attr_error(paren, message, raw);
+            } else {
+                self.case_error(paren, BodyError::Invocation(raw()))?;
+            }
+            return Ok(None);
+        }
         // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()
@@ -4932,7 +4943,9 @@ impl<'a> Context<'a, '_> {
         receiver_type: Option<&Type>,
         actual: &[Type],
         captured: &[infer::CapturedCall],
-    ) -> Result<()> {
+    ) -> Result<Option<infer::CallbackFailure>> {
+        let check_callback = methods.len() == 1 && self.pool.emitting && !self.probing_types;
+        let mut callback_failure = None;
         for method in methods.iter_mut() {
             if method.name == "<init>"
                 && generics::needs_diamond(owner, receiver_type)
@@ -4992,15 +5005,16 @@ impl<'a> Context<'a, '_> {
                         } => originals,
                         _ => args,
                     };
-                    match infer::undetermined_invocation(self, method, receiver_type, args) {
+                    match infer::undetermined_invocation(self, method, receiver_type, args, check_callback) {
                         // The arguments are already typed on their own, and may not fit.
-                        Some(call)
+                        Some((call, conflict))
                             if self.accepts_inferred_arguments(
                                 actual,
                                 &call.params,
                                 call.expanded,
                             )? =>
                         {
+                            callback_failure = conflict;
                             Some(call)
                         }
                         _ => inferred,
@@ -5115,7 +5129,7 @@ impl<'a> Context<'a, '_> {
                 method.target_error = failure;
             }
         }
-        Ok(())
+        Ok(callback_failure)
     }
 
     /// `select_at` step 3: failures of returned and lifted nested calls for a sole variable-arity or generic candidate.

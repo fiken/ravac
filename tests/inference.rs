@@ -4127,6 +4127,27 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
 }
 
 #[test]
+fn fresh_lambda_result_must_accept_its_lower_bound_after_rollback() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <A extends Comparable<A>> A value() { return null; }
+    static <T> List<T> list(T t) { return null; }
+    static <T, R> R map(T t, Function<T, R> f) { return f.apply(t); }
+    static <T> void pair(T a, List<T> b) {}
+    void check(boolean flag) {
+        pair(map(value(), x -> x), list(value()));
+        pair(map(value(), x -> flag ? x : null), list(value()));
+        pair(map(value(), x -> x), list(null));
+        pair(map(value(), x -> "s"), list(value()));
+    }
+}
+"#;
+    let diagnostics = compare_diagnostics("fresh-lambda-result", &[("Test.java", source)], &[]);
+    assert_eq!(diagnostics.matches("incompatible.ret.type.in.lambda").count(), 2);
+}
+
+#[test]
 fn sibling_dependent_bounds_do_not_narrow_nested_call_results() {
     let out = compare_program("dependent-sibling-cast", r#"package demo;
         class Main {

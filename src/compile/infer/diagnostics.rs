@@ -1065,6 +1065,72 @@ pub(in crate::compile) fn callback_result_mismatch(
     ))
 }
 
+pub(in crate::compile) type CallbackFailure = (String, Option<String>);
+
+/// Reconstruct the nested method's variable list. A fresh result is
+/// checked against the lambda body, not the enclosing invocation.
+pub(super) fn callback_lower_error(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    i: usize,
+    actual: Type,
+    fresh: Type,
+    values: &[Type],
+) -> Option<CallbackFailure> {
+    use crate::messages::{fragment, message};
+    let mut nested = Solver::new(ctx.classes);
+    nested.origins = Some(vec![]);
+    nested.lift_call(ctx, call)?;
+    let [node] = nested.deferred.as_slice() else { return None };
+    let Expr::Lambda(lambda) = node.expr else { return None };
+    let LambdaBody::Value(body) = &lambda.body else { return None };
+    let (_, inputs, result) = ctx.functional_signature(&node.formal).ok()?;
+    if ivar(&result) != Some(i) || node.varargs {
+        return None;
+    }
+    if nested.vars.len() > values.len() {
+        return None;
+    }
+    let mut pool = Pool::default();
+    let mut probe = ctx.type_probe(&mut pool);
+    for (name, param) in lambda.params.iter().zip(&inputs) {
+        probe.declare(name, &Solver::apply(param, values)).ok()?;
+    }
+    let conditional = matches!(&body.expr, Expr::Conditional(_, a, b, _)
+        if !standalone_conditional(&probe, a, b));
+    let actual = probe.evidence(&body.expr).filter(|t| t.numeric() || *t == Type::Boolean)
+        .unwrap_or(actual);
+    let format = |raw, vars: String, from: String, to: &str| {
+        let mut why = fragment(raw, "compiler.misc.inconvertible.types", &[&from, &to]);
+        if conditional {
+            why = fragment(raw, "compiler.misc.incompatible.type.in.conditional", &[&why]);
+        }
+        let why = fragment(raw, "compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
+        fragment(raw, "compiler.misc.infer.no.conforming.assignment.exists", &[&vars, &why])
+    };
+    let raw = format(true, variable_names(&nested.vars), nested.show(&actual), &nested.vars[i].name);
+    if ctx.diagnostics.is_some() {
+        return Some((raw, None));
+    }
+    let mut clauses = WhereClauses::default();
+    let origins = nested.origins?;
+    for (_, scope) in &origins {
+        clauses.formals(ctx.classes, *scope);
+    }
+    let required = clauses.plain_fresh(ctx.classes, &fresh, 0, origins.first()?.1);
+    let mut names = vec![];
+    for (range, scope) in origins {
+        for var in nested.vars.range(range) {
+            names.push(clauses.plain_name(&var.name, scope).unwrap_or_else(|| var.name.clone()));
+        }
+    }
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
+    let reason = format(false, names.join(","), printer.print(&actual), &printer.print(&required));
+    let mut text = message("compiler.err.prob.found.req", &[&reason]);
+    text.push_str(&clauses.render_plain(ctx.classes));
+    Some((raw, Some(text)))
+}
+
 pub(in crate::compile) fn nested_callback_error<'a>(
     ctx: &Context<'a, '_>,
     call: &Expr,

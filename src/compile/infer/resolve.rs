@@ -333,6 +333,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn solve_all(&mut self, resolve_lower_dependencies: bool) -> Option<Vec<Type>> {
+        self.solve_with_lower(resolve_lower_dependencies, None)
+    }
+
+    pub(super) fn solve_with_lower(
+        &mut self,
+        resolve_lower_dependencies: bool,
+        lower: Option<&mut Option<LowerConflict>>,
+    ) -> Option<Vec<Type>> {
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
@@ -346,7 +354,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         let all = (0..self.vars.len()).collect();
-        self.solve_set(all, resolve_lower_dependencies)?
+        self.solve_set_with_lower(all, resolve_lower_dependencies, lower)?
             .into_iter()
             .collect()
     }
@@ -411,8 +419,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// Resolves the given variables, which must be closed under dependency.
     pub(super) fn solve_set(
         &mut self,
+        remaining: Vec<usize>,
+        resolve_lower_dependencies: bool,
+    ) -> Option<Vec<Option<Type>>> {
+        self.solve_set_with_lower(remaining, resolve_lower_dependencies, None)
+    }
+
+    /// A nested callback can contribute a lower bound to a node that
+    /// javac rolls back when it cannot solve a recursive upper bound.
+    /// Keep the failed conversion for the invocation check.
+    fn solve_set_with_lower(
+        &mut self,
         mut remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
+        mut lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<Vec<Option<Type>>> {
         let mut open = vec![false; self.vars.len()];
         for &a in &remaining {
@@ -587,7 +607,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     let mut attempt = self.clone();
                     if attempt.add_eq(a, value).is_ok() {
                         *self = attempt;
-                    } else if let Some(node) = self.roll_back(a, &started, &remaining) {
+                    } else if let Some(node) = self.roll_back(a, &started, &remaining, lower.as_deref_mut()) {
                         (*self, values, remaining) = match node {
                             Ok(node) => node,
                             Err(failed) => {
@@ -655,7 +675,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                         }
                                         // `reportBoundError` for a fresh variable's bound.
                                         Uninferred::Upper(failed) => self.uninferred_bounds(failed),
-                                        Uninferred::Other => {}
+                                        Uninferred::Other | Uninferred::Lower(..) => {}
                                     }
                                     return None;
                                 }
@@ -745,11 +765,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         a: usize,
         started: &[Started<Self>],
         remaining: &[usize],
+        lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<std::result::Result<State<Self>, NoGlb>> {
         if self.fresh_prefix.is_none() && !self.uninferred_nodes {
             return None;
         }
-        started.iter().find_map(|(first, (solver, values, rest))| {
+        let mut conflict = None;
+        let retry = started.iter().find_map(|(first, (solver, values, rest))| {
             let node = solver.merged_node(*first, rest);
             if !node.contains(&a) || node.iter().all(|b| remaining.contains(b)) {
                 return None;
@@ -766,9 +788,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     Some(Ok((solver, values, rest.collect())))
                 }
                 Err(Uninferred::Upper(failed)) => Some(Err(failed)),
+                Err(Uninferred::Lower(i, actual, fresh)) if solver.vars[a].recursive_upper(a) => {
+                    conflict.get_or_insert((i, actual, fresh));
+                    None
+                }
                 Err(_) => None,
             }
-        })
+        });
+        // A later rollback may have solved the dependency after all.
+        if retry.is_none() && let Some(slot) = lower && slot.is_none() {
+            *slot = conflict;
+        }
+        retry
     }
 
     /// Rolling the entire node back loses the relation V extends K and any target
@@ -955,6 +986,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let lower: Vec<Type> = self.vars[a].lower.iter().cloned().collect();
             for l in lower {
                 if self.subtype(&substitute(&l, &values), &value).is_err() {
+                    if proper(&l) && mentioning.contains(&a) {
+                        return Err(Uninferred::Lower(a, l, value));
+                    }
                     return Err(Uninferred::Other);
                 }
             }
@@ -1232,10 +1266,15 @@ type Started<S> = (usize, State<S>);
 /// A variable whose upper bounds have no glb, with the bounds if substitution changed them.
 type NoGlb = (usize, Option<Vec<Type>>);
 
+/// Variable index, proper lower bound and incompatible fresh instantiation.
+type LowerConflict = (usize, Type, Type);
+
 /// Why `uninferred_cycle` failed.
 enum Uninferred {
     Other,
     /// An instantiation that fails an equality bound.
     Eq(Type, Type),
     Upper(NoGlb),
+    /// A fresh variable that cannot accept a proper lower bound.
+    Lower(usize, Type, Type),
 }

@@ -364,7 +364,8 @@ pub(in crate::compile) fn undetermined_invocation(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-) -> Option<generics::InferredCall> {
+    check_callback: bool,
+) -> Option<(generics::InferredCall, Option<CallbackFailure>)> {
     if !method.generic()
         || !args.iter().any(has_implicit_call_result)
         || types::hidden_parameters(method.owner, method) != 0
@@ -395,11 +396,18 @@ pub(in crate::compile) fn undetermined_invocation(
             nodes.push(Deferred::outer(arg, param));
         }
     }
+    let callback = match nodes.as_slice() {
+        [node] if check_callback && implicit_lambda(node.expr) && !node.variables.is_empty() => {
+            Some((node.expr, node.variables.clone()))
+        }
+        _ => None,
+    };
     solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())?
         .is_empty()
         .then_some(())?;
-    let mut values = solver.solve()?;
+    let mut lower = None;
+    let mut values = solver.solve_with_lower(false, callback.is_some().then_some(&mut lower))?;
     for arg in args {
         restore_array_wildcards(arg, &mut values);
     }
@@ -413,7 +421,17 @@ pub(in crate::compile) fn undetermined_invocation(
     }
     let inferred = params.iter().map(|p| Solver::apply(p, &values)).collect();
     let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
-    Some(generics::InferredCall {
+    let conflict = if let Some((i, actual, fresh)) = lower
+        && let Some((expr, vars)) = callback
+        && vars.contains(&i)
+        && let Some(call) = args.iter().find(|arg| matches!(arg,
+            Expr::Call(_, _, inner, None, _) if inner.iter().any(|a| std::ptr::eq(a, expr))))
+    {
+        callback_lower_error(ctx, call, i - vars.start, actual, fresh, &values[vars.start..])
+    } else {
+        None
+    };
+    let call = generics::InferredCall {
         unchecked: false,
         expanded,
         params: inferred,
@@ -421,7 +439,8 @@ pub(in crate::compile) fn undetermined_invocation(
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error: None,
         forced_target: false,
-    })
+    };
+    Some((call, conflict))
 }
 
 /// The phases of JLS 15.12.2.2–.4.
