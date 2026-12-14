@@ -1462,7 +1462,9 @@ pub(super) fn overrides<'a>(
             }
             let compatible = types::return_substitutable(classes, &method.ret, &ret)? || adapted();
             if invalid {
-                found |= compatible;
+                // Erased parameters alone may match after a name clash. @Override
+                // still requires a subsignature with a substitutable return type.
+                found |= adapted();
                 if compatible
                     && method.flags & (PRIVATE | ABSTRACT) == 0
                     && prior.flags & ABSTRACT != 0

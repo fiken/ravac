@@ -1054,3 +1054,27 @@ fn inherited_class_method_overrides_a_narrower_default_after_erasure() {
         &["demo.Main$Branch", "demo.Main$Leaf"],
     );
 }
+
+#[test]
+fn erased_parameter_match_alone_does_not_satisfy_override() {
+    compare_diagnostics(
+        "override-erasure-clash",
+        &[(
+            "A.java",
+            r#"import java.util.List;
+class A {
+    void f(List<String> value) {}
+    <T extends Number> void g() {}
+}
+class B extends A {
+    @Override void f(List<Integer> value) {}
+    @Override <T extends CharSequence> void g() {}
+}
+class C extends A {
+    @Override void f(List value) {}
+    @Override <S extends Number> void g() {}
+}"#,
+        )],
+        &[],
+    );
+}
