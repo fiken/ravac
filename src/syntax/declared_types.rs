@@ -1283,10 +1283,13 @@ impl Parser<'_> {
                         && declared.owner_depth == self.imports.lexical_owners.len()
                 {
                     self.invalid_type_use(dot, DeclarationError::TypeVariableDereference);
-                    (self.lookup.member)(&owner, &name)?
-                        .unwrap_or_else(|| "java/lang/Object".into())
+                    erroneous = true;
+                    "java/lang/Object".into()
                 } else {
-                    self.variable_member(upper, &name, dot)?
+                    self.variable_member(upper, &name, dot)?.unwrap_or_else(|| {
+                        erroneous = true;
+                        "java/lang/Object".into()
+                    })
                 }
             } else if let Some(binary) = (self.lookup.member)(&owner, &name)? {
                 self.member_access(dot, &binary)?;
@@ -1380,7 +1383,7 @@ impl Parser<'_> {
         Ok(value)
     }
 
-    fn variable_member(&mut self, upper: &Type, name: &str, offset: usize) -> Result<String> {
+    fn variable_member(&mut self, upper: &Type, name: &str, offset: usize) -> Result<Option<String>> {
         let bounds = upper
             .intersection_bounds()
             .unwrap_or_else(|| std::slice::from_ref(upper));
@@ -1408,13 +1411,13 @@ impl Parser<'_> {
         }
         let Some(found) = found else {
             self.missing_member_type(offset, name, upper);
-            return Ok("java/lang/Object".into());
+            return Ok(None);
         };
         // Attr.selectSym reports a private member of a type variable's bound as inaccessible.
         if (self.lookup.flags)(&found)?.is_some_and(|flags| flags & PRIVATE != 0) {
             self.private_variable_member(offset, &found);
         }
-        Ok(found)
+        Ok(Some(found))
     }
 
     pub(super) fn named_member(

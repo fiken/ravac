@@ -1736,6 +1736,15 @@ impl Parser<'_> {
         first_issue: usize,
         interface: bool,
     ) -> Result<bool> {
+        // A failed selection on a type variable has Object as recovery
+        // type. It is not a superclass to check or use in a constructor.
+        if matches!(ty, Type::Object(name) if &**name == "java/lang/Object")
+            && self.checks.enter_issues[first_issue..].iter().any(|issue| {
+                matches!(issue.problem, Problem::InvalidTypeUse(DeclarationError::TypeVariableDereference))
+            })
+        {
+            return Ok(true);
+        }
         if !self.checks.enter_issues[first_issue..]
             .iter()
             .any(EnterIssue::invalid_type_tree)

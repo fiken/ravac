@@ -899,3 +899,20 @@ fn wildcards_in_the_bounds_of_type_arguments_have_checked_formals() {
     );
     assert_eq!(diagnostics.matches("compiler.err").count(), 1);
 }
+
+#[test]
+fn unresolved_members_of_type_variables_do_not_gain_object_errors() {
+    for (name, source) in [
+        ("missing", "class X<T> { T.Missing<String> member; }"),
+        ("base", "class X<T> extends T.Missing<String> { X(Outer o) { o.super(); } }"),
+        ("inner", "class X<T extends Outer> extends T.Inner<String> {}"),
+        ("argument", "class X<T extends Outer> implements Base<T.Inner<String>> {}"),
+    ] {
+        let source = format!("class Outer {{ class Inner<T> {{}} }}\nclass Base<T> {{}}\n{source}");
+        compare_diagnostics(
+            &format!("variable-member-{name}"),
+            &[("X.java", &source)],
+            &[],
+        );
+    }
+}
