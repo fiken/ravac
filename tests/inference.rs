@@ -4884,3 +4884,27 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("unconstrained-pairs", &source), b"object\nstring\n");
 }
+
+#[test]
+fn nested_identity_calls_resolve_outer_variables_before_the_bounded_result() {
+    let output = compare_program(
+        "nested-identity-outer-bounds",
+        r#"package demo;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <N extends Number> N number() { return null; }
+    static <C extends CharSequence> C text() { return null; }
+    static String pick(Object o) { return "O"; }
+    static String pick(Number n) { return "N"; }
+    static String pick(CharSequence s) { return "C"; }
+    public static void main(String[] args) {
+        var a = number();
+        var b = id(number());
+        var c = id(id(id(text())));
+        var d = text();
+        System.out.println(pick(a) + pick(b) + pick(c) + pick(d));
+    }
+}"#,
+    );
+    assert_eq!(output, b"NOOC\n");
+}

@@ -324,6 +324,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return Some(vec![object(); self.vars.len()]);
         }
+        // In a chain Tn <: ... <: T0 without a proper lower bound,
+        // resolution starts at T0. Each outer variable sees only Object;
+        // the innermost one retains its declared class bound.
+        let n = self.vars.len();
+        if n > 1
+            && let Some(t @ Type::Object(_)) = self.vars[n - 1].upper.first()
+            && self.vars.iter().enumerate().all(|(i, v)| {
+                !v.throws && v.capture.is_none() && v.eq.is_empty()
+                    && (i + 1 == n || v.lower.contains(&inference(i + 1)))
+                    && (i == 0 || v.upper.contains(&inference(i - 1)))
+                    && v.lower.iter().all(|b| ivar(b).is_some_and(|j| i < j && j < n))
+                    && (i + 1 == n || v.upper.iter().any(is_object))
+                    && v.upper.iter().all(|b| is_object(b) || ivar(b).is_some_and(|j| j < i)
+                        || i + 1 == n && b == t)
+            })
+        {
+            let mut values = vec![object(); n - 1];
+            values.push(t.clone());
+            return Some(values);
+        }
         self.solve()
     }
 

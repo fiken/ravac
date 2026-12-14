@@ -35,7 +35,9 @@ impl Bounds {
         match self.chunks.last_mut() {
             Some(chunk) if chunk.len() < CHUNK => std::rc::Rc::make_mut(chunk).push(t),
             _ => {
-                let mut chunk = Vec::with_capacity(CHUNK);
+                // Most bound lists are short. Let a chunk grow to CHUNK
+                // instead of reserving space for that many types at once.
+                let mut chunk = Vec::with_capacity(4);
                 chunk.push(t);
                 self.chunks.push(chunk.into());
             }
