@@ -879,9 +879,10 @@ impl<'e> Solver<'_, '_, 'e> {
         } else {
             vec![]
         };
-        // An implicit lambda returning a method reference needs the inputs
-        // of the nested descriptor before it can infer checked exceptions.
-        if implicit && lambda_returns(expr, |r| matches!(r, Expr::MethodReference(..)))
+        // The nested descriptor inputs can be determined by a sibling
+        // argument. Resolve those before checking returned callbacks.
+        if (implicit && lambda_returns(expr, |r| matches!(r, Expr::MethodReference(..)))
+            || lambda_returns(expr, implicit_lambda))
             && let Ok((_, nested, _)) = ctx.functional_signature(&result)
         {
             for v in unresolved(&nested) {

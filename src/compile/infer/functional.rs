@@ -77,6 +77,17 @@ impl<'e> Solver<'_, '_, 'e> {
                 (out, scopes)
             }
         };
+        let implicit = lambda.explicit_types.is_empty() && !lambda.params.is_empty();
+        // When a returned callback needs its inputs, fix them before any
+        // sibling return can constrain them. Return order must not decide
+        // whether an explicitly typed lambda or an exact reference fits.
+        if results.iter().filter(|e| poly(e)).nth(1).is_some()
+            && results.iter().any(|e| {
+                implicit_lambda(e) || implicit && matches!(e, Expr::MethodReference(..))
+            })
+        {
+            self.resolve_function_inputs(&probe, result, true)?;
+        }
         // Functional expressions within the results join the deferred nodes, in their scope.
         for e in results {
             if ctx.diamond_allocation(e).is_some() {
@@ -98,9 +109,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.compatible(&lifted, result).ok()?;
                 continue;
             }
-            if lambda.explicit_types.is_empty() && !lambda.params.is_empty()
-                && matches!(e, Expr::MethodReference(..))
-            {
+            if implicit && matches!(e, Expr::MethodReference(..)) {
                 scopes.with_scope(&probe, e, |p| self.returned_reference(p, e, result))?;
                 continue;
             }

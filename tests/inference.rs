@@ -4168,3 +4168,28 @@ fn nested_callbacks_with_concrete_results_preserve_fresh_inputs() {
         assert!(result.status.success(), "{result:?}");
     }
 }
+
+#[test]
+fn mixed_callback_returns_require_consistent_descriptor_inputs() {
+    let w = Workspace::new("mixed-return-inputs");
+    let source = w.0.join("Test.java");
+    let template = r#"import java.util.function.*;
+        class Test {
+            void take(String s) {}
+            static <T> void use(Function<Test, Consumer<T>> f, Supplier<T> value) {}
+            void run(boolean b) { CALL; }
+        }"#;
+    for (call, accepted) in [
+        ("use((Test r) -> { if (b) return x -> {}; return r::take; }, () -> null)", false),
+        ("use((Test r) -> { if (b) return r::take; return x -> {}; }, () -> null)", false),
+        ("use((Test r) -> { if (b) return x -> {}; return r::take; }, () -> \"s\")", true),
+        ("use(r -> { if (b) return r::take; return (String x) -> {}; }, () -> null)", false),
+        ("use(r -> { if (b) return x -> {}; return (Object x) -> {}; }, () -> \"s\")", false),
+    ] {
+        std::fs::write(&source, template.replace("CALL", call)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let result = compiler.arg(&source).output().unwrap();
+            assert_eq!(result.status.code(), Some(i32::from(!accepted)), "{call}: {result:?}");
+        }
+    }
+}
