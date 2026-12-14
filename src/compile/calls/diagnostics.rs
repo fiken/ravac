@@ -2105,6 +2105,18 @@ impl<'a> Context<'a, '_> {
         let Some(mut arguments) = self.diagnostic_arguments(args, None, position) else {
             return Ok(());
         };
+        let mut position = position;
+        let mut reason = reason;
+        if let Expr::Call(_, _, inner, None, Some(site)) = &args[index]
+            && inner.iter().any(|a| matches!(a, Expr::Call(..)))
+            && self.forced_target_errors.contains(&site.arguments)
+            && let Some((original, _)) = self.target_errors.get(&site.arguments)
+            && original.starts_with("(compiler.misc.inferred.do.not.conform.to.upper.bounds:")
+        {
+            position = self.call_parens.last().copied().flatten().unwrap_or(position);
+            reason = original.clone();
+            arguments[index].display = Some(ArgumentDisplay::Standalone(Type::Object("java/lang/Object".into())));
+        }
         arguments[index].nested_error = Some(if method.generic() && !method.fixed_parameters {
             Inapplicable::from(reason)
         } else {

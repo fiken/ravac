@@ -4764,10 +4764,10 @@ impl<'a> Context<'a, '_> {
                             && self.pool.emitting
                             && self.diagnostics.is_none()
                             && let CallContext::Target(target) = context
-                            && let Some(message) =
-                                infer::plain_intersection_failure(self, selected, receiver_type, target)
+                            && let Some((message, lifted)) =
+                                infer::plain_intersection_failure(self, selected, receiver_type, args, target)
                         {
-                            let outer = self.argument_selector;
+                            let outer = if lifted { Some(paren) } else { self.argument_selector };
                             let position = if offset.is_some() && offset == self.argument_call
                                 && let Some(outer) = outer
                             {

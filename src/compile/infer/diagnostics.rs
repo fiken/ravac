@@ -8,11 +8,37 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // union keeps its first parameterization when a later bound repeats
     // that interface. The result must still satisfy the declared bound.
     pub(super) fn wildcard_intersection_error(&self, target: &Type) -> Option<String> {
-        let (i, values) = self.wildcard_intersection(target)?;
+        let (i, values) = self.wildcard_intersection(target, true)?;
         Some(self.result_mismatch(ReturnError::Instantiated(i, values), &inference(i), target, false))
     }
 
-    pub(super) fn wildcard_intersection(&self, target: &Type) -> Option<(usize, Vec<Type>)> {
+    // A sibling lower bound can determine a lifted variable before the
+    // wildcard target is checked. Its intersection with the other bounds
+    // must also satisfy the parameterization of the last interface.
+    fn sibling_constrains(&self, i: usize, j: usize, last: usize, bound: &Type) -> bool {
+        let sibling = &self.vars[j];
+        if sibling.upper.iter().take(sibling.declared_upper_count).any(|t| !is_object(t))
+            || sibling.upper.iter().any(|t| ivar(t).is_some())
+        {
+            return true;
+        }
+        sibling.lower.iter().filter(|t| proper(t)).any(|lower| {
+            let mut constraints = vec![lower.clone()];
+            constraints.extend(self.vars[i].upper.iter().take(last).cloned());
+            let Some(glb) = types::glb(self.classes, constraints).non_error() else {
+                return false;
+            };
+            let mut instantiated = vec![None; self.vars.len()];
+            instantiated[i] = Some(glb);
+            self.assignable(lower, &substitute(bound, &instantiated))
+        })
+    }
+
+    pub(super) fn wildcard_intersection(
+        &self,
+        target: &Type,
+        allow_nested: bool,
+    ) -> Option<(usize, Vec<Type>)> {
         if !wildcarded(target) || !proper(target) {
             return None;
         }
@@ -20,14 +46,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if var.declared_upper_count < 2
                 || !var.lower.is_empty()
                 || !var.eq.is_empty()
-                || var.upper.iter().any(|t| ivar(t).is_some())
                 || !var.upper.iter().skip(var.declared_upper_count).any(|t| t == target)
             {
                 continue;
             }
             // Dependent bounds must wait for the other variables to resolve.
             let mut dependent = false;
-            for bound in &var.upper {
+            for bound in var.upper.iter().take(var.declared_upper_count) {
                 visit(bound, &mut |v| dependent |= v != i);
             }
             if dependent {
@@ -42,8 +67,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 continue;
             }
-            let mut values: Vec<_> = (0..self.vars.len()).map(|v| self.named(&inference(v))).collect();
             let bound = declared().nth(index)?;
+            let links = || var.upper.iter().filter_map(ivar);
+            // During overload selection a lifted result is still open.
+            // In the check phase propagate the unbounded wildcard through
+            // unconstrained formals. Leave longer chains and
+            // additional target constraints to the general solver.
+            if links().next().is_some()
+                && (!allow_nested
+                    || index + 1 != var.declared_upper_count
+                    || !target.direct_arguments().iter().all(Type::unbounded_wildcard)
+                    || links().any(|j| self.sibling_constrains(i, j, index, bound)))
+            {
+                continue;
+            }
+            let mut values: Vec<_> = (0..self.vars.len()).map(|v| self.named(&inference(v))).collect();
+            for j in links() {
+                values[j] = target.clone();
+            }
             let inferred = Type::from_bounds(declared().map(|b| {
                 if b == bound { target.clone() } else { self.named(b) }
             }).collect());
@@ -2180,6 +2221,21 @@ fn invocation_failure_reason(
         return Ok(None);
     }
     let own = solver.vars.len();
+    if !ctx.probing_types && wildcarded(target) && ivar(&result).is_some()
+        && args.len() == params.len()
+        && args.iter().any(|arg| nested_calls(arg, 0))
+        && !args.iter().any(|arg| nested_calls(arg, 1))
+    {
+        // Applicability alone may leave a recursive variable unresolved.
+        // Check the target before discarding the lifted argument bounds.
+        let mut trial = solver.clone();
+        if args.iter().zip(&params).all(|(arg, param)| trial.argument(ctx, arg, param).is_some())
+            && trial.return_compatible(&result, target).is_ok()
+            && let Some(reason) = trial.wildcard_intersection_error(target)
+        {
+            return Ok(Some(reason));
+        }
+    }
     let Some(applicable) = solver.applicability(ctx, method, &params, args) else {
         return Ok(None);
     };
@@ -2229,15 +2285,27 @@ pub(in crate::compile) fn plain_intersection_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
+    args: &[Expr],
     target: &Type,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     if !wildcarded(target) {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
-    let MethodType { result, .. } = solver.method_type(method.owner, receiver, method)?;
+    solver.jls = true;
+    solver.trace = Some(Box::default());
+    solver.infer_captures = true;
+    solver.proper_first = true;
+    let MethodType { result, params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let nested = args.iter().any(|a| nested_calls(a, 0));
+    if nested {
+        for (arg, param) in args.iter().zip(&params) {
+            solver.argument(ctx, arg, param)?;
+        }
+    }
     solver.return_compatible(&result, target).ok()?;
-    let (i, mut values) = solver.wildcard_intersection(target)?;
+    let (i, mut values) = solver.wildcard_intersection(target, true)?;
+    let lifted = solver.vars[i].upper.iter().any(|b| ivar(b).is_some());
     let (label, bounds, kind, description) = match &values[i] {
         Type::Variable(name, upper) => (name.to_string(), &**upper, "typevar", "fresh.typevar"),
         ty => ("INT#1".to_owned(), ty, "intersection", "intersection"),
@@ -2252,5 +2320,5 @@ pub(in crate::compile) fn plain_intersection_failure(
     let message = text("compiler.err.prob.found.req", &[&reason]);
     let heading = text(&format!("compiler.misc.where.description.{kind}"), &[&label]);
     let clause = text(&format!("compiler.misc.where.{description}"), &[&label, &bounds]);
-    Some(format!("{message}\n  {heading}\n    {clause}"))
+    Some((format!("{message}\n  {heading}\n    {clause}"), lifted))
 }

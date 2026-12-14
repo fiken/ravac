@@ -2308,6 +2308,15 @@ fn wildcard_intersection_arguments_match_direct_assignments() {
     Comparable<?> bad() { return value(); }
     void badArgument() { use(value()); }
     Comparable<? super Number> ok() { return lower(); }
+    static <X extends Runnable & Comparable<? super X>> X task() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static void pick(Comparable<?> v) {}
+    static void pick(Object v) {}
+    void test() {
+        pick(first(value(), "s"));
+        pick(first(value(), 1));
+        pick(first(task(), "s"));
+    }
 }"#;
     compare_diagnostics("intersection-wildcard-target", &[("T.java", source)], &[]);
     let w = common::Workspace::new("intersection-wildcard-plain");

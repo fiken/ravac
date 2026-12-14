@@ -646,7 +646,7 @@ pub(super) fn arguments_applicable<'e>(
             attempt.unchecked = false;
             let lifted = poly_argument(ctx, arg).then(|| attempt.argument(ctx, arg, formal));
             if lifted == Some(None)
-                || lifted.is_some() && attempt.wildcard_intersection(formal).is_some()
+                || lifted.is_some() && attempt.wildcard_intersection(formal, false).is_some()
             {
                 return Some(false);
             }
