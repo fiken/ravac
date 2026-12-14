@@ -279,6 +279,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // An exact method reference constrains the function type's parameters by
         // its own declared parameter types.
         let mut exact = false;
+        let mut declared_inputs = None;
         // A target can remain open just because of its throws clause. In that
         // case applicability still has to check the fixed descriptor inputs.
         if let Expr::MethodReference(base, name, _, _) = arg
@@ -309,13 +310,49 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                 }
             }
+            declared_inputs = Some(declared);
         }
         // An exact method reference has no input variables (JLS 18.5.2.2): they
         // are resolved only to look the method up.
         let mut lookup = self.clone();
+        let diagnose = exact && !returned && self.trace.is_some();
+        // A descriptor result sharing an input variable may still
+        // constrain it when checking the referenced return type.
+        let mut dependent = false;
+        if diagnose {
+            visit(&result, &mut |i| dependent |= inputs.contains(&i));
+            lookup.uninferred_nodes = true;
+        }
         let resolved = if exact { &mut lookup } else { &mut *self };
-        resolved.resolve_some(&inputs, implicit_lambda(arg))?;
-        let params: Vec<Type> = params.iter().map(|p| resolved.instantiate(p)).collect();
+        let solved = resolved.resolve_some(&inputs, implicit_lambda(arg)).is_some();
+        let params = if !solved && dependent {
+            declared_inputs?
+        } else if !solved {
+            // An exact reference can expose incompatible upper bounds
+            // while resolving the inputs of a nested invocation. Preserve
+            // the failure for applicability diagnostics, before invocation
+            // inference adds constraints from the target type.
+            if diagnose
+                && let Some((a, Bound::Upper, Bound::Upper)) = lookup.failure
+            {
+                // A concrete instantiation attempted during lookup is not a
+                // bound on the original variable. javac rolls it back and
+                // substitutes the descriptor inputs before listing the bounds.
+                if !lookup.uninferred_upper && a < self.vars.len() {
+                    let (mut bounds, rest): (Vec<_>, Vec<_>) = self.vars[a].upper.iter()
+                        .cloned().partition(|t| ivar(t).is_some_and(|i| inputs.contains(&i)));
+                    bounds.extend(rest);
+                    bounds.reverse();
+                    lookup.vars[a].upper = bounds.into();
+                    lookup.vars[a].declared_upper_count = 0;
+                }
+                *self = lookup;
+                self.uninferred_upper = true;
+            }
+            return None;
+        } else {
+            params.iter().map(|p| resolved.instantiate(p)).collect()
+        };
         if params.iter().any(|p| !proper(p)) {
             return None;
         }

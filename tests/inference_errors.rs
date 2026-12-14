@@ -1637,6 +1637,32 @@ class B { void b() {} }
 }
 
 #[test]
+fn exact_reference_preserves_recursive_upper_bound_failure_during_input_resolution() {
+    compare_diagnostics(
+        "exact-reference-lifted-upper-bound",
+        &[("T.java", r#"import java.util.function.Function;
+class T {
+    static <X extends Comparable<? super X>> X get() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number> X number() { return null; }
+    static <U> U first(U a, U b) { return a; }
+    static <U> U id(U value) { return value; }
+    static <A,R> R apply(A a, Function<? super A, ? extends R> f) { return null; }
+    static <A> A pass(A a, Function<A, String> f) { return a; }
+    static <A> A same(A a, Function<A, A> f) { return a; }
+    void test() {
+        var valid = same(id(get()), Object::toString);
+        var invalid = same(id(list()), Object::toString);
+        var result = apply(id(get()), Object::toString);
+        var mixed = apply(first(number(), "s"), Object::toString);
+        Object other = pass(id(get()), Object::toString);
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
 fn wildcard_captures_in_recursive_bounds_and_exact_method_references() {
     let errors = compare_diagnostics(
         "inference-wildcard-captures",

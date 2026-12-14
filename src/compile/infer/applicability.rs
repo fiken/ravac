@@ -1748,7 +1748,9 @@ impl<'e> Solver<'_, '_, 'e> {
             if !lift(&mut attempt) {
                 rejection = Rejection {
                     reason: attempt.failure_message(),
-                    unsolvable: false,
+                    unsolvable: attempt.uninferred_upper
+                        && matches!(attempt.failure, Some((i, Bound::Upper, Bound::Upper))
+                            if i >= self.vars.len()),
                 };
                 continue;
             }
