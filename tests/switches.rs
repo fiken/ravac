@@ -1502,3 +1502,36 @@ fn exhaustiveness_infers_the_enclosing_types_of_permitted_inner_classes() {
     );
     assert_eq!(diagnostics.matches("not.exhaustive").count(), 3);
 }
+
+#[test]
+fn exhaustiveness_casts_permitted_subtypes_from_the_captured_selector() {
+    let diagnostics = compare_diagnostics(
+        "switch-exhaustive-captured-selector",
+        &[(
+            "X.java",
+            r#"class X {
+    static abstract sealed class J<T1, T2> permits S, T {}
+    static final class S<U> extends J<U, U> {}
+    static final class T<U> extends J<U, U> {}
+    static int wildcard(J<String, ?> j) { return switch (j) { case T t -> 1; }; }
+    static int same(J<String, String> j) { return switch (j) { case T t -> 1; }; }
+    static <I extends J<? extends String, ? super Integer>> int bound(I j) { return switch (j) { case T t -> 1; }; }
+    interface Plugin {}
+    sealed interface Node permits Expr, Plug {}
+    sealed interface Expr extends Node permits Literal, Leaf, Un {}
+    sealed interface Un extends Expr permits Leaf {}
+    static final class Leaf implements Un, Expr {}
+    static final class Literal implements Expr {}
+    non-sealed interface Plug extends Node, Plugin {}
+    static <P extends Node & Plugin> int empty(P p) { return switch (p) { case Plug q -> 1; }; }
+}
+"#,
+        )],
+        &[],
+    );
+    let repeated_pairs_overlap = common::javac_major() >= 24;
+    assert_eq!(
+        diagnostics.matches("not.exhaustive").count(),
+        1 + usize::from(repeated_pairs_overlap)
+    );
+}

@@ -1186,7 +1186,7 @@ impl TypedPattern {
         }
         let rows = patterns.iter().map(|p| vec![Some(p)]).collect::<Vec<_>>();
         let selector = Column {
-            ty: selector.clone(),
+            ty: types::capture_at(classes, selector.clone(), CaptureSite::None),
             erased: false,
         };
         covers_rows(classes, &[selector], &rows, &mut Sealed::default())
@@ -1290,6 +1290,9 @@ fn covers_rows(
             } else {
                 Type::Intersection(rotated)
             };
+            if !first.erased {
+                sealed.selector = Some(first.ty.clone());
+            }
             if covers_columns(classes, &specialized, rows, sealed)? {
                 return Ok(true);
             }
@@ -1380,6 +1383,7 @@ fn covers_columns(
     sealed.path.push(owner.into());
     let mut specialized = columns.to_vec();
     let mut exhaustive = true;
+    let mut possible = false;
     for child in children {
         let subclass = classes.get(child)?;
         let instance = types::instance_type(classes, subclass)?;
@@ -1394,6 +1398,7 @@ fn covers_columns(
         if !types::reference_cast(classes, &selector, &ty)? {
             continue;
         }
+        possible = true;
         specialized[0].ty = ty;
         if !covers_rows(classes, &specialized, rows, sealed)? {
             exhaustive = false;
@@ -1401,10 +1406,40 @@ fn covers_columns(
         }
     }
     sealed.path.pop();
+    // Without any subtype that counts, the type is covered by a pattern below it, from which javac
+    // climbs to it. As a permitted subtype it also is by one that shares a subtype with it.
+    if !possible {
+        exhaustive = false;
+        for name in rows.iter().filter_map(|row| row[0]?.ty.declared_name()) {
+            exhaustive |= classes.is_subtype(name, owner)?
+                || !sealed.path.is_empty() && shares_subtype(classes, name, owner)?;
+        }
+    }
     if sealed.path.is_empty() {
         sealed.selector = None;
     }
     Ok(exhaustive)
+}
+
+/// Whether a subtype that the sealed type `pattern` permits, nested ones too, is below `owner`.
+fn shares_subtype(classes: &Classes<'_>, pattern: &str, owner: &str) -> Result<bool> {
+    let mut pending = vec![pattern];
+    let mut seen = HashSet::default();
+    while let Some(name) = pending.pop() {
+        let class = classes.get(name)?;
+        let Sealing::Sealed(children) = &class.sealing else {
+            continue;
+        };
+        for child in children.iter().filter(|_| class.flags & ABSTRACT != 0) {
+            if classes.is_subtype(child, owner)? {
+                return Ok(true);
+            }
+            if seen.insert(child) {
+                pending.push(child);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a component's member type is a type argument without an upper bound, or an array of one.
