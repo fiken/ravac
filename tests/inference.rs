@@ -4147,6 +4147,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
             static <T> T same(T t, T u, List<T> ts) { return t; }
+            static <T extends java.io.Serializable> T serial(T t, T u) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
             static <T,U> U with(T t, U u, Function<T,U> f) { return f.apply(t); }
             static <T,U extends T,V extends U> U link(T t, Function<T,U> f) { return f.apply(t); }
@@ -4160,6 +4161,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             void run() { CALL; }
         }"#;
     for (bound, call) in [
+        ("CharSequence & Comparable<A>", "var x = first(id(value()), new Integer[0])"),
+        ("Comparable<A>", "var x = serial(id(new Integer[0]), value())"),
         ("Comparable<? super A>", r#"var x = same(id(1), id("s"), list(value()))"#),
         ("Comparable<A>", r#"var x = first(id(id(value())), "s")"#),
         ("Comparable<? super A>", r#"var x = first(last(list(value())), "s")"#),
@@ -4693,6 +4696,52 @@ class Main {
 }"#,
     );
     assert_eq!(output, b"object comparable\n");
+}
+
+#[test]
+fn inherited_upper_bound_does_not_block_recursive_inference() {
+    let output = compare_program(
+        "inherited-upper-bound",
+        r#"package demo;
+class Main {
+    interface Tag {}
+    static class Base implements Tag {}
+    static class Item extends Base implements Comparable<Item> {
+        public int compareTo(Item other) { return 0; }
+    }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T extends Tag> T first(T a, T b) { return a; }
+    static String pick(Tag o) { return "tag"; }
+    static String pick(Base o) { return "base"; }
+    public static void main(String[] args) {
+        var a = first(value(), new Base());
+        var b = first(value(), new Item());
+        System.out.println(pick(a) + " " + pick(b));
+    }
+}"#,
+    );
+    assert_eq!(output, b"tag base\n");
+}
+
+#[test]
+fn recursive_result_and_array_argument_are_resolved_together() {
+    let output = compare_program(
+        "recursive-array-sibling",
+        r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <T> T first(T x, T y) { return x; }
+    static String pick(Object o) { return "object"; }
+    static String pick(java.io.Serializable s) { return "serial"; }
+    public static void main(String[] args) {
+        var a = first(number(), new Integer[0]);
+        var b = first(new Integer[0], number());
+        var c = first(1, new Integer[0]);
+        System.out.println(pick(a) + " " + pick(b) + " " + pick(c));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object object serial\n");
 }
 
 #[test]

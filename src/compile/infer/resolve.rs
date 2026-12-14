@@ -835,7 +835,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .iter()
                 .take(var.declared_upper_count)
                 .any(|t| ivar(t).is_some())
-                || var.has_upper_target()
+                // X <: T inherits T's declared upper bounds during incorporation.
+                // These stay in the node after rollback, unlike an external target.
+                || var.upper.iter().skip(var.declared_upper_count).any(|u| {
+                    // Argument probes may have replaced a sibling call by its
+                    // type already. Keep their constraints until joint inference.
+                    proper(u) && !is_object(u) && (self.uninferred_nodes
+                        || !var.upper.iter().filter_map(ivar).any(|j| {
+                            if !node.contains(&j) {
+                                return false;
+                            }
+                            let other = &self.vars[j];
+                            other.upper.iter().take(other.declared_upper_count).any(|t| t == u)
+                        }))
+                })
                 || var.lower.iter().chain(&var.eq).filter(|t| proper(t)).any(|t| {
                     if var.eq.is_empty()
                         && var.lower.iter().any(|other| proper(other) && !self.assignable(other, t))
@@ -943,8 +956,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !proper(&u) || is_object(&u) {
                     continue;
                 }
+                // In first(number(), new Integer[0]) the array comes from the
+                // sibling argument, so retry X <: T and T together. An intervening
+                // call such as id(number()) must keep its own upper bounds.
+                let array_sibling = || {
+                    let mut links = self.vars[v].upper.iter().filter_map(ivar);
+                    links.next().is_some_and(|i| {
+                        let parent = &self.vars[i];
+                        links.next().is_none()
+                            && parent.upper.iter().take(parent.declared_upper_count).all(is_object)
+                            && parent.lower.iter().any(|t| t == &*u)
+                    })
+                };
                 if !matches!(&*u, Type::Object(_) | Type::Parameterized(..))
-                    && !(retry && matches!(&*u, Type::Array(..)) && !self.vars[v].recursive_upper(v))
+                    && !(retry && matches!(&*u, Type::Array(..))
+                        && (!self.vars[v].recursive_upper(v) || array_sibling()))
                 {
                     return false;
                 }
