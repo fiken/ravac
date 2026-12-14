@@ -1320,6 +1320,15 @@ pub(super) fn argument_target_uncached(
     let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
+    let direct_results = || matches!(arg, Expr::Lambda(l)
+        if specificity::lambda_results(l).iter().all(|e| {
+            specificity::all_results(e, &mut |expr| match expr {
+                Expr::Call(_, _, args, None, _) =>
+                    !args.iter().any(|a| poly_argument(ctx, a)),
+                Expr::Null => true,
+                _ => false,
+            })
+        }));
     // A callback with independent inputs can return a fresh recursive
     // type directly. Preserve that type for a concrete target. An earlier
     // argument linked to the result, or another poly call inside the body,
@@ -1332,21 +1341,17 @@ pub(super) fn argument_target_uncached(
             visit(p, &mut |i| visit(&result_type, &mut |r| linked |= r == i));
             linked
         })
-        && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e| {
-            specificity::all_results(e, &mut |expr| match expr {
-                Expr::Call(_, _, args, None, _) =>
-                    !args.iter().any(|a| poly_argument(ctx, a)),
-                Expr::Null => true,
-                _ => false,
-            })
-        }));
+        && direct_results();
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
-        // A probe of a nested call can already have a fresh input. Preserve
-        // it when checking the implicit lambda against an Object result.
-        || implicit_lambda(arg) && target.is_some_and(is_object)
-            && (top_level && ctx.pool.emitting || prefix.iter().any(|ty| {
-                matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
-            }))
+        // A fresh sibling sharing the result variable constrains direct
+        // lambda results too. Nested poly arguments still need joint inference.
+        || implicit_lambda(arg) && target.is_some()
+            && (target.is_some_and(is_object) && top_level && ctx.pool.emitting
+                || prefix.iter().enumerate().any(|(i, ty)| {
+                    matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+                        && (target.is_some_and(is_object)
+                            || params.get(i) == Some(&result_type) && direct_results())
+                }))
         || independent_callback()
         || top_level && unconstrained && ctx.pool.emitting;
     let original_vars = solver.vars.len();

@@ -4097,6 +4097,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
+            static <T,U> U with(T t, U u, Function<T,U> f) { return f.apply(t); }
             static <T> void all(T... values) {}
             static void use(Comparable<?> c) {}
             static void use(Object o) {}
@@ -4115,6 +4116,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
         ("Number & Comparable<A>", r#"Comparable<?> x = map("s", (String v) -> value())"#),
         ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),
+        ("Comparable<A>", "CharSequence x = with(1, value(), v -> id(value()))"),
     ] {
         std::fs::write(&source, template.replace("BOUND", bound).replace("CALL", call)).unwrap();
         let mut raw = ravac();
@@ -4411,6 +4413,28 @@ class Main {
     }
 }"#,
     );
+}
+
+#[test]
+fn fresh_sibling_preserves_the_overload_for_conditional_lambda_results() {
+    let output = compare_program(
+        "fresh-sibling-conditional",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U> U map(T t, U u, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "object"; }
+    static String pick(CharSequence o) { return "sequence"; }
+    static String run(boolean flag) {
+        return pick(map(1, value(), x -> flag ? value() : null));
+    }
+    public static void main(String[] args) {
+        System.out.println(run(true) + " " + run(false));
+    }
+}"#,
+    );
+    assert_eq!(output, b"sequence sequence\n");
 }
 
 #[test]
