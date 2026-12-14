@@ -290,6 +290,17 @@ pub(super) fn all_results<'e>(expr: &'e Expr, test: &mut impl FnMut(&'e Expr) ->
     }
 }
 
+pub(super) fn lambda_results(lambda: &crate::syntax::Lambda) -> Vec<&Expr> {
+    match &lambda.body {
+        LambdaBody::Value(body) => vec![&body.expr],
+        LambdaBody::Block(body) => {
+            let mut out = vec![];
+            return_expressions(body, &mut out);
+            out
+        }
+    }
+}
+
 pub(super) fn switch_results(switch: &Switch) -> Vec<&Expr> {
     let mut out = vec![];
     for arm in &switch.groups {

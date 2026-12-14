@@ -50,6 +50,8 @@ pub(super) fn cached_argument_target(
     types.extend(prefix.iter().map(Some));
     let salt = (
         if fixed { "fixed target" } else { "target" },
+        ctx.argument_frames.len() == 1,
+        ctx.pool.emitting,
         misfit,
         method.owner.name.as_str(),
         method.name.as_str(),
@@ -183,6 +185,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.lifted_from.is_some(),
                     self.incomplete_bounds.is_some(),
                     self.uninferred_nodes,
+                    self.overload_phase,
                 ],
                 self.fresh_prefix.as_deref(),
             ),

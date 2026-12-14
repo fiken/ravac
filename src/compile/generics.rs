@@ -1084,3 +1084,15 @@ pub(super) struct InferredCall {
     /// The target error holds even though the result converts to the target.
     pub forced_target: bool,
 }
+
+impl InferredCall {
+    /// The formal of argument `index`.
+    pub(super) fn parameter(&self, index: usize) -> Option<&Type> {
+        match self.params.last() {
+            Some(Type::Array(component, _)) if self.expanded && index + 1 >= self.params.len() => {
+                Some(component)
+            }
+            _ => self.params.get(index),
+        }
+    }
+}
