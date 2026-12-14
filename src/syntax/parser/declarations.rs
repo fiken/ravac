@@ -500,6 +500,7 @@ impl<'a> Parser<'a> {
         } else {
             self.declared_type_name()?
         };
+        let local = binary.is_some();
         let name = binary.unwrap_or_else(|| match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
@@ -699,16 +700,36 @@ impl<'a> Parser<'a> {
         }
         let issues = &mut self.checks.enter_issues;
         let supertypes: Vec<_> = issues.drain(supertypes_start..).collect();
-        let (in_arguments, bases): (Vec<_>, Vec<_>) = supertypes
+        let (mut in_arguments, bases): (Vec<_>, Vec<_>) = supertypes
             .into_iter()
             .partition(|issue| arguments.iter().any(|r| r.contains(&issue.offset)));
+        let self_selection = |issue: &super::super::missing::EnterIssue| {
+            issue.missing_member().is_some_and(|(_, owner)| owner == name)
+        };
+        let cyclic = bases.iter().any(self_selection);
+        if cyclic {
+            // The first lookup must search the incomplete class hierarchy.
+            // Its error type suppresses further lookups in type arguments.
+            in_arguments.retain(|issue| !self_selection(issue));
+        }
         let annotations_end = missing_start;
         let after: Vec<_> = issues.drain(annotations_end..).collect();
         issues.extend(in_arguments);
         issues.extend(after);
         let tail: Vec<_> = issues.drain(annotation_start..).collect();
         issues.extend(bases);
-        issues.extend(tail);
+        if cyclic {
+            let label = if local {
+                simple.clone()
+            } else if let Some(owner) = owner {
+                let outer = (self.lookup.print_type)(&Type::Object(owner.into()));
+                format!("{outer}.{simple}")
+            } else {
+                name.replace('/', ".")
+            };
+            self.invalid_type_use(sites.declaration, DeclarationError::CyclicBound(label));
+        }
+        self.checks.enter_issues.extend(tail);
         self.imports.lexical_owners.push(name.clone());
         let explicit_parent = sites.parent.is_some();
         Ok(Class {

@@ -976,3 +976,21 @@ fn malformed_inner_types_report_the_failed_selection_once() {
         );
     }
 }
+
+#[test]
+fn missing_members_in_supertypes_require_the_unfinished_class_hierarchy() {
+    for (name, source) in [
+        ("nested", "class X implements X.Missing1<X.Missing2<X.Missing3>> {}"),
+        ("multiple", "class X implements X.First, X.Second {}"),
+        ("dollar", "class X$Y implements X$Y.Missing {}"),
+        ("local", "class Outer { void f() { class X implements X.Missing {} } }"),
+        ("unrelated", "class X extends X.Missing<Other> {}"),
+    ] {
+        let errors = compare_diagnostics(
+            &format!("incomplete-hierarchy-{name}"),
+            &[("X.java", source)],
+            &[],
+        );
+        assert_eq!(errors.matches("compiler.err.cyclic.inheritance").count(), 1);
+    }
+}
