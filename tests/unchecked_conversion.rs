@@ -1229,3 +1229,22 @@ fn casts_visit_shared_interfaces_once() {
     std::fs::write(&file, source).unwrap();
     success(ravac().arg("-d").arg(&work.0).arg(&file));
 }
+
+#[test]
+fn types_implied_by_member_classes_are_not_checked_against_their_bounds() {
+    compare_diagnostics(
+        "implied-enclosing-bounds",
+        &[("Host.java", r#"class Q implements Comparable<Q> { public int compareTo(Q q) { return 0; } }
+class QF extends Q {}
+class Host<A extends QF & Comparable<A>> {
+    class In<I> {}
+    In<A> implied;
+    Host<A>.In<A> written;
+    Object a(Object o) { String s = 1; return (In<A>) o; }
+    Object b(Object o) { int i = ""; In<String> x = new In<String>(); return (Host<A>) o; }
+    class Sub extends In<A> { Object c(Object o) { return (Sub) o; } }
+}
+"#)],
+        &["-Xlint:unchecked"],
+    );
+}

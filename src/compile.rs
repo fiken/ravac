@@ -182,7 +182,13 @@ fn validate_type(
             sites.by_ref().take(skipped).for_each(drop);
         }
         let site = sites.next_if(|application| application.ty == *ty);
-        if let Some(index) = invalid_type_bound(classes, ty, &formals) {
+        // Inside a class, its own type is implied for the types it declares, which javac does not check.
+        let implied = site.is_none()
+            && formals.iter().zip(args).all(|((formal, _), arg)| {
+                matches!(arg, Type::Variable(variable, bound)
+                    if **variable == **formal && bound.lexical_owner() == Some(&**name))
+            });
+        if !implied && let Some(index) = invalid_type_bound(classes, ty, &formals) {
             let arg = &args[index];
             let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
             let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
