@@ -2348,6 +2348,10 @@ public class U {
         if (i instanceof E(long x)) { }
     }
 }
+"#)],
+        &["-Xlint:-rawtypes"],
+    );
+}
 
 #[test]
 fn raw_record_patterns_infer_types_with_intersection_bounds() {
@@ -2397,10 +2401,6 @@ class Main {
 }
 "#)],
         &[],
-    );
-}
-"#)],
-        &["-Xlint:-rawtypes"],
     );
 }
 

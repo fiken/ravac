@@ -1,6 +1,6 @@
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{Workspace, compare_diagnostics, compare_program, ravac, success};
 
 #[test]
 fn unchecked_intersection_casts_follow_the_last_bound() {
