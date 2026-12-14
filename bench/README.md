@@ -169,3 +169,21 @@ bench/pgo.sh CHECKOUT [MODULE ...]
 ```
 
 This builds `target/pgo/release/ravac`, trained on the given Maven modules. Each module needs its sources in `src/main/java` and its classpath on one line in `target/compile-cp.txt`. The script needs `llvm-profdata`, which comes with Xcode.
+
+### Differential tests
+
+Build ravac with `cargo build --release`, then run the generator against a local JDK.
+
+```sh
+python3 bench/differential.py --jdk "$JAVA_HOME" --seed 42 --cases 200 --output work/diff-42
+```
+
+Each case is a separate Java program. The generator varies recursive generic calls,
+overloads, conditional expressions, switch assignments and callbacks. It compares
+acceptance, runs accepted programs with full JVM verification, and checks the
+descriptor of `pick` in overload tests using `javap`. It does not compare diagnostic
+wording. Differences and tool failures cause a nonzero exit.
+
+Choose a new output directory for each run. It contains a summary and the source
+and tool output of each failing case. Reproduce case 28 with the same seed and
+`--offset 28 --cases 1`. Use `--ravac` to test a specific binary.
