@@ -42,6 +42,28 @@ pub(in crate::compile) fn more_specific(
 }
 
 impl Solver<'_, '_, '_> {
+    fn declared_parent(&self, i: usize) -> Option<usize> {
+        let var = &self.vars[i];
+        var.upper.iter().take(var.declared_upper_count).find_map(ivar)
+    }
+
+    // The lifted argument X extends F<X> constrains T. If V extends U
+    // extends T, and the outer overload supplies a target for V, all
+    // four variables must admit fresh bounds before checking the callback.
+    fn dependent_chain(&self) -> bool {
+        self.vars.iter().enumerate().any(|(i, var)| {
+            if var.has_upper_target() && var.lower.is_empty()
+                && let Some(mid) = self.declared_parent(i)
+                && self.vars[mid].lower.iter().all(|b| ivar(b) == Some(i))
+                && let Some(input) = self.declared_parent(mid)
+            {
+                return self.vars[input].lower.iter().filter_map(ivar)
+                    .any(|x| self.vars[x].recursive_upper(x));
+            }
+            false
+        })
+    }
+
     // A recursive result fixed by equality, an already lifted variable
     // without its declaration, or a narrower class bound still needs
     // the ordinary applicability check against the callback input.
@@ -639,12 +661,54 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
+    if chain_callback(ctx, args, &solver, &sig, r) {
+        return true;
+    }
     solver.vars.iter().all(|v| v.upper.iter().all(proper))
         && !sig.params.iter().take(prefix.len()).any(|p| {
             let mut linked = false;
             visit(p, &mut |i| linked |= i == r);
             linked
         })
+}
+
+fn chain_callback(
+    ctx: &Context<'_, '_>,
+    args: &[Expr],
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    result: usize,
+) -> bool {
+    let Some((Expr::Lambda(lambda), prefix)) = args.split_last() else { return false };
+    let Some((formal, params)) = sig.params.split_last() else { return false };
+    let Some(input) = solver.declared_parent(result).and_then(|i| solver.declared_parent(i))
+        else { return false };
+    if prefix.len() != params.len() || params.first().and_then(ivar) != Some(input)
+        || !prefix.iter().skip(1).all(|arg| matches!(arg, Expr::Null))
+        || params.iter().any(|p| {
+            let mut linked = false;
+            visit(p, &mut |i| linked |= i == result);
+            linked
+        })
+    {
+        return false;
+    }
+    let Ok((_, inputs, _)) = ctx.functional_signature(formal) else { return false };
+    inputs.iter().any(|t| ivar(t) == Some(input))
+        || specificity::lambda_results(lambda).iter().all(|e| {
+            specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
+                || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()))
+        })
+}
+
+fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
+        else { return false };
+    let [method] = methods.as_slice() else { return false };
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    ivar(&sig.result).is_some_and(|r| chain_callback(ctx, args, &solver, &sig, r))
 }
 
 /// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
@@ -854,6 +918,19 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
+    // Only one argument may contribute to this check. With siblings,
+    // their independent variables must not participate in the same glb.
+    if reduced && resolve && solver.vars.len() >= 4
+        && let [arg @ Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.last(), Some(Expr::Lambda(_)))
+        && solver.dependent_chain()
+        && chain_argument(ctx, arg)
+        && !fresh::FreshVariables::bounded(
+            solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],
+        )
+    {
+        return Some(false);
+    }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
 

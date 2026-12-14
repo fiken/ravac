@@ -4537,6 +4537,31 @@ class Main {
 }
 
 #[test]
+fn chained_variable_bounds_preserve_the_overload_and_lambda_stack_map() {
+    let output = compare_program(
+        "chained-bounds-lambda-stack-map",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return f.apply(t); }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(deep(value(), null, x -> null)));
+        System.out.println(pick(link(num(), null, x -> flag ? any() : null)));
+        System.out.println(pick(deep(any(), null, x -> null)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\nrunnable\n");
+}
+
+#[test]
 fn dependent_lambda_results_keep_the_more_specific_enclosing_target() {
     let output = compare_program(
         "dependent-lambda-overload",
