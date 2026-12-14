@@ -1535,3 +1535,40 @@ fn exhaustiveness_casts_permitted_subtypes_from_the_captured_selector() {
         1 + usize::from(repeated_pairs_overlap)
     );
 }
+
+#[test]
+fn exhaustiveness_keeps_inner_classes_with_dependent_and_multiple_bounds() {
+    let diagnostics = compare_diagnostics(
+        "switch-inner-bounds",
+        &[(
+            "X.java",
+            r#"class X<T> {
+    static abstract sealed class J<A,B> permits X.S, Z {}
+    static final class Z<A,B> extends J<A,B> {}
+    final class S<U extends T> extends J<T,U> {}
+    static int missing(J<String,String> j) { return switch (j) { case Z z -> 1; }; }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("not.exhaustive").count(), 1);
+
+    let diagnostics = compare_diagnostics(
+        "switch-inner-multiple-lowers",
+        &[(
+            "Y.java",
+            r#"class Y<T> {
+    static abstract sealed class J<A,B> permits Y.S, Z {}
+    static final class Z<A,B> extends J<A,B> {}
+    final class S extends J<T,T> {}
+    static <K extends J<? super Integer,? super String>> int missing(K j) {
+        return switch (j) { case Z z -> 1; };
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("not.exhaustive").count(), 1);
+}

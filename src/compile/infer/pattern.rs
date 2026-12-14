@@ -127,9 +127,10 @@ pub(in crate::compile) fn pattern_type(
                     return Some(Type::Extends(bound.into()));
                 }
             }
-            Some(match var.lower.iter().find(|t| proper(t)) {
-                Some(lower) => Type::Super(lower.clone().into()),
-                None => Type::Wildcard,
+            let lowers: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
+            Some(match lowers.as_slice() {
+                [] => Type::Wildcard,
+                _ => Type::Super(types::common_reference_type(classes, &lowers)?.into()),
             })
         })
         .collect();
@@ -163,11 +164,10 @@ impl Solver<'_, '_, '_> {
             Some(outer) => Some(self.open_type(self.classes.get(outer).ok()?)?),
             None => None,
         };
-        let own = match class.declaration_type() {
-            Type::Parameterized(..) => {
-                self.constructor_type(class, None, enclosing.as_ref())?.result
-            }
-            plain => plain,
+        let own = if class.arity() != 0 {
+            self.constructor_type(class, None, enclosing.as_ref())?.result
+        } else {
+            class.declaration_type()
         };
         Some(qualify_diamond(enclosing.as_ref(), own))
     }
