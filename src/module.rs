@@ -603,6 +603,16 @@ impl ModuleUnit {
         )
     }
 
+    pub fn missing_dependency(&self, report: &mut Report, name: &str, raw: bool) {
+        let symbol = format!("{name}.module-info");
+        let reason = crate::messages::frag!(raw, "compiler.misc.cant.resolve.modules");
+        let key = "compiler.err.cant.access";
+        report.errors.push(crate::messages::error_line(raw, key, &[&symbol, &reason]));
+        report.keys.push(key.into());
+        report.errors.push(self.located(self.declaration.start, &Issue::ModuleNotFound(name.into()).message(raw), raw));
+        report.keys.push("compiler.err.module.not.found".into());
+    }
+
     /// Checks the directives against the module graph. Errors here stop the compilation.
     pub fn check_graph(
         &self,

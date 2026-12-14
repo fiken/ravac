@@ -36,14 +36,20 @@ fn patch(option: &str) -> (&str, &str) {
 }
 
 impl ModuleOptions {
+    pub fn add_implicit(&mut self, name: &str) {
+        self.forward_modules.insert(name.to_owned());
+    }
+
     /// All explicitly selected modules are roots, even those compiled later
     /// or built without writing an implicit module-info.class.
     pub fn add_sibling(&mut self, unit: &crate::module::ModuleUnit, later: bool) {
         let (name, requires) = unit.dependences();
-        if later && !self.reads.is_empty() {
-            self.forward_modules.insert(name.clone());
+        if !self.forward_modules.contains(&name) {
+            if later && !self.reads.is_empty() {
+                self.forward_modules.insert(name.clone());
+            }
+            self.roots.push(name.clone());
         }
-        self.roots.push(name.clone());
         let mut desc = Descriptor { name, requires, ..Descriptor::default() };
         for r in &unit.declaration.requires {
             if r.transitive {

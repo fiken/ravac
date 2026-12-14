@@ -122,6 +122,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     || classes.this_escape.is_some() && lint.werror)
                     .then(Default::default)
             })
+            // A signature pass has no public outputs. It must continue
+            // through report to encode the batch-private signatures.
+            .filter(|_| !session.signatures_only)
             .map(|policy| create_schedule(policy, lint));
         let mut unpositioned_files = HashSet::default();
         let mut body_entry =
@@ -1045,6 +1048,7 @@ impl Reparse<'_> {
     ) -> Result<Option<Vec<lint::Warning>>> {
         let declared = self.declared;
         let lookup = syntax::Lookup {
+            body: None,
             import_roots: self.import_roots,
             historical_signatures: classes.historical_signatures(),
             verify_builtins: classes.no_system,

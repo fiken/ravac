@@ -513,7 +513,9 @@ impl<'u> Entered<'u> {
                     && !source_checks
                         .iter()
                         .any(|checks| checks.enter_issues.iter().any(|i| i.blocks_attribution()));
-                phases(&mut diagnostics, Phase::Body)?;
+                if !session.signatures_only {
+                    phases(&mut diagnostics, Phase::Body)?;
+                }
                 body_issues = start..diagnostics.len();
                 body_anchored = anchored.get();
                 for (file, offset, _) in &diagnostics[body_issues.clone()] {

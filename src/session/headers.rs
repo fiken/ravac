@@ -217,6 +217,7 @@ impl<'s> Headers<'s> {
             access.inspect_err(|_| note(HeaderFact::Failed))
         };
         let direct = syntax::Lookup {
+            body: None,
             import_roots,
             historical_signatures: libraries.historical_signatures(),
             verify_builtins: binary.no_system || binary.fail_complete.is_some(),
@@ -362,6 +363,7 @@ impl<'s> Headers<'s> {
             for _ in 0..declared.flags.len() {
                 let projections: RefCell<HashMap<String, Vec<String>>> = Default::default();
                 let inherited = syntax::Lookup {
+                    body: None,
                     import_roots,
                     historical_signatures: libraries.historical_signatures(),
                     verify_builtins: binary.no_system || binary.fail_complete.is_some(),

@@ -96,6 +96,7 @@ pub fn compile(
             }))
         .flatten();
     let lookup = syntax::Lookup {
+        body: None,
         import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
         verify_builtins: binary.no_system || binary.fail_complete.is_some(),
@@ -118,6 +119,22 @@ pub fn compile(
         }),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
+    let body_roots = Default::default();
+    let body = session.signatures_only.then(|| syntax::Lookup {
+        import_roots: &body_roots,
+        arity: &|_| Ok(None),
+        parameters: &|_| Ok(syntax::ClassParameters::None),
+        package_type: &|_, _| Ok(None),
+        project: &|_, _, _| Ok(None),
+        flags: &|_| Ok(None),
+        superclass: &|_| Ok(None),
+        inner_depth: &|_| Ok(0),
+        member: &|_, _| Ok(None),
+        import_member: None,
+        static_import_types: &|_, _, _| Ok(Vec::new()),
+        ..lookup
+    });
+    let lookup = syntax::Lookup { body: body.as_ref(), ..lookup };
     let parsed = parse::Parsed::parse(
         session,
         headers.sources,
@@ -246,6 +263,18 @@ pub fn compile(
             }
         }
     }
+    if session.signatures_only {
+        // -implicit:none enters the sibling in its own module without
+        // attributing method bodies. Its signatures are private to the batch.
+        let mut files = Vec::new();
+        for class in &units {
+            let methods = class.methods.iter().map(|_| None).collect();
+            let bytes = crate::classfile::encode(class, &mut Default::default(), methods, &classes)?;
+            files.push((dest.join(format!("{}.class", class.name)), bytes));
+        }
+        crate::output::write_files(&files)?;
+        return Ok(Outcome::Done(ExitCode::SUCCESS));
+    }
     finished.outputs.write(
         &units, &origins, emit_count, &classes, descriptor, binary, dest,
     )?;
@@ -313,6 +342,7 @@ pub struct Session<'a> {
     pub header_names: Option<&'a BatchHeaders>,
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
+    pub signatures_only: bool,
     pub draw_diagnostics: bool,
     /// Declarations Enter skips because an earlier one has the name.
     pub duplicates: &'a [class_names::Duplicate],
@@ -322,7 +352,7 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn ordered_output(&self) -> bool {
-        self.header_dir.is_some() || self.module.is_some()
+        !self.signatures_only && (self.header_dir.is_some() || self.module.is_some())
     }
 
     /// The class table with this round's lint settings.

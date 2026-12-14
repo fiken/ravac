@@ -2319,3 +2319,127 @@ fn single_module_output_respects_source_path_and_generation_phase() {
     write(&w.0, "p/Bad.java", "package p; class Bad { Missing value; }");
     rejected(&w, "early", &["module-info.java", "p/Good.java", "p/Bad.java"]);
 }
+
+#[test]
+fn implicit_source_modules_enter_only_requested_classes_in_their_own_module() {
+    let w = Workspace::new("implicit-module-deps");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/Main.java",
+        "package p; public class Main { public static void main(String[] args) { System.out.print(new api.A().value()); } }");
+    write(&w.0, "src/lib/module-info.java", "module lib { requires transitive aux; exports api; }");
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { private hidden.H h; public aux.B value() { return new aux.B(); } }");
+    write(&w.0, "src/lib/hidden/H.java", "package hidden; public class H {}");
+    write(&w.0, "src/lib/api/Unused.java", "package api; class Unused { Missing error; }");
+    write(&w.0, "src/aux/module-info.java", "module aux { exports aux; }");
+    write(&w.0, "src/aux/aux/B.java",
+        "package aux; public class B { public String toString() { return \"ok\"; } }");
+    let args = ["--module-source-path", "src", "-m", "app"];
+    accepted(&w, "transitive", &args);
+    let stdout = success(jdk("java").current_dir(&w.0)
+        .args(["-p", "transitive-ravac", "-m", "app/p.Main"]));
+    assert_eq!(stdout.stdout, b"ok");
+    let none = ["--module-source-path", "src", "-m", "app", "-implicit:none"];
+    accepted(&w, "signatures", &none);
+    write(&w.0, "src/app/p/Main.java", "package p; public class Main { api.A a; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { void f() { Missing m; } }");
+    accepted(&w, "ignored-body", &none);
+    rejected(&w, "late-error", &args);
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { Missing m; }");
+    rejected(&w, "early-error", &none);
+}
+
+#[test]
+fn implicit_module_bodies_and_headers_follow_the_requesting_class() {
+    let w = Workspace::new("implicit-native");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/Main.java", "package p; public class Main { api.A a; public native int main(); }");
+    write(&w.0, "src/lib/module-info.java", "module lib { requires aux; exports api; }");
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { public Object f() { return new aux.B(); } public native int a(); }");
+    write(&w.0, "src/aux/module-info.java", "module aux { exports aux; }");
+    write(&w.0, "src/aux/aux/B.java", "package aux; public class B { public native int b(); }");
+    let args = ["--module-source-path", "src", "-m", "app", "-h", "headers"];
+    accepted(&w, "headers", &args);
+    write(&w.0, "src/aux/aux/B.java", "package aux; public class B { Missing x; }");
+    rejected(&w, "late-signature-error", &args);
+    let implicit = ["--module-source-path", "src", "-m", "app", "-implicit:none", "-Xlint:rawtypes", "-Werror"];
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { public java.util.List raw; void f() { new aux.B(); } }");
+    accepted(&w, "body-only", &implicit);
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { void f() { int ; } }");
+    rejected(&w, "syntax", &implicit);
+}
+
+#[test]
+fn implicit_modules_respect_added_reads_and_current_descriptors() {
+    let w = Workspace::new("implicit-reads");
+    write(&w.0, "src/app/module-info.java", "module app {}");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A {}");
+    accepted(&w, "edge", &[
+        "--module-source-path", "src", "--add-modules", "lib", "--add-reads", "app=lib", "-m", "app",
+    ]);
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    let args = ["--module-source-path", "src", "src/app/p/T.java"];
+    accepted(&w, "incremental", &args);
+    write(&w.0, "src/app/module-info.java", "module app { bad; }");
+    fs::File::open(w.0.join("src/app/module-info.java")).unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    accepted(&w, "incremental", &args);
+}
+
+#[test]
+fn current_descriptors_order_explicit_sources_before_their_readers() {
+    let w = Workspace::new("module-current-deps");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { public int old(){return 1;} }");
+    accepted(&w, "mixed", &["--module-source-path", "src", "-m", "app,lib"]);
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { public int fresh(){return 2;} }");
+    let args = ["--module-source-path", "src", "src/app/p/T.java", "src/lib/api/A.java"];
+    write(&w.0, "src/app/p/T.java", "package p; public class T { int f(api.A a){return a.fresh();} }");
+    accepted(&w, "mixed", &args);
+    write(&w.0, "src/app/p/T.java", "package p; public class T { int f(api.A a){return a.old();} }");
+    rejected(&w, "mixed", &args);
+}
+
+#[test]
+fn reopening_a_source_module_keeps_only_its_final_diagnostics_and_headers() {
+    let w = Workspace::new("module-cyclic-reads");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; requires other; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; pkg.C c; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/other/module-info.java", "module other { exports pkg; }");
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { public native int a(); void f(){new pkg.D();} }");
+    write(&w.0, "src/lib/api/B.java", "package api; public class B { public native int b(); }");
+    write(&w.0, "src/other/pkg/C.java",
+        "package pkg; public class C { java.util.List raw; public native int c(); void g(){new api.B();} }");
+    write(&w.0, "src/other/pkg/D.java", "package pkg; public class D { public native int d(); }");
+    accepted(&w, "cycle", &[
+        "--module-source-path", "src", "-m", "app", "-h", "headers", "-Xlint:rawtypes",
+        "--add-reads", "lib=other", "--add-reads", "other=lib",
+    ]);
+}
+
+#[test]
+fn a_pending_dependency_can_be_needed_by_another_implicit_signature() {
+    let w = Workspace::new("shared-dependency");
+    write(&w.0, "src/app/module-info.java", "module app { requires aux; requires lib; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { aux.B b; api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { requires aux; exports api; }");
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { aux.D d; void f() { class L { class Nested {} } } }");
+    write(&w.0, "src/aux/module-info.java", "module aux { exports aux; }");
+    write(&w.0, "src/aux/aux/B.java", "package aux; public class B {}");
+    write(&w.0, "src/aux/aux/D.java", "package aux; public class D { private hidden.X x; }");
+    write(&w.0, "src/aux/hidden/X.java", "package hidden; public class X {}");
+    accepted(&w, "shared", &["--module-source-path", "src", "-m", "app"]);
+    write(&w.0, "src/lib/api/A.java",
+        "package api; public class A { final Object x = new aux.D(); }");
+    write(&w.0, "src/aux/aux/D.java", "package aux; public class D { Missing x; }");
+    accepted(&w, "initializer", &["--module-source-path", "src", "-m", "app", "-implicit:none"]);
+}

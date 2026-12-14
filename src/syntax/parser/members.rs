@@ -716,11 +716,23 @@ impl<'a> Parser<'a> {
                         });
                         let first_group = self.checks.repeated_groups.len();
                         let anchor = Some(self.words[self.pos].0);
+                        let lookup = self.lookup;
+                        if let Some(body) = lookup.body {
+                            // Only constant variables can expose their
+                            // initializer to consumers of a signature.
+                            let constant = (is_interface || flags & FINAL != 0)
+                                && (!field_type.reference() || field_type.declared_name() == Some("java/lang/String"))
+                                && first != "new";
+                            if !constant {
+                                self.lookup = body;
+                            }
+                        }
                         let expr = self.with_annotation_anchor(anchor, |p| {
                             p.with_annotation_scan(Some(name_offset), |p| {
                                 p.located_initializer(&field_type)
                             })
                         });
+                        self.lookup = lookup;
                         self.anchor_repeated_groups(first_group, name_offset);
                         self.initializer_lambda = outer;
                         self.initializer_depth -= 1;
@@ -1732,9 +1744,13 @@ impl<'a> Parser<'a> {
         let start = self.words[self.pos].0;
         let first = self.checks.repeated_groups.len();
         // javac's `TypeAnnotate` scans the body before attributing it.
+        let lookup = self.lookup;
+        self.lookup = lookup.body.unwrap_or(lookup);
         let body = self.with_annotation_anchor(Some(start), |p| {
             p.with_annotation_scan(Some(start + 1), Self::block)
-        })?;
+        });
+        self.lookup = lookup;
+        let body = body?;
         self.anchor_repeated_groups(first, start);
         Ok(body)
     }

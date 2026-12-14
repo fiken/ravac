@@ -104,7 +104,9 @@ impl<'s> Parsed<'s> {
         let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
         let mut recover_lexical = recoverable;
 
-        let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
+        let index_local = |class: &Class, members| {
+            if session.signatures_only { Ok(()) } else { libraries.index_local_parents(class, members) }
+        };
         let mut source_checks = Vec::with_capacity(sources.len());
         let mut syntax_failed = false;
         let mut syntax_positions = HashSet::default();
@@ -223,6 +225,25 @@ impl<'s> Parsed<'s> {
                         },
                     )
                     .map(|mut group| {
+                        if session.signatures_only {
+                            // Body-local classes and their member classes
+                            // cannot contribute to the enclosing signature.
+                            let mut hidden: HashSet<_> = group.iter()
+                                .filter(|c| c.local.is_some() || c.anonymous.is_some())
+                                .map(|c| c.name.clone()).collect();
+                            while !hidden.is_empty() {
+                                let before = hidden.len();
+                                for c in &group {
+                                    if c.enclosing.as_ref().is_some_and(|n| hidden.contains(n)) {
+                                        hidden.insert(c.name.clone());
+                                    }
+                                }
+                                if hidden.len() == before {
+                                    break;
+                                }
+                            }
+                            group.retain(|c| !hidden.contains(&c.name));
+                        }
                         let info = group.iter().position(|c| c.name.ends_with("package-info"));
                         if let Some((name, offset)) = package.clone() {
                             if let Some(annotated) = package_infos.get_mut(&name) {

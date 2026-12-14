@@ -143,6 +143,78 @@ impl ModuleSourcePath {
         Ok(sources)
     }
 
+    /// Trace only requires edges that lead to source modules. Class files for
+    /// those modules are requested by source lookup, not by a directory walk.
+    pub fn plan<'a>(
+        &self,
+        jobs: &mut Vec<Selection>,
+        reads: &[String],
+        output: &Path,
+        prefer_source: bool,
+        roots: impl Iterator<Item = &'a str>,
+        load: impl Fn(&Path) -> Result<Translated>,
+        versions: crate::versions::Versions,
+        raw: bool,
+    ) -> Result<std::result::Result<(), Report>> {
+        let mut seen: HashSet<_> = jobs.iter().map(|job| job.name.clone()).collect();
+        let mut extra = roots;
+        let mut edges = HashMap::default();
+        let mut i = 0;
+        while i < jobs.len() {
+            let job = &mut jobs[i];
+            i += 1;
+            let dir = output.join(&job.name);
+            let requires = if !job.explicit && !prefer_source
+                && self.current_output(&job.name, &dir.join("module-info.class"))
+            {
+                // A current descriptor takes precedence over the source
+                // even if that source would fail to parse.
+                crate::classpath::compiled_module(&dir, versions.latest, raw)
+                    .ok().flatten().map(|(_, requires)| requires).unwrap_or_default()
+            } else {
+                let mut descriptors = job.inputs.iter().filter(|p| p.ends_with(SOURCE)).cloned().collect();
+                let unit = match ModuleUnit::locate(
+                    &mut descriptors, Some(&job.roots), &load, true, versions, raw,
+                )? {
+                    Ok(unit) => unit,
+                    Err(message) => return Ok(Err(job.descriptor_error(message, raw))),
+                };
+                let report = job.check(unit.as_ref(), raw);
+                if !report.errors.is_empty() {
+                    return Ok(Err(report));
+                }
+                let unit = unit.unwrap();
+                let requires = unit.dependences().1;
+                job.unit = Some(Box::new(unit));
+                requires
+            };
+            edges.insert(job.name.clone(), requires.clone());
+            for name in requires.into_iter().chain(extra.by_ref().map(str::to_owned)) {
+                if !name.split('.').all(crate::syntax::valid_identifier) || !seen.insert(name.clone()) {
+                    continue;
+                }
+                let roots = self.roots(&name);
+                let Some(descriptor) = roots.iter().map(|r| r.join(SOURCE)).find(|p| p.is_file()) else {
+                    continue;
+                };
+                let current = !prefer_source && self.current_output(&name, &output.join(&name).join("module-info.class"));
+                let job = Selection {
+                    name, roots, explicit: !current, implicit: true, unit: None,
+                    inputs: if current { vec![] } else { vec![descriptor] },
+                    first_class: usize::MAX,
+                };
+                jobs.push(job);
+            }
+        }
+        if jobs.len() > 1 {
+            *jobs = match Selection::ordered(std::mem::take(jobs), edges, raw, reads) {
+                Ok(ordered) => ordered,
+                Err(report) => return Ok(Err(report)),
+            };
+        }
+        Ok(Ok(()))
+    }
+
     pub fn contains_module(&self, name: &str) -> bool {
         self.roots(name)
             .iter()
@@ -236,7 +308,7 @@ impl ModuleSourcePath {
             let name = owner.unwrap();
             let index = selected.iter().position(|item| item.name == name).unwrap_or_else(|| {
                 selected.push(Selection {
-                    name, roots, explicit: false, inputs: Vec::new(), first_class: usize::MAX,
+                    name, roots, explicit: false, implicit: false, unit: None, inputs: Vec::new(), first_class: usize::MAX,
                 });
                 selected.len() - 1
             });
@@ -259,13 +331,101 @@ pub(crate) struct Selection {
     pub name: String,
     pub roots: Vec<PathBuf>,
     pub explicit: bool,
+    pub implicit: bool,
+    /// The descriptor for the batch graph, absent for current binaries.
+    pub unit: Option<Box<ModuleUnit>>,
     pub first_class: usize,
     pub inputs: Vec<PathBuf>,
 }
 
+/// Enter a requested type in its own module, then retry the reader with
+/// the new signatures. Implicit bodies follow the explicitly selected
+/// modules, in order of first use, and are skipped under -implicit:none.
+pub(crate) struct Queue {
+    pending: Vec<(usize, bool)>,
+    implicit: Vec<usize>,
+    emit: bool,
+    order: usize,
+    pub generating_implicit: bool,
+}
+
+impl Queue {
+    pub fn new(jobs: &[Selection], emit: bool) -> Self {
+        let pending = (0..jobs.len()).rev().filter(|&i| !jobs[i].implicit)
+            .map(|i| (i, false)).collect();
+        let implicit = (0..jobs.len()).filter(|&i| emit && jobs[i].implicit).collect();
+        let order = jobs.iter().map(|job| job.inputs.len()).sum();
+        Self { pending, implicit, emit, order, generating_implicit: false }
+    }
+
+    pub fn next(&mut self, jobs: &[Selection]) -> Option<(usize, bool)> {
+        self.pending.pop().or_else(|| {
+            let (position, _) = self.implicit.iter().enumerate()
+                .min_by_key(|&(_, &i)| jobs[i].first_class)?;
+            self.generating_implicit = true;
+            Some((self.implicit.remove(position), false))
+        })
+    }
+
+    pub fn retry(
+        &mut self,
+        task: (usize, bool),
+        jobs: &mut [Selection],
+        requests: Vec<(usize, PathBuf)>,
+    ) {
+        self.pending.push(task);
+        for (owner, path) in requests {
+            let job = &mut jobs[owner];
+            if job.inputs.contains(&path) {
+                continue;
+            }
+            if job.first_class == usize::MAX {
+                job.first_class = self.order;
+                self.order += 1;
+            }
+            job.inputs.push(path);
+            if self.emit && !self.implicit.contains(&owner) && !self.pending.contains(&(owner, false)) {
+                self.implicit.push(owner);
+            }
+            // Promote an already queued owner if the current request
+            // needs another one of its types before it can finish.
+            self.pending.retain(|&task| task != (owner, true));
+            self.pending.push((owner, true));
+        }
+    }
+}
+
+/// Keep diagnostics until the batch has finished. A module may be reopened
+/// to compile another class requested by a later module.
+#[derive(Default)]
+pub(crate) struct BatchDiagnostics {
+    entries: Vec<(Option<usize>, Vec<String>, (usize, usize))>,
+}
+
+impl BatchDiagnostics {
+    pub fn record(&mut self, owner: Option<usize>, lines: Vec<String>, counts: (usize, usize)) {
+        if owner.is_some() {
+            self.entries.retain(|(old, _, _)| *old != owner);
+        }
+        self.entries.push((owner, lines, counts));
+    }
+
+    pub fn print(self, lint: &mut crate::lint::Lint) {
+        for (_, lines, (errors, warnings)) in self.entries {
+            for message in lines {
+                diagnosticln!("{message}");
+            }
+            lint.error_count += errors;
+            lint.warning_count += warnings;
+        }
+    }
+}
+
 pub(crate) struct Batch<'a> {
     pub inputs: Vec<PathBuf>,
-    pub modules: &'a [ModuleUnit],
+    pub jobs: &'a [Selection],
+    pub signatures_only: bool,
+    pub requested: &'a std::cell::RefCell<Vec<(usize, PathBuf)>>,
     pub generated: Option<&'a Path>,
     pub output: &'a Path,
     pub headers: &'a crate::session::BatchHeaders,
@@ -292,73 +452,69 @@ pub fn publish(root: &Path, output: &Path, omitted: &HashSet<PathBuf>) -> Result
 }
 
 impl Selection {
+    // Signatures without code attributes live under classes/ for lookup.
+    // Never publish those files, even if body attribution fails partway.
+    pub fn output(&self, root: &Path) -> PathBuf {
+        root.join(if self.implicit { "implicit" } else { "classes" }).join(&self.name)
+    }
+
     /// Each module has its own namespace and output directory. Resolve its
     /// explicit dependencies first, keeping command line order where possible.
-    pub fn ordered(
-        selected: Vec<Self>,
-        load: impl Fn(&Path) -> Result<Translated>,
-        versions: crate::versions::Versions,
+    fn ordered(
+        mut pending: Vec<Self>,
+        mut edges: HashMap<String, Vec<String>>,
         raw: bool,
         reads: &[String],
-    ) -> Result<std::result::Result<Vec<(Self, ModuleUnit)>, Report>> {
-        let mut units = HashMap::default();
-        for item in &selected {
-            let mut inputs = item.inputs.clone();
-            let unit = match ModuleUnit::locate(&mut inputs, Some(&item.roots), &load, true, versions, raw)? {
-                Ok(unit) => unit,
-                Err(message) => return Ok(Err(item.descriptor_error(message, raw))),
-            };
-            let report = item.check(unit.as_ref(), raw);
-            if !report.errors.is_empty() {
-                return Ok(Err(report));
-            }
-            units.insert(item.name.clone(), unit.unwrap());
-        }
-        let mut pending = selected;
+    ) -> std::result::Result<Vec<Self>, Report> {
         let mut ordered = Vec::new();
         while !pending.is_empty() {
             // A read edge added on the command line can be cyclic. Prefer
             // its target first without requiring an acyclic reads graph.
             let ready = pending.iter().enumerate().filter(|(_, item)| {
-                (item.name == "java.base" || !units.contains_key("java.base"))
-                    && units[&item.name].declaration.requires.iter()
-                        .all(|r| !units.contains_key(&r.module.name))
+                (item.name == "java.base" || !edges.contains_key("java.base"))
+                    && edges[&item.name].iter()
+                        .all(|r| !edges.contains_key(r))
             }).min_by_key(|(_, item)| {
                 reads.iter().filter_map(|s| s.split_once('='))
                     .filter(|(from, _)| *from == item.name)
                     .flat_map(|(_, targets)| targets.split(','))
-                    .any(|name| units.contains_key(name))
+                    .any(|name| edges.contains_key(name))
             });
             if let Some((index, _)) = ready {
                 let item = pending.remove(index);
-                let unit = units.remove(&item.name).unwrap();
-                ordered.push((item, unit));
+                edges.remove(&item.name);
+                ordered.push(item);
                 continue;
             }
             // A remaining module may only depend on a cycle. Diagnose edges
             // which actually lead back to the declaring module.
             let mut report = Report::default();
             for item in &pending {
-                let unit = &units[&item.name];
+                let Some(unit) = item.unit.as_deref() else { continue };
                 for req in &unit.declaration.requires {
                     let mut seen = HashSet::default();
                     let mut stack = vec![&req.module.name];
                     while let Some(name) = stack.pop() {
-                        if name == &item.name || item.name == "java.base" && units.contains_key(name) {
+                        if name == &item.name || item.name == "java.base" && edges.contains_key(name) {
                             let issue = super::Issue::CyclicRequires(req.module.name.clone());
                             report.errors.push(unit.located(req.module.offset, &issue.message(raw), raw));
                             report.keys.push("compiler.err.cyclic.requires".into());
                             break;
                         }
-                        if seen.insert(name) && let Some(next) = units.get(name) {
-                            stack.extend(next.declaration.requires.iter().map(|r| &r.module.name));
+                        if seen.insert(name) && let Some(next) = edges.get(name) {
+                            stack.extend(next);
                         }
                     }
                 }
             }
-            return Ok(Err(report));
+            if report.errors.is_empty() {
+                // A cycle entirely in binaries has no source directive.
+                ordered.extend(pending);
+                break;
+            }
+            return Err(report);
         }
-        Ok(Ok(ordered))
+        Ok(ordered)
     }
 
     pub fn check(&self, unit: Option<&ModuleUnit>, raw: bool) -> Report {

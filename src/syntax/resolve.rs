@@ -28,6 +28,9 @@ pub enum HeaderPart {
 pub type ImportRoots = std::cell::RefCell<HashMap<String, [Option<Option<u32>>; 2]>>;
 
 pub struct Lookup<'a> {
+    /// When entering implicit declarations, parse bodies for syntax without
+    /// completing types used only inside those bodies.
+    pub body: Option<&'a Lookup<'a>>,
     pub import_roots: &'a ImportRoots,
     pub historical_signatures: bool,
     pub verify_builtins: bool,

@@ -223,18 +223,27 @@ fn compile_inputs(
         Err(code) => return Ok(code),
     };
     let single_module = batch.is_some();
-    let mut siblings = &[][..];
+    let mut jobs = &[][..];
+    let mut signatures_only = false;
+    let mut requested = None;
     let mut staged = None;
     let mut header_names = None;
     let mut generation_started = None;
     let mut files = if let Some(batch) = batch {
         inputs = batch.inputs;
-        siblings = batch.modules;
+        jobs = batch.jobs;
+        signatures_only = batch.signatures_only;
+        if signatures_only {
+            lint.werror = false;
+        }
+        requested = Some(batch.requested);
         staged = Some(batch.output);
         generation_started = Some(batch.generation_started);
         module_options.staged = Some(batch.output.join("classes"));
         if header_dir.is_some() {
             header_dir = Some(batch.output.join("headers"));
+        }
+        if header_dir.is_some() || emit_implicit && jobs.iter().any(|job| job.implicit) {
             header_names = Some(batch.headers);
         }
         if let Some(generated) = batch.generated {
@@ -662,6 +671,7 @@ fn compile_inputs(
     };
     let mut source_texts = crate::hash::HashMap::default();
     let multi_module_layout = module_options.module_source_path.is_some();
+    let no_system = explicit_system && platform.as_deref() == Some(Path::new("none"));
     let selection = if let Some(layout) = &module_options.module_source_path {
         let mut malformed = 0;
         let sources = map_source_files(inputs.len(), |i| read_input(&inputs[i]))?;
@@ -681,58 +691,87 @@ fn compile_inputs(
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         let headers = session::BatchHeaders::new(&inputs, header_dir.is_some());
-        let selected = layout.select(
+        let mut selected = layout.select(
             std::mem::take(&mut inputs),
             &source_texts,
             versions.source,
             draw_diagnostics,
         )?;
+        if !single_module && let Ok(items) = &mut selected {
+            let roots = module_options.roots.iter().flat_map(|arg| arg.split(','))
+                .chain(module_options.limit.iter().flat_map(|arg| arg.split(',')))
+                .chain(no_system.then_some("java.base"));
+            if let Err(report) = layout.plan(
+                items, &module_options.reads, &dest, prefer_source, roots, load_module, versions, draw_diagnostics,
+            )? {
+                selected = Err(report);
+            }
+        }
         match selected {
-            Ok(items) if items.len() > 1 => {
+            Ok(mut jobs) if jobs.len() > 1 => {
                 if header_dir.is_none() {
                     source_texts.clear();
                 }
-                let plan = module::source_path::Selection::ordered(
-                    items, load_module, versions, draw_diagnostics, &module_options.reads,
-                )?;
-                let ordered = match plan {
-                    Ok(ordered) => ordered,
-                    Err(report) => {
-                        let status = report.print(&mut lint);
-                        print_counts!();
-                        return Ok(lint.expected.finish(status));
-                    }
-                };
-                let (mut jobs, modules): (Vec<_>, Vec<_>) = ordered.into_iter().unzip();
                 let output = processing::Scratch::new()?;
-                let classes = output.0.join("classes");
+                let published = |item: &module::source_path::Selection| item.output(&output.0);
                 let mut failure = None;
-                let mut messages = Vec::new();
-                for item in &mut jobs {
+                let mut messages = module::source_path::BatchDiagnostics::default();
+                let capture = header_dir.is_some() || emit_implicit && jobs.iter().any(|job| job.implicit);
+                let mut queue = module::source_path::Queue::new(&jobs, emit_implicit);
+                let mut descriptors_only = false;
+                while let Some((index, signatures_only)) = queue.next(&jobs) {
+                    let item = &jobs[index];
+                    let mut inputs = item.inputs.clone();
+                    if descriptors_only {
+                        if signatures_only { continue; }
+                        inputs.retain(|path| path.ends_with("module-info.java"));
+                    }
+                    if inputs.is_empty() {
+                        continue;
+                    }
+                    // A newly discovered type can reopen a module already
+                    // generated. Keep only its final headers and diagnostics.
+                    if item.implicit && !signatures_only {
+                        headers.discard_module(&published(item));
+                    }
+                    let requests = std::cell::RefCell::new(Vec::new());
                     let generation_started = std::cell::Cell::new(false);
                     let batch = module::source_path::Batch {
                         generation_started: &generation_started,
-                        inputs: std::mem::take(&mut item.inputs),
-                        modules: &modules,
+                        inputs,
+                        jobs: &jobs,
+                        signatures_only,
+                        requested: &requests,
                         output: &output.0,
                         headers: &headers,
                         generated: generated_classes.as_deref(),
                     };
                     let run = || compile_inputs(arguments, vm, Some(batch));
-                    let status = if header_dir.is_some() {
+                    let (status, lines) = if capture || signatures_only {
                         let (result, lines) = console::capture(run);
-                        messages.extend(lines);
-                        result?
+                        (result?, lines)
                     } else {
-                        run()?
+                        (run()?, Vec::new())
                     };
+                    let counts = headers.counts.take();
+                    let more = requests.into_inner();
+                    if !more.is_empty() {
+                        queue.retry((index, signatures_only), &mut jobs, more);
+                        continue;
+                    }
+                    if !signatures_only || status != ExitCode::SUCCESS {
+                        messages.record((!signatures_only).then_some(index), lines, counts);
+                    }
                     if status != ExitCode::SUCCESS {
                         // An Enter error prevents all output. A later error
                         // leaves the descriptors and preceding classes.
-                        if !generation_started.get() {
-                            for message in messages {
-                                diagnosticln!("{message}");
-                            }
+                        if queue.generating_implicit && signatures_only {
+                            // A type first used by a method body can fail
+                            // after the caller's class has been generated.
+                            descriptors_only = true;
+                        } else if !generation_started.get() {
+                            messages.print(&mut lint);
+                            lint.print_counts();
                             return Ok(status);
                         }
                         failure = Some(failure.map_or(item.first_class, |f: usize| f.min(item.first_class)));
@@ -741,25 +780,21 @@ fn compile_inputs(
                 let mut omitted = crate::hash::HashSet::default();
                 if let Some(first) = failure {
                     for item in jobs.iter().filter(|job| job.first_class > first) {
-                        headers.discard_module(&classes.join(&item.name));
+                        headers.discard_module(&published(item));
                     }
                 }
-                let (errors, warnings) = headers.counts.get();
                 if let Some(message) = headers.check(&source_texts, draw_diagnostics, &mut omitted) {
                     let report = module::Report::failure(message);
                     let _ = report.print(&mut lint);
                     failure = Some(failure.unwrap_or(usize::MAX));
                 }
-                if header_dir.is_some() {
-                    for message in messages {
-                        diagnosticln!("{message}");
-                    }
-                    lint.error_count += errors;
-                    lint.warning_count += warnings;
+                if capture {
+                    messages.print(&mut lint);
                     print_counts!();
                 }
                 for item in &jobs {
-                    let from = classes.join(&item.name);
+                    if item.implicit && !emit_implicit { continue; }
+                    let from = published(item);
                     let to = dest.join(&item.name);
                     if failure.is_some_and(|first| item.first_class > first) {
                         let descriptor = Path::new("module-info.class");
@@ -778,11 +813,18 @@ fn compile_inputs(
                 if let Some(mut selection) = items.pop() {
                     inputs = std::mem::take(&mut selection.inputs);
                     let mut later = false;
-                    for unit in siblings {
-                        if unit.name() == selection.name {
+                    for job in jobs {
+                        if job.name == selection.name {
                             later = true;
-                        } else {
+                            continue;
+                        }
+                        if job.implicit {
+                            module_options.add_implicit(&job.name);
+                        }
+                        if let Some(unit) = &job.unit {
                             module_options.add_sibling(unit, later);
+                        } else if !job.implicit {
+                            module_options.roots.push(job.name.clone());
                         }
                     }
                     module_options.module_output = Some(dest.clone());
@@ -967,7 +1009,6 @@ fn compile_inputs(
         let roots = roots.get_or_init(|| source_roots.unwrap_or_else(|| class_path.paths.clone()));
         (class_path, roots.as_slice())
     };
-    let no_system = explicit_system && platform.as_deref() == Some(Path::new("none"));
     let libraries = classpath::Libraries::new(
         class_path,
         (if no_system { None } else { platform.as_deref() }, versions),
@@ -1038,7 +1079,26 @@ fn compile_inputs(
         report.lead(module_errors);
         libraries.module_failure = Some(report);
     } else if let Some(unit) = &module {
-        let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
+        let modules = libraries.system_modules()?;
+        let mut report = unit.check_graph(modules, &lint, draw_diagnostics);
+        for dependency in jobs.iter().filter(|job| job.implicit && job.name != unit.name())
+            .filter_map(|job| job.unit.as_deref())
+        {
+            if dependency.declaration.requires.iter().any(|req| req.module.name == unit.name())
+            {
+                continue;
+            }
+            let mut check = dependency.check_graph(modules, &lint, draw_diagnostics);
+            if !check.errors.is_empty() {
+                if dependency.declaration.requires.iter().any(|req| modules.excluded(&req.module.name)) {
+                    report.errors.extend(check.errors);
+                } else {
+                    unit.missing_dependency(&mut check, dependency.name(), draw_diagnostics);
+                    report = check;
+                    break;
+                }
+            }
+        }
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
             print_counts!();
@@ -1046,7 +1106,7 @@ fn compile_inputs(
         }
         graph = report;
     }
-    let module = module.as_ref().map(|unit| module::Compilation {
+    let module = module.as_ref().filter(|_| !signatures_only).map(|unit| module::Compilation {
         unit,
         generation_started,
         emit_descriptor,
@@ -1127,7 +1187,11 @@ fn compile_inputs(
         texts.extend(append(path, source, &mut malformed));
     }
     if let (Some(output), Some(selection)) = (staged, &selection) {
-        dest = output.join("classes").join(&selection.name);
+        dest = if signatures_only {
+            output.join("classes").join(&selection.name)
+        } else {
+            jobs.iter().find(|j| j.name == selection.name).unwrap().output(output)
+        };
     }
     libraries.sibling_output = !explicit_dest;
     libraries.source_output = print_source.then(|| output::source::Options {
@@ -1138,7 +1202,9 @@ fn compile_inputs(
         lambdas: Default::default(),
         calls: Default::default(),
     });
-    let mut emit_count = if emit_implicit {
+    let mut emit_count = if signatures_only {
+        0
+    } else if emit_implicit {
         usize::MAX
     } else {
         inputs.len()
@@ -1175,6 +1241,7 @@ fn compile_inputs(
                 full_headers,
                 encoding: &encoding,
                 emit_count,
+                signatures_only,
                 draw_diagnostics,
                 duplicates: &[],
                 module: module.as_ref(),
@@ -1216,6 +1283,21 @@ fn compile_inputs(
         }
         // Any round that found sources restarts with them, whatever it returned.
         let mut pending = libraries.take_sources();
+        if let Some(requests) = requested && !pending.is_empty() {
+            let mut more = requests.borrow_mut();
+            for (path, _) in &pending {
+                if let Some(owner) = jobs.iter().position(|job| job.implicit
+                    && job.roots.iter().any(|root| path.starts_with(root))
+                    && !job.inputs.contains(path))
+                    && selection.as_ref().is_some_and(|s| s.name != jobs[owner].name)
+                {
+                    more.push((owner, path.clone()));
+                }
+            }
+            if !more.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
         if pending.is_empty() {
             lint.preview.flush_imports(usize::MAX);
             lint.preview.flush_warnings();
@@ -1225,7 +1307,9 @@ fn compile_inputs(
                 lint.error_count += 1;
             }
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
-            if let Some(headers) = header_names && generation_started.is_some_and(|s| s.get()) {
+            if let Some(headers) = header_names
+                && (generation_started.is_some_and(|s| s.get()) || signatures_only && lint.error_count > 0)
+            {
                 let (errors, warnings) = headers.counts.get();
                 headers.counts.set((errors + lint.error_count, warnings + lint.warning_count));
             } else {
@@ -1279,7 +1363,7 @@ fn compile_inputs(
                     inputs.push(path);
                 }
             }
-            if inputs.len() == first_new || malformed != 0 || module.is_some() {
+            if inputs.len() == first_new || malformed != 0 || module.is_some() || signatures_only {
                 break;
             }
             let mut dependencies = vec![];

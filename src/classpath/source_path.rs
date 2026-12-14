@@ -212,6 +212,11 @@ impl SourcePath {
         let Some(i) = self.locate(entries, name)? else {
             return Ok(false);
         };
+        // Only complete a missing type across a module boundary. A sibling
+        // with its own output uses that binary regardless of source timestamps.
+        if binary.is_some() && self.forward.contains_key(&i) {
+            return Ok(false);
+        }
         let member = format!("{name}.java");
         let path = entries[i].path.join(&member);
         if !self.prefer_source
