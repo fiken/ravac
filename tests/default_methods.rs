@@ -237,3 +237,33 @@ class TestField extends CustomField { public void setReadOnly(boolean readOnly) 
 public class Main { public static void main(String[] args) { P.main(); } }"#;
     assert_eq!(compare_program("interface-override-super-run", source), b"L L J ");
 }
+
+#[test]
+fn subclasses_inherit_unresolved_default_conflicts() {
+    compare_diagnostics(
+        "inherited-default-conflict",
+        &[("X.java", r#"interface A { default void run() {} }
+interface B { void run(); }
+abstract class Parent implements A, B {}
+abstract class X extends Parent {}
+abstract class Resolved extends Parent { public void run() {} }"#)],
+        &[],
+    );
+}
+
+#[test]
+fn inherited_unchecked_implementation_warns_in_subclasses() {
+    let work = Workspace::new("inherited-unchecked");
+    let parent = work.0.join("Parent.java");
+    std::fs::write(&parent, r#"import java.util.List;
+interface A { List<String> f(); }
+interface B extends A {}
+class Parent implements B { public List f() { return null; } }"#).unwrap();
+    success(jdk("javac").arg("-d").arg(&work.0).arg(parent));
+    let errors = compare_diagnostics(
+        "inherited-unchecked-child",
+        &[("Child.java", "class Child extends Parent {}\nclass GrandChild extends Child {}")],
+        &["-Xlint:unchecked", "-Werror", "-cp", work.0.to_str().unwrap()],
+    );
+    assert!(errors.contains("compiler.err.warnings.and.werror"));
+}

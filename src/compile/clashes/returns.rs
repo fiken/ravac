@@ -479,6 +479,7 @@ impl Inheritance<'_> {
         let receiver = self.receiver;
         for (i, a) in group.iter().enumerate() {
             if a.owner.flags & INTERFACE == 0 || a.method.flags & (STATIC | PRIVATE | ABSTRACT) != 0
+                || self.shadowed(a, group, false)
             {
                 continue;
             }
@@ -499,8 +500,6 @@ impl Inheritance<'_> {
                     continue;
                 };
                 if !(l.subsignature(r) || r.subsignature(l))
-                    || !same_owner && self.shares_branch(a.owner, b.owner)
-                    || self.shadowed(a, group, false)
                     || self.shadowed(b, group, false)
                 {
                     continue;

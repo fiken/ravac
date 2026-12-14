@@ -751,8 +751,15 @@ pub(super) fn check(
         .take_while(|c| c.flags & INTERFACE == 0 && generic_class(c))
         .count()];
     let compare_inherited = multiple_parents
-        || class.flags & INTERFACE == 0 && !class.interfaces.is_empty()
-        || inherited.iter().any(|owner| generic_class(owner));
+        || inherited.iter().any(|owner| generic_class(owner))
+        // A class can inherit unchecked implementations even through
+        // one superclass. Conflicting defaults in a superinterface are
+        // diagnosed again in its children, but require a branch.
+        || if class.flags & INTERFACE == 0 {
+            !class.interfaces.is_empty() || inherited.iter().any(|c| c.flags & INTERFACE != 0)
+        } else {
+            inherited.iter().any(|c| c.interfaces.len() > 1)
+        };
     let mut package_visible = true;
     // Problems with superclass methods behind another package; javac's checkOverride
     // reaches them after the nearer superclasses.
