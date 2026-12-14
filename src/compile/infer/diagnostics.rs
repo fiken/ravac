@@ -5,6 +5,7 @@ use super::*;
 /// Localized reason and the declarations referenced by the diagnostic.
 pub(in crate::compile) struct PlainBounds {
     pub required: String,
+    pub standalone: Option<(usize, Type)>,
     pub reason: String,
     pub suffix: String,
 }
@@ -169,10 +170,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         variable: usize,
         lower: Option<&Type>,
         params: &[Type],
+        actual: Option<(usize, Type)>,
     ) -> Option<Box<PlainBounds>> {
         let origins = self.origins.as_ref()?;
         let owner = origins.first()?.1;
         let mut clauses = WhereClauses::default();
+        if let Some((index, ty)) = &actual {
+            visit(&params[*index], &mut |i| clauses.variable(self.classes, &self.vars[i].name, owner));
+            clauses.plain_fresh(self.classes, ty, 0, owner);
+        }
         clauses.formals(self.classes, owner);
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
         let var = &self.vars[variable];
@@ -211,6 +217,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         };
         let params = params.iter().map(|p| named(&clauses, p)).collect::<Vec<_>>();
         Some(Box::new(PlainBounds {
+            standalone: actual.map(|(i, t)| (i, clauses.plain_fresh(self.classes, &t, 0, owner))),
             required: crate::diagnostics::TypePrinter::new(self.classes).plain().print_types(&params),
             reason,
             suffix: clauses.render_plain(self.classes),
@@ -2433,14 +2440,18 @@ pub(super) fn nested_calls(arg: &Expr, depth: usize) -> bool {
 }
 
 /// The reason `method` is inapplicable to `args`, which fit it, as javac finds no glb for the
-/// bounds of a variable. That takes a nested generic call inside another.
+/// bounds of a variable. A declared T extends U contributes one edge of
+/// the dependency chain, so one nested generic call can be enough.
 pub(in crate::compile) fn unsolvable_bounds(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<String> {
-    if !args.iter().any(|arg| nested_calls(arg, 1)) {
+    if !args.iter().any(|arg| nested_calls(arg, 1))
+        && !(method.binary_signature.as_deref().is_some_and(|sig| sig.contains(":T"))
+            && args.iter().any(|arg| nested_calls(arg, 0)))
+    {
         return None;
     }
     rejection(ctx, method, receiver, args, true)

@@ -2682,12 +2682,17 @@ impl<'a> Context<'a, '_> {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
                 && method.driver_inapplicable.is_some()
-                && args.iter().any(|a| matches!(a, Expr::MethodReference(..)))
+                && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
                 && let Some(known) = known
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
                 let mut printer = TypePrinter::new(self.classes).plain();
-                let found = args.iter().zip(known).map(|(arg, ty)| {
+                let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {
+                    if let Some((at, actual)) = &failure.standalone
+                        && *at == i
+                    {
+                        return TypePrinter::new(self.classes).plain().print(actual);
+                    }
                     if let Expr::MethodReference(base, name, ..) = arg {
                         let name = if name == "<init>" { "new" } else { name.as_str() };
                         if let Some((prefix, last)) = crate::constant::member(base) {

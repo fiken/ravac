@@ -2735,3 +2735,36 @@ class Test {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn recursive_call_arguments_keep_both_unresolved_upper_bounds() {
+    let name = "recursive-argument-bound-chain";
+    let source = r#"class T {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <U,S extends U> U map(S s) { return null; }
+    static <U,S extends U> U join(S s, U u) { return u; }
+    void test() {
+        map(value());
+        join(value(), 1);
+    }
+}"#;
+    let errors = compare_diagnostics(name, &[("T.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, S,U,"));
+    let workspace = common::Workspace::new(name);
+    std::fs::write(workspace.0.join("T.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("T.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    let callback = r#"import java.util.function.Function;
+class T {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <U,S extends U> U map(S t, Function<S,U> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(Comparable<?> o) {}
+    void test() { pick(map(value(), x -> null)); }
+}"#;
+    compare_diagnostics("recursive-argument-bound-callback", &[("T.java", callback)], &[]);
+}

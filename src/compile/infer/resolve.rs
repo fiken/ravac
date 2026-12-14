@@ -1044,11 +1044,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {lower})",
                     self.vars[i].name
                 );
-                return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params)));
+                return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params, None)));
             }
             let variable = failed.0;
             self.uninferred_bounds(failed);
-            return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params)));
+            return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params, None)));
         }
         None
     }

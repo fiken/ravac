@@ -1844,6 +1844,41 @@ pub(in crate::compile) struct Rejection {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    // With X extends Comparable<X> and X <: T <: U, javac replaces the
+    // fresh X before T in Infer.replaceTypeVarsInBounds. T still mentions
+    // the original U, so the closure used by Types.glb contains two
+    // non-interface bounds. A proper lower bound can break this cycle.
+    fn recursive_input_conflict(&self, own: usize) -> Option<(usize, usize)> {
+        if own < 2 || self.vars.len() <= own {
+            return None;
+        }
+        let open = |i: usize| {
+            let v = &self.vars[i];
+            v.eq.is_empty() && v.capture.is_none() && !v.lower.iter().any(proper)
+        };
+        for x in (own..self.vars.len()).rev() {
+            let var = &self.vars[x];
+            if !var.recursive_upper(x) || !open(x) {
+                continue;
+            }
+            for t in var.upper.iter().filter_map(ivar).filter(|&i| i < own) {
+                if !open(t) {
+                    continue;
+                }
+                let parent = &self.vars[t];
+                if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
+                    && u < own
+                    && open(u)
+                    && self.vars[u].upper.iter().all(is_object)
+                    && var.upper.contains(&inference(u))
+                {
+                    return Some((x, t));
+                }
+            }
+        }
+        None
+    }
+
     /// JLS 18.5.1 for the driver: the bounds of the first applicable arity, or why the last
     /// one fails. `None` when the arity cannot be expanded.
     pub(super) fn applicability(
@@ -1880,6 +1915,35 @@ impl<'e> Solver<'_, '_, 'e> {
                     unsolvable: attempt.uninferred_upper
                         && matches!(attempt.failure, Some((i, Bound::Upper, Bound::Upper))
                             if i >= self.vars.len()),
+                };
+                continue;
+            }
+            // Commit the rejection during attribution. A probe for a nested
+            // argument must not silently discard the enclosing overload.
+            if !ctx.probing_types
+                && let Some((i, t)) = attempt.recursive_input_conflict(self.vars.len())
+            {
+                let v = &mut attempt.vars[i];
+                // The fresh variable's declared bounds appear in reverse
+                // order after the inferred bounds in javac's diagnostic.
+                if v.declared_upper_count > 1 {
+                    let mut upper: Vec<_> = v.upper.iter().cloned().collect();
+                    upper[..v.declared_upper_count].reverse();
+                    v.upper = upper.into();
+                }
+                attempt.failure = Some((i, Bound::Upper, Bound::Upper));
+                let actual = attempt.origins.as_ref().and_then(|_| {
+                    args.iter().zip(&params).enumerate().find_map(|(index, (arg, param))| {
+                        if ivar(param) != Some(t) {
+                            return None;
+                        }
+                        Some((index, ctx.diagnostic_standalone_type(arg)?))
+                    })
+                });
+                rejection = Rejection {
+                    reason: attempt.failure_message(),
+                    plain: attempt.plain_reference_bounds(i, None, &params, actual),
+                    unsolvable: true,
                 };
                 continue;
             }
