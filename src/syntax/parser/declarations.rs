@@ -17,6 +17,9 @@ impl<'a> Parser<'a> {
                 Err(error) => return Err(error),
             }
         };
+        for issue in &mut self.checks.enter_issues {
+            issue.from_import = true;
+        }
         if let Some(start) = annotated_package {
             let after_imports = self.pos;
             self.warnings.deferred_type_uses.push(Deferral::new(
@@ -714,17 +717,27 @@ impl<'a> Parser<'a> {
             // Its error type suppresses further lookups in type arguments.
             in_arguments.retain(|issue| !self_selection(issue));
         }
-        // Don't pull forward an earlier type bound, record component
-        // or type argument when completing a subsequent direct base.
-        if annotation_start < missing_start && before_formals == refs_start
-            && let Some(last) = self.checks.signature_refs[refs_start..].iter()
-                .map(|(_, offset, _)| *offset)
-                .filter(|offset| !arguments.iter().any(|r| r.contains(offset)))
-                .max()
-            && !arguments.iter().any(|r| r.start < last)
-        {
-            for issue in &mut issues[annotation_start..missing_start] {
-                issue.after_bases = last + 1;
+        // Use the same phase for missing types and for resolved types
+        // that can cause another class to complete at the lookup site.
+        use super::super::missing::HeaderStage;
+        for issue in &mut issues[annotation_start..missing_start] {
+            issue.header_stage = HeaderStage::Annotation;
+        }
+        for issue in &mut in_arguments {
+            issue.header_stage = HeaderStage::Argument;
+        }
+        for issue in &mut issues[missing_start..] {
+            issue.header_stage = HeaderStage::Bound;
+        }
+        for index in before_formals..refs_start {
+            self.checks.delayed_refs.push((index, HeaderStage::Bound));
+        }
+        if !arguments.is_empty() {
+            for index in refs_start..self.checks.signature_refs.len() {
+                let offset = self.checks.signature_refs[index].1;
+                if arguments.iter().any(|r| r.contains(&offset)) {
+                    self.checks.delayed_refs.push((index, HeaderStage::Argument));
+                }
             }
         }
         let annotations_end = missing_start;

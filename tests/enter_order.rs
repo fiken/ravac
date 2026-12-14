@@ -672,3 +672,47 @@ fn completing_a_base_does_not_force_the_earlier_bounds() {
         &[],
     );
 }
+
+#[test]
+fn class_completion_visits_the_named_supertype_in_another_file() {
+    compare_diagnostics(
+        "class-completion-later-interface",
+        &[
+            ("X.java", "import missing.A; @A class X implements I { M x; }"),
+            ("P.java", "import wrong.B; @B class P implements I { N p; } @C interface I {}"),
+        ],
+        &[],
+    );
+    compare_diagnostics(
+        "class-completion-base-arguments-before-bounds",
+        &[
+            ("X.java", "@A class X<T extends P> extends R<Q> implements I{}"),
+            ("P.java", "@C class Q {} @B class P {} class R<T> {} @D interface I {}"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn static_import_checks_do_not_wait_for_an_unrelated_file() {
+    compare_diagnostics(
+        "static-import-before-unrelated-file",
+        &[
+            ("X.java", "import static java.lang.Math.MISSING; class X {}"),
+            ("P.java", "class P { Missing bad; }"),
+        ],
+        &["-Xmaxerrs", "1"],
+    );
+}
+
+#[test]
+fn missing_types_and_referenced_classes_share_header_phase_order() {
+    for (name, header) in [
+        ("base-arguments", "class X extends R<Q,M> implements I {}"),
+        ("type-bounds", "class X<T extends Q & M> extends Object {}"),
+        ("record-components", "record X(Q q, M m) implements I {}"),
+    ] {
+        let source = format!("{header} class R<A,B> {{}} @C class Q {{}} interface I {{}}");
+        compare_diagnostics(name, &[("X.java", &source)], &[]);
+    }
+}

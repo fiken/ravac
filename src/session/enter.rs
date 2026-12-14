@@ -375,7 +375,7 @@ impl<'u> Entered<'u> {
                 use syntax::missing::Phase;
                 let import_slots = std::cell::RefCell::new(vec![0; source_checks.len()]);
                 let file_order = syntax::missing::file_completion_order(&source_checks);
-                let file_segments = syntax::missing::file_completion_segments(&source_checks);
+
                 let anchored = std::cell::Cell::new(false);
                 // Before modules, a wildcard import enters its parent packages
                 // when javac completes the importing file's first class.
@@ -392,31 +392,13 @@ impl<'u> Entered<'u> {
                     Ok(())
                 };
                 let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
-                    let order: Vec<(usize, usize, usize)> = if phase == Phase::Declaration {
-                        file_segments.clone()
-                    } else {
-                        (0..source_checks.len())
-                            .map(|f| (f, 0, usize::MAX))
-                            .collect()
-                    };
-                    let mut slots = vec![None; source_checks.len()];
-                    for (index, &(file, start, end)) in order.iter().enumerate() {
-                        let checks = &source_checks[file];
-                        if phase == Phase::Declaration && start == 0 && !checks.class_bodies.is_empty() {
-                            enter_packages(file)?;
-                        }
-                        let mut slot = slots[file];
-                        let last = !order[index + 1..].iter().any(|&(f, ..)| f == file);
+                    use syntax::missing::EnterStep;
+                    let mut emit = |file: usize,
+                                    ordered: &[&syntax::missing::EnterIssue],
+                                    diagnostics: &mut Vec<_>| -> Result<()> {
                         let begin = diagnostics.len();
                         let mut file_anchored = false;
-                        let (ordered, first_end) = syntax::missing::in_completion_order(checks, phase);
-                        for (number, issue) in ordered.into_iter().enumerate() {
-                            if !(start..end).contains(&issue.completion_offset()) {
-                                continue;
-                            }
-                            if slot.is_none() && number >= first_end {
-                                slot = Some(diagnostics.len());
-                            }
+                        for issue in ordered {
                             if syntax_positions.contains(&(file, issue.offset)) {
                                 continue;
                             }
@@ -445,15 +427,37 @@ impl<'u> Entered<'u> {
                         if file_anchored {
                             diagnostics[begin..].sort_by_key(|entry| entry.1);
                         }
-                        // Static imports can complete later classes of the file before the check.
-                        let static_import = checks
-                            .imports
-                            .iter()
-                            .any(|(_, c)| matches!(c, syntax::imports::Check::Static { .. }));
-                        slots[file] = slot;
-                        if phase == Phase::Declaration && last {
-                            import_slots.borrow_mut()[file] =
-                                slot.filter(|_| !static_import).unwrap_or(diagnostics.len());
+                        Ok(())
+                    };
+                    if phase == Phase::Declaration {
+                        let mut slots = import_slots.borrow_mut();
+                        let mut last = vec![0; source_checks.len()];
+                        for event in syntax::missing::declaration_order(&source_checks) {
+                            match event {
+                                EnterStep::Start(file) => {
+                                    if !source_checks[file].class_bodies.is_empty() {
+                                        enter_packages(file)?;
+                                    }
+                                }
+                                EnterStep::Issue(file, issue) => {
+                                    emit(file, &[issue], diagnostics)?;
+                                    last[file] = diagnostics.len();
+                                }
+                                EnterStep::Imports(file) => slots[file] = diagnostics.len(),
+                            }
+                        }
+                        for (file, checks) in source_checks.iter().enumerate() {
+                            // Static imports can complete later declarations of the same file.
+                            if checks.imports.iter()
+                                .any(|(_, c)| matches!(c, syntax::imports::Check::Static { .. }))
+                            {
+                                slots[file] = slots[file].max(last[file]);
+                            }
+                        }
+                    } else {
+                        for (file, checks) in source_checks.iter().enumerate() {
+                            let ordered = syntax::missing::in_order(&checks.enter_issues, phase);
+                            emit(file, &ordered, diagnostics)?;
                         }
                     }
                     Ok(())
@@ -498,6 +502,8 @@ impl<'u> Entered<'u> {
                 // javac checks a file's imports once its first class is complete.
                 let mut imports = std::mem::take(&mut import_errors);
                 let slots = import_slots.take();
+                let mut file_order = file_order;
+                file_order.sort_by_key(|&file| slots[file]);
                 for &file in file_order.iter().rev() {
                     let slot = slots[file];
                     // javac checks the imports of files without classes after all classes.

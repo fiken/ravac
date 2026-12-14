@@ -37,6 +37,16 @@ pub enum Phase {
     Body,
 }
 
+/// HierarchyPhase completes direct bases before looking up annotations.
+/// HeaderPhase then completes base type arguments before type bounds.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum HeaderStage {
+    Base,
+    Annotation,
+    Argument,
+    Bound,
+}
+
 /// Errors reported by javac in Enter and MemberEnter in encounter order.
 pub struct EnterIssue {
     pub offset: usize,
@@ -50,7 +60,8 @@ pub struct EnterIssue {
     class: usize,
     /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
-    pub(super) after_bases: usize,
+    pub(super) header_stage: HeaderStage,
+    pub(super) from_import: bool,
     recoverable: bool,
     invalid_qualifier: bool,
     problem: Problem,
@@ -307,39 +318,85 @@ pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
     ordered
 }
 
-/// Declaration issues as javac completes classes. A class named in another class's header
-/// completes its header first and its members after that class's members. A class named in
-/// member signatures completes its header there and its members right after the current class's
-/// members.
-pub fn in_completion_order<'a>(
-    checks: &'a super::SourceChecks,
-    phase: Phase,
-) -> (Vec<&'a EnterIssue>, usize) {
-    let ordered = in_order(&checks.enter_issues, phase);
-    if phase != Phase::Declaration || checks.signature_refs.is_empty() || ordered.is_empty() {
-        let first = ordered.iter().take_while(|i| i.class == 0).count();
-        return (ordered, first);
+/// Completion can enter a class in another file before finishing the
+/// current header. The import check waits until all classes brought in
+/// by the first declaration's completion have entered their members.
+pub enum EnterStep<'a> {
+    Start(usize),
+    Issue(usize, &'a EnterIssue),
+    Imports(usize),
+}
+
+pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
+    // Class numbers restart in each file. Give every class a unique
+    // index in source order, including a slot for a file with no classes.
+    let mut owners = HashMap::default();
+    let mut completion = Completion::default();
+    let mut files = Vec::new();
+    let mut imports = vec![vec![]; checks.len()];
+    let mut bases = Vec::new();
+    for (file, checks) in checks.iter().enumerate() {
+        let base = files.len();
+        bases.push(base);
+        let mut last = base;
+        for (i, name, body) in &checks.class_bodies {
+            let id = base + *i;
+            owners.insert(name.as_str(), id);
+            completion.bodies.insert(id, *body);
+            last = last.max(id);
+        }
+        for issue in &checks.enter_issues {
+            if issue.phase == Phase::Declaration {
+                if issue.from_import {
+                    imports[file].push(issue);
+                    continue;
+                }
+                let id = base + issue.class;
+                completion.issues.entry(id).or_default().push(issue);
+                last = last.max(id);
+            }
+        }
+        files.resize(last + 1, file);
     }
-    let Some((bodies, refs)) = completion_refs(checks) else {
-        let first = ordered.iter().take_while(|i| i.class == 0).count();
-        return (ordered, first);
-    };
-    let mut classes: Vec<_> = bodies.keys().copied().chain(ordered.iter().map(|i| i.class)).collect();
-    classes.sort_unstable();
-    classes.dedup();
-    let mut issues: HashMap<usize, Vec<&'a EnterIssue>> = HashMap::default();
-    for issue in &ordered {
-        issues.entry(issue.class).or_default().push(issue);
+    for (file, checks) in checks.iter().enumerate() {
+        let mut late = checks.delayed_refs.iter().peekable();
+        for (index, (i, offset, name)) in checks.signature_refs.iter().enumerate() {
+            let stage = late.next_if(|&&(at, _)| index == at)
+                .map_or(HeaderStage::Base, |&(_, stage)| stage);
+            let id = bases[file] + *i;
+            if let Some(&target) = owners.get(name.as_str())
+                && target != id && completion.bodies.contains_key(&id) && files[id] == file
+            {
+                completion.refs.entry(id).or_default().push((stage, *offset, target));
+            }
+        }
     }
-    let completion = Completion {
-        bodies,
-        refs,
-        issues,
-        members: Default::default(),
-        triggers: Default::default(),
-        headers: Default::default(),
-    };
-    completion.run(&classes)
+    for refs in completion.refs.values_mut() {
+        refs.sort_unstable();
+    }
+    let mut visited = vec![false; checks.len()];
+    let mut steps = Vec::new();
+    let mut done = HashSet::default();
+    let mut events = vec![];
+    let mut started = vec![];
+    for first in 0..files.len() {
+        if !done.insert(first) {
+            continue;
+        }
+        completion.complete(first, &mut done, &mut events);
+        for (class, event) in events.drain(..) {
+            let file = files[class];
+            if let Some(issue) = event {
+                steps.push(EnterStep::Issue(file, issue));
+            } else if !std::mem::replace(&mut visited[file], true) {
+                steps.push(EnterStep::Start(file));
+                steps.extend(imports[file].drain(..).map(|i| EnterStep::Issue(file, i)));
+                started.push(file);
+            }
+        }
+        steps.extend(started.drain(..).map(EnterStep::Imports));
+    }
+    steps
 }
 
 /// Classes in javac's completion order, which also orders the Annotate queue.
@@ -381,7 +438,7 @@ pub fn member_completion_order(checks: &super::SourceChecks) -> Option<Completio
     })
 }
 
-type CompletionRefs = (HashMap<usize, usize>, HashMap<usize, Vec<(usize, usize)>>);
+type CompletionRefs = (HashMap<usize, usize>, HashMap<usize, Vec<(HeaderStage, usize, usize)>>);
 
 fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
     let bodies: HashMap<usize, usize> = checks
@@ -394,13 +451,13 @@ fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
         .iter()
         .map(|(i, name, _)| (name.as_str(), *i))
         .collect();
-    let mut refs: HashMap<usize, Vec<(usize, usize)>> = HashMap::default();
+    let mut refs: HashMap<usize, Vec<(HeaderStage, usize, usize)>> = HashMap::default();
     for (class, offset, name) in &checks.signature_refs {
         if let Some(&target) = by_name.get(name.as_str())
             && target != *class
             && bodies.contains_key(class)
         {
-            refs.entry(*class).or_default().push((*offset, target));
+            refs.entry(*class).or_default().push((HeaderStage::Base, *offset, target));
         }
     }
     if refs.is_empty() {
@@ -410,84 +467,6 @@ fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
         list.sort_unstable();
     }
     Some((bodies, refs))
-}
-
-/// `file_completion_order` as ranges of each file's issue offsets: a class named in another
-/// class's header completes its own header there, before the rest of that header.
-pub fn file_completion_segments(checks: &[super::SourceChecks]) -> Vec<(usize, usize, usize)> {
-    let mut owner = HashMap::default();
-    for (file, checks) in checks.iter().enumerate() {
-        for (_, name, _) in &checks.class_bodies {
-            owner.insert(name.as_str(), file);
-        }
-    }
-    let header_ends: Vec<usize> = checks
-        .iter()
-        .map(|c| {
-            c.class_bodies
-                .iter()
-                .map(|(_, _, body)| *body)
-                .min()
-                .unwrap_or(usize::MAX)
-        })
-        .collect();
-    let refs: Vec<Vec<(usize, usize)>> = checks
-        .iter()
-        .enumerate()
-        .map(|(file, checks)| {
-            let mut refs: Vec<_> = checks
-                .signature_refs
-                .iter()
-                .filter_map(|(_, offset, name)| {
-                    let target = *owner.get(name.as_str())?;
-                    (target != file && *offset < header_ends[file]).then_some((*offset, target))
-                })
-                .collect();
-            refs.sort_unstable();
-            refs
-        })
-        .collect();
-    struct Walk<'a> {
-        refs: &'a [Vec<(usize, usize)>],
-        ends: &'a [usize],
-        placed: Vec<bool>,
-        out: Vec<(usize, usize, usize)>,
-    }
-    impl Walk<'_> {
-        /// Places the header of `file` up to `end` and returns the ranges completed later.
-        fn header(&mut self, file: usize, end: usize) -> Vec<(usize, usize, usize)> {
-            self.placed[file] = true;
-            let mut start = 0;
-            let mut rest = vec![];
-            for &(offset, target) in &self.refs[file] {
-                if self.placed[target] {
-                    continue;
-                }
-                self.out.push((file, start, offset));
-                start = offset;
-                let nested = self.header(target, self.ends[target]);
-                rest.push((target, self.ends[target], usize::MAX));
-                rest.extend(nested);
-            }
-            self.out.push((file, start, end));
-            rest
-        }
-    }
-    let mut walk = Walk {
-        refs: &refs,
-        ends: &header_ends,
-        placed: vec![false; checks.len()],
-        out: vec![],
-    };
-    for file in file_completion_order(checks) {
-        if walk.placed[file] {
-            continue;
-        }
-        let rest = walk.header(file, usize::MAX);
-        walk.out.extend(rest);
-    }
-    walk.out.retain(|&(_, start, end)| start < end);
-    walk.out
 }
 
 /// Files in the order javac's TypeEnter first completes one of their classes. A class named in a
@@ -562,9 +541,10 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
     order
 }
 
+#[derive(Default)]
 struct Completion<'a> {
     bodies: HashMap<usize, usize>,
-    refs: HashMap<usize, Vec<(usize, usize)>>,
+    refs: HashMap<usize, Vec<(HeaderStage, usize, usize)>>,
     issues: HashMap<usize, Vec<&'a EnterIssue>>,
     members: std::cell::RefCell<Vec<usize>>,
     triggers: std::cell::RefCell<HashMap<usize, (usize, usize)>>,
@@ -572,25 +552,28 @@ struct Completion<'a> {
 }
 
 impl<'a> Completion<'a> {
-    fn run(&self, classes: &[usize]) -> (Vec<&'a EnterIssue>, usize) {
-        let mut first_end = 0;
+    fn run(&self, classes: &[usize]) {
         let mut done = HashSet::default();
-        let mut out = vec![];
+        let mut events = vec![];
         for &first in classes {
-            if !done.insert(first) {
-                continue;
-            }
-            let mut todo = std::collections::VecDeque::new();
-            self.header(first, &mut done, &mut out, &mut todo);
-            todo.push_front(first);
-            while let Some(class) = todo.pop_front() {
-                self.members(class, &mut done, &mut out, &mut todo);
-            }
-            if first == 0 {
-                first_end = out.len();
+            if done.insert(first) {
+                self.complete(first, &mut done, &mut events);
             }
         }
-        (out, first_end)
+    }
+
+    fn complete(
+        &self,
+        first: usize,
+        done: &mut HashSet<usize>,
+        out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
+    ) {
+        let mut todo = std::collections::VecDeque::new();
+        self.header(first, done, out, &mut todo);
+        todo.push_front(first);
+        while let Some(class) = todo.pop_front() {
+            self.members(class, done, out, &mut todo);
+        }
     }
 
     fn walk(
@@ -598,7 +581,7 @@ impl<'a> Completion<'a> {
         class: usize,
         header: bool,
         done: &mut HashSet<usize>,
-        out: &mut Vec<&'a EnterIssue>,
+        out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
         let body = self.bodies.get(&class).copied().unwrap_or(usize::MAX);
@@ -607,13 +590,15 @@ impl<'a> Completion<'a> {
             .get(&class)
             .into_iter()
             .flatten()
-            .filter(|&&(offset, _)| (offset < body) == header)
+            .filter(|&&(_, offset, _)| (offset < body) == header)
             .peekable();
-        let mut trigger = |before: usize,
+        let mut trigger = |before: (HeaderStage, usize),
                            done: &mut HashSet<usize>,
-                           out: &mut Vec<&'a EnterIssue>,
+                           out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
                            todo: &mut std::collections::VecDeque<usize>| {
-            while let Some(&(offset, target)) = refs.next_if(|&&(offset, _)| offset < before) {
+            while let Some(&(_, offset, target)) =
+                refs.next_if(|&&(stage, offset, _)| (stage, offset) < before)
+            {
                 if done.insert(target) {
                     let trigger = if header {
                         self.triggers.borrow().get(&class).copied()
@@ -640,19 +625,21 @@ impl<'a> Completion<'a> {
             if (issue.offset < body) != header {
                 continue;
             }
-            trigger(issue.completion_offset(), done, out, todo);
-            out.push(issue);
+            trigger((issue.header_stage, issue.offset), done, out, todo);
+            out.push((class, Some(issue)));
         }
-        trigger(usize::MAX, done, out, todo);
+        trigger((HeaderStage::Bound, usize::MAX), done, out, todo);
     }
 
     fn header(
         &self,
         class: usize,
         done: &mut HashSet<usize>,
-        out: &mut Vec<&'a EnterIssue>,
+        out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
+        // Mark header entry even when it has no issues of its own.
+        out.push((class, None));
         let mut headers = self.headers.borrow_mut();
         let next = headers.len();
         headers.entry(class).or_insert(next);
@@ -664,7 +651,7 @@ impl<'a> Completion<'a> {
         &self,
         class: usize,
         done: &mut HashSet<usize>,
-        out: &mut Vec<&'a EnterIssue>,
+        out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
         self.members.borrow_mut().push(class);
@@ -694,12 +681,6 @@ impl EnterIssue {
         {
             *location = Location::Record(name.to_owned());
         }
-    }
-
-    // javac resolves annotations on the class itself after completing
-    // its direct supertypes (TypeEnter.HierarchyPhase.markDeprecated).
-    pub fn completion_offset(&self) -> usize {
-        self.offset.max(self.after_bases)
     }
 
     pub fn bad_class(&self) -> Option<&str> {
@@ -1828,7 +1809,8 @@ impl Parser<'_> {
             member_enter,
             class,
             annotation: false,
-            after_bases: 0,
+            header_stage: HeaderStage::Base,
+            from_import: false,
             recoverable,
             invalid_qualifier: false,
             problem,

@@ -51,6 +51,8 @@ pub struct SourceChecks {
     pub class_bodies: Vec<(usize, String, usize)>,
     /// Types named outside bodies, by entering index of the class, offset and binary name.
     pub signature_refs: Vec<(usize, usize, String)>,
+    /// Indices of signature references completed after the direct bases.
+    pub(crate) delayed_refs: Vec<(usize, missing::HeaderStage)>,
     /// The Annotate queue slot of a member signature's type reference, by its offset. See
     /// `queue_method_annotations`.
     pub ref_slots: HashMap<usize, (usize, u8)>,
