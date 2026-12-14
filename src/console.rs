@@ -101,6 +101,18 @@ pub fn hold() {
     *HELD.lock().unwrap() = Some(Vec::new());
 }
 
+/// Capture a module's diagnostics until earlier cross-module header
+/// collisions have been checked. These compilations always parse eagerly.
+pub fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+    debug_assert!(HELD.lock().unwrap().is_none());
+    hold();
+    let result = run();
+    flush();
+    let lines = HELD.lock().unwrap().take().unwrap_or_default();
+    PRINTED.fetch_sub(lines.len(), Ordering::Relaxed);
+    (result, lines)
+}
+
 /// Prints or discards held output.
 pub fn release(print: bool) {
     let held = HELD.lock().unwrap().take();

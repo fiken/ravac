@@ -466,7 +466,7 @@ impl<'a> Findings<'a> {
     }
 }
 
-fn located(path: &Path, text: &Translated, offset: usize, message: &str, raw: bool) -> String {
+pub(crate) fn located(path: &Path, text: &Translated, offset: usize, message: &str, raw: bool) -> String {
     if !raw {
         return crate::diagnostics::layout::Layout::javac()
             .format(Some((path, text, offset)), message);

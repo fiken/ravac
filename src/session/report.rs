@@ -347,7 +347,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 module_errors,
                 source_output.as_ref(),
                 |file, class| {
-                    Ok(headers.write(session, class, classes)?.map(|message| {
+                    Ok(headers.write(session, file, class, classes)?.map(|message| {
                         let offset = class.hierarchy_sites.as_ref().map_or(0, |site| site.declaration);
                         located(file, offset, message)
                     }))

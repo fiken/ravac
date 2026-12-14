@@ -4,6 +4,8 @@ pub mod bodies;
 pub mod enter;
 pub mod headers;
 mod native_headers;
+
+pub(crate) use native_headers::BatchHeaders;
 pub mod parse;
 pub mod report;
 pub mod write;
@@ -207,7 +209,7 @@ pub fn compile(
     if session.header_dir.is_some() {
         let mut headers = native_headers::Headers::default();
         for (class, &file) in units.iter().zip(&origins) {
-            if file < emit_count && let Some(error) = headers.write(session, class, &classes)? {
+            if file < emit_count && let Some(error) = headers.write(session, file, class, &classes)? {
                 return Err(error);
             }
         }
@@ -277,6 +279,7 @@ pub struct Session<'a> {
     pub dest: &'a Path,
     pub header_dir: Option<&'a Path>,
     pub full_headers: bool,
+    pub header_names: Option<&'a BatchHeaders>,
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub draw_diagnostics: bool,

@@ -1,7 +1,8 @@
 //! JNI headers for -h. JNI symbols encode UTF-16 code units, including both
 //! halves of a supplementary character.
 use crate::classpath::Classes;
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
+use std::path::PathBuf;
 use crate::syntax::{Class, Literal, Result, Type, FINAL, NATIVE, STATIC, SYNTHETIC};
 use std::fmt::Write;
 
@@ -171,6 +172,81 @@ pub(super) fn collides(units: &[Class], classes: &Classes<'_>) -> bool {
     units.iter().any(|c| declares_native(c) && host(c, classes).is_some() && !files.insert(filename(c)))
 }
 
+/// Module dependencies determine compilation order. Header collisions
+/// across modules are diagnosed in source order, before staged files are
+/// installed. Remember which outputs follow a failing header.
+pub(crate) struct BatchHeaders {
+    order: HashMap<PathBuf, usize>,
+    generated: std::cell::RefCell<Vec<Generated>>,
+    pub counts: std::cell::Cell<(usize, usize)>,
+}
+
+struct Generated {
+    source: PathBuf,
+    class_path: PathBuf,
+    helper: Option<PathBuf>,
+    header: Option<(PathBuf, String, String, usize)>,
+}
+
+impl BatchHeaders {
+    pub fn new(inputs: &[PathBuf], enabled: bool) -> Self {
+        let mut order = HashMap::default();
+        if enabled {
+            for (i, path) in inputs.iter().enumerate() {
+                order.entry(path.clone()).or_insert(i);
+            }
+        }
+        Self { order, generated: Default::default(), counts: Default::default() }
+    }
+
+    pub fn discard_module(&self, directory: &std::path::Path) {
+        self.generated.borrow_mut().retain(|output| !output.class_path.starts_with(directory));
+    }
+
+    pub fn check(
+        self,
+        texts: &HashMap<PathBuf, crate::syntax::unicode::Translated>,
+        raw: bool,
+        omitted: &mut HashSet<PathBuf>,
+    ) -> Option<String> {
+        let mut outputs = self.generated.into_inner();
+        outputs.sort_by_key(|file| self.order.get(&file.source).copied().unwrap_or(usize::MAX));
+        let mut files = HashMap::default();
+        let mut kept = HashSet::default();
+        let mut error = None;
+        for output in outputs {
+            // Lower emits the synthetic switch helper before its owner.
+            if error.is_some() {
+                omitted.extend(output.helper);
+            }
+            if let Some((path, name, symbol, offset)) = output.header {
+                let filename = path.file_name().unwrap().to_string_lossy();
+                if error.is_none() && let Some(old) = files.insert(filename.to_string(), name.clone()) {
+                    let message = collision(raw, &symbol, &old, &name, &filename);
+                    error = Some(match texts.get(&output.source) {
+                        Some(text) => crate::module::located(&output.source, text, offset, &message, raw),
+                        None => message,
+                    });
+                }
+                if error.is_none() {
+                    kept.insert(path);
+                } else if !kept.contains(&path) {
+                    omitted.insert(path);
+                }
+            }
+            if error.is_some() {
+                omitted.insert(output.class_path);
+            }
+        }
+        error
+    }
+}
+
+fn collision(raw: bool, symbol: &str, old: &str, name: &str, filename: &str) -> String {
+    let detail = format!("native header file collision between {old} and {name} (both generate {filename})");
+    crate::messages::diag!(raw, "compiler.err.class.cant.write", symbol, detail)
+}
+
 #[derive(Default)]
 pub(super) struct Headers {
     files: HashMap<String, String>,
@@ -189,6 +265,7 @@ impl Headers {
     pub(super) fn write(
         &mut self,
         session: &super::Session<'_>,
+        file: usize,
         class: &Class,
         classes: &Classes<'_>,
     ) -> Result<Option<String>> {
@@ -197,20 +274,38 @@ impl Headers {
             Some(names) => host(class, classes).is_some_and(|name| names.contains(name)),
             None => declares_native(class) && host(class, classes).is_some(),
         };
+        let name = || class.name.replace('/', ".");
+        let raw = session.draw_diagnostics;
+        let symbol = || if raw {
+            classes.qualified_name(&class.name)
+        } else {
+            class.member_name.clone().unwrap_or_else(|| classes.display_name(&class.name, false))
+        };
+        if let Some(batch) = session.header_names {
+            let header = needed.then(|| {
+                let offset = class.hierarchy_sites.as_ref().map_or(0, |site| site.declaration);
+                (dir.join(filename(class)), name(), symbol(), offset)
+            });
+            batch.generated.borrow_mut().push(Generated {
+                source: session.inputs[file].clone(),
+                class_path: crate::output::class_path(session.dest, class, &class.name),
+                helper: classes.synthetic_helpers.borrow().get(&class.name)
+                    .map(|helper| crate::output::class_path(session.dest, class, &helper.name)),
+                header,
+            });
+        }
         if !needed {
             return Ok(None);
         }
         let filename = filename(class);
-        let name = class.name.replace('/', ".");
+        let name = name();
         if let Some(old) = self.files.insert(filename.clone(), name.clone()) {
-            let detail = format!("native header file collision between {old} and {name} (both generate {filename})");
-            let raw = session.draw_diagnostics;
-            let symbol = if raw {
-                classes.qualified_name(&class.name)
-            } else {
-                class.member_name.clone().unwrap_or_else(|| classes.display_name(&class.name, false))
-            };
-            return Ok(Some(crate::messages::diag!(raw, "compiler.err.class.cant.write", symbol, detail)));
+            // With staged outputs the first collision may be in another
+            // module. Keep the first header and diagnose in source order.
+            if session.header_names.is_some() {
+                return Ok(None);
+            }
+            return Ok(Some(collision(raw, &symbol(), &old, &name, &filename)));
         }
         let text = header(class, classes)?;
         let path = dir.join(filename);

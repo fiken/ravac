@@ -2154,3 +2154,49 @@ fn a_module_body_error_leaves_descriptors_and_earlier_classes() {
     accepted(&w, "flow", &["--module-source-path", "src", "-XDshould-stop.ifNoError=FLOW",
         "src/app/module-info.java", "src/app/p/Good.java", "src/lib/module-info.java"]);
 }
+
+#[test]
+fn native_header_collision_spans_module_directories() {
+    let w = Workspace::new("module-header-collision");
+    for name in ["a", "b"] {
+        write(&w.0, &format!("src/{name}/module-info.java"), &format!("module {name} {{}}"));
+        write(&w.0, &format!("src/{name}/p/X.java"),
+            &format!("package p; class X {{ native void {name}(); }}"));
+    }
+    write(&w.0, "src/b/p/X.java", r#"package p;
+        class X {
+            native void b();
+            int f(Thread.State s) { return switch (s) { case NEW -> 1; default -> 2; }; }
+        }
+        class More { int f(Thread.State s) { return switch (s) { case NEW -> 1; default -> 2; }; } }
+    "#);
+    // The client occurs first on the command line but is compiled last.
+    write(&w.0, "src/a/module-info.java", "module a { requires b; }");
+    let mut results = Vec::new();
+    for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+        let out = w.0.join(tool);
+        let result = compiler.current_dir(&w.0)
+            .args(["--module-source-path", "src", "-XDrawDiagnostics", "-d"]).arg(&out)
+            .arg("-h").arg(out.join("headers"))
+            .args(["src/a/module-info.java", "src/a/p/X.java", "src/b/module-info.java", "src/b/p/X.java"])
+            .output().unwrap();
+        let mut files = walk(&out);
+        files.sort();
+        results.push((result.status.code(), String::from_utf8(result.stderr).unwrap(), files));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn an_earlier_native_header_collision_survives_a_later_type_error() {
+    let w = Workspace::new("module-header-and-type-error");
+    write(&w.0, "src/a/module-info.java", "module a {}");
+    write(&w.0, "src/a/p/A_B.java", "package p; class A_B { native void first(); }");
+    write(&w.0, "src/a/p/A.java", "package p; class A { static class B { native void second(); } }");
+    write(&w.0, "src/a/p/Bad.java", "package p; class Bad { int x = \"s\"; }");
+    write(&w.0, "src/b/module-info.java", "module b {}");
+    write(&w.0, "src/b/q/Tail.java", "package q; class Tail {}");
+    rejected(&w, "mixed", &["--module-source-path", "src", "-h", "headers",
+        "src/a/module-info.java", "src/a/p/A_B.java", "src/a/p/A.java", "src/a/p/Bad.java",
+        "src/b/module-info.java", "src/b/q/Tail.java"]);
+}

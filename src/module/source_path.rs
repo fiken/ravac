@@ -229,13 +229,14 @@ pub(crate) struct Batch<'a> {
     pub modules: &'a [ModuleUnit],
     pub generated: Option<&'a Path>,
     pub output: &'a Path,
+    pub headers: &'a crate::session::BatchHeaders,
     pub generation_started: &'a std::cell::Cell<bool>,
 }
 
 /// Keep intermediate outputs visible to subsequent modules, but do not
 /// install them in the requested directory on a graph or resolution error.
-pub fn publish(root: &Path, output: &Path) -> Result<()> {
-    if !root.exists() {
+pub fn publish(root: &Path, output: &Path, omitted: &HashSet<PathBuf>) -> Result<()> {
+    if omitted.contains(root) || !root.exists() {
         return Ok(());
     }
     if root.is_file() {
@@ -246,7 +247,7 @@ pub fn publish(root: &Path, output: &Path) -> Result<()> {
         let entry = entry.map_err(|e| e.to_string())?;
         let dest = output.join(entry.file_name());
         let path = entry.path();
-        publish(&path, &dest)?;
+        publish(&path, &dest, omitted)?;
     }
     Ok(())
 }

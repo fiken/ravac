@@ -224,6 +224,7 @@ fn compile_inputs(
     let single_module = batch.is_some();
     let mut siblings = &[][..];
     let mut staged = None;
+    let mut header_names = None;
     let mut generation_started = None;
     let files = if let Some(batch) = batch {
         inputs = batch.inputs;
@@ -233,6 +234,7 @@ fn compile_inputs(
         module_options.staged = Some(batch.output.join("classes"));
         if header_dir.is_some() {
             header_dir = Some(batch.output.join("headers"));
+            header_names = Some(batch.headers);
         }
         if let Some(generated) = batch.generated {
             paths.insert(0, generated.to_owned());
@@ -645,6 +647,7 @@ fn compile_inputs(
             print_counts!();
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
+        let headers = session::BatchHeaders::new(&inputs, header_dir.is_some());
         let selected = layout.select(
             std::mem::take(&mut inputs),
             &source_texts,
@@ -653,7 +656,9 @@ fn compile_inputs(
         )?;
         match selected {
             Ok(items) if items.len() > 1 => {
-                drop(source_texts);
+                if header_dir.is_none() {
+                    source_texts.clear();
+                }
                 let plan = module::source_path::Selection::ordered(
                     items, load_module, versions, draw_diagnostics, &module_options.reads,
                 )?;
@@ -669,6 +674,7 @@ fn compile_inputs(
                 let output = processing::Scratch::new()?;
                 let classes = output.0.join("classes");
                 let mut failure = None;
+                let mut messages = Vec::new();
                 for item in &mut jobs {
                     let generation_started = std::cell::Cell::new(false);
                     let batch = module::source_path::Batch {
@@ -676,30 +682,61 @@ fn compile_inputs(
                         inputs: std::mem::take(&mut item.inputs),
                         modules: &modules,
                         output: &output.0,
+                        headers: &headers,
                         generated: generated_classes.as_deref(),
                     };
-                    let status = compile_inputs(arguments, vm, Some(batch))?;
+                    let run = || compile_inputs(arguments, vm, Some(batch));
+                    let status = if header_dir.is_some() {
+                        let (result, lines) = console::capture(run);
+                        messages.extend(lines);
+                        result?
+                    } else {
+                        run()?
+                    };
                     if status != ExitCode::SUCCESS {
                         // An Enter error prevents all output. A later error
                         // leaves the descriptors and preceding classes.
                         if !generation_started.get() {
+                            for message in messages {
+                                diagnosticln!("{message}");
+                            }
                             return Ok(status);
                         }
                         failure = Some(failure.map_or(item.first_class, |f: usize| f.min(item.first_class)));
                     }
+                }
+                let mut omitted = crate::hash::HashSet::default();
+                if let Some(first) = failure {
+                    for item in jobs.iter().filter(|job| job.first_class > first) {
+                        headers.discard_module(&classes.join(&item.name));
+                    }
+                }
+                let (errors, warnings) = headers.counts.get();
+                if let Some(message) = headers.check(&source_texts, draw_diagnostics, &mut omitted) {
+                    let report = module::Report::failure(message);
+                    let _ = report.print(&mut lint);
+                    failure = Some(failure.unwrap_or(usize::MAX));
+                }
+                if header_dir.is_some() {
+                    for message in messages {
+                        diagnosticln!("{message}");
+                    }
+                    lint.error_count += errors;
+                    lint.warning_count += warnings;
+                    print_counts!();
                 }
                 for item in &jobs {
                     let from = classes.join(&item.name);
                     let to = dest.join(&item.name);
                     if failure.is_some_and(|first| item.first_class > first) {
                         let descriptor = Path::new("module-info.class");
-                        module::source_path::publish(&from.join(descriptor), &to.join(descriptor))?;
+                        module::source_path::publish(&from.join(descriptor), &to.join(descriptor), &omitted)?;
                         continue;
                     }
-                    module::source_path::publish(&from, &to)?;
+                    module::source_path::publish(&from, &to, &omitted)?;
                     if let Some(dir) = &header_dir {
                         let headers = output.0.join("headers").join(&item.name);
-                        module::source_path::publish(&headers, &dir.join(&item.name))?;
+                        module::source_path::publish(&headers, &dir.join(&item.name), &omitted)?;
                     }
                 }
                 return Ok(if failure.is_some() { ExitCode::FAILURE } else { ExitCode::SUCCESS });
@@ -1064,7 +1101,7 @@ fn compile_inputs(
     let mut qualified_parents = crate::hash::HashMap::default();
     let mut scanned_files = 0;
     let mut source_names = crate::hash::HashSet::default();
-    let mut defer_allowed = !(full_headers && header_dir.is_some());
+    let mut defer_allowed = header_names.is_none() && !(full_headers && header_dir.is_some());
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1089,6 +1126,7 @@ fn compile_inputs(
                 binary: &libraries,
                 dest: &dest,
                 header_dir: header_dir.as_deref(),
+                header_names,
                 full_headers,
                 encoding: &encoding,
                 emit_count,
@@ -1142,7 +1180,12 @@ fn compile_inputs(
                 lint.error_count += 1;
             }
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
-            lint.print_counts();
+            if let Some(headers) = header_names && generation_started.is_some_and(|s| s.get()) {
+                let (errors, warnings) = headers.counts.get();
+                headers.counts.set((errors + lint.error_count, warnings + lint.warning_count));
+            } else {
+                lint.print_counts();
+            }
             // The process exits shortly. Releasing the class table and source text takes measurable
             // time.
             if !single_module {
