@@ -1611,7 +1611,10 @@ impl<'a> Context<'a, '_> {
                 }
             };
             match constant {
-                Some(value) => constants.push((name, ty, value.clone())),
+                Some(value) => {
+                    let unassigned = self.finals.unassigned.contains(&*self.local_key(&name));
+                    constants.push((name, ty, value.clone(), unassigned));
+                }
                 None => outer.push((name, ty, source)),
             }
         }
@@ -1882,13 +1885,18 @@ impl<'a> Context<'a, '_> {
                 inner.final_locals.insert(name.clone(), (0, kind));
             }
         }
-        for (name, ty, value) in constants {
+        for (name, ty, value, unassigned) in constants {
             let max_locals = inner.code.max_locals;
             inner.declare(&name, &ty)?;
             inner.code.max_locals = max_locals;
             inner
                 .virtual_locals
                 .insert(name.clone(), inner.locals.len() - 1);
+            // A case label can bypass a constant initializer. The lambda
+            // still needs the same definite assignment check as a normal read.
+            if unassigned {
+                inner.finals.unassigned.insert(name.clone());
+            }
             inner.local_constants.insert(name.clone(), value);
             inner
                 .final_locals

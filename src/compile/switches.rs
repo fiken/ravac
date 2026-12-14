@@ -3368,10 +3368,13 @@ impl Context<'_, '_> {
                 }) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
-                        // A later case bypasses this initializer unless control can
-                        // fall through. Explicitly final locals still forbid writes.
-                        if init.is_some() && (falls || local.readonly) {
+                        // A direct case entry bypasses the initializer. Carry the
+                        // write only along the fall-through path, which may end
+                        // before a later label. Final locals still forbid writes.
+                        if init.is_some() && local.readonly {
                             direct.local_writes.insert(local.name.clone());
+                        } else if init.is_some() && falls {
+                            self.finals.local_writes.insert(local.name.clone());
                         }
                         let index = self.locals[keep..]
                             .iter()

@@ -1572,3 +1572,37 @@ fn exhaustiveness_keeps_inner_classes_with_dependent_and_multiple_bounds() {
     );
     assert_eq!(diagnostics.matches("not.exhaustive").count(), 1);
 }
+
+#[test]
+fn fallthrough_initializer_stops_at_intervening_break() {
+    let result = compare_program("switch-break-before-capture", r#"package demo;
+        import java.util.function.IntSupplier;
+        class Main {
+            static IntSupplier test(int n) {
+                switch (n) {
+                    case 0: int x = 2;
+                    case 1: break;
+                    default: x = 1; return () -> x;
+                }
+                return () -> 4;
+            }
+            public static void main(String[] args) {
+                System.out.println(test(0).getAsInt() + test(2).getAsInt());
+            }
+        }"#);
+    assert_eq!(result, b"5\n");
+}
+
+#[test]
+fn case_lambda_cannot_read_a_bypassed_constant_initializer() {
+    compare_diagnostics("switch-unassigned-constant-capture", &[("T.java", r#"
+        import java.util.function.IntSupplier;
+        class T {
+            static IntSupplier test(int n) {
+                switch (n) {
+                    case 0: final int x = 2; return () -> x;
+                    default: return () -> x;
+                }
+            }
+        }"#)], &[]);
+}
