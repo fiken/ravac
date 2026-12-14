@@ -260,7 +260,7 @@ fn children(expr: &Expr) -> Vec<Child<'_>> {
             out.push(A(args));
             out
         }
-        Expr::Erroneous(_, values) => values.iter().map(E).collect(),
+        Expr::Erroneous(_, values, _) => values.iter().map(E).collect(),
         Expr::InvalidWrite(a, b, _) => {
             let mut out = vec![E(&**a)];
             if let Some(b) = b {

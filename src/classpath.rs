@@ -1755,6 +1755,9 @@ pub struct Classes<'a> {
     /// Attribution errors reported after the source position in the value, such as a lambda's
     /// target error after its explicit parameter types.
     pub attribution_after: RefCell<HashMap<usize, usize>>,
+    /// Source ranges of unresolved receivers and their eager arguments.
+    /// Missing types are reported in Enter, other errors in Attr.
+    pub failed_receivers: RefCell<Vec<(usize, usize, usize)>>,
     pub resolution_notes: Option<Box<crate::compile::resolution::Notes>>,
     pub lambda_notes: RefCell<Vec<(usize, usize, String, Vec<Type>)>>,
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,
@@ -1911,6 +1914,7 @@ impl<'a> Classes<'a> {
             local_outputs: _,
             track_keys: _,
             attribution_after: _,
+            failed_receivers: _,
             resolution_notes: _,
             rawtypes: _,
             overrides: _,
@@ -2010,6 +2014,7 @@ impl<'a> Classes<'a> {
             preview_errors: Default::default(),
             plain_attr: Default::default(),
             attribution_after: Default::default(),
+            failed_receivers: Default::default(),
             erasure_errors: Default::default(),
             lambda_notes: Default::default(),
             resolution_notes: None,

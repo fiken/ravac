@@ -97,7 +97,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Null)
             }
             Expr::InvalidWrite(target, rhs, site) => self.invalid_write(target, rhs, site),
-            Expr::Erroneous(offset, operands) => {
+            Expr::Erroneous(offset, operands, _) => {
                 self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
                 self.code.op(0x01, 1);

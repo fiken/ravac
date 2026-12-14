@@ -1689,8 +1689,8 @@ pub enum Expr {
     ConstructorInvocation(ConstructorReceiver, Box<InvocationArgs>),
     Null,
     /// javac's `JCErroneous` at this position. The parser reported an error and the expression has
-    /// the error type.
-    Erroneous(usize, Box<[Expr]>),
+    /// the error type. The flag preserves diamond for argument deferral.
+    Erroneous(usize, Box<[Expr]>, bool),
     InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
     New(Type, Box<InvocationArgs>, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
@@ -1716,7 +1716,7 @@ pub struct CastSite {
 
 impl Expr {
     pub(super) fn erroneous(site: usize) -> Self {
-        Self::Erroneous(site, Box::default())
+        Self::Erroneous(site, Box::default(), false)
     }
 
     pub fn qualifier_variable(&self) -> Option<&Type> {
@@ -2078,7 +2078,7 @@ impl Expr {
             | Self::ConstructorInvocation(_, args) => any(&mut args.values.iter()),
             Self::ArrayInit(_, args, ..) => any(&mut args.iter()),
             Self::TemplateLiteral(_, args) => any(&mut args.iter()),
-            Self::Erroneous(_, args) => any(&mut args.iter()),
+            Self::Erroneous(_, args, _) => any(&mut args.iter()),
             Self::TemplateProcessor { receiver, .. } => receiver.any_operand(f),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
@@ -2122,7 +2122,7 @@ impl Expr {
             | Self::ConstructorInvocation(_, args) => args.values.iter().any(Self::contains_switch),
             Self::ArrayInit(_, args, ..) => args.iter().any(Self::contains_switch),
             Self::TemplateLiteral(_, args) => args.iter().any(Self::contains_switch),
-            Self::Erroneous(_, args) => args.iter().any(Self::contains_switch),
+            Self::Erroneous(_, args, _) => args.iter().any(Self::contains_switch),
             Self::TemplateProcessor { receiver, .. } => receiver.contains_switch(),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)

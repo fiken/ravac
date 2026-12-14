@@ -296,7 +296,7 @@ fn value_site(expr: &Expr) -> Option<usize> {
         | Expr::And(.., site)
         | Expr::Or(.., site)
         | Expr::Unary(_, _, site) => Some(site.operator),
-        Expr::Increment(.., offset) | Expr::Erroneous(offset, _) => Some(*offset),
+        Expr::Increment(.., offset) | Expr::Erroneous(offset, _, _) => Some(*offset),
         Expr::InvalidWrite(.., site) => Some(site.operator),
         Expr::Assign(_, _, offset) => Some(*offset),
         Expr::Lambda(lambda) => Some(lambda.offset),
@@ -5221,6 +5221,15 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     if self.discard_missing_receiver(expr, &ty)? {
+                        if !self.probing_types && self.diagnostics.is_some()
+                            && let Some(site) = site
+                            && !args.is_empty()
+                            && args.iter().all(|a| standalone_argument(a)
+                                && !matches!(a, Expr::Erroneous(_, _, true) | Expr::ArrayConstructor(..)))
+                            && let Some(start) = value_site(expr)
+                        {
+                            self.classes.failed_receivers.borrow_mut().push((start, site.arguments, site.end));
+                        }
                         self.diagnose_argument_expressions(args, false);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
@@ -9782,7 +9791,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     true,
                 )
             }
-            Expr::Erroneous(offset, operands) => {
+            Expr::Erroneous(offset, operands, _) => {
                 self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
                 (vec![self.rejected_condition_jump(when_true)], true)

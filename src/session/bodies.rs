@@ -797,6 +797,18 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 usize::MAX,
                 false,
             );
+            // javac attributes standalone arguments before the method receiver.
+            // Both may contain missing types, so order them only after flushing
+            // the parser diagnostics for this class.
+            for (start, arguments, end) in classes.failed_receivers.take() {
+                let entries = &mut diagnostics[before_class..];
+                if let Some(first) = entries.iter().position(|&(f, p, _)| f == file && (start..arguments).contains(&p))
+                    && let Some(last) = entries.iter().rposition(|&(f, p, _)| f == file && (arguments..end).contains(&p))
+                    && first < last
+                {
+                    entries[first..=last].sort_by_key(|&(_, p, _)| p < arguments);
+                }
+            }
             // javac attributes a local class at its declaration in the host's body.
             if class.local.is_some()
                 && let Some(sites) = &class.hierarchy_sites

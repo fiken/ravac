@@ -826,7 +826,7 @@ impl<'a> Parser<'a> {
                     self.expression(11, &mut operand_offset, mode)?
                 };
                 if invalid_target {
-                    Expr::Erroneous(start, Box::new([value]))
+                    Expr::Erroneous(start, Box::new([value]), false)
                 } else {
                     // javac's position of a parenthesized operand is its `(`.
                     let grouped = self.last_group == Some((operand_start, self.pos));
@@ -1119,14 +1119,14 @@ impl<'a> Parser<'a> {
                             let mut values = std::mem::take(&mut args.values);
                             args.positions = std::rc::Rc::from(Vec::new());
                             values.push(Expr::Anonymous(nested, args.into()));
-                            Expr::Erroneous(start, values.into())
+                            Expr::Erroneous(start, values.into(), diamond)
                         } else if invalid_type {
-                            Expr::Erroneous(start, args.values.into())
+                            Expr::Erroneous(start, args.values.into(), diamond)
                         } else {
                             Expr::Anonymous(nested, args.into())
                         }
                     } else if erroneous_type {
-                        Expr::Erroneous(start, args.values.into())
+                        Expr::Erroneous(start, args.values.into(), diamond)
                     } else {
                         for annotation in &mut annotations {
                             annotation.type_use.as_mut().unwrap().target = TypeTarget::New;

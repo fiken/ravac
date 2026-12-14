@@ -1297,3 +1297,19 @@ class Outer<T> {
         &[],
     );
 }
+
+#[test]
+fn eager_argument_diagnostics_precede_a_missing_receiver() {
+    compare_diagnostics(
+        "eager-arguments-before-missing-receiver",
+        &[("T.java", r#"class T {
+    void test() {
+        new Missing().call(new Arg());
+        this.unknown.call("name", new p.Value<String>());
+        new Missing().call(new Arg<>(), new Another<>());
+        new Missing().call(Unknown[]::new);
+    }
+}"#)],
+        &[],
+    );
+}
