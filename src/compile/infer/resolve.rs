@@ -566,6 +566,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => {}
                 }
             }
+            if cyclic && self.uninferred_nodes && remaining.len() >= 3
+                && remaining.iter().any(|&a| self.vars[a].upper.iter().any(|t| matches!(t, Type::Array(..))))
+                && let set = self.cycle(batch[0], &remaining)
+                && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
+                && self.dependent_array_result(&set)
+                && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, false)
+            {
+                *self = solver;
+                values = saved;
+                remaining.retain(|&r| values[r].is_none());
+                self.substitute_resolved(&values, &remaining)?;
+                started.retain(|(first, _)| !set.contains(first));
+                continue;
+            }
             let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
                 && self.vars[a].capture.is_none()
@@ -846,6 +860,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.vars[a].declared_upper_count = 0;
         }
         self.failure = Some((a, Bound::Upper, Bound::Upper));
+    }
+
+    // U extends T can have an array target while T also depends on a
+    // recursive sibling X extends F<X>. Resolving T to Object first
+    // loses the fresh U that the deferred callback must return.
+    fn dependent_array_result(&self, set: &[usize]) -> bool {
+        let mut arrays = set.iter().copied().filter(|&a| {
+            self.vars[a].upper.iter().any(|t| matches!(t, Type::Array(..)) && proper(t))
+        });
+        let Some(a) = arrays.next() else { return false };
+        // A further V extends U inherits the array bound and must
+        // participate in ordinary bound checking.
+        if arrays.next().is_some() {
+            return false;
+        }
+        let result = &self.vars[a];
+        result.upper.iter().take(result.declared_upper_count).filter_map(ivar).any(|t| {
+            set.contains(&t) && self.vars[t].lower.iter().filter_map(ivar).any(|x| {
+                x != a && set.contains(&x) && self.vars[x].upper.iter().any(|bound| {
+                    let mut recursive = false;
+                    visit(bound, &mut |i| recursive |= i == x);
+                    recursive
+                })
+            })
+        })
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {

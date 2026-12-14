@@ -4098,6 +4098,9 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T> T first(T t, T u) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
             static <T,U> U with(T t, U u, Function<T,U> f) { return f.apply(t); }
+            static <T,U extends T,V extends U> U link(T t, Function<T,U> f) { return f.apply(t); }
+            static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return null; }
+            static <A> A any() { return null; }
             static <T> void all(T... values) {}
             static void use(Comparable<?> c) {}
             static void use(Object o) {}
@@ -4116,6 +4119,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
         ("Number & Comparable<A>", r#"Comparable<?> x = map("s", (String v) -> value())"#),
         ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),
+        ("Comparable<A>", "Object[] x = link(value(), v -> value())"),
+        ("Comparable<A>", "Integer[] x = deep(value(), null, v -> any())"),
         ("Comparable<A>", "String[] x = with(1, null, v -> value())"),
         ("Comparable<A>", "CharSequence x = with(1, value(), v -> id(value()))"),
     ] {
@@ -4429,6 +4434,9 @@ class Main {
     static String pick(Object o) { return "object"; }
     static String pick(Object... a) { return a == null ? "null" : "length " + a.length; }
     public static void main(String[] args) {
+        System.out.println(pick(mix(value(), x -> null)));
+        System.out.println(pick(mix(value(), x -> value())));
+        System.out.println(pick(mix(value(), x -> id(value()))));
         System.out.println(pick(mix(new int[0], x -> null)));
         System.out.println(pick(mix(1, x -> null)));
         System.out.println(pick(mix(1, x -> value())));
@@ -4437,7 +4445,7 @@ class Main {
     }
 }"#,
     );
-    assert_eq!(output, b"null\nnull\nnull\nnull\nnull\n");
+    assert_eq!(output, b"null\n".repeat(8));
 }
 
 #[test]

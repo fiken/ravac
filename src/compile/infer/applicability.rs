@@ -894,6 +894,9 @@ pub(in crate::compile) fn nested_callback_applicability(
             }
         });
     }
+    if matches!(target, Type::Array(..)) {
+        solver.uninferred_nodes = true;
+    }
     solver
         .resolve_some(&required, false)
         .ok_or("incompatible nested invocation bounds")?;
@@ -1364,7 +1367,15 @@ pub(super) fn argument_target_uncached(
     });
     let open_result = || matches!(arg, Expr::Lambda(l)
         if specificity::lambda_results(l).iter().any(|e| forwards(ctx, &l.params, e)));
-    if standalone || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result() {
+    if standalone || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
+        || matches!(target, Some(Type::Array(..))) && implicit_lambda(arg)
+            && ivar(&result_type).is_some_and(|r| {
+                solver.vars[r].upper.iter().take(solver.vars[r].declared_upper_count).any(|bound| {
+                    prefix.iter().zip(&params).any(|(ty, param)| param == bound
+                        && matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE)))
+                })
+            })
+    {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
     } else {
