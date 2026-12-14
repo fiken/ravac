@@ -1270,6 +1270,26 @@ pub(super) fn argument_target_uncached(
     let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
+    // A callback with independent inputs can return a fresh recursive
+    // type directly. Preserve that type for a concrete target. An earlier
+    // argument linked to the result, or another poly call inside the body,
+    // needs joint inference with the enclosing call.
+    let independent_callback = || implicit_lambda(arg) && !prefix.is_empty()
+        && target.is_some() && (!top_level || ctx.pool.emitting) && args.len() == 1
+        && solver.vars.iter().all(|v| v.upper.iter().all(proper))
+        && !params.iter().take(index).any(|p| {
+            let mut linked = false;
+            visit(p, &mut |i| visit(&result_type, &mut |r| linked |= r == i));
+            linked
+        })
+        && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e| {
+            specificity::all_results(e, &mut |expr| match expr {
+                Expr::Call(_, _, args, None, _) =>
+                    !args.iter().any(|a| poly_argument(ctx, a)),
+                Expr::Null => true,
+                _ => false,
+            })
+        }));
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
         // A probe of a nested call can already have a fresh input. Preserve
         // it when checking the implicit lambda against an Object result.
@@ -1277,6 +1297,7 @@ pub(super) fn argument_target_uncached(
             && (top_level && ctx.pool.emitting || prefix.iter().any(|ty| {
                 matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
             }))
+        || independent_callback()
         || top_level && unconstrained && ctx.pool.emitting;
     let original_vars = solver.vars.len();
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {

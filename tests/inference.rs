@@ -4573,3 +4573,25 @@ fn object_target_keeps_nested_generic_arguments_unconstrained() {
         }"#);
     assert_eq!(output, b"ok\nclass java.lang.Object\nclass java.lang.Integer\n");
 }
+
+#[test]
+fn recursive_lambda_return_uses_the_selected_reference_target() {
+    let out = compare_program(
+        "recursive-lambda-reference-target",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,R> R map(T t, Function<T,R> f) { return f.apply(t); }
+    static String pick(Object x) { return "Object"; }
+    static String pick(String x) { return "String"; }
+    static String number(Object x) { return "Object"; }
+    static String number(int x) { return "int"; }
+    public static void main(String[] args) {
+        System.out.println(pick(map(value(), x -> value())));
+        System.out.println(number(map("abc", x -> value())));
+    }
+}"#,
+    );
+    assert_eq!(out, b"String\nObject\n");
+}
