@@ -460,6 +460,23 @@ fn module_directive_errors_match_javac() {
 }
 
 #[test]
+fn extra_module_declarations_precede_graph_errors_of_the_first_module() {
+    let w = Workspace::new("extra-module-declarations");
+    write(&w.0, "a/module-info.java", "module app { requires lib; }");
+    write(&w.0, "b/module-info.java", "  module lib { requires other; }");
+    write(&w.0, "c/module-info.java", "@Deprecated open module lib {}");
+    write(&w.0, "d/module-info.java", "module other {}");
+    let files = ["a/module-info.java", "b/module-info.java", "c/module-info.java", "d/module-info.java"];
+    let text = rejected(&w, "extra", &files);
+    assert_eq!(text.matches("compiler.err.too.many.modules").count(), 2);
+    assert!(text.contains("compiler.err.duplicate.module: lib"));
+    assert!(text.contains("compiler.err.module.not.found: lib"));
+    assert!(!text.contains("compiler.err.module.not.found: other"));
+    rejected(&w, "limited", &[&["-Xmaxerrs", "2"][..], &files].concat());
+    rejected(&w, "reordered", &[files[3], files[1], files[0]]);
+}
+
+#[test]
 fn module_warnings_follow_lint_options() {
     let w = Workspace::new("module-warnings");
     module_path(&w);
@@ -2654,4 +2671,21 @@ fn missing_local_type_preserves_earlier_classes_and_native_headers() {
         files.sort();
         assert_eq!(files, ["aux/module-info.class", "aux/p/D$1L.class", "aux/p/D.class", "headers/aux/p_D.h"]);
     }
+}
+
+#[test]
+fn extra_module_declarations_suppress_warning_keys() {
+    let w = Workspace::new("extra-module-warning-keys");
+    write(&w.0, "a/module-info.java", "module app { exports p to unknown; }");
+    write(&w.0, "b/module-info.java", "module lib {}");
+    rejected(
+        &w,
+        "suppressed",
+        &[
+            "-proc:none",
+            "-XDexpectKeys=compiler.warn.module.not.found",
+            "a/module-info.java",
+            "b/module-info.java",
+        ],
+    );
 }

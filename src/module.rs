@@ -31,6 +31,7 @@ pub(crate) struct ModuleUnit {
     path: PathBuf,
     text: Translated,
     pub declaration: ModuleDeclaration,
+    extra: Vec<(&'static str, String)>,
 }
 
 /// The types named by the `uses` and `provides` directives, as binary names.
@@ -199,10 +200,10 @@ impl Report {
         }
     }
 
-    /// Puts `errors`, each with its key, before the other errors.
-    pub fn lead(&mut self, errors: Vec<(&'static str, String)>) {
+    /// Insert diagnostics from an earlier or later step of module resolution.
+    pub fn insert_errors(&mut self, index: usize, errors: Vec<(&'static str, String)>) {
         self.keys.extend(errors.iter().map(|(key, _)| Box::from(*key)));
-        self.errors.splice(0..0, errors.into_iter().map(|(_, error)| error));
+        self.errors.splice(index..index, errors.into_iter().map(|(_, error)| error));
     }
 
     /// Prints the diagnostics and adds them to the counts of `lint`.
@@ -514,16 +515,25 @@ impl ModuleUnit {
             }
         }
         let mut units = units.into_iter();
-        let Some(unit) = units.next() else {
+        let Some(mut unit) = units.next() else {
             return Ok(Ok(None));
         };
-        if let Some(other) = units.next() {
+        // Without --module-source-path, javac enters all module names but
+        // checks the directives of the first module only.
+        let mut seen = HashSet::default();
+        for other in units {
             let name = &other.declaration.name;
-            let message = match (name == &unit.declaration.name, raw) {
-                (true, _) => diag!(raw, "compiler.err.duplicate.module", name),
-                (false, _) => diag!(raw, "compiler.err.too.many.modules"),
+            let (offset, key, message) = if name == unit.name() || !seen.insert(name.clone()) {
+                (other.declaration.keyword, "compiler.err.duplicate.module",
+                    diag!(raw, "compiler.err.duplicate.module", name))
+            } else {
+                (other.declaration.start, "compiler.err.too.many.modules",
+                    diag!(raw, "compiler.err.too.many.modules"))
             };
-            return Ok(Err(other.located(0, &message, raw)));
+            if require_descriptor {
+                return Ok(Err(other.located(0, &message, raw)));
+            }
+            unit.extra.push((key, other.located(offset, &message, raw)));
         }
         Ok(Ok(Some(unit)))
     }
@@ -539,6 +549,7 @@ impl ModuleUnit {
             path,
             text,
             declaration: ModuleDeclaration::default(),
+            extra: Vec::new(),
         };
         let names = elsa::sync::FrozenVec::new();
         let source = syntax::Source::new(&unit.text, versions.source, &names)
@@ -587,6 +598,10 @@ impl ModuleUnit {
 
     fn located(&self, offset: usize, message: &str, raw: bool) -> String {
         located(&self.path, &self.text, offset, message, raw)
+    }
+
+    pub fn has_extra_declarations(&self) -> bool {
+        !self.extra.is_empty()
     }
 
     pub fn name(&self) -> &str {
@@ -672,15 +687,23 @@ impl ModuleUnit {
                 }
             }
         }
+        // Errors added after graph resolution suppress its warnings too.
+        // Drop them before collecting keys for -XDexpectKeys.
+        if excluded.is_some() || self.has_extra_declarations() {
+            findings.warnings.clear();
+        }
         let mut report = findings.report(lint.expected.active(), true);
         // javac resolves names and checks duplicates before checking the
         // graph. Only the first excluded dependency is reported, at the module.
         if let Some(name) = excluded {
             let message = Issue::ModuleNotFound(name.clone()).message(raw);
-            report.errors.push(self.located(self.declaration.start, &message, raw));
+            report.errors.push(self.located(self.declaration.keyword, &message, raw));
             if lint.expected.active() {
                 report.keys.push("compiler.err.module.not.found".into());
             }
+        }
+        if self.has_extra_declarations() {
+            report.insert_errors(0, self.extra.clone());
         }
         // javac withholds warnings when the module graph has errors.
         if !report.errors.is_empty() {

@@ -49,6 +49,7 @@ pub struct Provides {
 #[derive(Default)]
 pub struct ModuleDeclaration {
     pub start: usize,
+    pub keyword: usize,
     pub name_offset: usize,
     pub name: String,
     /// The start of the name, then each dot.
@@ -367,6 +368,7 @@ impl Source<'_> {
                 .get(cursor.pos + 1)
                 .is_some_and(|w| w.1 == "module");
         cursor.pos += usize::from(module.open);
+        module.keyword = cursor.offset();
         cursor.expect("module", "module")?;
         let name = cursor.name()?;
         module.name_offset = name.offset;

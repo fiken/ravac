@@ -888,6 +888,7 @@ fn compile_inputs(
         }
         unit
     };
+    let extra_declarations = module.as_ref().is_some_and(|unit| unit.has_extra_declarations());
     // The kernel reads sources one at a time regardless of thread count. Start reading while
     // setting up the search path.
     let early_sources = (selection.is_none() && parallel_reads(inputs.len())).then(|| {
@@ -923,7 +924,7 @@ fn compile_inputs(
     let reader = module_options.module.as_ref().map(|(name, _)| name)
         .or(module_options.patch_reader.as_ref());
     if let Some(reader) = reader {
-        if reader == "java.base" && module.is_some() && inputs.is_empty() {
+        if reader == "java.base" && module.is_some() && inputs.is_empty() && !extra_declarations {
             let key = "compiler.err.no.java.lang";
             lint.expected.report(Some(key));
             let report = module::Report::failure(messages::error_line(draw_diagnostics, key, &[]));
@@ -1070,17 +1071,20 @@ fn compile_inputs(
         true => libraries.module_errors(add_modules || module.is_some(), draw_diagnostics)?,
         false => Vec::new(),
     };
-    if !module_errors.is_empty() {
+    if !module_errors.is_empty() && !extra_declarations {
         // javac stops once the modules are resolved, after it has parsed the sources.
         let mut report = match &module {
             Some(unit) => unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics),
             None => module::Report::default(),
         };
-        report.lead(module_errors);
+        report.insert_errors(0, module_errors);
         libraries.module_failure = Some(report);
     } else if let Some(unit) = &module {
         let modules = libraries.system_modules()?;
         let mut report = unit.check_graph(modules, &lint, draw_diagnostics);
+        if extra_declarations {
+            report.insert_errors(report.errors.len(), module_errors);
+        }
         for dependency in jobs.iter().filter(|job| job.implicit && job.name != unit.name())
             .filter_map(|job| job.unit.as_deref())
         {
