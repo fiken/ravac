@@ -3763,9 +3763,11 @@ impl<'a> Context<'a, '_> {
                     || independent_diamond && matches!(t, Type::Member(..))
                     || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
                     || matches!(t, Type::Object(name) if name != "java/lang/Object"
-                        // Keep Object as the target of a nested callback with
-                        // independent inputs, even when it imposes no bound.
-                        || !m.generic() && infer::independent_callback_result(self, arg)
+                        // Object can still trigger eager inference when sibling
+                        // arguments supply different parameterizations (JLS 18.5.2.1).
+                        || !m.generic() && (infer::independent_callback_result(self, arg)
+                            || matches!(arg, Expr::Call(_, _, inner, None, _)
+                                if inner.len() > 1 && inner.iter().any(|n| self.has_nested_callback(n))))
                         || (infer::functional_branch(arg) && m.inferred_parameter(index))
                         || binding_conditional)
                     || matches!(t, Type::Array(..) if m.flags & VARARGS == 0
@@ -5080,6 +5082,20 @@ impl<'a> Context<'a, '_> {
                     };
                     if infer::inferred_by_enclosing(self, method, args, target) {
                         None
+                    } else if check_callback
+                        && callback_failure.is_none()
+                        && let Some((reason, plain)) =
+                            infer::eager_callback_failure(self, method, receiver_type, args, target)
+                    {
+                        if plain.is_some() {
+                            if self.argument_selector.is_some() && self.classes.compact_method_diagnostics {
+                                self.classes.compressed_diagnostics.set(true);
+                            }
+                            callback_failure = Some((reason, plain));
+                            None
+                        } else {
+                            Some(reason)
+                        }
                     } else {
                         match infer::invocation_failure(
                             self,
@@ -5479,7 +5495,10 @@ impl<'a> Context<'a, '_> {
                 || self.diagnostics.is_some()
                 || self.branch_call_errors.is_some())
             && ambiguous.is_none()
-            && applicable.len() > 1
+            && (applicable.len() > 1
+                || self.diagnostic_count() > reported
+                    && matches!(args, [Expr::Call(_, _, _, None, Some(site))]
+                        if self.forced_target_errors.contains(&site.arguments)))
             && !methods[index].generic()
             && matches!(methods[index].params.as_slice(), [param] if param.reference())
             && matches!(args, [Expr::Call(_, _, inner, None, _)]

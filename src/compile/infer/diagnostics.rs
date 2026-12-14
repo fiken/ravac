@@ -1023,6 +1023,12 @@ pub(in crate::compile) fn nested_callback_bounds(
     let mut standalone = solver.clone();
     standalone.reduce_deferred(ctx)?;
     let actual = Solver::apply(&result, &standalone.solve()?);
+    if ctx.diagnostics.is_some()
+        && let Expr::Call(_, _, args, None, _) = call
+        && let Some((reason, _)) = eager_callback_error(ctx, solver.clone(), &result, target, args)
+    {
+        return Some((actual, reason, String::new()));
+    }
     solver.return_compatible(&result, target).ok()?;
     let nodes = std::mem::take(&mut solver.deferred);
     let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true)?;
@@ -1066,6 +1072,112 @@ pub(in crate::compile) fn callback_result_mismatch(
 }
 
 pub(in crate::compile) type CallbackFailure = (String, Option<String>);
+
+/// In first(first(map("s", x -> x), 1), "s"), Integer and String
+/// implement different Comparable types. The outer result must be
+/// instantiated before checking the nested lambda (JLS 18.5.2.1).
+pub(in crate::compile) fn eager_callback_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<CallbackFailure> {
+    if !method.generic() || args.len() < 2 || !args.iter().any(|a| ctx.has_nested_callback(a)) {
+        return None;
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    ivar(&result)?;
+    let (solver, _, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    eager_callback_error(ctx, solver, &result, target, args)
+}
+
+fn eager_callback_error(
+    ctx: &Context<'_, '_>,
+    mut solver: Solver<'_, '_, '_>,
+    result: &Type,
+    target: &Type,
+    args: &[Expr],
+) -> Option<CallbackFailure> {
+    let r = ivar(result)?;
+    if solver.unchecked
+        || solver.deferred.is_empty()
+        || solver.vars[r].eq.iter().any(proper)
+        || solver.vars[r].lower.iter().filter(|t| proper(t)).nth(1).is_none()
+    {
+        return None;
+    }
+    solver.return_compatible(result, target).ok()?;
+    if !solver.vars[r].eq.iter().any(proper) {
+        return None;
+    }
+    // return_compatible records the result's equality. Keep the whole
+    // dependency node fixed too, including the callback's return variable.
+    solver.resolve_some(&[r], true)?;
+    let nodes = std::mem::take(&mut solver.deferred);
+    let failed = solver.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default())?;
+    let node = nodes.iter().find(|n| failed.contains(&std::ptr::from_ref(n.expr)))?;
+    let formal = solver.instantiate(&node.formal);
+    if node.variables.is_empty() || !implicit_lambda(node.expr) || !proper(&formal) {
+        return None;
+    }
+    let reason = ctx.inferred_lambda_mismatch(node.expr, &formal)?;
+
+    // Only variables of the invocation owning the lambda and its nested
+    // calls belong in the diagnostic. Siblings can also have lifted variables.
+    fn owner<'e>(args: &'e [Expr], lambda: &Expr) -> Option<&'e Expr> {
+        args.iter().find_map(|arg| match arg {
+            Expr::Call(_, _, inner, None, _) if inner.iter().any(|a| std::ptr::eq(a, lambda)) => {
+                Some(arg)
+            }
+            Expr::Call(_, _, inner, None, _) => owner(inner, lambda),
+            _ => None,
+        })
+    }
+    let mut nested = Solver::new(ctx.classes);
+    nested.origins = Some(vec![]);
+    nested.lift_call(ctx, owner(args, node.expr)?)?;
+    let raw = argument_inference_error(&nested.vars, node.varargs, reason);
+    if ctx.diagnostics.is_some() {
+        return Some((raw, None));
+    }
+    let Expr::Lambda(lambda) = node.expr else { return None };
+    let (sam, inputs, target) = ctx.functional_signature(&formal).ok()?;
+    let mut pool = Pool::default();
+    let mut probe = ctx.type_probe(&mut pool);
+    for (name, param) in lambda.params.iter().zip(&inputs) {
+        probe.declare(name, param).ok()?;
+    }
+    let scopes = match &lambda.body {
+        LambdaBody::Value(_) => BranchScopes::default(),
+        LambdaBody::Block(body) => ctx.return_scopes(body, &inputs, lambda, sam)?,
+    };
+    let from = specificity::lambda_results(lambda).into_iter().find_map(|expr| {
+        let ty = scopes.with_scope(&probe, expr, |p| p.evidence(expr))?;
+        (!probe.convertible(&ty, &target, true).ok()?).then_some(ty)
+    })?;
+    let mut clauses = WhereClauses::default();
+    for (_, scope) in &nested.origins? {
+        clauses.formals(ctx.classes, *scope);
+    }
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
+    let from = printer.print(&from);
+    let to = printer.print(&target);
+    use crate::messages::message;
+    let names = variable_names(&nested.vars);
+    let why = message("compiler.misc.inconvertible.types", &[&from, &to]);
+    let why = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
+    let key = if node.varargs {
+        "compiler.misc.infer.varargs.argument.mismatch"
+    } else {
+        "compiler.misc.infer.no.conforming.assignment.exists"
+    };
+    let why = message(key, &[&names, &why]);
+    let mut text = message("compiler.err.prob.found.req", &[&why]);
+    text.push_str(&clauses.render_plain(ctx.classes));
+    Some((raw, Some(text)))
+}
 
 /// Reconstruct the nested method's variable list. A fresh result is
 /// checked against the lambda body, not the enclosing invocation.

@@ -2563,3 +2563,49 @@ class T {
     );
     assert_eq!(errors.matches("compiler.misc.incompatible.bounds: U,").count(), 2);
 }
+
+#[test]
+fn eager_return_constraints_fix_nested_lambda_results() {
+    let errors = compare_diagnostics(
+        "eager-nested-lambda-results",
+        &[("Test.java", r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends CharSequence> X text() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object o) {}
+    static void pick(CharSequence s) {}
+    void run() {
+        Object ok = first(first(map(value(), x -> x), 1), 2);
+        var free = first(first(map("s", x -> x), 1), "s");
+        Object mixed = first(first(map("s", x -> x), 1), "s");
+        Object bad = first(first(map(value(), x -> x), 1), "s");
+        Object local = first(first(map(value(), x -> { var y = x; return y; }), 1), id("s"));
+        pick(first(first(map(map(text(), x -> x), y -> y), "s"), 1));
+    }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.ret.type.in.lambda").count(), 4);
+}
+
+#[test]
+fn eager_nested_block_lambda_is_rejected_in_both_diagnostic_modes() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    Object test() {
+        return first(first(map(value(), x -> { var y = x; return y; }), 1), "s");
+    }
+}"#;
+    let errors = compare_diagnostics("eager-nested-block", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.ret.type.in.lambda"));
+    let workspace = common::Workspace::new("eager-nested-block-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let output = common::ravac().current_dir(&workspace.0).arg("Test.java").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+}
