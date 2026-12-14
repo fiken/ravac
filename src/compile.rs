@@ -2948,13 +2948,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // javac 25 joins the arms in the frame instead of forcing the conditional's type.
         let joined = match (&left, &right) {
+            (Type::Null, Type::Null) => None,
             (arm, Type::Null) if left_erased.is_none() => Some(arm),
             (Type::Null, arm) if !right_erased => Some(arm),
             _ => None,
         }
-        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference())
-        .filter(|arm| **arm != Type::Null)
-        .map(Type::erased);
+        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference());
+        let joined = match joined {
+            Some(arm) if self.needless_checkcast(arm, &ty)? => Some(arm.erased()),
+            _ => None,
+        };
         let arm_site = |index| {
             offsets
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
