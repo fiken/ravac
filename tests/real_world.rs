@@ -410,3 +410,32 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn pattern_overloads_recover_only_the_unresolved_arguments() {
+    compare_program(
+        "conditional-pattern-arguments",
+        r#"package demo;
+class Main {
+    static Object pick(String s, boolean b) { return s; }
+    static Integer pick(Integer i, boolean b) { return i; }
+    static Object other(String s, String t) { return s; }
+    static Integer other(Integer i, boolean b) { return i; }
+    static Object many(String... s) { return null; }
+    static Integer many(Integer... i) { return i[0]; }
+    static Object apply(String s) { return s; }
+    static Integer apply(java.util.function.Supplier<Integer> s) { return s.get(); }
+    public static void main(String[] args) {
+        Object o = 12;
+        boolean flag = true;
+        Object a = o instanceof Integer p ? pick(p + 1, flag) : 2.5;
+        Object b = o instanceof Integer p ? other(p + 1, !flag) : 2.5;
+        Object c = o instanceof Integer p ? many((int)p) : 2.5;
+        Object d = o instanceof Integer p ? pick(p == null ? 0 : p, flag) : 2.5;
+        o = true;
+        Object e = o instanceof Boolean p ? apply(p ? () -> 1 : null) : 2.5;
+        System.out.println(a + " " + b + " " + c + " " + d + " " + e);
+    }
+}"#,
+    );
+}

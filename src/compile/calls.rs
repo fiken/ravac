@@ -2105,35 +2105,100 @@ impl<'a> Context<'a, '_> {
         let Expr::Call(base, name, args, _, _) = arm else { return None };
         let binding = |e: &Expr| matches!(e, Expr::Name(n, _) if bindings.iter().any(|b| b.name == *n));
         // Avoid speculatively retyping nested branch scopes.
-        if arm.branches() || !args.iter().any(|arg| arg.any_operand(&binding)) {
+        if !args.iter().any(|arg| arg.any_operand(&binding))
+            || arm.any_operand(&|e| matches!(e, Expr::Matches(..) | Expr::Switch(_)))
+        {
             return None;
         }
-        let (receiver, methods) = infer::invoked_methods(self, base.as_deref(), name, args)?;
-        if methods.iter().all(|m| m.boolean_or_numeric_result() == Some(false)) {
+        let (receiver, mut candidates) = infer::invoked_methods(self, base.as_deref(), name, args)?;
+        if candidates.iter().all(|m| m.boolean_or_numeric_result() == Some(false)) {
             return None;
         }
-        let mut pool = Pool::default();
-        let mut probe = self.recovery_probe(&mut pool);
-        for local in bindings {
-            if !args.iter().any(|arg| arg.any_operand(&|e| {
-                matches!(e, Expr::Name(n, _) if local.name == *n) && self.evidence(e).is_some()
-            })) {
-                probe.push_local(&local.name, &Type::Error(None));
+        let functional = args.iter().any(|arg| arg.any_operand(&infer::poly));
+        if !functional && candidates.iter().all(|m| {
+            m.params.len() == args.len() && !m.generic() && m.flags & VARARGS == 0
+        }) {
+            // An erroneous argument accepts every formal. The other
+            // arguments still constrain the applicable overloads.
+            let mut actual = vec![];
+            for (i, arg) in args.iter().enumerate() {
+                self.pattern_argument_types(i, arg, &mut actual);
             }
-        }
-        match probe.applicable_overload(receiver.as_ref(), &methods, args).ok()? {
-            Some((i, _, _)) => methods[i].boolean_or_numeric_result(),
-            // An erroneous argument accepts every formal. javac uses the
-            // first maximal candidate if the call remains ambiguous.
-            None if methods.iter().all(|m| m.params.len() == args.len())
-                && args.iter().any(|arg| self.evidence(arg).is_none()) =>
+            let fits = |m: &Candidate<'_>, loose| {
+                actual.iter().all(|(i, ty)| {
+                    self.convertible(ty, &m.params[*i], loose).unwrap_or(false)
+                })
+            };
+            let loose = !candidates.iter().any(|m| fits(m, false));
+            candidates.retain(|m| fits(m, loose));
+            if candidates.is_empty() {
+                return Some(false);
+            }
+        } else {
+            let mut pool = Pool::default();
+            let mut probe = self.recovery_probe(&mut pool);
+            let mut single = vec![];
+            if !functional
+                && let [arg @ (Expr::ReferenceCast(..) | Expr::Conditional(..))] = &args[..]
             {
-                let maximal = maximally_specific(&methods, |a, b| {
-                    self.at_least_as_specific(a, &a.params, b, &b.params, receiver.as_ref(), false, None)
-                }).ok()?;
-                methods[*maximal.first()?].boolean_or_numeric_result()
+                self.pattern_argument_types(0, arg, &mut single);
             }
-            None => Some(false),
+            // An already typed argument can be used to infer method
+            // variables without re-attributing an erroneous condition.
+            if let [(_, ty)] = &single[..] {
+                // Temporary expressions cannot share address-keyed caches.
+                probe.probes = Default::default();
+                probe.push_local("<argument>", ty);
+                let value = Expr::Name("<argument>".into(), None);
+                let selected = probe.applicable_overload(receiver.as_ref(), &candidates, &[value]).ok()?;
+                return match selected {
+                    Some((i, _, _)) => candidates[i].boolean_or_numeric_result(),
+                    None => Some(false),
+                };
+            }
+            if functional {
+                for local in bindings {
+                    if !args.iter().any(|arg| arg.any_operand(&|e| {
+                        matches!(e, Expr::Name(n, _) if local.name == *n) && self.evidence(e).is_some()
+                    })) {
+                        probe.push_local(&local.name, &Type::Error(None));
+                    }
+                }
+            }
+            match probe.applicable_overload(receiver.as_ref(), &candidates, args).ok()? {
+                Some((i, _, _)) => return candidates[i].boolean_or_numeric_result(),
+                None if candidates.iter().any(|m| m.params.len() != args.len())
+                    || args.iter().all(|arg| self.evidence(arg).is_some()) => return Some(false),
+                None => {}
+            }
+        }
+        // javac uses the first maximal symbol for an ambiguous call.
+        let maximal = maximally_specific(&candidates, |a, b| {
+            self.at_least_as_specific(a, &a.params, b, &b.params, receiver.as_ref(), false, None)
+        }).ok()?;
+        candidates[*maximal.first()?].boolean_or_numeric_result()
+    }
+
+    /// A standalone conditional contributes a single type even when
+    /// checking its condition fails. Both results of a poly conditional
+    /// must be compatible with the corresponding parameter.
+    fn pattern_argument_types(&self, i: usize, arg: &Expr, out: &mut Vec<(usize, Type)>) {
+        let ty = match arg {
+            Expr::ReferenceCast(ty, value, ..) if self.evidence(value).is_none() => Some(ty.clone()),
+            Expr::Conditional(_, a, b, _) if infer::standalone_conditional(self, a, b) => {
+                self.evidence(a).zip(self.evidence(b)).and_then(|(x, y)| {
+                    self.conditional_type(&x, a, &y, b, ConditionalContext::Standalone).ok()
+                })
+            }
+            Expr::Conditional(_, a, b, _) => {
+                self.pattern_argument_types(i, a, out);
+                self.pattern_argument_types(i, b, out);
+                return;
+            }
+            _ => self.evidence(arg),
+        };
+        if let Some(ty) = ty {
+            out.push((i, ty));
         }
     }
 
