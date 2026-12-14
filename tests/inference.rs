@@ -4090,6 +4090,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         import java.util.function.*;
         class Test {
             static <A extends BOUND> A value() { return null; }
+            static <A extends BOUND> A from(String s) { return null; }
             static <T> T id(T t) { return t; }
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
@@ -4105,6 +4106,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("List<A>", "var x = first(get(() -> value()), \"s\")"),
         ("Comparable<A>", "var x = id(map(value(), v -> value()))"),
         ("Comparable<A>", r#"Object x = id(map("s", v -> value()))"#),
+        ("Comparable<A>", r#"Object x = id(map("s", v -> from("text")))"#),
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
         ("Number & Comparable<A>", r#"Comparable<?> x = map("s", (String v) -> value())"#),
         ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),

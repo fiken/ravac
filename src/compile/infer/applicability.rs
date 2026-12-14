@@ -1090,9 +1090,6 @@ fn forwards(ctx: &Context<'_, '_>, params: &[String], e: &Expr) -> bool {
                 return false;
             }
             let open: Vec<_> = args.iter().map(|a| forwards(ctx, params, a)).collect();
-            if !open.contains(&true) {
-                return true;
-            }
             let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
             else {
                 return false;
@@ -1114,6 +1111,11 @@ fn forwards(ctx: &Context<'_, '_>, params: &[String], e: &Expr) -> bool {
                     if !forwarded {
                         visit(formal, &mut |v| known[v] = true);
                     }
+                }
+                // Concrete parameters such as String provide no information
+                // about a method's type variables, just like a nullary call.
+                if !open.contains(&true) && known.contains(&true) {
+                    return true;
                 }
                 let mut determined = true;
                 visit(&signature.result, &mut |v| determined &= known[v]);
