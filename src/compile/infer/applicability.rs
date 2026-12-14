@@ -182,7 +182,9 @@ fn invocation(
             target_values = Some(values);
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
             target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
-        } else if let Some(error) = attempt.recursive_upper_error() {
+        } else if let Some(error) = attempt.wildcard_intersection_error(target)
+            .or_else(|| attempt.recursive_upper_error())
+        {
             forced_target = true;
             target_error = Some(error);
         } else if let (Some(values), solved_unchecked) = {
@@ -643,7 +645,9 @@ pub(super) fn arguments_applicable<'e>(
             let mut attempt = solver.clone();
             attempt.unchecked = false;
             let lifted = poly_argument(ctx, arg).then(|| attempt.argument(ctx, arg, formal));
-            if lifted == Some(None) {
+            if lifted == Some(None)
+                || lifted.is_some() && attempt.wildcard_intersection(formal).is_some()
+            {
                 return Some(false);
             }
             // Only an unchecked nested invocation has its erased standalone type, not one

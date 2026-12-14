@@ -728,6 +728,8 @@ struct Context<'a, 'p> {
     unchecked_argument: bool,
     /// Selector offset of a call typed as an argument of an enclosing call.
     argument_call: Option<usize>,
+    /// Selector of the enclosing invocation while checking a poly argument.
+    argument_selector: Option<usize>,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
@@ -905,6 +907,7 @@ impl<'a, 'p> Context<'a, 'p> {
             lambda_argument: false,
             unchecked_argument: false,
             argument_call: None,
+            argument_selector: None,
             loose_applicability: false,
             thrown: None,
             uncaught: None,

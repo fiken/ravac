@@ -3,6 +3,62 @@
 use super::*;
 
 impl<'c, 'l> Solver<'c, 'l, '_> {
+    // javac folds the inferred upper bounds before the declared ones. If
+    // an unrelated bound formed an intersection with the target, closure
+    // union keeps its first parameterization when a later bound repeats
+    // that interface. The result must still satisfy the declared bound.
+    pub(super) fn wildcard_intersection_error(&self, target: &Type) -> Option<String> {
+        let (i, values) = self.wildcard_intersection(target)?;
+        Some(self.result_mismatch(ReturnError::Instantiated(i, values), &inference(i), target, false))
+    }
+
+    pub(super) fn wildcard_intersection(&self, target: &Type) -> Option<(usize, Vec<Type>)> {
+        if !wildcarded(target) || !proper(target) {
+            return None;
+        }
+        for (i, var) in self.vars.iter().enumerate() {
+            if var.declared_upper_count < 2
+                || !var.lower.is_empty()
+                || !var.eq.is_empty()
+                || var.upper.iter().any(|t| ivar(t).is_some())
+                || !var.upper.iter().skip(var.declared_upper_count).any(|t| t == target)
+            {
+                continue;
+            }
+            // Dependent bounds must wait for the other variables to resolve.
+            let mut dependent = false;
+            for bound in &var.upper {
+                visit(bound, &mut |v| dependent |= v != i);
+            }
+            if dependent {
+                continue;
+            }
+            let declared = || var.upper.iter().take(var.declared_upper_count);
+            let Some(index) = declared().position(|t| t.declared_name() == target.declared_name()) else {
+                continue;
+            };
+            if !declared().take(index).any(|t| !is_object(t)
+                && !self.assignable(target, t) && !self.assignable(t, target))
+            {
+                continue;
+            }
+            let mut values: Vec<_> = (0..self.vars.len()).map(|v| self.named(&inference(v))).collect();
+            let bound = declared().nth(index)?;
+            let inferred = Type::from_bounds(declared().map(|b| {
+                if b == bound { target.clone() } else { self.named(b) }
+            }).collect());
+            values[i] = if var.recursive_upper(i) {
+                Type::Variable(var.name.clone().into(), inferred.into())
+            } else {
+                inferred
+            };
+            if !self.assignable(target, &Self::apply(bound, &values)) {
+                return Some((i, values));
+            }
+        }
+        None
+    }
+
     pub(super) fn recursive_upper_error(&self) -> Option<String> {
         for (i, var) in self.vars.iter().enumerate() {
             if var.upper.len() <= var.declared_upper_count
@@ -494,8 +550,13 @@ pub(in crate::compile) fn nested_applicability_failure(
         method.params.get(index)?.clone()
     };
     let result = solver.lift_call(ctx, arg)?;
-    if solver.return_compatible(&result, &formal).is_ok() && solver.solve().is_some() {
-        return None;
+    if solver.return_compatible(&result, &formal).is_ok() {
+        if let Some(error) = solver.wildcard_intersection_error(&formal) {
+            return Some(error);
+        }
+        if solver.solve().is_some() {
+            return None;
+        }
     }
     solver.format_failure(generic, false)
 }
@@ -2162,4 +2223,34 @@ fn invocation_failure_reason(
         .filter(|_| solver.vars.len() == declarations.vars.len())
         .and_then(|actual| solver.resolution_error(declarations, &params, &actual, expanded))
         .or_else(|| solver.failure_message()))
+}
+
+pub(in crate::compile) fn plain_intersection_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    target: &Type,
+) -> Option<String> {
+    if !wildcarded(target) {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let MethodType { result, .. } = solver.method_type(method.owner, receiver, method)?;
+    solver.return_compatible(&result, target).ok()?;
+    let (i, mut values) = solver.wildcard_intersection(target)?;
+    let (label, bounds, kind, description) = match &values[i] {
+        Type::Variable(name, upper) => (name.to_string(), &**upper, "typevar", "fresh.typevar"),
+        ty => ("INT#1".to_owned(), ty, "intersection", "intersection"),
+    };
+    let Type::Intersection(bounds) = bounds else { return None };
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
+    let bounds = printer.print_types(bounds);
+    values[i] = Type::Variable(label.clone().into(), object().into());
+    let error = ReturnError::Instantiated(i, values);
+    let reason = solver.result_mismatch(error, &result, target, true).replace('\n', "\n    ");
+    use crate::messages::text;
+    let message = text("compiler.err.prob.found.req", &[&reason]);
+    let heading = text(&format!("compiler.misc.where.description.{kind}"), &[&label]);
+    let clause = text(&format!("compiler.misc.where.{description}"), &[&label, &bounds]);
+    Some(format!("{message}\n  {heading}\n    {clause}"))
 }

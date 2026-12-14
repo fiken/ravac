@@ -4429,3 +4429,19 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn wildcard_target_precedes_declared_intersection_bounds() {
+    let output = compare_program("intersection-wildcard-overload", r#"package demo;
+        public class Main {
+            static <X extends Number & Comparable<X>> X value() { return null; }
+            static <X extends Comparable<X> & Runnable> X reversed() { return null; }
+            static String pick(Object value) { return "object"; }
+            static String pick(Comparable<?> value) { return "comparable"; }
+            public static void main(String[] args) {
+                System.out.println(pick(value()));
+                System.out.println(pick(reversed()));
+            }
+        }"#);
+    assert_eq!(output, b"object\ncomparable\n");
+}

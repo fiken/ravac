@@ -3883,7 +3883,9 @@ impl<'a> Context<'a, '_> {
             self.own_result = matches!(arg, Expr::Call(..))
                 && methods.iter().any(|m| m.inferred_parameter(index));
             let before = self.diagnostic_count();
+            let outer = std::mem::replace(&mut self.argument_selector, offset);
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            self.argument_selector = outer;
             self.own_result = false;
             let mut result_failure = None;
             if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
@@ -4757,6 +4759,28 @@ impl<'a> Context<'a, '_> {
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
                     Some(reason) => {
+                        if selected.forced_target_error
+                            && !self.probing_types
+                            && self.pool.emitting
+                            && self.diagnostics.is_none()
+                            && let CallContext::Target(target) = context
+                            && let Some(message) =
+                                infer::plain_intersection_failure(self, selected, receiver_type, target)
+                        {
+                            let outer = self.argument_selector;
+                            let position = if offset.is_some() && offset == self.argument_call
+                                && let Some(outer) = outer
+                            {
+                                self.classes.compressed_diagnostics.set(true);
+                                outer
+                            } else {
+                                paren
+                            };
+                            self.classes.plain_attr_error(position, message, || {
+                                format!("compiler.err.prob.found.req: {reason}")
+                            });
+                            return Ok(ControlFlow::Break(None));
+                        }
                         if self.report_inferred_argument_error(
                             selected,
                             receiver_type,

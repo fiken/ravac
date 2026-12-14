@@ -2296,3 +2296,26 @@ class T {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn wildcard_intersection_arguments_match_direct_assignments() {
+    let source = r#"class T {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Number & Comparable<? super X>> X lower() { return null; }
+    static <A, X extends Runnable & Comparable<A>> X dependent(A a) { return null; }
+    Comparable<?> okDependent(Number n) { return dependent(n); }
+    static void use(Comparable<?> x) {}
+    Comparable<?> bad() { return value(); }
+    void badArgument() { use(value()); }
+    Comparable<? super Number> ok() { return lower(); }
+}"#;
+    compare_diagnostics("intersection-wildcard-target", &[("T.java", source)], &[]);
+    let w = common::Workspace::new("intersection-wildcard-plain");
+    std::fs::write(w.0.join("T.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).arg("T.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
