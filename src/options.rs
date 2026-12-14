@@ -17,8 +17,8 @@ use std::{
 const NOT_UNICODE: &str = "option value is not valid Unicode";
 
 /// javac options that ravac does not implement.
-const UNSUPPORTED: [&str; 23] = [
-    "--upgrade-module-path", "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
+const UNSUPPORTED: [&str; 22] = [
+    "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
     "-Xbootclasspath/a:", "-Xbootclasspath:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
     "-Djava.endorsed.dirs=", "-profile", "--full-version", "-fullversion",
     "--default-module-for-created-files", "-moreinfo", "-prompt", "-warnunchecked",
@@ -93,7 +93,7 @@ pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-parameters] [-encoding charset] [-processor names] [--processor-path path]
              [-proc:none|only|full] [-s directory] [-h directory] [-XDrawDiagnostics] [-d directory]
              [-cp classpath] [--source-path path | --module-source-path path]
-             [-implicit:none|class] [-p|--module-path path] [--module-version version]
+             [-implicit:none|class] [-p|--module-path path] [--upgrade-module-path path] [--module-version version]
              [--limit-modules modules] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
              [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
@@ -598,6 +598,7 @@ impl<'a> Options<'a> {
                 (matches!(
                     k,
                     "--module-path"
+                        | "--upgrade-module-path"
                         | "--module-version"
                         | "--add-reads"
                         | "--add-modules"
@@ -632,7 +633,7 @@ impl<'a> Options<'a> {
                         module_version = Some(value.to_owned());
                     }
                     _ => {
-                        if matches!(option, "-p" | "--module-path") {
+                        if matches!(option, "-p" | "--module-path" | "--upgrade-module-path") {
                             module_path_pos.get_or_insert(start);
                         }
                         module_options.set_graph_option(option, value)?

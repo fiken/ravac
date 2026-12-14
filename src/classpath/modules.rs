@@ -19,6 +19,7 @@ pub(crate) struct ModuleOptions {
     pub module_source_path: Option<crate::module::source_path::ModuleSourcePath>,
     pub module_output: Option<std::path::PathBuf>,
     pub module_path: Vec<std::path::PathBuf>,
+    pub upgrade_path: Vec<std::path::PathBuf>,
     /// The named module the sources belong to, with the modules it requires.
     pub module: Option<(String, Vec<String>)>,
     /// Targets 9 and 10, where `java.se` stands for the `java.*` modules among the roots.
@@ -39,6 +40,7 @@ impl ModuleOptions {
             "--add-exports" => self.exports.push(value.to_owned()),
             "--add-reads" => self.reads.push(value.to_owned()),
             "--patch-module" => self.patches.push(value.to_owned()),
+            "--upgrade-module-path" => self.upgrade_path = std::env::split_paths(value).collect(),
             "-p" | "--module-path" => self.module_path = std::env::split_paths(value).collect(),
             _ => return Err(format!("unsupported option '{option}'")),
         }
@@ -103,7 +105,7 @@ impl Descriptor {
         }
     }
 
-    fn read(entry: &mut Entry) -> Result<Self> {
+    pub(super) fn read(entry: &mut Entry) -> Result<Self> {
         let bytes = entry
             .read("module-info.class", "classes/module-info.class")?
             .ok_or("missing module-info.class")?;

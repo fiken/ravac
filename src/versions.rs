@@ -95,12 +95,13 @@ impl<'a> VersionOptions<'a> {
     }
 
     /// Reports the options `--release` excludes, like javac's `handleReleaseOptions`.
-    pub fn release_conflicts(&self, system: bool) -> bool {
+    pub fn release_conflicts(&self, system: bool, upgrade: bool) -> bool {
         let mut conflict = false;
         for (option, present) in [
             ("--source", self.source.is_some()),
             ("--target", self.target.is_some()),
             ("--system", system),
+            ("--upgrade-module-path", upgrade),
         ] {
             if present {
                 let key = "compiler.err.release.bootclasspath.conflict";
@@ -217,6 +218,7 @@ impl<'a> VersionOptions<'a> {
             for (option, present) in [
                 ("--module-source-path", modules.module_source_path.is_some()),
                 ("--module-path", !modules.module_path.is_empty()),
+                ("--upgrade-module-path", !modules.upgrade_path.is_empty()),
                 ("--system", system),
                 ("--add-modules", !modules.roots.is_empty()),
                 ("--limit-modules", modules.limit.is_some()),

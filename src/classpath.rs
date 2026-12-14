@@ -953,9 +953,39 @@ impl Libraries {
             (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
             (None, None) => (vec![], None, None),
         };
-        let mut entries = system;
-        let system_count = entries.len();
         let mut unusable_modules = Vec::new();
+        // Upgrades replace entire platform modules, including their descriptors.
+        // With --system none they can supply the platform by themselves.
+        let mut upgraded = HashSet::default();
+        let (mut entries, descriptors) = if options.upgrade_path.is_empty() {
+            (system, descriptors)
+        } else {
+            let mut entries = Vec::new();
+            let mut platform = Vec::new();
+            for (desc, entry) in module_path::locate(
+                &options.upgrade_path, versions.target, &mut unusable_modules,
+            )? {
+                if options.module_source_path.as_ref()
+                    .is_some_and(|layout| layout.contains_module(&desc.name))
+                {
+                    continue;
+                }
+                if upgraded.insert(desc.name.clone()) {
+                    platform.push(desc);
+                    entries.push(entry);
+                }
+            }
+            for mut entry in system {
+                let desc = modules::Descriptor::read(&mut entry)
+                    .map_err(|e| format!("{}: {e}", entry.path.display()))?;
+                if !upgraded.contains(&desc.name) {
+                    platform.push(desc);
+                    entries.push(entry);
+                }
+            }
+            (entries, Some(platform))
+        };
+        let system_count = entries.len();
         // A previous invocation may have compiled a sibling source module
         // into the shared output tree. Its classes precede the module path.
         let mut candidates = Vec::new();
@@ -981,6 +1011,7 @@ impl Libraries {
             options.module_source_path.as_ref()
                 .is_none_or(|layout| !layout.contains_module(&module.name))
         }));
+        candidates.retain(|(module, _)| !upgraded.contains(&module.name));
         let (located, located_entries): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
         let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
         let patch_paths = if options.patch_reader.is_some() {
@@ -1050,7 +1081,7 @@ impl Libraries {
             debug: output.1,
             concat_mode: output.2,
             fail_complete: None,
-            no_system: home.is_none(),
+            no_system: home.is_none() || upgraded.contains("java.base"),
             compiler_level: versions.latest,
             source_level: versions.source,
             target_level: versions.target,

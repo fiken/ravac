@@ -1717,3 +1717,61 @@ fn signature_polymorphic_linkers_are_inaccessible_outside_java_lang_invoke() {
         assert!(!output.status.success());
     }
 }
+
+#[test]
+fn upgrade_module_path_replaces_system_modules_and_supplies_java_base() {
+    let w = Workspace::new("openjdk-upgrade-module-path");
+    write(&w.0, "src/module-info.java", "module java.sql { exports replacement; }");
+    write(&w.0, "src/replacement/Api.java", "package replacement; public class Api {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "up/java.sql", "src/module-info.java", "src/replacement/Api.java",
+    ]));
+    write(&w.0, "Test.java", "class Test { replacement.Api a; }");
+    accepted(&w, "replacement", &["--upgrade-module-path=up", "Test.java"]);
+    rejected(&w, "release", &["--release", "17", "--upgrade-module-path", "up", "Test.java"]);
+    write(&w.0, "Test.java", "class Test { java.sql.Date d; }");
+    rejected(&w, "old", &["--upgrade-module-path", "up", "Test.java"]);
+    if let Some(home) = std::env::var_os("JAVA_HOME") {
+        let base = Path::new(&home).join("jmods/java.base.jmod");
+        if base.exists() {
+            write(&w.0, "Test.java", "class Test { String s; }");
+            accepted(&w, "base", &[
+                "--system", "none", "--upgrade-module-path", base.to_str().unwrap(), "Test.java",
+            ]);
+        }
+    }
+}
+
+#[test]
+fn compiled_source_module_precedes_upgrade_path() {
+    let w = Workspace::new("openjdk-source-before-upgrade");
+    write(&w.0, "other/module-info.java", "module example {}");
+    write(&w.0, "src/example/module-info.java", "module example { exports api; }");
+    write(&w.0, "src/example/api/A.java", "package api; public class A {}");
+    write(&w.0, "src/m/module-info.java", "module m { requires example; }");
+    write(&w.0, "src/m/p/P.java", "package p; class P { api.A a; }");
+    success(jdk("javac").current_dir(&w.0).args(["-d", "up/example", "other/module-info.java"]));
+    for (mut compiler, dir) in [(jdk("javac"), "ref"), (ravac(), "out")] {
+        success(jdk("javac").current_dir(&w.0).args([
+            "--module-source-path", "src", "-d", dir, "src/example/module-info.java", "src/example/api/A.java",
+        ]));
+        success(compiler.current_dir(&w.0).args([
+            "--upgrade-module-path", "up", "--module-source-path", "src", "-d", dir,
+            "src/m/module-info.java", "src/m/p/P.java",
+        ]));
+    }
+}
+
+#[test]
+fn upgraded_java_base_does_not_inherit_missing_builtins() {
+    let w = Workspace::new("upgraded-java-base");
+    write(&w.0, "src/module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "src/java/lang/Object.java", "package java.lang; public class Object {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--system", "none", "-d", "up/java.base", "src/module-info.java", "src/java/lang/Object.java",
+    ]));
+    write(&w.0, "Test.java", "class Test { Object o; }");
+    accepted(&w, "object", &["--upgrade-module-path", "up", "Test.java"]);
+    write(&w.0, "Test.java", "class Test { String s; }");
+    rejected(&w, "string", &["--upgrade-module-path", "up", "Test.java"]);
+}

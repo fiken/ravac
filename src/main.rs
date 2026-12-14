@@ -217,7 +217,7 @@ fn run() -> Result<ExitCode> {
     versions.unapplied_release = fault && !release_options.is_empty();
     if let Some((range, value)) = release_options.last().filter(|_| !fault) {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
-        let mut invalid = versions.release_conflicts(explicit_system);
+        let mut invalid = versions.release_conflicts(explicit_system, !module_options.upgrade_path.is_empty());
         let supported = versions.set("--release", name).is_ok();
         if !supported && !processing::provider_path_available(&vm) {
             let key = "compiler.err.unsupported.release.version";
@@ -247,16 +247,22 @@ fn run() -> Result<ExitCode> {
     }
     lint.expected = expected;
     // javac accepts directories, JARs and JMOD files on the module path.
-    let misplaced = module_options.module_path.iter().find(|path| {
+    let misplaced = [
+        ("--module-path", &module_options.module_path),
+        ("--upgrade-module-path", &module_options.upgrade_path),
+    ]
+    .into_iter()
+    .flat_map(|(option, paths)| paths.iter().map(move |p| (option, p)))
+    .find(|(_, path)| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let archive = name
             .rfind('.')
             .is_some_and(|dot| dot > 0 && matches!(&name[dot..], ".jar" | ".jmod"));
         !archive && path.metadata().is_ok_and(|found| !found.is_dir())
     });
-    let misplaced = misplaced.map(|path| {
+    let misplaced = misplaced.map(|(option, path)| {
         let key = "compiler.err.illegal.argument.for.option";
-        let arguments: [&dyn std::fmt::Display; 2] = [&"--module-path", &path.display()];
+        let arguments: [&dyn std::fmt::Display; 2] = [&option, &path.display()];
         messages::error_line(draw_diagnostics, key, &arguments)
     });
     let latest = versions.latest;
@@ -294,6 +300,7 @@ fn run() -> Result<ExitCode> {
                 Some(line) => found[2].1.push(line.clone()),
                 None => {
                     check(module_path, &classpath::Disk, &mut found[2].1);
+                    check(&module_options.upgrade_path, &classpath::Disk, &mut found[2].1);
                 }
             }
             found[2].0 = module_path_pos;
@@ -724,6 +731,7 @@ fn run() -> Result<ExitCode> {
         let (warn, expected) = (warn && !option, &lint.expected);
         classpath::check_search_path(paths, warn, draw_diagnostics, expected, lines, probe)
     };
+    check(&mut module_options.upgrade_path, true, &classpath::Disk, &mut Vec::new());
     let module_path = &mut module_options.module_path;
     check(module_path, true, &classpath::Disk, &mut Vec::new());
     console::phase("args");
