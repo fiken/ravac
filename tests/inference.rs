@@ -4133,6 +4133,29 @@ fn joint_inference_preserves_wildcards_of_lambda_array_reads() {
 }
 
 #[test]
+fn exact_reference_return_constrains_a_recursive_input() {
+    let output = compare_program(
+        "recursive-reference-input",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X get() { return null; }
+    static <T> T id(T x) { return x; }
+    static <A> A same(A a, Function<A, A> f) { return f.apply(a); }
+    static Integer number(Serializable x) { return 17; }
+    static String text(CharSequence x) { return "ok"; }
+    public static void main(String[] args) {
+        var x = same(id(get()), Main::number);
+        var y = same(id(get()), Main::text);
+        System.out.println(x + " " + y);
+    }
+}"#,
+    );
+    assert_eq!(output, b"17 ok\n");
+}
+
+#[test]
 fn recursive_callback_results_do_not_hide_incompatible_bounds() {
     let w = Workspace::new("recursive-callback-rejection");
     let source = w.0.join("Test.java");
@@ -4146,6 +4169,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T> T last(List<? extends T> values) { return null; }
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
+            static Integer number(java.io.Serializable x) { return 1; }
+            static <T> T withResult(T t, Function<T,T> f, Supplier<T> s) { return t; }
             static <T> T same(T t, T u, List<T> ts) { return t; }
             static <T extends java.io.Serializable> T serial(T t, T u) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
@@ -4163,6 +4188,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
     for (bound, call) in [
         ("CharSequence & Comparable<A>", "var x = first(id(value()), new Integer[0])"),
         ("Comparable<A>", "var x = serial(id(new Integer[0]), value())"),
+        ("Comparable<A>", r#"var x = withResult(id(value()), Test::number, () -> "s")"#),
         ("Comparable<? super A>", r#"var x = same(id(1), id("s"), list(value()))"#),
         ("Comparable<A>", r#"var x = first(id(id(value())), "s")"#),
         ("Comparable<? super A>", r#"var x = first(last(list(value())), "s")"#),

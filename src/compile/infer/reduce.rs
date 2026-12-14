@@ -780,7 +780,31 @@ impl<'e> Solver<'_, '_, 'e> {
             if scopes
                 .with_scope(ctx, node.expr, |ctx| {
                     if poly(node.expr) {
-                        attempt.functional(ctx, node.expr, &formal)
+                        attempt.functional(ctx, node.expr, &formal).or_else(|| {
+                            if !nodes.is_empty() || !failed.is_empty() || !self.uninferred_nodes {
+                                return None;
+                            }
+                            // A return constraint on the input itself may resolve
+                            // a recursive lower bound. Retry only after the other
+                            // callbacks have contributed their constraints.
+                            let Expr::MethodReference(base, name, _, _) = node.expr else {
+                                return None;
+                            };
+                            let (_, params, result) = ctx.functional_signature(&formal).ok()?;
+                            let i = ivar(&result)?;
+                            if !input_variables(&params).contains(&i)
+                                || !self.vars[i].lower.iter().filter_map(ivar)
+                                    .any(|a| self.vars[a].recursive_upper(a))
+                            {
+                                return None;
+                            }
+                            let out = ctx.exact_reference_result(base, name)?;
+                            let mut retry = self.clone();
+                            retry.compatible(&out, &result).ok()?;
+                            retry.functional(ctx, node.expr, &formal)?;
+                            attempt = retry;
+                            Some(())
+                        })
                     } else {
                         attempt.argument(ctx, node.expr, &formal)
                     }
