@@ -6,7 +6,7 @@ pub(crate) fn object_completion_site(
     origins: &[usize],
     classes: &Classes<'_>,
 ) -> Result<Option<(usize, usize)>> {
-    if classes.fail_complete.as_deref() != Some("java.lang.Object")
+    if !classes.no_system && classes.fail_complete.as_deref() != Some("java.lang.Object")
         || classes.find("java/lang/Object")?.is_some()
     {
         return Ok(None);

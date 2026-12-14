@@ -1541,6 +1541,10 @@ fn openjdk_unresolved_export_targets_follow_options_lint() {
 fn openjdk_system_none_can_compile_java_base_from_source() {
     let w = Workspace::new("jdk-system-none");
     write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "Foo.java", "package java.lang; public class Foo {}");
+    rejected(&w, "no-object", &["--system", "none", "module-info.java", "Foo.java"]);
+    write(&w.0, "Foo.java", "package java.lang; class Foo extends Bar {} class Bar {}");
+    rejected(&w, "no-root", &["--system", "none", "module-info.java", "Foo.java"]);
     write(&w.0, "java/lang/Object.java", "package java.lang; public class Object { public final native int tag(); }");
     write(&w.0, "Foo.java", "package java.lang; class Foo { Object o; }");
     accepted(&w, "base", &["--system", "none", "module-info.java", "java/lang/Object.java", "Foo.java"]);

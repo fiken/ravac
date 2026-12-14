@@ -360,16 +360,13 @@ impl<'u> Entered<'u> {
         };
         let entered = diagnostics.is_empty() || recoverable;
         if let Some((file, offset)) = compile::object_completion_site(&units, &origins, &classes)? {
-            let name = if draw_diagnostics {
-                "java.lang.Object"
+            let message = if classes.fail_complete.as_deref() == Some("java.lang.Object") {
+                let name = if draw_diagnostics { "java.lang.Object" } else { "Object" };
+                diagnostics::completion_failure(name, draw_diagnostics)
             } else {
-                "Object"
+                diagnostics::missing_class_message(&classes, "java/lang/Object", draw_diagnostics)
             };
-            diagnostics.push(located(
-                file,
-                offset,
-                diagnostics::completion_failure(name, draw_diagnostics),
-            ));
+            diagnostics.push(located(file, offset, message));
         }
         if enter_issues {
             if entered {

@@ -935,7 +935,7 @@ impl VoidTargetError {
     }
 }
 
-fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> String {
+pub(crate) fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> String {
     let file = binary.replace('/', ".");
     let mut symbol = classes.display_name(binary, raw);
     for (split, _) in binary.rmatch_indices('$') {
