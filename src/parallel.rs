@@ -311,9 +311,8 @@ mod unix {
     use std::cell::Cell;
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
     use std::sync::{Mutex, mpsc};
@@ -561,7 +560,7 @@ mod unix {
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         pub(super) escapes: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
-        commit: UnixStream,
+        commit: File,
     }
 
     impl Child {
@@ -816,8 +815,8 @@ mod unix {
         pid: libc::pid_t,
         watch: Watch,
         report: Option<File>,
-        /// Build outcome for the child. It holds the other end open until it exits.
-        commit: Option<UnixStream>,
+        /// Build outcome for the child. EOF means no more instructions.
+        commit: Option<File>,
         buffer: Vec<u8>,
         ended: bool,
     }
@@ -916,18 +915,13 @@ mod unix {
 
         let mut pipes = Vec::with_capacity(jobs);
         for _ in 0..jobs {
-            match (pipe(), UnixStream::pair()) {
-                (Ok(report), Ok((parent, child))) => {
-                    pipes.push((report, (child.into_raw_fd(), parent.into_raw_fd())));
-                }
-                (report, _) => {
-                    if let Ok((read, write)) = report {
-                        close(read);
-                        close(write);
-                    }
-                    break;
-                }
-            }
+            let Ok(report) = pipe() else { break };
+            let Ok(commit) = pipe() else {
+                close(report.0);
+                close(report.1);
+                break;
+            };
+            pipes.push((report, commit));
         }
         let mut ends: Vec<_> = ends
             .iter()
@@ -992,7 +986,7 @@ mod unix {
                     escapes: Default::default(),
                     // SAFETY: the child exclusively owns these ends.
                     report: unsafe { File::from_raw_fd(report_write) },
-                    commit: unsafe { UnixStream::from_raw_fd(commit_read) },
+                    commit: unsafe { File::from_raw_fd(commit_read) },
                 });
             }
             // SAFETY: the descriptor is valid and owned by the parent.
@@ -1003,7 +997,7 @@ mod unix {
                 watch: Watch::new(pid),
                 // SAFETY: the parent exclusively owns these ends.
                 report: Some(unsafe { File::from_raw_fd(report_read) }),
-                commit: Some(unsafe { UnixStream::from_raw_fd(commit_write) }),
+                commit: Some(unsafe { File::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
                 ended: false,
             });
@@ -1329,77 +1323,57 @@ mod unix {
             error.map_or(Ok(()), |(_, message)| Err(message))
         }
 
-        /// Tells the children that nothing more follows. Before commit, waits until each has closed
-        /// its end by exiting.
-        fn close(&mut self) {
-            for worker in &mut self.workers {
-                worker.report = None;
-                if let Some(commit) = &worker.commit {
-                    let _ = commit.shutdown(std::net::Shutdown::Write);
-                }
-            }
-            while !self.committed {
-                let mut open: Vec<_> = self
-                    .workers
-                    .iter_mut()
-                    .filter(|w| w.commit.is_some())
-                    .collect();
-                if open.is_empty() {
-                    return;
-                }
-                let mut fds: Vec<_> = open
-                    .iter()
-                    .filter_map(|w| w.commit.as_ref())
-                    .map(|commit| libc::pollfd {
-                        fd: commit.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    })
-                    .collect();
-                // SAFETY: `fds` is a valid array of the specified length.
-                let ready =
-                    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, CHECK.as_millis() as _) };
-                for (worker, fd) in open.iter_mut().zip(&fds) {
-                    match ready {
-                        0 => worker.watch.check(),
-                        1.. if fd.revents != 0 => worker.commit = None,
-                        _ => {}
-                    }
-                }
-            }
-        }
-
         fn wait(&mut self) {
             let mut peak = 0;
             let mut total = 0;
             let mut faults = 0;
             let mut abnormal = 0;
             let mut dead = Vec::new();
-            self.close();
-            for worker in self.workers.drain(..) {
-                let mut status = 0;
-                // SAFETY: a zero-initialized rusage is valid.
-                let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-                loop {
-                    // SAFETY: waits for this process's own child.
-                    let r = unsafe { libc::wait4(worker.pid, &mut status, 0, &mut usage) };
-                    if r >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                        break;
+            // Closing both pipes tells a child to stop reporting and
+            // releases it if it is waiting for the build decision.
+            for worker in &mut self.workers {
+                worker.report = None;
+                worker.commit = None;
+            }
+            // Before commit, keep checking every outstanding child, even
+            // if one is stuck. Once writes have started no child may be killed.
+            let flags = if self.committed { 0 } else { libc::WNOHANG };
+            let mut checked = Instant::now();
+            while !self.workers.is_empty() {
+                self.workers.retain_mut(|worker| {
+                    let mut status = 0;
+                    // SAFETY: a zero-initialized rusage is valid.
+                    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+                    loop {
+                        // SAFETY: waits for this process's own child.
+                        let r = unsafe { libc::wait4(worker.pid, &mut status, flags, &mut usage) };
+                        if r == 0 {
+                            return true;
+                        }
+                        if r > 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                            break;
+                        }
                     }
-                }
-                let rss = usage.ru_maxrss as u64;
-                let rss = if cfg!(target_os = "macos") {
-                    rss
-                } else {
-                    rss * 1024
-                };
-                peak = peak.max(rss);
-                total += rss;
-                faults += usage.ru_minflt as u64;
-                abnormal += usize::from(status != 0);
-                // Other children remove their files themselves.
-                if libc::WIFSIGNALED(status) || libc::WEXITSTATUS(status) == 101 {
-                    dead.push(worker.pid);
+                    let rss = usage.ru_maxrss as u64;
+                    let rss = if cfg!(target_os = "macos") { rss } else { rss * 1024 };
+                    peak = peak.max(rss);
+                    total += rss;
+                    faults += usage.ru_minflt as u64;
+                    abnormal += usize::from(status != 0);
+                    // Other children remove their files themselves.
+                    if libc::WIFSIGNALED(status) || libc::WEXITSTATUS(status) == 101 {
+                        dead.push(worker.pid);
+                    }
+                    false
+                });
+                if !self.workers.is_empty() {
+                    if checked.elapsed() >= CHECK {
+                        for worker in &mut self.workers {
+                            worker.watch.check();
+                        }
+                        checked = Instant::now();
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
                 }
             }
             if !dead.is_empty() {

@@ -545,6 +545,45 @@ fn forks_without_other_threads() {
     assert_children_succeeded(&result, &result.stderr);
 }
 
+/// A header write can fail after the children have reported clean files
+/// and are waiting for the parent to commit them.
+#[cfg(unix)]
+#[test]
+fn failed_header_write_releases_waiting_children() {
+    use std::time::{Duration, Instant};
+    let workspace = Workspace::new("forked_header_failure");
+    let files = ["A.java", "B.java", "C.java", "D.java", "E.java", "F.java"];
+    for file in files {
+        let name = file.trim_end_matches(".java");
+        let source = format!("public class {name} {{ public native int f(); }}");
+        fs::write(workspace.0.join(file), source).unwrap();
+    }
+    fs::create_dir_all(workspace.0.join("headers/C.h")).unwrap();
+    let mut compiler = ravac_with(&[("RAVAC_JOBS", "3")]);
+    let mut child = compiler
+        .current_dir(&workspace.0)
+        .args(["-h", "headers", "-d", "out"])
+        .args(files)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("compiler hung after failing to write a JNI header");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("headers/C.h"), "{stderr}");
+    assert!(stderr.contains("clean 6/6 files"), "{stderr}");
+    assert!(stderr.contains("abnormal exits 0"), "{stderr}");
+}
+
 /// A killed child cannot remove its temporary files, so the parent does.
 #[cfg(unix)]
 #[test]
