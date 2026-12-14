@@ -8179,9 +8179,15 @@ impl<'a, 'p> Context<'a, 'p> {
             let one = std::slice::from_ref(statement);
             let mut returns = vec![];
             specificity::return_expressions(one, &mut returns);
+            let depth = self.code.stack_depth();
             match self.statements(one) {
                 Ok(flows) => falls_through = flows,
-                Err(_) if returns.is_empty() => {}
+                Err(_) if returns.is_empty() => {
+                    // A failed argument can leave a receiver or earlier
+                    // operands on the probe stack. The next statement
+                    // starts with the same depth as the skipped one.
+                    self.code.set_depth(depth);
+                }
                 Err(error) => return Err(error),
             }
         }

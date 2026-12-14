@@ -4213,3 +4213,29 @@ fn supplier_results_keep_recursive_bounds_in_assignments() {
         }"#);
     assert_eq!(out, b"object number object\n");
 }
+
+#[test]
+fn nested_lambda_probes_restore_the_stack_before_exception_handlers() {
+    let output = compare_program(
+        "inference-lambda-catch-stack",
+        r#"package demo;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+class Main {
+    static <X> Supplier<X> wrap(Supplier<X> s) { return s; }
+    public static void main(String[] args) {
+        var r = IntStream.range(0, 2).mapToObj(i -> {
+            var x = i + 1;
+            return wrap(() -> {
+                System.out.print(x);
+                String s;
+                try { s = "ok"; } catch (RuntimeException e) { throw e; }
+                return s;
+            }).get();
+        }).toList();
+        System.out.println(r);
+    }
+}"#,
+    );
+    assert_eq!(output, b"12[ok, ok]\n");
+}
