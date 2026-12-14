@@ -109,7 +109,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         // up front if this build cannot split or names can collide.
         let files = inputs.len().min(emit_count);
         let can_split = splittable(binary, duplicates, draw_diagnostics, track_keys, false);
-        let schedule_output = session.ordered_output() && !defer
+        let schedule_output = session.ordered_output && !defer
             && (!session.defer_allowed || !can_split || !parallel::defers(files)
                 || session.header_dir.is_some() && super::native_headers::collides(units, classes));
         let mut schedule = binary
@@ -181,6 +181,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
             && classes.qualified_parents.is_none()
             && classes.bad_sources.is_empty()
             && parallel_safe(&units, &origins, emit_count);
+        let recovery_errors = (classes.recover_missing && session.ordered_output
+            && schedule.is_some() && !classes.entered_with_errors && !pending.is_empty())
+            .then(|| pending.iter().map(|(i, _, _)| *i).collect::<HashSet<_>>());
         // Like javac's `Log.shouldReport`, keep one error per position to suppress cascading errors in
         // an expression.
         let mut flush = |diagnostics: &mut Vec<_>,
@@ -528,6 +531,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             let before_class = diagnostics.len();
             let mut mismatches = Vec::new();
+            // A missing type in a later body enables recovery across the session,
+            // but the schedule still writes earlier classes (including nested ones).
+            if let Some(errors) = &recovery_errors {
+                classes.preserve_output.set(diagnostics.is_empty() && !errors.contains(&i));
+            }
             let output = compile::compile_shared(
                 class,
                 &classes,
@@ -977,7 +985,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         // On an unsuccessful compilation replay in phase order to
         // preserve the classes and headers preceding the first error.
-        if session.ordered_output() && schedule.is_none()
+        if session.ordered_output && schedule.is_none()
             && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
                 || !erasure_errors.is_empty() || !pending.is_empty())
         {

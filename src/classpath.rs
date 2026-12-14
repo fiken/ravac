@@ -1715,6 +1715,8 @@ pub struct Classes<'a> {
     pub hidden_sources: crate::hash::HashSet<String>,
     recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
+    /// Keep code for classes scheduled before a later body with an unresolved type.
+    pub preserve_output: std::cell::Cell<bool>,
     pub entered_with_errors: bool,
     /// Annotation values had errors; their class files are never written.
     pub annotation_errors: bool,
@@ -1891,6 +1893,7 @@ impl<'a> Classes<'a> {
             diagnostic_sources: _,
             hidden_sources: _,
             recover_missing: _,
+            preserve_output: _,
             entered_with_errors: _,
             annotation_errors: _,
             synthetic_helpers: _,
@@ -1996,6 +1999,7 @@ impl<'a> Classes<'a> {
             hidden_sources: Default::default(),
             recovered_supers: FrozenMap::default(),
             recover_missing: false,
+            preserve_output: Default::default(),
             entered_with_errors: false,
             annotation_errors: false,
             reported_pattern_features: Default::default(),

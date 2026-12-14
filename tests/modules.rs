@@ -2588,3 +2588,41 @@ fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
     }"#);
     accepted(&w, "unused", &["-cp", "lib", "T.java"]);
 }
+
+#[test]
+fn current_module_descriptor_preserves_classes_before_a_body_error() {
+    let w = Workspace::new("current-module-partial-output");
+    write(&w.0, "src/app/module-info.java", "module app {}");
+    write(&w.0, "src/app/p/Good.java", "package p; class Good {}");
+    write(&w.0, "src/app/p/Bad.java", "package p; class Bad { void f(){ broken(); } }");
+    write(&w.0, "src/lib/module-info.java", "module lib {}");
+    write(&w.0, "src/lib/q/First.java", "package q; class First {}");
+    for (name, earlier) in [("solo", &[][..]), ("batch", &["src/lib/q/First.java"][..])] {
+        accepted(&w, name, &["--module-source-path", "src", "src/app/module-info.java"]);
+        let mut args = vec!["--module-source-path", "src"];
+        args.extend(earlier);
+        args.extend(["src/app/p/Good.java", "src/app/p/Bad.java"]);
+        rejected(&w, name, &args);
+        assert!(w.0.join(format!("{name}-ravac/app/p/Good.class")).is_file());
+    }
+}
+
+#[test]
+fn missing_local_type_preserves_earlier_classes_and_native_headers() {
+    let w = Workspace::new("module-missing-local");
+    write(&w.0, "src/aux/module-info.java", "module aux {}");
+    write(&w.0, "src/aux/p/D.java",
+        "package p; class D { native int d(); Object f(){class L{} return new L();} }");
+    write(&w.0, "src/aux/p/B.java", "package p; class B { void bad(){ Missing x; } }");
+    for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+        let out = w.0.join(tool);
+        let result = compiler.current_dir(&w.0)
+            .args(["--module-source-path", "src", "-XDrawDiagnostics", "-d"]).arg(&out)
+            .arg("-h").arg(out.join("headers"))
+            .args(["src/aux/p/D.java", "src/aux/p/B.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let mut files = walk(&out);
+        files.sort();
+        assert_eq!(files, ["aux/module-info.class", "aux/p/D$1L.class", "aux/p/D.class", "headers/aux/p_D.h"]);
+    }
+}

@@ -1049,7 +1049,7 @@ pub fn compile_shared<'a>(
     if pool.invalid_parameters
         || !classes
             .stop
-            .allows(crate::phases::Phase::Generate, classes.recover_missing)
+            .allows(crate::phases::Phase::Generate, classes.recover_missing && !classes.preserve_output.get())
     {
         return Ok(None);
     }

@@ -342,6 +342,9 @@ pub struct Session<'a> {
     pub header_names: Option<&'a BatchHeaders>,
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
+    pub ordered_output: bool,
+    /// Batch progress also matters when using a current binary module descriptor.
+    pub generation_started: Option<&'a std::cell::Cell<bool>>,
     pub signatures_only: bool,
     pub draw_diagnostics: bool,
     /// Declarations Enter skips because an earlier one has the name.
@@ -351,10 +354,6 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn ordered_output(&self) -> bool {
-        !self.signatures_only && (self.header_dir.is_some() || self.module.is_some())
-    }
-
     /// The class table with this round's lint settings.
     pub fn classes(&self, lint: &Lint) -> Classes<'a> {
         let Self {

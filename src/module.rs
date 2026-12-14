@@ -239,7 +239,6 @@ impl Report {
 pub(crate) struct Compilation<'a> {
     pub unit: &'a ModuleUnit,
     pub emit_descriptor: bool,
-    pub generation_started: Option<&'a std::cell::Cell<bool>>,
     /// `--module-version`.
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],

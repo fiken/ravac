@@ -253,7 +253,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 ));
             }
         }
-        if schedule.is_none() && session.ordered_output()
+        if schedule.is_none() && session.ordered_output
             && (!diagnostics.is_empty() || lint.werror && (!report.flow_warnings.is_empty()
                 || !report.warn_warnings.is_empty()))
         {
@@ -367,11 +367,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
             // javac generates the module descriptors after Enter and
             // before attributing the ordinary classes on the module path.
             let generate = binary.stop.allows(Phase::Generate, false);
-            let early_descriptor = session.module.is_some()
-                && entered == 0 && module_errors == 0 && !has_bound_errors
+            let early_descriptor = entered == 0 && module_errors == 0 && !has_bound_errors
                 && binary.policy.is_none_or(|p| p.generates_in_batches());
             if generate && early_descriptor
-                && let Some(started) = session.module.and_then(|m| m.generation_started)
+                && let Some(started) = session.generation_started
             {
                 started.set(true);
             }

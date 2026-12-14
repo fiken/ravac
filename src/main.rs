@@ -1108,7 +1108,6 @@ fn compile_inputs(
     }
     let module = module.as_ref().filter(|_| !signatures_only).map(|unit| module::Compilation {
         unit,
-        generation_started,
         emit_descriptor,
         version: module_version.as_deref(),
         source_roots: &source_roots,
@@ -1242,6 +1241,9 @@ fn compile_inputs(
                 encoding: &encoding,
                 emit_count,
                 signatures_only,
+                ordered_output: !signatures_only
+                    && (header_dir.is_some() || current_descriptor || module.is_some()),
+                generation_started,
                 draw_diagnostics,
                 duplicates: &[],
                 module: module.as_ref(),
