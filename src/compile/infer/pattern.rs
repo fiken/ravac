@@ -97,9 +97,28 @@ pub(in crate::compile) fn pattern_type(
         let mut bounds: Vec<Type> = vec![];
         let upper = solver.vars[i].diagnostic_bounds(Bound::Upper, false);
         for bound in upper.map(|t| substitute(t, &instantiated)) {
-            if !bounds.contains(&bound) {
-                bounds.push(bound);
+            let flat = match bound {
+                Type::Intersection(bounds) => bounds,
+                bound => vec![bound],
+            };
+            for bound in flat {
+                if !bounds.contains(&bound) {
+                    bounds.push(bound);
+                }
             }
+        }
+        // javac takes all fresh variables for one class, but counts `Object` next to it unless an
+        // interface or type variable comes first.
+        let (variables, others): (Vec<_>, Vec<_>) = bounds.iter().partition(|b| ivar(b).is_some());
+        if !others.is_empty()
+            && others.iter().all(|b| match b {
+                Type::Variable(..) | Type::Capture(_) => {
+                    variables.iter().all(|v| below(&solver, &fresh, v, b, 0))
+                }
+                _ => !class_bound(classes, b),
+            })
+        {
+            continue;
         }
         let classes = bounds
             .iter()

@@ -2348,6 +2348,57 @@ public class U {
         if (i instanceof E(long x)) { }
     }
 }
+
+#[test]
+fn raw_record_patterns_infer_types_with_intersection_bounds() {
+    compare_program(
+        "record-raw-intersection-bounds",
+        r#"package demo;
+public class Main {
+    interface Nm {}
+    record V(int n) implements Nm, Comparable<V> { public int compareTo(V v) { return n - v.n; } }
+    sealed interface Range<T extends Nm & Comparable<? super T>> permits Closed, All {}
+    record Closed<X extends Nm & Comparable<? super X>>(X lo, X hi) implements Range<X> {}
+    record All<X extends Nm & Comparable<? super X>>() implements Range<X> {}
+    sealed interface S<T> permits R {}
+    record R<X extends Comparable<X>, Y extends X>(X x, Y y) implements S<X> {}
+    static String range(Range<? extends V> r) {
+        return switch (r) { case Closed(var lo, var hi) -> lo + ".." + hi; case All<?> a -> "all"; };
+    }
+    static String chained(S<?> s) { return switch (s) { case R(var x, var y) -> x + "," + y; }; }
+    public static void main(String[] args) {
+        System.out.println(range(new Closed<>(new V(1), new V(2))) + range(new All<V>()) + chained(new R<>("a", "b")));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn raw_record_patterns_with_two_class_bounds_are_not_inferred() {
+    compare_diagnostics(
+        "record-raw-class-bounds",
+        &[("Main.java", r#"class Q implements Comparable<Q> { public int compareTo(Q q) { return 0; } }
+interface Bx<T> {}
+sealed interface S<T> permits Sa, Sab {}
+sealed interface Sa<X, Y extends Comparable<? super Y>> extends S<Y> permits Sac {}
+record Sac<X extends Comparable<X>, Y extends X>(Y c0) implements Sa<Q, X> {}
+record Sab<X extends Comparable<? super Y>, Y extends X>(Y c0) implements S<X> {}
+sealed interface T<A> permits Tb {}
+sealed interface Tb<X extends Bx<? extends X>, Y> extends T<Y> permits Tbc {}
+record Tbc<X, Y extends Bx<? extends Y>>(X c0) implements Tb<Y, X> {}
+sealed interface U<A> permits R {}
+record R<X, Y extends X>(Y c) implements U<X> {}
+class Main {
+    static void a(S<?> s) { switch (s) { case Sac(var v6) -> {} case Sab(var v7) -> {} default -> {} } }
+    static String b(T<?> s) { return switch (s) { case Tbc(var v9) -> "a" + v9; }; }
+    static void c(U<? extends Number> s) { if (s instanceof R(var v)) System.out.println(v); }
+    static void d(U<?> s) { if (s instanceof R(var v)) System.out.println(v); }
+}
+"#)],
+        &[],
+    );
+}
 "#)],
         &["-Xlint:-rawtypes"],
     );
