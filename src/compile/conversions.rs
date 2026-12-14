@@ -23,21 +23,6 @@ impl Context<'_, '_> {
         })
     }
 
-    /// An erroneous arm beside a number or `null` keeps the type it was recovered with, which no
-    /// functional parameter accepts.
-    fn recovered_number(&self, a: &Type, left: &Expr, b: &Type, right: &Expr) -> bool {
-        let number = |t: &Type| {
-            let t = types::wrapper_primitive(t).unwrap_or_else(|| t.clone());
-            t.numeric() || t == Type::Boolean
-        };
-        let failed =
-            |arm: &Expr| !infer::poly_argument(self, arm) && self.evidence(arm).is_none();
-        (number(a) || number(b))
-            && (number(a) || *a == Type::Null)
-            && (number(b) || *b == Type::Null)
-            && (failed(left) || failed(right))
-    }
-
     /// Whether `isBooleanOrNumeric` accepts an arm, which may keep its type `ty` after an error in
     /// it. javac attributes the arm without the `bindings` of the condition in scope.
     pub(super) fn recovered_standalone(
@@ -48,8 +33,16 @@ impl Context<'_, '_> {
         recovered: bool,
         bindings: &[&LocalDecl],
     ) -> bool {
+        let uses_binding = |e: &Expr| matches!(e, Expr::Name(name, ..) if bindings.iter().any(|b| b.name == *name));
+        // javac can determine a method's return type without resolving a
+        // binding in its arguments, but it needs the receiver to resolve.
+        let recovered_call = !bindings.is_empty()
+            && matches!(arm, Expr::Call(receiver, _, args, _, _)
+                if !receiver.as_deref().is_some_and(|e| e.any_operand(&uses_binding))
+                    && args.iter().any(|e| e.any_operand(&uses_binding))
+                    && !self.method_variable_result(arm));
         infer::standalone_conditional(self, arm, &Expr::Null)
-            || recovered
+            || (recovered || recovered_call)
                 && match arm {
                     // A poly conditional has the type of its target.
                     Expr::Conditional(..) => ty != target,
@@ -60,9 +53,7 @@ impl Context<'_, '_> {
                     let ty = types::wrapper_primitive(ty).unwrap_or_else(|| ty.clone());
                     ty.numeric() || ty == Type::Boolean
                 }
-                && !arm.any_operand(
-                    &|e| matches!(e, Expr::Name(name, ..) if bindings.iter().any(|b| b.name == *name)),
-                )
+                && (recovered_call || !arm.any_operand(&uses_binding))
     }
 
     pub(super) fn conditional_type(
@@ -82,10 +73,7 @@ impl Context<'_, '_> {
         }
         // `conditional_value` gave a standalone conditional its own context.
         match context {
-            ConditionalContext::Assignment(target) => return Ok(target.clone()),
-            ConditionalContext::Argument(target)
-                if !self.recovered_number(a, left, b, right) =>
-            {
+            ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) => {
                 return Ok(target.clone());
             }
             _ => {}

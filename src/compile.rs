@@ -2873,18 +2873,21 @@ impl<'a, 'p> Context<'a, 'p> {
             .erased_read
             .as_ref()
             .is_some_and(|r| Some(r.offset) == erasure::read_site(no));
+        let true_bindings = condition.recovered_bindings(true);
         let ty = match context {
             ConditionalContext::Argument(target) if left_erased.is_some() || right_erased => {
                 target.clone()
             }
-            ConditionalContext::Assignment(target)
-                if (left_errors || right_errors)
+            ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
+                if (left_errors || right_errors
+                    || matches!(yes, Expr::Call(..)) && !true_bindings.is_empty()
+                    || matches!(no, Expr::Call(..)) && !false_bindings.is_empty())
                     && self.recovered_standalone(
                         &left,
                         yes,
                         target,
                         left_errors && !left_failed,
-                        &condition.recovered_bindings(true),
+                        &true_bindings,
                     )
                     && self.recovered_standalone(
                         &right,

@@ -250,8 +250,11 @@ impl<'e> Solver<'_, '_, 'e> {
         // An exact method reference constrains the function type's parameters by
         // its own declared parameter types.
         let mut exact = false;
-        if !inputs.is_empty()
-            && let Expr::MethodReference(base, name, _, _) = arg
+        // A target can remain open just because of its throws clause. In that
+        // case applicability still has to check the fixed descriptor inputs.
+        if let Expr::MethodReference(base, name, _, _) = arg
+            && (!inputs.is_empty()
+                || self.applicability_only && !params.is_empty() && proper(&result) && !proper(f))
             && let Some(declared) = ctx.reference_inputs(base, name, params.len())
             && declared.len() == params.len()
         {
@@ -452,7 +455,7 @@ impl<'e> Solver<'_, '_, 'e> {
                                 params
                                     .iter()
                                     .zip(&method.params)
-                                    .all(|(a, p)| fixed.compatible(a, p).is_ok())
+                                    .all(|(a, p)| fixed.argument_compatible(a, p).is_ok())
                                     .then_some(fixed)
                             })
                             .flatten();
@@ -462,7 +465,7 @@ impl<'e> Solver<'_, '_, 'e> {
                             let mut expanded = method.params.clone();
                             calls::expand_varargs(&mut expanded, params.len())?;
                             for (a, p) in params.iter().zip(&expanded) {
-                                self.compatible(a, p).ok()?;
+                                self.argument_compatible(a, p).ok()?;
                             }
                         } else if method.params.len() == params.len() {
                             return None;
@@ -476,12 +479,12 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut compatible = true;
         for output in outputs {
-            // A lambda's result expression and a method reference's return type are captured
-            // (JLS 18.2.1).
+            // A reference returning e.g. Class<?> supplies that type directly as a lower
+            // bound of a result variable. Capture only when comparing type arguments.
             let output = if wildcarded(&output) && proper(&output) {
                 match arg {
                     Expr::Lambda(_) => types::capture_conversion(ctx.classes, output, arg),
-                    Expr::MethodReference(base, ..) => {
+                    Expr::MethodReference(base, ..) if ivar(&result).is_none() => {
                         types::capture_at(ctx.classes, output, reference_result_site(base))
                     }
                     _ => output,

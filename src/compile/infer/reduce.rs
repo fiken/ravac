@@ -1398,7 +1398,11 @@ impl<'e> Solver<'_, '_, 'e> {
     pub(super) fn lift(&mut self, t: &Type) -> Option<Type> {
         fn markers(t: &Type, out: &mut Vec<(String, Type)>) {
             match t {
-                Type::Variable(name, bound) if name.starts_with('#') => {
+                // A fresh variable from an already resolved call is a proper type,
+                // not a legacy placeholder. Keep its identity across arguments.
+                Type::Variable(name, bound)
+                    if name.starts_with('#') && !name.starts_with(crate::syntax::FRESH_VARIABLE) =>
+                {
                     if !out.iter().any(|(n, _)| **n == **name) {
                         out.push((name.to_string(), (**bound).clone()));
                         markers(bound, out);

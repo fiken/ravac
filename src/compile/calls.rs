@@ -3287,6 +3287,11 @@ impl<'a> Context<'a, '_> {
         independent_diamond: bool,
         inferred_branch_target: &mut bool,
     ) -> Result<Option<Type>> {
+        // Before the arms are typed, their pattern variables are not in scope.
+        // Keep the target even when it is Object so a boxed arm stays boxed.
+        let binding_conditional = matches!(arg, Expr::Conditional(condition, ..)
+            if !condition.recovered_bindings(true).is_empty()
+                || !condition.recovered_bindings(false).is_empty());
         let mut nested_callback = None;
         let mut branch_reference = None;
         let mut captured_targets = vec![];
@@ -3534,7 +3539,8 @@ impl<'a> Context<'a, '_> {
                 matches!(t, Type::Parameterized(..) | Type::Intersection(_))
                     || independent_diamond && matches!(t, Type::Member(..))
                     || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
-                    || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
+                    || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index))
+                        || binding_conditional)
                     || matches!(t, Type::Array(..) if m.flags & VARARGS == 0
                         || index + 1 < m.params.len() || args.len() > m.params.len()
                         || infer::has_implicit_call_result(arg))
@@ -3573,6 +3579,8 @@ impl<'a> Context<'a, '_> {
             None
         } else if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
             || self.needs_overload_target(arg)
+            || binding_conditional
+                && methods.iter().all(|m| m.params.get(index).is_some_and(Type::reference))
         {
             let candidates: Vec<_> = methods
                 .iter()
@@ -3641,7 +3649,9 @@ impl<'a> Context<'a, '_> {
                         !method.fixed_parameters
                             && (self.uncaptured_argument(method, index, arg)
                                 || (self.pertinent_reference_branch(arg)
-                                    || infer::functional_branch(arg))
+                                    || infer::functional_branch(arg)
+                                    || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                        && target.direct_arguments().iter().any(|t| matches!(t, Type::Super(_))))
                                     && infer_target(
                                         self,
                                         method,

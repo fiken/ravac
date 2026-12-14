@@ -988,6 +988,9 @@ pub(super) fn argument_target_uncached(
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.uninferred_nodes = true;
+    // A diamond target is checked against the remaining arguments below. Resolve
+    // their wildcard return types using the invocation solver's capture rules.
+    solver.infer_captures = diamond;
     let MethodType {
         params,
         result: result_type,

@@ -1,0 +1,204 @@
+mod common;
+
+use common::compare_program;
+
+// Reduced from fiken-scenari-os, LangfuseBasicAuthRequestFilterTest.
+#[test]
+fn stream_of_wildcard_classes_accepts_a_class_literal_in_varargs() {
+    compare_program(
+        "mapped-wildcard-classes",
+        r#"package demo;
+import java.util.stream.Stream;
+
+class Main {
+    interface Provider { Class<?> value(); }
+    interface Check<E> { void contains(E... values); }
+    static <T> Check<T> check(Stream<? extends T> stream) { return values -> {}; }
+
+    public static void main(String[] args) {
+        Stream<Provider> providers = Stream.empty();
+        check(providers.map(Provider::value)).contains(String.class);
+    }
+}"#,
+    );
+}
+
+// Reduced from AssertJ's Throwables.addLineNumberToErrorMessages and Join.
+#[test]
+fn generic_method_reference_maps_captured_stream_elements() {
+    compare_program(
+        "map-captured-stream-elements",
+        r#"package demo;
+import java.util.List;
+import java.util.stream.*;
+
+class Main {
+    static <T> T identity(T value) { return value; }
+
+    static <T> List<T> copy(Stream<? extends T> input) {
+        return input.map(Main::identity).collect(Collectors.toList());
+    }
+
+    public static void main(String[] args) {
+        System.out.println(copy(Stream.of(1)));
+    }
+}"#,
+    );
+}
+
+// Reduced from Google Truth's TruthAssertThatTest.
+#[test]
+fn method_reference_preserves_wildcard_inside_stream_element() {
+    compare_program(
+        "map-wildcard-return-type",
+        r#"package demo;
+import java.util.List;
+import java.util.stream.Stream;
+
+class Main {
+    static Class<?> type(String value) { return value.getClass(); }
+
+    public static void main(String[] args) {
+        List<Class<?>> types = Stream.of("a").map(Main::type).toList();
+        System.out.println(types);
+    }
+}"#,
+    );
+}
+
+// Reduced from fastutil's Object2IntSortedMaps.Singleton.object2IntEntrySet.
+#[test]
+fn diamond_keeps_key_type_with_nested_comparator_call() {
+    compare_program(
+        "diamond-nested-comparator",
+        r#"package demo;
+import java.util.Comparator;
+import java.util.Set;
+
+class Main {
+    record Box<K>(K key) {}
+    static <T> Comparator<? super Box<T>> order(Comparator<? super T> c) { return null; }
+    static <T> Set<T> one(T item, Comparator<? super T> c) { return Set.of(item); }
+
+    static <K> void test(K key, Comparator<? super K> c) {
+        Set<Box<K>> result = one(new Box<>(key), order(c));
+        System.out.println(result);
+    }
+
+    public static void main(String[] args) {
+        test("a", String::compareTo);
+    }
+}"#,
+    );
+}
+
+// Reduced from Vavr's AbstractMapTest.shouldUnzipNil.
+#[test]
+fn repeated_lambda_parameter_keeps_the_same_recursive_type() {
+    compare_program(
+        "unzip-recursive-type",
+        r#"package demo;
+import java.util.function.Function;
+
+class Main<K> {
+    record Pair<A, B>(A a, B b) {}
+    static <A, B> Pair<A, B> pair(A a, B b) { return new Pair<>(a, b); }
+    static <T extends Comparable<T>> Main<T> empty() { return new Main<>(); }
+    <A, B> Pair<A, B> unzip(Function<Pair<K, Object>, Pair<? extends A, ? extends B>> f) { return null; }
+
+    public static void main(String[] args) {
+        empty().unzip(x -> pair(x, x));
+    }
+}"#,
+    );
+}
+
+fn check_surrogate_pair(name: &str, pair: &str) {
+    compare_program(
+        name,
+        &format!(
+            r#"package demo;
+class Main {{
+    public static void main(String[] args) {{
+        System.out.println("{pair}".codePointAt(0));
+    }}
+}}"#
+        ),
+    );
+}
+
+// Apache Commons Lang, StringUtilsTest.testEscapeSurrogatePairs.
+#[test]
+fn escaped_surrogate_pair_for_supplementary_private_use_character() {
+    check_surrogate_pair("supplementary-private-use", r"\uDBFF\uDFFD");
+}
+
+// OkHttp, HttpUrlTest.hostnameMappingLastDisallowedCodePoint.
+#[test]
+fn escaped_surrogate_pair_for_last_unicode_code_point() {
+    check_surrogate_pair("last-unicode-code-point", r"\uDBFF\uDFFF");
+}
+
+// Reduced from CaffeineCacheFromContext.newCaffeineCache.
+#[test]
+fn conditional_argument_preserves_consumer_type() {
+    compare_program(
+        "conditional-consumer",
+        r#"package demo;
+import java.util.function.Consumer;
+
+class Main implements Consumer<String> {
+    public void accept(String s) {}
+    static <K> void use(Consumer<? super K> c) {}
+
+    public static void main(String[] args) {
+        Consumer<String> c = new Main();
+        use(args.length > 0 ? c : new Main());
+    }
+}"#,
+    );
+}
+
+// N65 and its invocation-context variant.
+#[test]
+fn conditional_pattern_binding_keeps_its_boxed_value() {
+    compare_program(
+        "conditional-boxed-binding",
+        r#"package demo;
+class Main {
+    static void print(Object o) { System.out.println(o); }
+    public static void main(String[] args) {
+        Object o = 102;
+        double d = 1;
+        Object r = o instanceof Integer b ? b : d;
+        print(r);
+        print(o instanceof Integer b ? b : d);
+        print(!(o instanceof Integer b) ? d : b);
+        print(o instanceof Integer b ? Math.abs(b) : d);
+        print(o instanceof Integer b ? b.intValue() : d);
+        print(String.valueOf(o instanceof Integer b ? b + 0.0f : 1L));
+    }
+}"#,
+    );
+}
+
+// Apache Commons Lang, FailableTest.testAcceptIntConsumer.
+#[test]
+fn exact_reference_inputs_are_checked_before_inferring_throws() {
+    compare_program(
+        "exact-reference-before-throws",
+        r#"package demo;
+class Main {
+    interface I<E extends Throwable> { void run(int i) throws E; }
+    interface L<E extends Throwable> { void run(long i) throws E; }
+    static <E extends Throwable> void accept(I<E> c, int i) { System.out.println("int"); }
+    static <E extends Throwable> void accept(L<E> c, long i) { System.out.println("long"); }
+    void testInt(int i) throws Throwable {}
+
+    public static void main(String[] args) {
+        Main m = new Main();
+        accept(m::testInt, 1);
+    }
+}"#,
+    );
+}
