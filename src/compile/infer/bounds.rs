@@ -279,11 +279,15 @@ impl Var {
     /// or target has added constraints to it.
     pub(super) fn only_recursive_bounds(&self, index: usize) -> bool {
         self.eq.is_empty() && self.lower.is_empty() && self.upper.len() == self.declared_upper_count
-            && self.upper.iter().any(|bound| {
-                let mut recursive = false;
-                visit(bound, &mut |i| recursive |= i == index);
-                recursive
-            })
+            && self.recursive_upper(index)
+    }
+
+    pub(super) fn recursive_upper(&self, index: usize) -> bool {
+        self.upper.iter().take(self.declared_upper_count).any(|bound| {
+            let mut recursive = false;
+            visit(bound, &mut |i| recursive |= i == index);
+            recursive
+        })
     }
 
     pub(super) fn has_upper_target(&self) -> bool {

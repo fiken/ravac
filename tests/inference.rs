@@ -4324,3 +4324,38 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn recursive_supplier_results_keep_wildcard_overloads_and_intersection_checks() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Comparable<?> x) { return "comparable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(get(() -> value())));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-supplier-wildcard-overload", source), b"comparable\n");
+    let w = Workspace::new("recursive-supplier-intersection");
+    let file = w.0.join("Main.java");
+    let template = r#"import java.util.function.Supplier;
+class Main {
+    static <X extends BOUND> X value() { return null; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static void pick(TARGET x) {}
+    void test() { pick(get(() -> value())); }
+}"#;
+    for (bound, target) in [
+        ("Number & Comparable<X>", "Comparable<?>"),
+        ("Iterable<X>", "java.util.List<?>"),
+    ] {
+        std::fs::write(&file, template.replace("BOUND", bound).replace("TARGET", target)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let result = compiler.arg(&file).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{bound} -> {target}: {result:?}");
+        }
+    }
+}

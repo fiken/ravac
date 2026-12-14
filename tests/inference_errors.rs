@@ -2253,3 +2253,20 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn enclosing_sibling_does_not_hide_recursive_callback_applicability() {
+    compare_diagnostics(
+        "recursive-callback-inner-applicability",
+        &[("T.java", r#"import java.util.function.Supplier;
+class T {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T> T id(T arg) { return arg; }
+    static <T> T first(T a, T b) { return a; }
+    Object f() { return first(id(get(() -> value())), "s"); }
+    Object g() { return first(first(get(() -> value()), null), "s"); }
+}"#)],
+        &[],
+    );
+}

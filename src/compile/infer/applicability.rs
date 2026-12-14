@@ -1357,6 +1357,31 @@ pub(super) fn argument_target_uncached(
     {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
     }
+    // An unbounded wildcard accepts the fresh recursive result of a
+    // nullary lambda unless the target introduces another instantiation
+    // of a generic upper bound through inheritance or an intersection.
+    if nullary
+        && let Some(target @ Type::Parameterized(name, args)) = target
+        && args.iter().all(Type::unbounded_wildcard)
+        && !solver.vars.iter_from(original_vars).any(|var| {
+            let declared = var.declared_upper_count;
+            var.upper.iter().skip(declared).any(|ty| ty == target)
+                && var.upper.iter().take(declared).any(|ty| {
+                    matches!(ty, Type::Parameterized(bound, _)
+                        if (name != bound || declared > 1)
+                            && ctx.classes.is_subtype(name, bound).unwrap_or(true))
+                })
+        })
+    {
+        solver.fresh_prefix = Some(super::fresh_prefix(""));
+        solver.uninferred_nodes = true;
+    }
+    // A sibling can resolve the enclosing invocation while the callback
+    // would give an inner invocation incompatible upper bounds. That
+    // invocation still needs its own applicability check.
+    let recursive_callback = matches!(arg, Expr::Call(..))
+        && solver.vars.iter_from(original_vars).enumerate()
+            .any(|(n, var)| var.recursive_upper(original_vars + n));
     let Some(values) = solver.solve() else {
         // A recursive return bound may conflict with the invocation target even
         // when all inputs of an exact reference are fixed. Attribute it before
@@ -1390,6 +1415,7 @@ pub(super) fn argument_target_uncached(
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
+            && !(recursive_callback && args.iter().any(|arg| ctx.has_nested_callback(arg)))
             && let Some(method) = solver.lifted_method(call)
         {
             let key = covered_key(ctx, method, args, target);
