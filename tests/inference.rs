@@ -4092,6 +4092,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <A extends BOUND> A value() { return null; }
             static <A extends BOUND> A from(String s) { return null; }
             static <T> T id(T t) { return t; }
+            static <T> List<T> list(T t) { return null; }
+            static <T> T last(List<? extends T> values) { return null; }
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
@@ -4101,6 +4103,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             void run() { CALL; }
         }"#;
     for (bound, call) in [
+        ("Comparable<A>", r#"var x = first(id(id(value())), "s")"#),
+        ("Comparable<? super A>", r#"var x = first(last(list(value())), "s")"#),
         ("Number & Comparable<A>", "use(get(() -> value()))"),
         ("Runnable & Comparable<? super A>", "use(get(() -> value()))"),
         ("List<A>", "var x = first(get(() -> value()), \"s\")"),

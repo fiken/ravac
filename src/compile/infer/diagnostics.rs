@@ -2105,7 +2105,7 @@ pub(in crate::compile) fn applicability_failure(
 }
 
 /// Whether a result of `arg`, or of a lambda there, is a generic call around `depth` others.
-fn nested_calls(arg: &Expr, depth: usize) -> bool {
+pub(super) fn nested_calls(arg: &Expr, depth: usize) -> bool {
     !specificity::all_results(arg, &mut |part| match part {
         Expr::Call(_, _, args, None, _) => {
             depth > 0 && !args.iter().any(|arg| nested_calls(arg, depth - 1))

@@ -1527,10 +1527,10 @@ pub(super) fn argument_target_uncached(
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
     }
-    // A sibling can resolve the enclosing invocation while the callback
-    // would give an inner invocation incompatible upper bounds. That
-    // invocation still needs its own applicability check.
-    let recursive_callback = matches!(arg, Expr::Call(..))
+    // A sibling can resolve the enclosing invocation even when a nested
+    // chain of calls or a callback would give a recursive variable
+    // incompatible upper bounds during applicability (JLS 18.5.1).
+    let recursive_result = matches!(arg, Expr::Call(..))
         && solver.vars.iter_from(original_vars).enumerate()
             .any(|(n, var)| var.recursive_upper(original_vars + n));
     let Some(values) = solver.solution() else {
@@ -1566,7 +1566,9 @@ pub(super) fn argument_target_uncached(
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
-            && !(recursive_callback && args.iter().any(|arg| ctx.has_nested_callback(arg)))
+            && !(recursive_result && args.iter().any(|arg| {
+                ctx.has_nested_callback(arg) || nested_calls(arg, 1)
+            }))
             && let Some(method) = solver.lifted_method(call)
         {
             let key = covered_key(ctx, method, args, target);
