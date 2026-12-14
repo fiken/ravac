@@ -1212,3 +1212,20 @@ class Main {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn casts_visit_shared_interfaces_once() {
+    use std::fmt::Write;
+    let mut source = "class Main { Object a(java.util.List<String> l) { return (D40<String>) l; } }\n\
+                      interface D0<T> {} interface E0<T> {}\n"
+        .to_owned();
+    for i in 1..=40 {
+        let parents = format!("extends D{0}<T>, E{0}<T> {{}}", i - 1);
+        writeln!(source, "interface D{i}<T> {parents} interface E{i}<T> {parents}").unwrap();
+    }
+    // javac takes exponential time here.
+    let work = Workspace::new("diamond-interfaces");
+    let file = work.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    success(ravac().arg("-d").arg(&work.0).arg(&file));
+}

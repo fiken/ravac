@@ -1691,7 +1691,13 @@ impl<'c, 'p> Relations<'c, 'p> {
         })
     }
 
-    fn super_closure(&mut self, t: Id, below: &ClassRef, closure: &mut Vec<Id>) {
+    fn super_closure(
+        &mut self,
+        t: Id,
+        below: &ClassRef,
+        closure: &mut Vec<Id>,
+        seen: &mut HashSet<ClassRef>,
+    ) {
         for &parent in self.parents(t).iter() {
             let Some(name) = self.class_name(parent).cloned() else {
                 continue;
@@ -1703,8 +1709,8 @@ impl<'c, 'p> Relations<'c, 'p> {
                 if !closure.iter().any(|&c| self.class_name(c) == Some(&name)) {
                     closure.push(parent);
                 }
-            } else {
-                self.super_closure(parent, below, closure);
+            } else if seen.insert(name) {
+                self.super_closure(parent, below, closure, seen);
             }
         }
     }
@@ -1720,7 +1726,7 @@ impl<'c, 'p> Relations<'c, 'p> {
             let _ = self.classes.pass_supertypes(interface);
         }
         let mut common = vec![];
-        self.super_closure(to, &below, &mut common);
+        self.super_closure(to, &below, &mut common, &mut HashSet::default());
         let mut warn = common.is_empty();
         for other in common {
             let name = self.class_name(other).cloned();
