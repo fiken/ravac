@@ -4104,6 +4104,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Runnable & Comparable<? super A>", "use(get(() -> value()))"),
         ("List<A>", "var x = first(get(() -> value()), \"s\")"),
         ("Comparable<A>", "var x = id(map(value(), v -> value()))"),
+        ("Comparable<A>", r#"Object x = id(map("s", v -> value()))"#),
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
     ] {
         std::fs::write(&source, template.replace("BOUND", bound).replace("CALL", call)).unwrap();
@@ -4238,4 +4239,73 @@ class Main {
 }"#,
     );
     assert_eq!(output, b"12[ok, ok]\n");
+}
+
+#[test]
+fn recursive_factory_result_in_a_lambda_keeps_its_wildcard_target() {
+    let output = compare_program("recursive-factory-in-map", r#"package demo;
+import java.util.Optional;
+class Main<E extends Main<E>> {
+    static class Base<T> {
+        static <X> Base<X> of(Object a, Object b) { throw new AssertionError(); }
+    }
+    static class Desc<E extends Main<E>> extends Base<E> {
+        static <E extends Main<E>> Desc<E> of(String a, String b) { return new Desc<>(); }
+    }
+    static Optional<Desc<?>> describe(Optional<String> name) {
+        return name.map(s -> Desc.of(s, "x"));
+    }
+    public static void main(String[] args) {
+        System.out.println(describe(Optional.of("a")).isPresent());
+    }
+}"#);
+    assert_eq!(output, b"true\n");
+}
+
+#[test]
+fn recursive_results_in_identity_lambdas_and_nested_suppliers() {
+    let output = compare_program("recursive-lambda-targets", r#"package demo;
+import java.util.function.*;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T, U> U map(T value, Function<T,U> f) { return f.apply(value); }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    static <T> T first(T a, T b) { return a; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static Object direct() { return map(value(), x -> x); }
+    static Object nested() { return first(map(value(), x -> x), "s"); }
+    static String conditional(boolean flag) { return pick(get(() -> flag ? value() : null)); }
+    public static void main(String[] args) {
+        System.out.println(pick(direct()) + " " + pick(nested()));
+        System.out.println(conditional(true) + " " + conditional(false));
+    }
+}"#);
+    assert_eq!(output, b"object object\nnumber number\n");
+}
+
+#[test]
+fn lifted_upper_bound_conflicts_depend_on_the_enclosing_formal() {
+    let w = Workspace::new("lifted-upper-conflict");
+    let source = w.0.join("Test.java");
+    let template = r#"import java.util.*;
+        class Test {
+            static <X extends Number> X value() { return null; }
+            static <T> T first(T a, T b) { return a; }
+            static <T> T id(T a) { return a; }
+            static Object test() { return CALL; }
+        }"#;
+    for (call, valid) in [
+        (r#"first(value(), "s")"#, true),
+        (r#"id(first(value(), "s"))"#, false),
+        (r#"first(List.of(id(value())), List.of("s"))"#, true),
+    ] {
+        std::fs::write(&source, template.replace("CALL", call)).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let result = compiler.arg(&source).output().unwrap();
+            assert_eq!(result.status.code(), Some(i32::from(!valid)), "{call}: {result:?}");
+        }
+    }
 }

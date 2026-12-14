@@ -1176,11 +1176,14 @@ pub(super) fn argument_target_uncached(
     // result determines a callback input (e.g. groupingBy). For a nested
     // callback whose output constrains the invocation, prematurely resolving
     // a recursive bound to Object can make an invalid overload applicable.
-    // A top-level nullary lambda has no input constraints from an
-    // enclosing call. Preserve fresh bounds even in assignment contexts.
-    let standalone = ctx.argument_frames.len() == 1
-        && (matches!(arg, Expr::Lambda(l) if l.params.is_empty())
-            || target.is_none() && method.inference_target.is_none() && ctx.pool.emitting);
+    // A nullary lambda has no input to constrain. A concrete, non-generic
+    // target can still constrain its result through a nested invocation.
+    let top_level = ctx.argument_frames.len() == 1;
+    let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
+    let standalone = nullary && (top_level || matches!(target, Some(Type::Object(_))))
+        || top_level && ctx.pool.emitting && implicit_lambda(arg) && target.is_some_and(is_object)
+        || top_level && target.is_none() && method.inference_target.is_none() && ctx.pool.emitting;
+    let original_vars = solver.vars.len();
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {
         inputs.iter().any(|p| {
             let mut linked = false;
@@ -1340,6 +1343,15 @@ pub(super) fn argument_target_uncached(
             return Some(Solver::apply(&formal, &solver.solve()?));
         }
     }
+    // A generic result lifted from the lambda can introduce its own
+    // unbound E extends F<E>. Resolving E to Object loses that bound even
+    // when the target accepts F<?>. Keep the fresh type for resolution.
+    if solver.fresh_prefix.is_none() && implicit_lambda(arg)
+        && solver.vars.iter_from(original_vars).enumerate()
+            .any(|(n, var)| var.only_recursive_bounds(original_vars + n))
+    {
+        solver.fresh_prefix = Some(super::fresh_prefix(""));
+    }
     let Some(values) = solver.solve() else {
         // A recursive return bound may conflict with the invocation target even
         // when all inputs of an exact reference are fixed. Attribute it before
@@ -1495,11 +1507,28 @@ impl<'e> Solver<'_, '_, 'e> {
                 lift(&mut node);
             }
             node.uninferred_nodes = true;
-            node.solve();
-            let failed = if node.uninferred_upper { &node } else { &solved };
+            // Solving can add a concrete upper bound from a sibling
+            // argument. Retain the original link to the outer formal so
+            // that a conflict there is an applicability failure, without
+            // blaming an independently constrained nested invocation.
+            let own = self.vars.len();
+            let linked: Vec<_> = node.vars.iter_from(own).enumerate()
+                .filter(|(_, v)| {
+                    !v.has_upper_target()
+                        && !v.upper.iter().take(v.declared_upper_count).any(|t| ivar(t).is_some())
+                        && v.upper.iter().skip(v.declared_upper_count)
+                            .any(|t| ivar(t).is_some_and(|i| i < own))
+                })
+                .map(|(i, _)| own + i)
+                .collect();
+            let clean = node.failure.is_none();
+            let failed_solve = node.solve().is_none();
+            let lifted = clean && failed_solve
+                && matches!(node.failure, Some((i, Bound::Upper, Bound::Upper)) if linked.contains(&i));
+            let failed = if node.uninferred_upper || lifted { &node } else { &solved };
             rejection = Rejection {
                 reason: failed.failure_message(),
-                unsolvable: node.uninferred_upper,
+                unsolvable: node.uninferred_upper || lifted,
             };
         }
         Some(Err(rejection))

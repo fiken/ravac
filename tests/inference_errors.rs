@@ -2236,3 +2236,20 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn sibling_result_does_not_erase_an_incompatible_recursive_upper_bound() {
+    compare_diagnostics(
+        "supplier-sibling-upper-bound",
+        &[("T.java", r#"import java.util.List;
+import java.util.function.Supplier;
+class T {
+    static <X extends List<X>> X value() { return null; }
+    static <A> A get(Supplier<A> f) { return f.get(); }
+    static <B> B first(B a, B b) { return a; }
+    static void check(String s) {}
+    void test() { check(first(get(() -> value()), "s")); }
+}"#)],
+        &[],
+    );
+}
