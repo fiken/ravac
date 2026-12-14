@@ -4635,12 +4635,15 @@ class T {
 }"#;
     for bound in ["java.util.ArrayList<X>", "Enum<X>"] {
         std::fs::write(&source, template.replace("BOUND", bound)).unwrap();
-        let mut raw = ravac();
-        raw.arg("-XDrawDiagnostics");
-        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let rejected = |mut compiler: std::process::Command| {
             let result = compiler.arg(&source).output().unwrap();
             assert_eq!(result.status.code(), Some(1), "{bound}: {result:?}");
-        }
+            String::from_utf8(result.stderr).unwrap()
+        };
+        assert_eq!(rejected(ravac()), rejected(common::jdk("javac")));
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        rejected(raw);
     }
 }
 
@@ -5108,4 +5111,46 @@ class Main {
 }"#,
     );
     assert_eq!(output, b"NOOC\n");
+}
+
+#[test]
+fn lifted_recursive_lambda_keeps_the_enclosing_overload_target() {
+    let output = compare_program(
+        "recursive-lambda-selected-target",
+        r#"package demo;
+import java.util.function.Function;
+import java.util.List;
+class Main {
+    static <X extends List<X>> X list() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) { System.out.println("object"); }
+    static void pick(Integer x) { System.out.println("integer"); }
+    public static void main(String[] args) { pick(link(1, null, x -> id(list()))); }
+}"#,
+    );
+    assert_eq!(output, b"integer\n");
+}
+
+#[test]
+fn lifted_recursive_lambda_respects_an_intermediate_class_bound() {
+    let source = r#"import java.util.function.Function;
+class T {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Number x) {}
+    static void test() { pick(link(num(), null, x -> bounded(list()))); }
+}"#;
+    let workspace = Workspace::new("recursive-lambda-intermediate-bound");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let result = compiler.arg(&file).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+    }
 }

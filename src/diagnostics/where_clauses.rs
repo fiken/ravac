@@ -515,12 +515,13 @@ impl<'a> WhereClauses<'a> {
             let plural = if self.variables.len() == 1 { "" } else { ".1" };
             let key = format!("compiler.misc.where.description.typevar{plural}");
             write!(text, "\n  {}", messages::text(&key, &[&names])).unwrap();
-            let mut printer = self.plain_printer(classes);
             for (index, (_, bound, origin)) in self.variables.iter().enumerate() {
                 let name = name(index);
                 match origin {
                     Origin::Declared(scope) => {
-                        let bounds = match bound {
+                        let bound = self.plain_type(bound, *scope);
+                        let mut printer = self.plain_printer(classes);
+                        let bounds = match &bound {
                             Type::Intersection(types) => printer.print_types(types),
                             ty => printer.print(ty),
                         };

@@ -1762,6 +1762,27 @@ pub(super) fn argument_target_uncached(
         && solver.vars.iter_from(original_vars).enumerate()
             .any(|(n, var)| var.recursive_upper(original_vars + n));
     let Some(values) = solver.solution() else {
+        // A lifted recursive lambda result can conflict with the enclosing
+        // invocation even though the callback already has a proper target.
+        // Verify the whole lambda against that target before giving up.
+        if implicit_lambda(arg) && args.len() == 1 && !prefix.is_empty()
+            && ctx.argument_call.is_some()
+            && let Some(target) = target.filter(|t| !is_object(t))
+            && solver.vars.iter_from(original_vars).enumerate()
+                .any(|(n, v)| v.recursive_upper(original_vars + n))
+            && solver.vars.iter_from(original_vars).enumerate().all(|(n, v)| {
+                v.recursive_upper(original_vars + n)
+                    || v.upper.iter().take(v.declared_upper_count).all(is_object)
+            })
+            && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
+            && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
+            && !solver.fixed_callback_result(original_vars, target)
+        {
+            let formal = uncapture(&solver.instantiate(&f), arg);
+            if proper(&formal) && ctx.accepts_target(arg, &formal) {
+                return Some(formal);
+            }
+        }
         // A recursive return bound may conflict with the invocation target even
         // when all inputs of an exact reference are fixed. Attribute it before
         // reporting the return constraint, as javac does.
