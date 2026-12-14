@@ -5239,14 +5239,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 args.len()
             ));
         }
-        if has_instance == Some(true)
+        if !missing_access
+            && receiver.is_some()
             && matches!(
                 owner.name.as_str(),
                 "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
             )
             && let [method] = candidates.as_slice()
             && method.flags & (NATIVE | VARARGS) == NATIVE | VARARGS
+            && (has_instance == Some(true) || method.flags & STATIC != 0)
         {
+            if method.flags & STATIC != 0 && has_instance == Some(true) {
+                self.warn_static_by_expression(method.owner, "method", site.map(|s| s.selector));
+                self.code.op(0x57, -1);
+            }
             if let Some(types) = types {
                 for arg in &types.args {
                     check_type(arg, self.classes)?;

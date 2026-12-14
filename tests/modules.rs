@@ -1674,3 +1674,46 @@ fn openjdk_limit_modules_keeps_dependencies_and_explicit_additions() {
     write(&w.0, "Test.java", "class Test { java.sql.Date d; }");
     accepted(&w, "added", &["--limit-modules", "java.base", "--add-modules", "java.sql", "Test.java"]);
 }
+
+#[test]
+fn static_signature_polymorphic_calls_keep_argument_and_result_descriptors() {
+    let w = Workspace::new("openjdk-static-link");
+    let source = "src/java/lang/invoke/Link.java";
+    write(&w.0, source, r#"package java.lang.invoke;
+        import static java.lang.invoke.MethodHandle.linkToStatic;
+        class Link {
+            static Object imported(Object o) throws Throwable {
+                return linkToStatic(o);
+            }
+            static int call(Object o, int n, MemberName target) throws Throwable {
+                return (int) MethodHandle.linkToStatic(o, n > 0 ? 1 : 2, target);
+            }
+            static void run(Object o, int n, MemberName target) throws Throwable {
+                MethodHandle.linkToStatic(o, (int) switch(n) { case 0 -> 3; default -> n; }, target);
+            }
+        }"#);
+    for (mut compiler, dir) in [(jdk("javac"), "jdk"), (ravac(), "ours")] {
+        success(compiler.current_dir(&w.0).args(["--patch-module", "java.base=src", "-d", dir, source]));
+        let class = w.0.join(dir).join("java/lang/invoke/Link.class");
+        let output = success(jdk("javap").arg("-c").arg(class));
+        let code = String::from_utf8(output.stdout).unwrap();
+        assert!(code.contains("MethodHandle.linkToStatic:([Ljava/lang/Object;)Ljava/lang/Object;"), "{code}");
+        for ret in ["I", "V"] {
+            let descriptor = format!("MethodHandle.linkToStatic:(Ljava/lang/Object;ILjava/lang/invoke/MemberName;){ret}");
+            assert!(code.lines().any(|line| line.contains("invokestatic") && line.contains(&descriptor)), "{code}");
+        }
+    }
+}
+
+#[test]
+fn signature_polymorphic_linkers_are_inaccessible_outside_java_lang_invoke() {
+    let w = Workspace::new("openjdk-link-access");
+    write(&w.0, "T.java", r#"import java.lang.invoke.MethodHandle;
+        class T {
+            static long call() throws Throwable { return (long) MethodHandle.linkToStatic(2, 3L); }
+        }"#);
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).arg("T.java").output().unwrap();
+        assert!(!output.status.success());
+    }
+}

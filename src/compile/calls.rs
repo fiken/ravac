@@ -1828,25 +1828,26 @@ impl<'a> Context<'a, '_> {
             CallContext::Discard if polymorphic_result => Type::Void,
             _ => method.ret.clone(),
         };
+        let is_static = method.flags & STATIC != 0;
         let scope = self.locals.len();
         let spill = args.iter().any(Expr::branches);
         let stacked = spill && !args.iter().any(Expr::contains_switch);
         let spill = spill && !stacked;
         let held = self.code.held_count();
-        if stacked {
+        if stacked && !is_static {
             self.code.hold_below(vec![Held::Value(Type::Object(
                 method.owner.name.clone().into(),
             ))])?;
         }
         let mut saved = vec![];
-        if spill {
+        if spill && !is_static {
             let receiver = Type::Object(method.owner.name.clone().into());
             let slot = self.declare(&format!("<call-receiver:{scope}>"), &receiver)?;
             self.code.store(slot, &receiver)?;
             saved.push((slot, receiver));
         }
         let mut descriptor = String::from("(");
-        let mut slots = 1;
+        let mut slots = i32::from(!is_static);
         for (i, arg) in args.iter().enumerate() {
             let ty = self.polymorphic_argument(i, arg)?;
             descriptor.push_str(&ty.descriptor());
@@ -1882,7 +1883,8 @@ impl<'a> Context<'a, '_> {
         let index = self
             .pool
             .method(&method.owner.name, &method.name, &descriptor);
-        self.code.indexed(0xb6, index, result.width() - slots);
+        let opcode = if is_static { 0xb8 } else { 0xb6 };
+        self.code.indexed(opcode, index, result.width() - slots);
         Ok(result)
     }
 
