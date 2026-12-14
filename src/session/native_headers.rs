@@ -4,7 +4,6 @@ use crate::classpath::Classes;
 use crate::hash::HashMap;
 use crate::syntax::{Class, Literal, Result, Type, FINAL, NATIVE, STATIC, SYNTHETIC};
 use std::fmt::Write;
-use std::path::Path;
 
 #[derive(Clone, Copy)]
 enum Encoding {
@@ -140,34 +139,68 @@ JNIEXPORT {ret} JNICALL {symbol}
     Ok(text)
 }
 
-pub(super) fn write(dir: &Path, encoding: &crate::encoding::Encoding<'_>, units: &[Class], origins: &[usize], emit_count: usize, classes: &Classes<'_>) -> Result<()> {
-    let mut files = HashMap::default();
-    for (class, &file) in units.iter().zip(origins) {
-        if file >= emit_count || class.local.is_some() || class.anonymous.is_some()
-            || class.flags & SYNTHETIC != 0
-            || !(class.methods.iter().any(|m| m.flags & NATIVE != 0)
-                || class.fields.iter().any(|f| f.annotations.iter().any(|a| a.name == "java/lang/annotation/Native")))
-        {
-            continue;
-        }
-        let mut owner = class;
-        while let Some(parent) = owner.enclosing.as_deref().and_then(|n| classes.source_class(n)) {
-            owner = parent;
-            if owner.local.is_some() || owner.anonymous.is_some() {
-                break;
-            }
-        }
+fn needs_header(class: &Class, classes: &Classes<'_>) -> bool {
+    if class.flags & SYNTHETIC != 0
+        || !(class.methods.iter().any(|m| m.flags & NATIVE != 0)
+            || class.fields.iter().any(|f| f.annotations.iter().any(|a| a.name == "java/lang/annotation/Native")))
+    {
+        return false;
+    }
+    let mut owner = class;
+    loop {
         if owner.local.is_some() || owner.anonymous.is_some() {
-            continue;
+            return false;
         }
-        let filename = format!("{}.h", class.name.replace(['/', '$'], "_"));
-        if let Some(old) = files.insert(filename.clone(), &class.name) {
-            return Err(format!("native header file collision between {old} and {} ({filename})", class.name));
+        let Some(parent) = owner.enclosing.as_deref().and_then(|n| classes.source_class(n)) else {
+            return true;
+        };
+        owner = parent;
+    }
+}
+
+fn filename(class: &Class) -> String {
+    format!("{}.h", class.name.replace(['/', '$'], "_"))
+}
+
+/// A collision must be diagnosed in generation order, after earlier classes
+/// have been written. Keep the parallel path for the usual collision-free build.
+pub(super) fn collides(units: &[Class], classes: &Classes<'_>) -> bool {
+    let mut files = crate::hash::HashSet::default();
+    units.iter().any(|c| needs_header(c, classes) && !files.insert(filename(c)))
+}
+
+#[derive(Default)]
+pub(super) struct Headers {
+    files: HashMap<String, String>,
+}
+
+impl Headers {
+    pub(super) fn write(
+        &mut self,
+        session: &super::Session<'_>,
+        class: &Class,
+        classes: &Classes<'_>,
+    ) -> Result<Option<String>> {
+        let Some(dir) = session.header_dir else { return Ok(None) };
+        if !needs_header(class, classes) {
+            return Ok(None);
+        }
+        let filename = filename(class);
+        let name = class.name.replace('/', ".");
+        if let Some(old) = self.files.insert(filename.clone(), name.clone()) {
+            let detail = format!("native header file collision between {old} and {name} (both generate {filename})");
+            let raw = session.draw_diagnostics;
+            let symbol = if raw {
+                classes.qualified_name(&class.name)
+            } else {
+                class.member_name.clone().unwrap_or_else(|| classes.display_name(&class.name, false))
+            };
+            return Ok(Some(crate::messages::diag!(raw, "compiler.err.class.cant.write", symbol, detail)));
         }
         let text = header(class, classes)?;
         let path = dir.join(filename);
-        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, encoding.encode_source(text)))
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, session.encoding.encode_source(text)))
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(None)
     }
-    Ok(())
 }

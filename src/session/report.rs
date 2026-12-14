@@ -329,12 +329,19 @@ impl<'c, 'd> Bodies<'c, 'd> {
             if let Some(report) = module_report {
                 let _ = report.print(lint);
             }
+            let mut headers = super::native_headers::Headers::default();
             let (errors_seen, warnings_seen) = schedule.publish(
                 compiled,
                 &classes,
                 dest,
                 module_errors,
                 source_output.as_ref(),
+                |file, class| {
+                    Ok(headers.write(session, class, classes)?.map(|message| {
+                        let offset = class.hierarchy_sites.as_ref().map_or(0, |site| site.declaration);
+                        located(file, offset, message)
+                    }))
+                },
             )?;
             lint.error_count = errors_seen;
             lint.warning_count += warnings_seen;
@@ -349,9 +356,6 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             if lint.error_count != 0 {
                 return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
-            }
-            if let Some(dir) = session.header_dir {
-                super::native_headers::write(dir, session.encoding, units, origins, emit_count, classes)?;
             }
             if let Some(module) = module.filter(|_| emit_descriptor) {
                 output::write_files(&[module.class_file(binary, &classes, dest)?])?;

@@ -464,6 +464,7 @@ impl<'a> Schedule<'a> {
         dest: &Path,
         reported_errors: usize,
         source: Option<&crate::output::source::Output<'_>>,
+        mut write_header: impl FnMut(usize, &Class) -> Result<Option<Located>>,
     ) -> Result<(usize, usize)> {
         self.errors += reported_errors;
         let mut source_roots = Vec::new();
@@ -472,7 +473,7 @@ impl<'a> Schedule<'a> {
             .map(|(c, o)| (c.name.as_str(), o))
             .collect();
         let batches = self.batches();
-        for batch in batches {
+        'generate: for batch in batches {
             if self.policy.order == Order::ByFile
                 && !self.stop.allows(Phase::Attr, self.errors != 0)
             {
@@ -508,7 +509,12 @@ impl<'a> Schedule<'a> {
                         continue;
                     }
                     let mut files = Vec::with_capacity(unit.lowered.len());
-                    for (class, bytes) in unit.lowered.drain(..) {
+                    for (class, bytes) in std::mem::take(&mut unit.lowered) {
+                        if let Some(error) = write_header(unit.file, class)? {
+                            crate::output::write_files(&files)?;
+                            self.entered(vec![error]);
+                            continue 'generate;
+                        }
                         if self.policy.verbose {
                             diagnosticln!("[generate code {}]", display_name(class, classes)?);
                         }

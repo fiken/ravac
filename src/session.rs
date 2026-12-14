@@ -169,6 +169,9 @@ pub fn compile(
         emit_descriptor,
         state,
     } = entered;
+    if defer && session.header_dir.is_some() && native_headers::collides(&units, &classes) {
+        return Ok(Outcome::Restart(Reason::Deferred));
+    }
     let reparse = bodies::Reparse {
         texts,
         names: &names,
@@ -201,8 +204,13 @@ pub fn compile(
         ControlFlow::Continue(finished) => finished,
         ControlFlow::Break(outcome) => return Ok(outcome),
     };
-    if let Some(dir) = session.header_dir {
-        native_headers::write(dir, session.encoding, &units, &origins, emit_count, &classes)?;
+    if session.header_dir.is_some() {
+        let mut headers = native_headers::Headers::default();
+        for (class, &file) in units.iter().zip(&origins) {
+            if file < emit_count && let Some(error) = headers.write(session, class, &classes)? {
+                return Err(error);
+            }
+        }
     }
     let descriptor = module.as_ref().filter(|_| emit_descriptor);
     finished.outputs.write(

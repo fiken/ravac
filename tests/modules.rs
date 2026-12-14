@@ -1921,3 +1921,41 @@ fn output_directories_are_checked_in_javac_order() {
     rejected(&w, "disabled", &["-s", "bad-s", "-proc:none", "T.java"]);
     accepted(&w, "last", &["-s", "bad-s", "-s", "other", "T.java"]);
 }
+
+#[test]
+fn native_headers_are_published_in_class_generation_order() {
+    let w = Workspace::new("jni-generation-order");
+    let good = "class Good { native void ok(); }";
+    let bad = "class Bad { native void bad(); int run() { return \"oops\"; } }";
+    let collision = "class Top { static class A { static class B { native void n(); } } static class A_B { native void f(); } }";
+    for (case, source, opts) in [
+        ("partial", format!("{good} {bad}"), &[][..]),
+        ("reverse", format!("{bad} {good}"), &[][..]),
+        ("collision", collision.into(), &[][..]),
+        ("collision-then-error", format!("{collision} {bad}"), &[][..]),
+        ("scheduled", collision.into(), &["-XDcompilePolicy=simple"]),
+        ("flow", good.into(), &["-XDcompilePolicy=bytodo", "-XDshould-stop.ifNoError=FLOW"]),
+        ("print", good.into(), &["-XD-printsource"]),
+    ] {
+        write(&w.0, "Test.java", &source);
+        for raw in [false, true] {
+            let mut results = Vec::new();
+            for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+                let out = w.0.join(format!("{case}-{raw}-{tool}"));
+                let headers = out.join("headers");
+                if raw {
+                    compiler.arg("-XDrawDiagnostics");
+                }
+                let result = compiler.current_dir(&w.0)
+                    .args(opts).arg("-d").arg(&out).arg("-h").arg(&headers)
+                    .arg("Test.java").output().unwrap();
+                let mut files = walk(&out);
+                files.sort();
+                let bytes: Vec<_> = files.iter().filter(|f| f.ends_with(".h"))
+                    .map(|f| fs::read(out.join(f)).unwrap()).collect();
+                results.push((result.status.code(), String::from_utf8(result.stderr).unwrap(), files, bytes));
+            }
+            assert_eq!(results[0], results[1], "{case} raw={raw}");
+        }
+    }
+}

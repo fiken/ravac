@@ -108,6 +108,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             .policy
             .or_else(|| {
                 (binary.source_output.is_some()
+                    || session.header_dir.is_some() && !defer
                     || binary.dump_lambda_deduplication
                     || lint.listener_messages.needs_schedule(lint.werror)
                     || classes.this_escape.is_some() && lint.werror)
@@ -971,6 +972,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));
         }
         if defer {
+            // An unsuccessful -h compilation needs the phase schedule to
+            // publish the classes and headers preceding the first error.
+            if session.header_dir.is_some()
+                && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
+                    || !erasure_errors.is_empty() || !pending.is_empty())
+            {
+                return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
+            }
             restart::settle();
         }
         diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
