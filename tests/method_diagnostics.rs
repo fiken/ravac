@@ -1279,3 +1279,21 @@ fn conditionals_below_switch_arguments_are_not_unboxed() {
     let standalone = source(&format!("c ? null : {}", arm.replace("null", "k")));
     assert_eq!(compare_diagnostics("switch-argument-standalone", &[("X.java", &standalone)], &[]), "");
 }
+
+#[test]
+fn missing_variables_show_enclosing_instance_type_arguments() {
+    compare_diagnostics(
+        "missing-variable-generic-owner",
+        &[("Outer.java", r#"package p;
+class Outer<T> {
+    class Inner<U> {
+        class Leaf { void f() { Unknown.call(this); missing(); } }
+        static class Nested<V> { void f() { Unknown.call(this); } }
+        void g() {
+            class Local<W> { void f() { Unknown.call(this); } }
+        }
+    }
+}"#)],
+        &[],
+    );
+}

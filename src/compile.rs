@@ -5495,11 +5495,28 @@ impl<'a, 'p> Context<'a, 'p> {
             // here.
             let overloads =
                 self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?;
-            let Some(site) = site.filter(|_| overloads.len() == 1) else {
+            let Some(site) = site else {
                 return Err(format!("inaccessible receiver type '{}'", owner.name));
             };
             let method = &call.method;
-            self.inaccessible_method(method, method.owner, name, site)?;
+            if overloads.len() > 1 {
+                let rejected = calls::RejectedCandidates::InaccessibleReceiver(
+                    &overloads,
+                    types.map(|t| t.args.as_slice()),
+                );
+                if !self.report_inapplicable(
+                    owner,
+                    selection_receiver,
+                    rejected,
+                    input_args,
+                    None,
+                    Some(site.selector),
+                )? {
+                    return Err(format!("inaccessible receiver type '{}'", owner.name));
+                }
+            } else {
+                self.inaccessible_method(method, method.owner, name, site)?;
+            }
             self.truncate_locals(scope);
             let result = method.result.clone();
             return Ok(self.failed_call_value(context, &result, Some(site), has_instance));

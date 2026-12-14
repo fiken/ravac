@@ -1789,7 +1789,7 @@ impl<'a> Context<'a, '_> {
         let ty = match ty {
             Some(ty) => types::printed_receiver(ty).into_owned(),
             None if receiver.is_some() => Type::Object(owner.name.clone().into()),
-            None => self.class.declaration_type(),
+            None => types::instance_type(self.classes, self.class)?,
         };
         let (location_type, variable) = match receiver {
             Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => (None, None),
@@ -3571,12 +3571,16 @@ impl<'a> Context<'a, '_> {
                     };
                 }
                 let message = if inaccessible_receiver {
-                    let location = if matches!(receiver, Some(Type::Array(..))) && name == "clone" {
-                        "Array"
+                    if matches!(receiver, Some(Type::Array(..))) && name == "clone" {
+                        format!("not.def.access.class.intf.cant.access: {access_symbol}, Array")
                     } else {
-                        &declaring
-                    };
-                    format!("not.def.access.class.intf.cant.access: {access_symbol}, {location}")
+                        crate::diagnostics::receiver_member(
+                            self.classes,
+                            &access_symbol,
+                            &m.symbol_owner().name,
+                            true,
+                        ).trim_start_matches("compiler.err.").to_owned()
+                    }
                 } else if m.flags & (PRIVATE | PROTECTED) == 0 {
                     format!("not.def.public.cant.access: {access_symbol}, {declaring}")
                 } else {

@@ -1084,15 +1084,17 @@ pub(crate) fn missing_lexical_variable(
         };
     }
     let kind = owner.location_kind();
+    // A lexical lookup starts in the enclosing instance, including the
+    // type arguments of each non-static enclosing class.
+    let site = crate::types::instance_type(classes, owner)
+        .unwrap_or_else(|_| owner.declaration_type());
     if raw {
-        let location = crate::diagnostics::location_name(classes, owner, false);
+        let location = TypePrinter::new(classes).print(&site);
         format!(
             "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {location}, null)"
         )
     } else {
-        let location = TypePrinter::new(classes)
-            .qualified(false)
-            .print(&owner.declaration_type());
+        let location = TypePrinter::new(classes).qualified(false).print(&site);
         missing_symbol("variable", name, Some((kind, &location)))
     }
 }
@@ -2358,7 +2360,7 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     }
 }
 
-fn receiver_member(classes: &Classes<'_>, member: &str, owner: &str, raw: bool) -> String {
+pub(crate) fn receiver_member(classes: &Classes<'_>, member: &str, owner: &str, raw: bool) -> String {
     let location = if raw {
         classes.qualified_name(owner)
     } else {

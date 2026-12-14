@@ -2443,3 +2443,32 @@ fn a_pending_dependency_can_be_needed_by_another_implicit_signature() {
     write(&w.0, "src/aux/aux/D.java", "package aux; public class D { Missing x; }");
     accepted(&w, "initializer", &["--module-source-path", "src", "-m", "app", "-implicit:none"]);
 }
+
+#[test]
+fn inaccessible_overloads_explain_the_missing_export() {
+    let w = Workspace::new("inaccessible-overload-module");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/Api.java", "package api; public class Api { public hidden.H h; }");
+    write(&w.0, "src/lib/hidden/H.java", r#"package hidden;
+        public class H {
+            public int get() { return 0; }
+            public int get(int n) { return n; }
+        }"#);
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path", "src", "-d", "mods", "-m", "lib",
+    ]));
+    let args = ["-p", "mods", "--add-modules", "lib", "T.java"];
+    for (name, expr) in [
+        ("value", "a.h"),
+        ("call", "a.h.get()"),
+        ("reference", "(java.util.function.IntSupplier) a.h::get"),
+    ] {
+        write(&w.0, "T.java", &format!("class T {{ Object f(api.Api a) {{ return {expr}; }} }}"));
+        if name == "value" {
+            accepted(&w, name, &args);
+        } else {
+            let output = rejected(&w, name, &args);
+            assert!(output.contains("compiler.misc.not.def.access.not.exported.from.unnamed"));
+        }
+    }
+}
