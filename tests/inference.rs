@@ -3693,3 +3693,82 @@ fn diamond_lifts_returned_calls_in_the_scope_of_locals_and_patterns() {
         }"#);
     assert_eq!(output, b"[] []\n");
 }
+
+#[test]
+fn returned_method_reference_uses_inputs_fixed_by_implicit_lambda() {
+    let w = Workspace::new("ecj-435689-returned-reference");
+    let source = w.0.join("Test.java");
+    let template = r#"import java.util.function.*;
+        class Test {
+            static class Receiver { void set(String value) {} }
+            static <U> void use(Function<Receiver, Consumer<U>> f) {}
+            void run() { CALL; }
+        }"#;
+    for (call, accepted) in [
+        ("use(r -> r::set)", false),
+        ("use(r -> { return r::set; })", false),
+        ("use(r -> { if (r == null) return null; return r::set; })", false),
+        ("use((Receiver r) -> r::set)", true),
+        ("Test.<String>use(r -> r::set)", true),
+    ] {
+        std::fs::write(&source, template.replace("CALL", call)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let result = compiler.arg(&source).output().unwrap();
+            assert_eq!(result.status.success(), accepted, "{call}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn later_lambda_constrains_returned_reference_before_overload_selection() {
+    let out = compare_program("returned-reference-sibling", r#"package demo;
+        import java.util.function.*;
+        class Main {
+            static void take(Object o) {}
+            static <T> T test(Function<Integer,Consumer<T>> maker, Function<Integer,T> f) {
+                return f.apply(1);
+            }
+            static String pick(Object o) { return "Object"; }
+            static String pick(String o) { return "String"; }
+            public static void main(String[] args) {
+                var v = test(b -> Main::take, i -> "abc");
+                System.out.println(pick(v));
+            }
+        }"#);
+    assert_eq!(out, b"String\n");
+}
+
+#[test]
+fn returned_reference_keeps_checked_exception_inference() {
+    compare_program("returned-reference-throws", r#"package demo;
+        import java.util.function.Function;
+        import java.io.IOException;
+        class Main {
+            interface Sink<T,E extends Exception> { void call(T x) throws E; }
+            void take(Object value) throws IOException { System.out.println(value); }
+            static <T,E extends Exception> void use(Function<Main,Sink<T,E>> maker) throws E {
+                maker.apply(new Main()).call(null);
+            }
+            public static void main(String[] args) throws Exception {
+                use(b -> b::take);
+            }
+        }"#);
+}
+
+#[test]
+fn returned_reference_waits_for_sibling_before_inferring_throws() {
+    compare_program("returned-reference-input-throws", r#"package demo;
+        import java.util.function.Function;
+        import java.io.IOException;
+        class Main {
+            interface Sink<T,E extends Exception> { void call(T x) throws E; }
+            void take(String value) throws IOException { System.out.println(value); }
+            static <T,E extends Exception> void use(Function<Main,Sink<T,E>> maker,
+                                                   Function<Integer,T> later) throws E {
+                maker.apply(new Main()).call(later.apply(1));
+            }
+            public static void main(String[] args) throws IOException {
+                use(b -> b::take, i -> "ok");
+            }
+        }"#);
+}

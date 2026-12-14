@@ -864,11 +864,22 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::MethodReference(base, name, _, _) => !ctx.exact_reference(base, name),
             _ => false,
         };
-        let input = if implicit {
+        let mut input = if implicit {
             unresolved(&params)
         } else {
             vec![]
         };
+        // An implicit lambda returning a method reference needs the inputs
+        // of the nested descriptor before it can infer checked exceptions.
+        if implicit && lambda_returns(expr, |r| matches!(r, Expr::MethodReference(..)))
+            && let Ok((_, nested, _)) = ctx.functional_signature(&result)
+        {
+            for v in unresolved(&nested) {
+                if !input.contains(&v) {
+                    input.push(v);
+                }
+            }
+        }
         if inputs {
             input
         } else {

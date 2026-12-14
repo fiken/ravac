@@ -98,6 +98,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.compatible(&lifted, result).ok()?;
                 continue;
             }
+            if lambda.explicit_types.is_empty() && !lambda.params.is_empty()
+                && matches!(e, Expr::MethodReference(..))
+            {
+                scopes.with_scope(&probe, e, |p| self.returned_reference(p, e, result))?;
+                continue;
+            }
             let mut attempt = self.clone();
             if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
                 *self = attempt;
@@ -135,7 +141,7 @@ impl<'e> Solver<'_, '_, 'e> {
         } else {
             f
         };
-        self.functional_value(ctx, arg, f)?;
+        self.functional_value(ctx, arg, f, false)?;
         self.functional_throws(ctx, arg, f);
         Some(())
     }
@@ -231,7 +237,21 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(())
     }
 
-    fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+    // For an implicit lambda, javac checks returned method references against
+    // the inferred descriptor inputs. They can still constrain its result and
+    // throws clause, and a sibling argument may determine an input later.
+    fn returned_reference(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        if ivar(f).is_some() {
+            return self.functional(ctx, arg, f);
+        }
+        self.functional_value(ctx, arg, f, true)?;
+        self.functional_throws(ctx, arg, f);
+        Some(())
+    }
+
+    fn functional_value(
+        &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, returned: bool,
+    ) -> Option<()> {
         let ground = self.explicit_ground(ctx, arg, f)?;
         let f = ground.as_ref().unwrap_or(f);
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
@@ -261,7 +281,7 @@ impl<'e> Solver<'_, '_, 'e> {
             let known = |d: &Type| proper(d) && !d.signature().contains("T#");
             exact = declared.iter().all(known) && ctx.exact_reference(base, name);
             // JLS 18.2.1: an inexact reference gives no constraints on the parameters.
-            for (p, d) in params.iter().zip(&declared).filter(|_| exact) {
+            for (p, d) in params.iter().zip(&declared).filter(|_| exact && !returned) {
                 if known(d) {
                     let mut attempt = self.clone();
                     let constraint = if exact
@@ -330,7 +350,13 @@ impl<'e> Solver<'_, '_, 'e> {
                         None => BranchScopes::Outer,
                     };
                     if poly(body) {
-                        return scopes.with_scope(&probe, body, |p| self.functional(p, body, &result));
+                        return scopes.with_scope(&probe, body, |p| {
+                            if implicit_lambda(arg) && matches!(body, Expr::MethodReference(..)) {
+                                self.returned_reference(p, body, &result)
+                            } else {
+                                self.functional(p, body, &result)
+                            }
+                        });
                     }
                     let lifted = scopes.with_scope(&probe, body, |p| {
                         if p.standalone_call(body).ok()? {
@@ -511,15 +537,19 @@ impl<'e> Solver<'_, '_, 'e> {
 }
 
 pub(in crate::compile) fn lambda_functional_result(arg: &Expr) -> bool {
+    lambda_returns(arg, functional_result)
+}
+
+pub(super) fn lambda_returns(arg: &Expr, predicate: fn(&Expr) -> bool) -> bool {
     let Expr::Lambda(lambda) = arg else {
         return false;
     };
     match &lambda.body {
-        LambdaBody::Value(value) => functional_result(&value.expr),
+        LambdaBody::Value(value) => predicate(&value.expr),
         LambdaBody::Block(body) => {
             let mut returns = Vec::new();
             specificity::return_expressions(body, &mut returns);
-            returns.into_iter().any(functional_result)
+            returns.into_iter().any(predicate)
         }
     }
 }
