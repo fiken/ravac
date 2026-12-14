@@ -557,6 +557,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let before_formals = self.checks.signature_refs.len();
         let formals_start = self.words[self.pos].0;
         if self.peek() == "<" {
             self.header_context = Some((name.clone(), HeaderPart::Bounds));
@@ -598,6 +599,7 @@ impl<'a> Parser<'a> {
         };
         let supertypes_start = self.checks.enter_issues.len();
         let supertype_words = self.pos;
+        let refs_start = self.checks.signature_refs.len();
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
@@ -711,6 +713,19 @@ impl<'a> Parser<'a> {
             // The first lookup must search the incomplete class hierarchy.
             // Its error type suppresses further lookups in type arguments.
             in_arguments.retain(|issue| !self_selection(issue));
+        }
+        // Don't pull forward an earlier type bound, record component
+        // or type argument when completing a subsequent direct base.
+        if annotation_start < missing_start && before_formals == refs_start
+            && let Some(last) = self.checks.signature_refs[refs_start..].iter()
+                .map(|(_, offset, _)| *offset)
+                .filter(|offset| !arguments.iter().any(|r| r.contains(offset)))
+                .max()
+            && !arguments.iter().any(|r| r.start < last)
+        {
+            for issue in &mut issues[annotation_start..missing_start] {
+                issue.after_bases = last + 1;
+            }
         }
         let annotations_end = missing_start;
         let after: Vec<_> = issues.drain(annotations_end..).collect();

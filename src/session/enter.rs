@@ -409,11 +409,12 @@ impl<'u> Entered<'u> {
                         let last = !order[index + 1..].iter().any(|&(f, ..)| f == file);
                         let begin = diagnostics.len();
                         let mut file_anchored = false;
-                        for issue in syntax::missing::in_completion_order(checks, phase)
-                            .into_iter()
-                            .filter(|issue| (start..end).contains(&issue.offset))
-                        {
-                            if slot.is_none() && !issue.in_first_class() {
+                        let (ordered, first_end) = syntax::missing::in_completion_order(checks, phase);
+                        for (number, issue) in ordered.into_iter().enumerate() {
+                            if !(start..end).contains(&issue.completion_offset()) {
+                                continue;
+                            }
+                            if slot.is_none() && number >= first_end {
                                 slot = Some(diagnostics.len());
                             }
                             if syntax_positions.contains(&(file, issue.offset)) {

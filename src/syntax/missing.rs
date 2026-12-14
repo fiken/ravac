@@ -50,6 +50,7 @@ pub struct EnterIssue {
     class: usize,
     /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
+    pub(super) after_bases: usize,
     recoverable: bool,
     invalid_qualifier: bool,
     problem: Problem,
@@ -313,15 +314,18 @@ pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
 pub fn in_completion_order<'a>(
     checks: &'a super::SourceChecks,
     phase: Phase,
-) -> Vec<&'a EnterIssue> {
+) -> (Vec<&'a EnterIssue>, usize) {
     let ordered = in_order(&checks.enter_issues, phase);
     if phase != Phase::Declaration || checks.signature_refs.is_empty() || ordered.is_empty() {
-        return ordered;
+        let first = ordered.iter().take_while(|i| i.class == 0).count();
+        return (ordered, first);
     }
     let Some((bodies, refs)) = completion_refs(checks) else {
-        return ordered;
+        let first = ordered.iter().take_while(|i| i.class == 0).count();
+        return (ordered, first);
     };
-    let mut classes: Vec<usize> = ordered.iter().map(|i| i.class).collect();
+    let mut classes: Vec<_> = bodies.keys().copied().chain(ordered.iter().map(|i| i.class)).collect();
+    classes.sort_unstable();
     classes.dedup();
     let mut issues: HashMap<usize, Vec<&'a EnterIssue>> = HashMap::default();
     for issue in &ordered {
@@ -568,7 +572,8 @@ struct Completion<'a> {
 }
 
 impl<'a> Completion<'a> {
-    fn run(&self, classes: &[usize]) -> Vec<&'a EnterIssue> {
+    fn run(&self, classes: &[usize]) -> (Vec<&'a EnterIssue>, usize) {
+        let mut first_end = 0;
         let mut done = HashSet::default();
         let mut out = vec![];
         for &first in classes {
@@ -581,8 +586,11 @@ impl<'a> Completion<'a> {
             while let Some(class) = todo.pop_front() {
                 self.members(class, &mut done, &mut out, &mut todo);
             }
+            if first == 0 {
+                first_end = out.len();
+            }
         }
-        out
+        (out, first_end)
     }
 
     fn walk(
@@ -632,7 +640,7 @@ impl<'a> Completion<'a> {
             if (issue.offset < body) != header {
                 continue;
             }
-            trigger(issue.offset, done, out, todo);
+            trigger(issue.completion_offset(), done, out, todo);
             out.push(issue);
         }
         trigger(usize::MAX, done, out, todo);
@@ -688,9 +696,10 @@ impl EnterIssue {
         }
     }
 
-    /// Issue in the first class of its file, which javac completes before checking the imports.
-    pub fn in_first_class(&self) -> bool {
-        self.class == 0
+    // javac resolves annotations on the class itself after completing
+    // its direct supertypes (TypeEnter.HierarchyPhase.markDeprecated).
+    pub fn completion_offset(&self) -> usize {
+        self.offset.max(self.after_bases)
     }
 
     pub fn bad_class(&self) -> Option<&str> {
@@ -1819,6 +1828,7 @@ impl Parser<'_> {
             member_enter,
             class,
             annotation: false,
+            after_bases: 0,
             recoverable,
             invalid_qualifier: false,
             problem,

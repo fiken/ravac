@@ -396,7 +396,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         let attr_start = if (count > 0 || has_bound_errors) && before_attr > 0 {
             let early = &mut diagnostics[..before_attr];
-            early.sort_by_key(|(file, pos, _)| (attr_checks.contains(&(*file, *pos)), *file, *pos));
+            // Keep completion order for Enter diagnostics. Only attribution
+            // diagnostics share source ordering with warnings from method bodies.
+            early.sort_by_key(|(file, pos, _)| attr_checks.contains(&(*file, *pos)));
             early.partition_point(|(file, pos, _)| !attr_checks.contains(&(*file, *pos)))
         } else {
             0

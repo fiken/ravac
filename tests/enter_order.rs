@@ -616,3 +616,59 @@ fn unknown_annotations_in_bodies_allow_attribution() {
         &[],
     );
 }
+
+#[test]
+fn header_annotations_follow_direct_bases_before_type_arguments_and_import_checks() {
+    compare_diagnostics(
+        "header-annotation-queue",
+        &[("X.java", r#"import missing.pkg.*;
+@A class X extends P<Q> {}
+@B class P<T> {}
+@C class Q {}"#)],
+        &[],
+    );
+    compare_diagnostics(
+        "header-annotation-before-bound",
+        &[("X.java", "@A class X<T extends P> {} @B class P {}")],
+        &[],
+    );
+    compare_diagnostics(
+        "header-type-annotation-before-parent",
+        &[("X.java", "class X extends @A P<M> {} @B class P<T> {}")],
+        &[],
+    );
+    compare_diagnostics(
+        "header-annotation-across-files",
+        &[
+            ("X.java", "import pkg.A; @A class X extends P<String> {}"),
+            ("P.java", "import pkg.B; @B class P<T> {}"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn removal_warning_keeps_import_errors_in_completion_order() {
+    compare_diagnostics(
+        "header-annotation-before-import",
+        &[("X.java", "import missing.pkg.*; @A class X { Number field = new Long(13); }")],
+        &[],
+    );
+}
+
+#[test]
+fn completing_a_base_does_not_force_the_earlier_bounds() {
+    compare_diagnostics(
+        "header-annotation-before-other-file-bound",
+        &[
+            ("X.java", "@A class X<T extends P> extends Object {}"),
+            ("P.java", "@B class P {}"),
+        ],
+        &["-Xmaxerrs", "1"],
+    );
+    compare_diagnostics(
+        "header-annotation-before-earlier-type-argument",
+        &[("X.java", "@A class X extends R<Q> implements I {} @B class Q {} class R<T> {} interface I {}")],
+        &[],
+    );
+}
