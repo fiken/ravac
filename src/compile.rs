@@ -4448,7 +4448,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         receiver: &Type,
         owner: &Class,
-        offset: Option<usize>,
+        offset: impl FnOnce(&Self) -> Option<usize>,
     ) -> Result<Option<Type>> {
         if receiver.intersection_bounds().is_none()
             || receiver.erased().class_name().as_deref() == Some(&owner.name)
@@ -4462,7 +4462,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 &owner.name,
                 self.diagnostics.is_some(),
             )?;
-            let pos = offset.ok_or_else(|| message.clone())?;
+            let pos = offset(self).ok_or_else(|| message.clone())?;
             self.case_error(pos, BodyError::Invocation(message))?;
         }
         let ty = Type::Object(owner.name.clone().into());
@@ -5867,10 +5867,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (Some(true), false) => {
                 if let Some(ty) = &receiver_type {
-                    let offset = receiver
-                        .and_then(Expr::member_offset)
-                        .or(site.map(|s| s.selector));
-                    self.cast_intersection_receiver(ty, owner, offset)?;
+                    self.cast_intersection_receiver(ty, owner, |ctx| {
+                        site.and_then(|s| ctx.class.source.as_ref()?.grouped_argument(s.selector))
+                            .copied()
+                            .or_else(|| receiver.and_then(value_site))
+                            .or(site.map(|s| s.selector))
+                    })?;
                 }
             }
             _ => {}

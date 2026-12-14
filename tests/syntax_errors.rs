@@ -988,3 +988,19 @@ class T { public void f() { bad(); } }
         legacy,
     );
 }
+
+#[test]
+fn this_after_a_primary_is_not_an_enclosing_instance() {
+    compare(
+        "this-after-primary",
+        "X.java",
+        r#"class X {
+    X() { Missing.this.this(); }
+    Object f() { return this.this; }
+    Object g() { return (X).this; }
+    Object h() { return f().this; }
+    Object i() { return X.this; }
+}"#,
+        &[],
+    );
+}

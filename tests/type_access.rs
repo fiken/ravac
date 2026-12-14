@@ -958,3 +958,25 @@ class Use { jdk.internal.misc.Mine m; Unsafe u; jdk.internal.misc.VM vm; }"#,
     );
     assert_eq!(errors.matches("compiler.err.cant.resolve").count(), 4);
 }
+
+#[test]
+fn inaccessible_intersection_method_owner_points_to_the_receiver_call() {
+    compare_diagnostics(
+        "intersection-owner-position",
+        &[
+            ("p/Visible.java", r#"package p;
+interface Hidden { void run(); }
+public interface Visible extends Hidden {}"#),
+            ("X.java", r#"class X<T extends Number & p.Visible> {
+    T get() { return null; }
+    void f(X<T> a) {
+        a.get().run();
+        (a.get()).run();
+        ((T) a.get()).run();
+        get().run();
+    }
+}"#),
+        ],
+        &[],
+    );
+}

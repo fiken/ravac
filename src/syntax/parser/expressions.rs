@@ -1457,7 +1457,12 @@ impl<'a> Parser<'a> {
                 );
                 continue;
             }
-            if self.take("this") {
+            // Only an unparenthesized type name can qualify an enclosing
+            // instance. After another primary the selector is an identifier.
+            if self.peek() == "this" && self.words[first..self.pos].chunks(2)
+                .all(|pair| matches!(pair, [(_, name), (_, ".")] if identifier(name)))
+                && self.take("this")
+            {
                 fn path(expr: &Expr) -> Option<String> {
                     match expr {
                         Expr::Name(name, _) => Some(name.clone()),
@@ -1565,7 +1570,13 @@ impl<'a> Parser<'a> {
                 expr = Expr::erroneous(start);
                 break;
             }
-            let name = self.name()?;
+            let name = if self.peek() == "this" {
+                self.report_syntax_error(self.words[self.pos].0, DeclarationError::ThisAsIdentifier);
+                self.pos += 1;
+                error_name(self.pos - 1)
+            } else {
+                self.name()?
+            };
             let types = match types {
                 // javac moves type arguments to the next component, where new type arguments
                 // replace them.
@@ -1578,6 +1589,11 @@ impl<'a> Parser<'a> {
             };
             expr = if self.peek() == "(" || types.is_some() {
                 let selector = *offset;
+                if grouped {
+                    // The selector dot identifies the grouped receiver. The
+                    // call itself uses the opening parenthesis as its site.
+                    self.checks.grouped_arguments.insert(selector, start);
+                }
                 *offset = self.words[self.pos].0;
                 let args = self.args(*offset)?;
                 self.checks

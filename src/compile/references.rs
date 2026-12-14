@@ -4990,7 +4990,7 @@ impl<'a> Context<'a, '_> {
             }
             let read = self.code.stack_type(&owner_type);
             let capture = self
-                .cast_intersection_receiver(&owner_type, method.qualifier, Some(cast_site))?
+                .cast_intersection_receiver(&owner_type, method.qualifier, |_| Some(cast_site))?
                 .unwrap_or(match owner_type {
                     Type::Capture(_) | Type::Intersection(_) => read,
                     _ => owner_type,
