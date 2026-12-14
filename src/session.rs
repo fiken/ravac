@@ -276,6 +276,7 @@ pub struct Session<'a> {
     pub binary: &'a Libraries,
     pub dest: &'a Path,
     pub header_dir: Option<&'a Path>,
+    pub full_headers: bool,
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub draw_diagnostics: bool,

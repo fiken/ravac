@@ -139,20 +139,22 @@ JNIEXPORT {ret} JNICALL {symbol}
     Ok(text)
 }
 
-fn needs_header(class: &Class, classes: &Classes<'_>) -> bool {
-    if class.flags & SYNTHETIC != 0
-        || !(class.methods.iter().any(|m| m.flags & NATIVE != 0)
-            || class.fields.iter().any(|f| f.annotations.iter().any(|a| a.name == "java/lang/annotation/Native")))
-    {
-        return false;
+fn declares_native(class: &Class) -> bool {
+    class.methods.iter().any(|m| m.flags & NATIVE != 0)
+        || class.fields.iter().any(|f| f.annotations.iter().any(|a| a.name == "java/lang/annotation/Native"))
+}
+
+fn host<'a>(class: &'a Class, classes: &'a Classes<'_>) -> Option<&'a str> {
+    if class.flags & SYNTHETIC != 0 {
+        return None;
     }
     let mut owner = class;
     loop {
         if owner.local.is_some() || owner.anonymous.is_some() {
-            return false;
+            return None;
         }
         let Some(parent) = owner.enclosing.as_deref().and_then(|n| classes.source_class(n)) else {
-            return true;
+            return Some(&owner.name);
         };
         owner = parent;
     }
@@ -166,15 +168,24 @@ fn filename(class: &Class) -> String {
 /// have been written. Keep the parallel path for the usual collision-free build.
 pub(super) fn collides(units: &[Class], classes: &Classes<'_>) -> bool {
     let mut files = crate::hash::HashSet::default();
-    units.iter().any(|c| needs_header(c, classes) && !files.insert(filename(c)))
+    units.iter().any(|c| declares_native(c) && host(c, classes).is_some() && !files.insert(filename(c)))
 }
 
 #[derive(Default)]
 pub(super) struct Headers {
     files: HashMap<String, String>,
+    families: Option<crate::hash::HashSet<String>>,
 }
 
 impl Headers {
+    /// With -XDjavah:full a native member anywhere in a top-level class
+    /// requests headers for every non-local class in that declaration.
+    pub(super) fn full(units: &[Class], classes: &Classes<'_>) -> Self {
+        let families = units.iter().filter(|c| declares_native(c))
+            .filter_map(|c| host(c, classes)).map(str::to_owned).collect();
+        Self { families: Some(families), ..Self::default() }
+    }
+
     pub(super) fn write(
         &mut self,
         session: &super::Session<'_>,
@@ -182,7 +193,11 @@ impl Headers {
         classes: &Classes<'_>,
     ) -> Result<Option<String>> {
         let Some(dir) = session.header_dir else { return Ok(None) };
-        if !needs_header(class, classes) {
+        let needed = match &self.families {
+            Some(names) => host(class, classes).is_some_and(|name| names.contains(name)),
+            None => declares_native(class) && host(class, classes).is_some(),
+        };
+        if !needed {
             return Ok(None);
         }
         let filename = filename(class);

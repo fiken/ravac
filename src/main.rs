@@ -174,6 +174,7 @@ fn run() -> Result<ExitCode> {
         print_source,
         mut dest,
         mut header_dir,
+        full_headers,
         mut inputs,
         files,
         fault,
@@ -965,7 +966,7 @@ fn run() -> Result<ExitCode> {
     let mut qualified_parents = crate::hash::HashMap::default();
     let mut scanned_files = 0;
     let mut source_names = crate::hash::HashSet::default();
-    let mut defer_allowed = true;
+    let mut defer_allowed = !(full_headers && header_dir.is_some());
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -990,6 +991,7 @@ fn run() -> Result<ExitCode> {
                 binary: &libraries,
                 dest: &dest,
                 header_dir: header_dir.as_deref(),
+                full_headers,
                 encoding: &encoding,
                 emit_count,
                 draw_diagnostics,

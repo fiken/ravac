@@ -329,7 +329,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
             if let Some(report) = module_report {
                 let _ = report.print(lint);
             }
-            let mut headers = super::native_headers::Headers::default();
+            let mut headers = if session.full_headers && session.header_dir.is_some() {
+                super::native_headers::Headers::full(units, classes)
+            } else {
+                super::native_headers::Headers::default()
+            };
             let (errors_seen, warnings_seen) = schedule.publish(
                 compiled,
                 &classes,

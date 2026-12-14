@@ -157,6 +157,7 @@ pub struct Options<'a> {
     pub print_source: bool,
     pub dest: PathBuf,
     pub header_dir: Option<PathBuf>,
+    pub full_headers: bool,
     pub inputs: Vec<PathBuf>,
     /// The file behind each of `inputs`. `None` for a class name.
     pub files: Vec<Option<std::fs::Metadata>>,
@@ -218,6 +219,7 @@ impl<'a> Options<'a> {
         let mut print_source = false;
         let mut dest = PathBuf::from(".");
         let mut header_dir = None;
+        let mut full_headers = false;
         let mut inputs = vec![];
         let mut files = vec![];
         let mut draw_diagnostics = console::raw();
@@ -527,6 +529,8 @@ impl<'a> Options<'a> {
             } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--system=")) {
                 explicit_system = true;
                 platform = Some(PathBuf::from(path));
+            } else if arg.to_str().is_some_and(|s| s == "-XDjavah:full" || s.starts_with("-XDjavah:full=")) {
+                full_headers = true;
             } else if arg == "-h" {
                 header_dir = Some(PathBuf::from(value!("-h")));
             } else if matches!(
@@ -710,6 +714,7 @@ impl<'a> Options<'a> {
             print_source,
             dest,
             header_dir,
+            full_headers,
             inputs,
             files,
             fault,

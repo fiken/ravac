@@ -1959,3 +1959,32 @@ fn native_headers_are_published_in_class_generation_order() {
         }
     }
 }
+
+#[test]
+fn full_native_headers_cover_the_top_level_declaration() {
+    let w = Workspace::new("full-native-headers");
+    write(&w.0, "Test.java", r#"
+        class Top {
+            class Sibling {}
+            static class Inside { class Deep { native void f(); } }
+        }
+        class Other { void test() { class Local { native void g(); } } }
+        class Constants { @java.lang.annotation.Native static final int I = 42; class Child {} }
+    "#);
+    for (i, opt) in ["-XDjavah:full", "-XDjavah:full=false", "-XDjavah=full"].iter().enumerate() {
+        let mut results = Vec::new();
+        for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+            let out = w.0.join(format!("{i}-{tool}"));
+            let headers = out.join("headers");
+            let result = compiler.current_dir(&w.0).arg(opt)
+                .arg("-d").arg(&out).arg("-h").arg(&headers)
+                .arg("Test.java").output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            let mut files = walk(&headers);
+            files.sort();
+            let bytes: Vec<_> = files.iter().map(|f| fs::read(headers.join(f)).unwrap()).collect();
+            results.push((files, bytes));
+        }
+        assert_eq!(results[0], results[1], "{opt}");
+    }
+}
