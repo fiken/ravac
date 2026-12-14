@@ -442,19 +442,15 @@ impl<'a> Parser<'a> {
     }
     pub(super) fn restricted_type_warning(&mut self, pos: usize) {
         let (offset, name) = self.words[pos];
-        if name == "yield" && self.release < 14 {
-            self.checks
-                .parse_warnings
-                .push((offset, crate::lint::ParseWarning::YieldTypeName));
-        } else if self.release < 17 && matches!(name, "sealed" | "permits")
-            || self.release < 16 && name == "record"
-            || self.release < 10 && name == "var"
-        {
-            self.warnings.events.push(crate::lint::Warning {
-                offset,
-                kind: crate::lint::WarningKind::RestrictedType(name.into()),
-            });
-        }
+        let name = match name {
+            "var" if self.release < 10 => "var",
+            "yield" if self.release < 14 => "yield",
+            "record" if self.release < 16 => "record",
+            "sealed" if self.release < 17 => "sealed",
+            "permits" if self.release < 17 => "permits",
+            _ => return,
+        };
+        self.checks.parse_warnings.push((offset, crate::lint::ParseWarning::RestrictedType(name)));
     }
     /// Name of a type or type parameter being declared. javac reports restricted type names and
     /// continues parsing.

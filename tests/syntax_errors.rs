@@ -955,3 +955,36 @@ record var(int x) { var {} }
         &["--release", "11", "-Xlint:-options"],
     );
 }
+
+#[test]
+fn future_type_names_warn_in_source_order_before_attribution() {
+    let legacy = &["--release", "8", "-Xlint:-options"];
+    compare(
+        "future-type-name-warnings",
+        "T.java",
+        r#"class record { record() {} }
+class var { var() {} }
+class yield { yield() {} }
+class T { public void f() { bad(); } }
+"#,
+        legacy,
+    );
+    compare(
+        "future-type-name-and-feature",
+        "T.java",
+        "class record {} class T { void f() { record r = null; } }",
+        legacy,
+    );
+    compare(
+        "future-type-name-and-lexical-error",
+        "T.java",
+        "class record {} class T { int x = #; } class sealed {}",
+        legacy,
+    );
+    compare(
+        "future-type-name-and-delayed-error",
+        "T.java",
+        "class T { void f(void x) {} } class record {}",
+        legacy,
+    );
+}

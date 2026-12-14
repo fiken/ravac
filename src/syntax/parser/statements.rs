@@ -1452,8 +1452,7 @@ impl<'a> Parser<'a> {
         let type_start = self.words[self.pos].0;
         let type_token = self.pos;
         let issues = self.checks.enter_issues.len();
-        let warnings = self.warnings.events.len();
-        let yield_warnings = self.checks.parse_warnings.len();
+        let warnings = self.checks.parse_warnings.len();
         let var = self.release >= 10 && self.peek() == "var";
         let ty = if var
             && self
@@ -1530,16 +1529,10 @@ impl<'a> Parser<'a> {
                 Deferral::new(first..type_start, first, 1),
             ]);
         }
-        // Before Java 10, javac warns about the type `var` at the local variable's name.
-        for warning in &mut self.warnings.events[warnings..] {
-            if warning.offset == type_start
-                && matches!(&warning.kind, crate::lint::WarningKind::RestrictedType(n) if n == "var")
-            {
-                warning.offset = name_offset;
-            }
-        }
-        for (offset, warning) in &mut self.checks.parse_warnings[yield_warnings..] {
-            if *offset == type_start && matches!(warning, crate::lint::ParseWarning::YieldTypeName)
+        // javac warns about these type names at the local variable's name.
+        for (offset, warning) in &mut self.checks.parse_warnings[warnings..] {
+            if *offset == type_start
+                && matches!(warning, crate::lint::ParseWarning::RestrictedType(_))
             {
                 *offset = name_offset;
             }

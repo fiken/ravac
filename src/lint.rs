@@ -72,7 +72,7 @@ pub(crate) fn warn(
 #[derive(Clone, Copy)]
 pub(crate) enum ParseWarning {
     Underscore,
-    YieldTypeName,
+    RestrictedType(&'static str),
     YieldInvocation,
     YieldReference,
 }
@@ -81,12 +81,15 @@ impl ParseWarning {
     pub(crate) fn message(self, raw: bool) -> String {
         match self {
             Self::Underscore => warn(raw, None, "compiler.warn.underscore.as.identifier", &[]),
-            Self::YieldTypeName => warn(
-                raw,
-                None,
-                "compiler.warn.restricted.type.not.allowed",
-                &[&"yield", &14],
-            ),
+            Self::RestrictedType(name) => {
+                let (key, release) = match name {
+                    "var" => ("compiler.warn.restricted.type.not.allowed", 10),
+                    "yield" => ("compiler.warn.restricted.type.not.allowed", 14),
+                    "record" => ("compiler.warn.restricted.type.not.allowed.preview", 14),
+                    _ => ("compiler.warn.restricted.type.not.allowed.preview", 15),
+                };
+                warn(raw, None, key, &[&name, &release])
+            }
             Self::YieldInvocation => warn(raw, None, "compiler.warn.invalid.yield", &[]),
             Self::YieldReference => warn(
                 raw,
@@ -283,7 +286,6 @@ pub(crate) enum WarningKind {
         diagnostic: String,
         description: String,
     },
-    RestrictedType(String),
     YieldReference,
     ExtraneousSemicolon,
     Strictfp,
@@ -896,14 +898,6 @@ impl WarningKind {
                 ));
             }
             Self::YieldReference => return Some(ParseWarning::YieldReference.message(raw).into()),
-            Self::RestrictedType(name) => {
-                let (key, release) = match name.as_str() {
-                    "var" => ("compiler.warn.restricted.type.not.allowed", 10),
-                    "record" => ("compiler.warn.restricted.type.not.allowed.preview", 14),
-                    _ => ("compiler.warn.restricted.type.not.allowed.preview", 15),
-                };
-                return Some(warn(raw, None, key, &[name, &release]));
-            }
             Self::ExtraneousSemicolon => {
                 return Some(warn(raw, None, "compiler.warn.extraneous.semicolon", &[]));
             }
@@ -1170,6 +1164,9 @@ impl Lint {
         deferred: &HashSet<(usize, usize)>,
         located: impl Fn(usize, usize, String) -> Located,
     ) {
+        // Imports are checked after parsing, including when attribution
+        // continues past a recoverable parse error.
+        let floor = self.preview.imports.last().map_or(0, |(i, _)| *i);
         let (start, end) = self.preview.completion_errors;
         let end = end.min(entered.len());
         let start = start.min(end);
@@ -1200,7 +1197,7 @@ impl Lint {
                 if self.warning_count < self.warning_limit.0 {
                     self.preview
                         .imports
-                        .push((slot, located(file, event.offset, message).2.text));
+                        .push((slot.max(floor), located(file, event.offset, message).2.text));
                 }
                 self.warning_count += 1;
             }
@@ -1382,9 +1379,7 @@ impl Lint {
                     WarningKind::InitializerReference(..) => Category::InitializerReference,
                     WarningKind::InexactVarargs(..) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
-                    WarningKind::YieldReference | WarningKind::RestrictedType(_) => {
-                        Category::RestrictedType
-                    }
+                    WarningKind::YieldReference => Category::RestrictedType,
                     WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::DanglingDocComment(_) => Category::DanglingDocComments,

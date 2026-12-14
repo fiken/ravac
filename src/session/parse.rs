@@ -212,7 +212,9 @@ impl<'s> Parsed<'s> {
                                 }
                             }
                             let (_, _, mut message) = located(i, offset, issue.message(draw_diagnostics));
-                            if track_keys && !draw_diagnostics {
+                            if matches!(issue, diagnostics::DeclarationError::Feature(..))
+                                || track_keys && !draw_diagnostics
+                            {
                                 message = message.with_raw(&issue.message(true));
                             }
                             let order = if has_lexical_errors && !issue.semantic() {
@@ -565,17 +567,23 @@ impl ParseState {
         let mut semantic_errors = 0;
         let mut parse_werror = false;
         let mut after_parse_werror = vec![];
-        if release < 14 {
+        let warning_base = lint.preview.warnings.len();
+        let mut warning_sites = vec![];
+        if release < 17 {
             let before_parse = lint.warning_count;
             for (file, checks) in source_checks.iter_mut().enumerate() {
                 checks.parse_warnings.sort_by_key(|w| w.0);
                 checks.parse_warnings.dedup_by_key(|w| w.0);
                 for &(offset, warning) in &checks.parse_warnings {
+                    let count = lint.warning_count;
                     lint.enter_warning(
                         located(file, offset, warning.message(draw_diagnostics).into())
                             .2
                             .text,
                     );
+                    if count < lint.warning_count {
+                        warning_sites.push((file, offset));
+                    }
                 }
                 if !checks
                     .enter_issues
@@ -617,28 +625,11 @@ impl ParseState {
                 && diagnostics.is_empty()
                 && errors.is_empty();
         }
-        if has_lexical_errors && !recover_lexical {
-            if binary.discovering() {
-                return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
-            }
-            // As after syntax errors below, javac does not reach most attribution errors.
-            let mut after_parse = vec![];
-            for (index, report) in std::mem::take(checked).into_iter().rev() {
-                let diagnostic = diagnostics.remove(index);
-                if report {
-                    after_parse.push(diagnostic);
-                }
-            }
-            diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
-            diagnostics.extend(after_parse.into_iter().rev());
-            return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
-                &diagnostics,
-                &[],
-                &[],
-                lint,
-            ))));
+        let lexical_failure = has_lexical_errors && !recover_lexical;
+        if lexical_failure && binary.discovering() {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
         }
-        if syntax_errors || syntax_failed {
+        if lexical_failure || syntax_errors || syntax_failed {
             let mut after_parse = vec![];
             for (index, report) in std::mem::take(checked).into_iter().rev() {
                 let diagnostic = diagnostics.remove(index);
@@ -661,6 +652,34 @@ impl ParseState {
                 }
             }
             semantic_errors = checked.len();
+        }
+        if !parse_werror && !warning_sites.is_empty() {
+            // javac interleaves parser warnings and errors in token order.
+            // A feature check precedes the type name check on the same token.
+            // Deferred declaration checks do not precede parser warnings.
+            let parse_end = checked.first().map_or(diagnostics.len(), |&(i, _)| i);
+            let mut slot = 0;
+            let range = warning_base..warning_base + warning_sites.len();
+            for (site, warning) in warning_sites.into_iter().zip(lint.preview.warnings.drain(range)) {
+                while let Some((file, offset, msg)) = diagnostics[..parse_end].get(slot) {
+                    let at = (*file, *offset);
+                    let feature = msg.key.as_deref()
+                        .is_some_and(|key| key.starts_with("compiler.err.feature.not.supported.in.source"));
+                    if at > site || at == site && !feature {
+                        break;
+                    }
+                    slot += 1;
+                }
+                lint.preview.imports.push((slot, warning));
+            }
+        }
+        if lexical_failure {
+            return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
+                &diagnostics,
+                &[],
+                &[],
+                lint,
+            ))));
         }
         if let Some(report) = &binary.module_failure
             && !binary.discovering()
