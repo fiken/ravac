@@ -291,8 +291,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn failure_clauses(&mut self) -> Option<WhereClauses<'c>> {
+        self.failure_clauses_with_labels(false)
+    }
+
+    fn failure_clauses_with_labels(&mut self, plain: bool) -> Option<WhereClauses<'c>> {
         let mut clauses = WhereClauses::default();
-        if self.classes.where_clauses || self.classes.disambiguate_tvars {
+        if plain || self.classes.where_clauses || self.classes.disambiguate_tvars {
             let trace = self.trace.as_ref()?;
             let (failed, first, second) = self.failure?;
             let mut collect = |i: usize| {
@@ -307,10 +311,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     visit(ty, &mut collect);
                 }
             }
-            if self.classes.disambiguate_tvars {
+            if plain || self.classes.disambiguate_tvars {
                 for (i, var) in self.vars.iter_mut().enumerate() {
                     if let Some(scope) = trace.declaration(i)
-                        && let Some(label) = clauses.variable_label(&var.name, scope)
+                        && let Some(label) = (if plain {
+                            clauses.plain_name(&var.name, scope)
+                        } else {
+                            clauses.variable_label(&var.name, scope)
+                        })
                     {
                         var.name = label;
                     }
@@ -2133,6 +2141,16 @@ pub(in crate::compile) fn unsolvable_callbacks(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<(String, Option<String>)> {
+    callback_failure(ctx, method, receiver, args, true)
+}
+
+pub(in crate::compile) fn callback_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    upper_only: bool,
+) -> Option<(String, Option<String>)> {
     if method.fixed_parameters || !method.generic()
         || !args.iter().any(|arg| poly(arg) || nested_calls(arg, 1))
     {
@@ -2141,6 +2159,10 @@ pub(in crate::compile) fn unsolvable_callbacks(
     let mut solver = Solver::new(ctx.classes);
     if ctx.diagnostics.is_none() {
         solver.origins = Some(vec![]);
+    }
+    if !upper_only {
+        solver.trace = Some(Box::default());
+        solver.proper_first = true;
     }
     solver.jls = true;
     solver.infer_captures = true;
@@ -2153,13 +2175,26 @@ pub(in crate::compile) fn unsolvable_callbacks(
             nodes.push(Deferred::outer(arg, param));
         }
     }
-    let failed = solver.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
-    if !failed.is_empty() || solver.solve().is_some() || !solver.uninferred_upper {
+    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), !upper_only)?;
+    if failed.is_empty() && solver.solve().is_some()
+        || upper_only && (!failed.is_empty() || !solver.uninferred_upper)
+    {
         return None;
     }
     let raw = solver.failure_message()?;
     let plain = if ctx.diagnostics.is_none() {
-        Some(solver.format_failure(false, true)?)
+        let clauses = if !upper_only {
+            solver.trace.as_mut()?.methods = solver.origins.take()?;
+            solver.failure_clauses_with_labels(true)
+        } else {
+            None
+        };
+        let mut reason = solver.format_failure(false, true)?;
+        if let Some(clauses) = clauses {
+            reason = reason.replace('\n', "\n    ");
+            reason.push_str(&clauses.render_plain(solver.classes));
+        }
+        Some(reason)
     } else {
         None
     };

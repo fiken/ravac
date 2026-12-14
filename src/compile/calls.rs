@@ -5358,6 +5358,39 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        let returns_void = |i: usize| {
+            let param = methods[i].functional_parameter(0)?;
+            let (_, _, result) = self.functional_signature(&param).ok()?;
+            Some(result == Type::Void)
+        };
+        // The result of a statement-expression lambda can be discarded
+        // by a void descriptor. Once javac selects the value descriptor,
+        // failure to infer its result does not reopen overload selection.
+        if !matches!(selected, Ok(Some(_)))
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && matches!(args, [Expr::Lambda(l)] if l.params.is_empty())
+            && returns_void(index) == Some(false)
+            && applicable.iter().any(|&i| returns_void(i) == Some(true))
+        {
+            if selected.is_err() && self.pool.emitting && !self.probing_types
+                && self.diagnostic_count() == first
+                && self.classes.plain_failure.borrow().is_none()
+                && let Some(paren) = self.call_parens.last().copied().flatten()
+                && let Some((reason, plain)) =
+                    infer::callback_failure(self, &methods[index], receiver.ty(), args, false)
+            {
+                let raw = || format!("compiler.err.prob.found.req: {reason}");
+                if let Some(plain) = plain {
+                    let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
+                    self.classes.plain_attr_error(paren, message, raw);
+                } else {
+                    self.case_error(paren, BodyError::Invocation(raw()))?;
+                }
+                return Ok(ControlFlow::Break(None));
+            }
+            return selected.map(|_| ControlFlow::Break(None));
+        }
         match selected {
             Ok(Some(call)) => return Ok(ControlFlow::Break(Some(call.offset(index)))),
             // javac reports the failure against the chosen overload.

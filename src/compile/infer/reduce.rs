@@ -716,8 +716,18 @@ impl<'e> Solver<'_, '_, 'e> {
     pub(super) fn reduce_nodes(
         &mut self,
         ctx: &Context<'_, '_>,
+        nodes: Vec<Deferred<'e>>,
+        scopes: &BranchScopes,
+    ) -> Option<Vec<*const Expr>> {
+        self.reduce_nodes_until_failure(ctx, nodes, scopes, false)
+    }
+
+    pub(super) fn reduce_nodes_until_failure(
+        &mut self,
+        ctx: &Context<'_, '_>,
         mut nodes: Vec<Deferred<'e>>,
         scopes: &BranchScopes,
+        stop: bool,
     ) -> Option<Vec<*const Expr>> {
         let mut failed = vec![];
         loop {
@@ -779,6 +789,11 @@ impl<'e> Solver<'_, '_, 'e> {
             {
                 *self = attempt;
             } else {
+                if stop && attempt.failure.is_some() {
+                    *self = attempt;
+                    failed.push(std::ptr::from_ref(node.expr));
+                    return Some(failed);
+                }
                 if self.node_failure.is_none() {
                     self.node_failure = attempt.failure_message();
                 }

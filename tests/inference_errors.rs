@@ -2328,3 +2328,27 @@ fn wildcard_intersection_arguments_match_direct_assignments() {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn failed_callable_inference_does_not_fall_back_to_runnable() {
+    let source = r#"import java.util.concurrent.Callable;
+import java.util.function.Function;
+class T {
+    static <A extends String> A value() { return null; }
+    static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
+    static void submit(Runnable r) {}
+    static <T extends Number> void submit(Callable<T> c) {}
+    void test() { submit(() -> map(value(), v -> v)); }
+}"#;
+    let w = common::Workspace::new("callable-inference-failure");
+    std::fs::write(w.0.join("T.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).arg("T.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let mut raw = common::ravac();
+    raw.arg("-XDrawDiagnostics");
+    run(raw);
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

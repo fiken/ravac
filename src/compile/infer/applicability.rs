@@ -1467,6 +1467,18 @@ pub(super) fn argument_target_uncached(
     {
         return Some(uncapture(&formal, arg));
     }
+    // A speculative attribution of a nested callback can lose the fresh
+    // variable of its input. Use the solved functional type when checking
+    // the body of a nullary lambda against the selected method.
+    if let Expr::Lambda(lambda) = arg
+        && lambda.params.is_empty()
+        && let LambdaBody::Value(body) = &lambda.body
+        && let Expr::Call(_, _, inputs, None, _) = &body.expr
+        && inputs.iter().any(|input| matches!(input, Expr::Call(..)) && poly_argument(ctx, input))
+        && ctx.has_nested_callback(&body.expr)
+    {
+        return Some(uncapture(&formal, arg));
+    }
     // So is an explicit lambda whose parameter types fit the target.
     if let Expr::Lambda(lambda) = arg
         && !lambda.explicit_types.is_empty()

@@ -4445,3 +4445,21 @@ fn wildcard_target_precedes_declared_intersection_bounds() {
         }"#);
     assert_eq!(output, b"object\ncomparable\n");
 }
+
+#[test]
+fn value_lambda_keeps_the_selected_overload_with_recursive_inputs() {
+    let output = compare_program("recursive-callable", r#"package demo;
+        import java.util.concurrent.Callable;
+        import java.util.function.Function;
+        public class Main {
+            static <A extends Comparable<A>> A value() { return null; }
+            static <T,R> R map(T t, Function<? super T,? extends R> f) { return f.apply(t); }
+            static void submit(Runnable r) { System.out.println("Runnable"); }
+            static <T> void submit(Callable<T> c) { System.out.println("Callable"); }
+            public static void main(String[] args) {
+                submit(() -> map(value(), v -> v));
+                submit(() -> { map(value(), v -> v); });
+            }
+        }"#);
+    assert_eq!(output, b"Callable\nRunnable\n");
+}
