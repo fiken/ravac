@@ -1017,6 +1017,12 @@ fn run() -> Result<ExitCode> {
                 }
                 continue;
             }
+            Ok(Outcome::Restart(Reason::OrderedHeaders)) => {
+                debug_assert!(defer_allowed && header_dir.is_some());
+                defer_allowed = false;
+                console::skip(console::printed() - printed);
+                continue;
+            }
             Ok(Outcome::Restart(Reason::QualifiedParents)) => {
                 debug_assert_ne!(qualified_parents.len(), resolved);
                 continue;

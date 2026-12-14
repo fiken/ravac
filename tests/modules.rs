@@ -1988,3 +1988,32 @@ fn full_native_headers_cover_the_top_level_declaration() {
         assert_eq!(results[0], results[1], "{opt}");
     }
 }
+
+#[test]
+fn eager_native_headers_replay_errors_in_generation_order() {
+    let w = Workspace::new("eager-native-headers");
+    let mut files = Vec::new();
+    for i in 0..40 {
+        let path = format!("T{i}.java");
+        write(&w.0, &path, &format!("class T{i} {{ native int f(); }}"));
+        files.push(path);
+    }
+    for (name, body) in [
+        ("valid", "native int ok();"),
+        ("error", "int bad() { return \"x\"; }"),
+        ("warning", "int divide() { return 1 / 0; }"),
+    ] {
+        write(&w.0, "T20.java", &format!("class T20 {{ {body} }}"));
+        let mut results = Vec::new();
+        for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+            let dir = w.0.join(format!("{name}-{tool}"));
+            let output = compiler.current_dir(&w.0).env("RAVAC_JOBS", "1")
+                .args(["-Xlint:rawtypes,divzero", "-Werror", "-d"]).arg(&dir)
+                .arg("-h").arg(dir.join("headers")).args(&files).output().unwrap();
+            let mut generated = walk(&dir);
+            generated.sort();
+            results.push((output.status.code(), String::from_utf8(output.stderr).unwrap(), generated));
+        }
+        assert_eq!(results[0], results[1], "{name}");
+    }
+}

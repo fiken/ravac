@@ -104,11 +104,19 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 draw_diagnostics,
             )
         };
+        // -Xlint:rawtypes and -Xlint:classfile need eagerly parsed bodies
+        // but can still use the parallel writer. Only order header writes
+        // up front if this build cannot split or names can collide.
+        let files = inputs.len().min(emit_count);
+        let can_split = splittable(binary, duplicates, draw_diagnostics, track_keys, false);
+        let schedule_headers = session.header_dir.is_some() && !defer
+            && (!session.defer_allowed || !can_split || !parallel::defers(files)
+                || super::native_headers::collides(units, classes));
         let mut schedule = binary
             .policy
             .or_else(|| {
                 (binary.source_output.is_some()
-                    || session.header_dir.is_some() && !defer
+                    || schedule_headers
                     || binary.dump_lambda_deduplication
                     || lint.listener_messages.needs_schedule(lint.werror)
                     || classes.this_escape.is_some() && lint.werror)
@@ -159,14 +167,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         let mut nested_class_errors = false;
         let mut compiled = vec![];
         let mut reported = HashSet::default();
-        let files = inputs.len().min(emit_count);
-        let parallel = splittable(
-            binary,
-            duplicates,
-            draw_diagnostics,
-            track_keys,
-            false,
-        ) && schedule.is_none()
+        let parallel = can_split && schedule.is_none()
             && pending.is_empty()
             && diagnostics.is_empty()
             && errors.is_empty()
@@ -971,15 +972,15 @@ impl<'c, 'd> Bodies<'c, 'd> {
             split.abort();
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));
         }
+        // On an unsuccessful -h compilation replay in phase order to
+        // preserve the classes and headers preceding the first error.
+        if session.header_dir.is_some() && schedule.is_none()
+            && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
+                || !erasure_errors.is_empty() || !pending.is_empty())
+        {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedHeaders)));
+        }
         if defer {
-            // An unsuccessful -h compilation needs the phase schedule to
-            // publish the classes and headers preceding the first error.
-            if session.header_dir.is_some()
-                && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
-                    || !erasure_errors.is_empty() || !pending.is_empty())
-            {
-                return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
-            }
             restart::settle();
         }
         diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));

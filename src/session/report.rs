@@ -253,6 +253,12 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 ));
             }
         }
+        if schedule.is_none() && session.header_dir.is_some()
+            && (!diagnostics.is_empty() || lint.werror && (!report.flow_warnings.is_empty()
+                || !report.warn_warnings.is_empty()))
+        {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedHeaders)));
+        }
         let count = report.warnings.len();
         for (name, output) in classes.local_outputs.take() {
             compiled.push((classes.get(&name)?, output));
