@@ -869,3 +869,33 @@ class X {
     );
     assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 5);
 }
+
+#[test]
+fn wildcards_in_the_bounds_of_type_arguments_have_checked_formals() {
+    let diagnostics = compare_diagnostics(
+        "checked-bounds-of-type-arguments",
+        &[(
+            "X.java",
+            r#"class X {
+    interface SelfBound<S extends SelfBound<S, T>, T> {}
+    static class Test<V extends SelfBound<? extends Y, ?>, Y> {}
+    static class Bug<A extends SelfBound<?, A>> { Object o = new Test<A, SelfBound<?, A>>(); }
+    static <A extends SelfBound<?, A>> void method(A arg) {
+        Object o = new Test<A, SelfBound<?, A>>();
+        SelfBound<? extends SelfBound<?, A>, ?> v = arg;
+    }
+    static class Super<A extends SelfBound<?, A>> extends Test<A, SelfBound<?, A>> {}
+    static <B extends A, A extends SelfBound<?, A>> Test<B, SelfBound<?, A>> through(B b) { return null; }
+    interface Second<S, T extends Second<S, T>> {}
+    static class Te<V extends Second<V, ? extends Y>, Y> {}
+    static <A extends Second<A, ?>> void second(A p) { Te<A, Second<A, ?>> v = null; }
+    interface Both<S extends Both<S, T>, T extends S> {}
+    static <A extends Both<A, ?>> void both(A p) { Both<A, ? extends A> v = p; }
+    static <A extends SelfBound<?, A>> void wrong(A p) { Test<A, String> v = null; }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 1);
+}

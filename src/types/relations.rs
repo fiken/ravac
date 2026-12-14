@@ -2019,18 +2019,12 @@ impl<'c, 'p> Relations<'c, 'p> {
                 self.subst(upper, &formals, &actuals)
             })
             .collect();
-        let captured = self.capture(t);
-        let captured_params = self.all_params(captured);
-        // The wildcards get the formals of the whole type in order, those of the enclosing types
-        // first.
-        for (&arg, &formal) in args.iter().zip(&formals) {
-            if self.wildcard(arg).is_some() {
-                let upper = self.upper(formal);
-                let upper = self.subst(upper, &formals, &captured_params);
-                let variable = self.add(Node::Variable(Upper::Known(upper)));
-                self.link(arg, variable);
-            }
+        // javac has checked the bounds of the type variables in scope.
+        let mut checked = vec![];
+        for &arg in &actuals {
+            self.check_bounds_of(arg, &mut checked);
         }
+        let captured = self.link_arguments(t, &formals);
         for (index, (&arg, &bound)) in args.iter().zip(&bounds).enumerate() {
             if !self.erroneous_argument(arg) && !self.erroneous(bound) && !self.within_bound(arg, bound) {
                 return Some(index);
@@ -2043,6 +2037,63 @@ impl<'c, 'p> Relations<'c, 'p> {
                 && !self.erroneous(bounds[i])
                 && !self.erroneous_argument(args[i])
         })
+    }
+
+    /// Gives the wildcards of `t` the formals of the whole type in order, those of the enclosing
+    /// types first, with the captured arguments in their bounds. Returns the captured type.
+    fn link_arguments(&mut self, t: Id, formals: &[Id]) -> Id {
+        let captured = self.capture(t);
+        let captured_params = self.all_params(captured);
+        for (&arg, &formal) in self.arguments(t).iter().zip(formals) {
+            if self.wildcard(arg).is_some() {
+                let upper = self.upper(formal);
+                let upper = self.subst(upper, formals, &captured_params);
+                let variable = self.add(Node::Variable(Upper::Known(upper)));
+                self.link(arg, variable);
+            }
+        }
+        captured
+    }
+
+    /// Links the wildcards in the bounds of the type variables that `t` mentions, as an earlier
+    /// `firstIncompatibleTypeArg` of those bounds does in javac.
+    fn check_bounds_of(&mut self, t: Id, checked: &mut Vec<Id>) {
+        match self.node(t).clone() {
+            Node::Variable(_) if !checked.contains(&t) => {
+                checked.push(t);
+                let upper = self.upper(t);
+                self.link_checked(upper, checked);
+            }
+            Node::Class { .. } => {
+                for arg in self.all_params(t) {
+                    self.check_bounds_of(arg, checked);
+                }
+            }
+            Node::Array(element) => self.check_bounds_of(element, checked),
+            Node::Wildcard { bound, .. } => self.check_bounds_of(bound, checked),
+            _ => {}
+        }
+    }
+
+    fn link_checked(&mut self, t: Id, checked: &mut Vec<Id>) {
+        match self.node(t).clone() {
+            Node::Class { name, .. } => {
+                if let Some(declaration) = self.declaration(&name) {
+                    let formals = self.all_params(self.declarations[declaration].ty);
+                    self.link_arguments(t, &formals);
+                }
+                for arg in self.all_params(t) {
+                    self.link_checked(arg, checked);
+                }
+            }
+            Node::Compound(bounds, _) => {
+                bounds.iter().for_each(|&bound| self.link_checked(bound, checked));
+            }
+            Node::Array(element) => self.link_checked(element, checked),
+            Node::Wildcard { bound, .. } => self.link_checked(bound, checked),
+            Node::Variable(_) => self.check_bounds_of(t, checked),
+            _ => {}
+        }
     }
 
     /// javac's `isTypeArgErroneous`.
