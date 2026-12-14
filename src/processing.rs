@@ -189,6 +189,9 @@ impl<'a> Processing<'a> {
         let mut command = Command::new(java);
         command
             .args(self.vm)
+            // Launching with -m would otherwise hide default roots from class-path
+            // processors, including jdk.unsupported used by JMH.
+            .args(["--add-modules", "ALL-DEFAULT"])
             .arg("--patch-module")
             .arg(&patch)
             .args(["-m", "jdk.compiler/ravac.host.ProcessorHost"])

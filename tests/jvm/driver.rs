@@ -1026,6 +1026,8 @@ public class Gen extends AbstractProcessor {
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
         Filer filer = processingEnv.getFiler();
         try {
+            // JMH's annotation processor, used by Vavr, loads this class.
+            Class.forName("sun.misc.Unsafe");
             if (round.processingOver()) {
                 var trees = Trees.instance(processingEnv);
                 JavacTask.instance(processingEnv).addTaskListener(new TaskListener() {
