@@ -2914,6 +2914,11 @@ impl<'a> Context<'a, '_> {
                 self.expr(arg)?
             };
             self.deferred_read = None;
+            if let Some(offset) = offset
+                && let Some(missing) = self.missing_class_path_argument(arg, &ty, false)?
+            {
+                self.case_error(offset, BodyError::MissingClassFile(missing))?;
+            }
             if matches!(context, CallContext::Evidence) && arg.branches() {
                 // The type probe needs only a value of the branch's type on the stack.
                 self.code = Code::default();

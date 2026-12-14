@@ -2521,6 +2521,10 @@ fn class_path_exports_are_resolved_for_the_declaring_module() {
             public hidden.H h;
             public static <T> T id(T value) { return value; }
             public static <T> java.util.List<T> list(T value) { return java.util.List.of(value); }
+            public Box<String> box;
+            public static class Box<A> {
+                public <B> java.util.Map<A, B> pair(B value) { return null; }
+            }
         }"#);
     success(jdk("javac").current_dir(&w.0).args(["-cp", "mods/base", "-d", "lib", "cp/Lib.java"]));
     write(&w.0, "client/module-info.java", "module client { requires base; }");
@@ -2538,6 +2542,49 @@ fn class_path_exports_are_resolved_for_the_declaring_module() {
         Object f(api.Api a) { return cp.Lib.id(a.h); }
         Object g(api.Api a) { return cp.Lib.list(a.h).get(0); }
         Object h(api.Api a) { return cp.Lib.id(a.list).get(0); }
+        Object i(api.Api a, cp.Lib lib) { var x = lib.box.pair(a.h); return x; }
     }"#);
     accepted(&w, "generic", &["-p", "mods", "--add-modules", "base", "-cp", "lib", "T.java"]);
+}
+
+#[test]
+fn class_path_type_arguments_are_resolved_when_the_expression_needs_them() {
+    let w = Workspace::new("class-path-missing-argument");
+    write(&w.0, "Missing.java", "public class Missing {}");
+    write(&w.0, "Api.java", r#"import java.util.*;
+        public class Api {
+            public List<Missing> values;
+            public List<List<Missing>[]> arrays;
+            public List<? extends Missing> wildcard;
+            public Box<Missing> box;
+            public static class Box<A> {
+                public <B> Map.Entry<A, B> pair(B value) { return null; }
+            }
+        }"#);
+    success(jdk("javac").current_dir(&w.0).args(["-d", "dep", "Missing.java"]));
+    success(jdk("javac").current_dir(&w.0).args(["-cp", "dep", "-d", "lib", "Api.java"]));
+    for (name, body) in [
+        ("var", "var v = a.values; return v;"),
+        ("wildcard", "var v = a.wildcard; return null;"),
+        ("array", "return a.arrays == null;"),
+        ("mixed", "return a.box.pair(1).getKey();"),
+        ("chained", "var v = a.values.iterator(); return v;"),
+        ("argument", "return java.util.List.copyOf(a.values);"),
+        ("left", "return b ? a.values : null;"),
+        ("right", "return b ? null : a.values;"),
+        ("comparison", "return a.values == null;"),
+        ("concat-left", "return a.values + \"\";"),
+        ("concat-right", "return \"\" + a.values;"),
+    ] {
+        write(&w.0, "T.java", &format!("class T {{ Object f(Api a, boolean b) {{ {body} }} }}"));
+        let output = rejected(&w, name, &["-cp", "lib", "T.java"]);
+        assert!(output.contains("compiler.misc.class.file.not.found: Missing"));
+    }
+    write(&w.0, "T.java", r#"class T {
+        Object get(Api a) { return a.values; }
+        boolean check(Api a) { return a.wildcard == null; }
+        Object value(Api a) { return a.box.pair(1).getValue(); }
+        long size(Api a) { return a.values.stream().count(); }
+    }"#);
+    accepted(&w, "unused", &["-cp", "lib", "T.java"]);
 }

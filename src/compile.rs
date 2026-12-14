@@ -611,6 +611,45 @@ impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
     }
 }
 
+/// Which arguments of a value originated in a class path signature.
+/// Only mixed results like Map<A, B>, with A from the receiver and B
+/// inferred from the caller, need a list of argument positions.
+#[derive(Clone)]
+struct ClassPathValue {
+    site: usize,
+    positions: Option<std::rc::Rc<Vec<usize>>>,
+}
+
+impl ClassPathValue {
+    fn all(site: usize) -> Self {
+        Self { site, positions: None }
+    }
+
+    fn includes(&self, index: usize) -> bool {
+        self.positions.as_ref().is_none_or(|p| p.contains(&index))
+    }
+
+    fn project(&self, receiver: &Type, result: &Type, site: usize) -> Option<Self> {
+        let args = receiver.direct_arguments();
+        let from_receiver = |ty: &Type| {
+            args.iter().enumerate().any(|(i, t)| self.includes(i) && t == ty)
+        };
+        if from_receiver(result) {
+            return Some(Self::all(site));
+        }
+        let result_args = result.direct_arguments();
+        if !result_args.iter().any(from_receiver) {
+            return None;
+        }
+        let positions = (!result_args.iter().all(from_receiver)).then(|| {
+            std::rc::Rc::new(result_args.iter().enumerate()
+                .filter_map(|(i, t)| from_receiver(t).then_some(i))
+                .collect())
+        });
+        Some(Self { site, positions })
+    }
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     /// `calls::lasting_class(class)`.
@@ -641,7 +680,7 @@ struct Context<'a, 'p> {
     failed_value_site: Option<usize>,
     /// A parameterized class path value can expose an unresolved type argument
     /// through a later selection, such as api.items.get(0).
-    class_path_value: Option<usize>,
+    class_path_value: Option<ClassPathValue>,
     /// javac resolves an inaccessible field to its symbol, so an assignment checks its value.
     inaccessible_write: Option<Type>,
     assignment_value_site: Option<usize>,
@@ -2718,6 +2757,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let lambdas = self.pool.lambda_mark();
         let mut left = left?;
+        let missing = self.missing_class_path_argument(yes, &left, false)?;
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
         let left_errors = self.diagnostic_count() > errors;
         let mut left_erased = self.take_erased_read(yes);
@@ -2750,6 +2790,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let mut right = right?;
+        if let Some(offsets) = offsets
+            && let Some(missing) = missing.or(self.missing_class_path_argument(no, &right, false)?)
+        {
+            self.case_error(offsets.question, BodyError::MissingClassFile(missing))?;
+        }
         let right_failed = self.failed_value(no) || erroneous_value(no, &right);
         let right_errors = self.diagnostic_count() > errors;
         // javac's `condType` gives a conditional the type of its first arm if the other is erroneous.
@@ -3952,7 +3997,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && !field.ty.direct_arguments().is_empty()
             && !field.ty.contains_variable(&|_| true)
         {
-            self.class_path_value = offset;
+            self.class_path_value = offset.map(ClassPathValue::all);
         }
         if owner.binary_on_class_path
             && let Some(site) = offset
@@ -4214,6 +4259,40 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = self.load_field(field, receiver, name, offset)?;
         self.missing_value(ty, offset)
     }
+    /// Resolving a parameterized type alone leaves the classes in its
+    /// arguments lazy. Inference and expression checks can require them.
+    fn missing_class_path_argument(&self, expr: &Expr, ty: &Type, bounds: bool) -> Result<Option<String>> {
+        let Some(value) = &self.class_path_value else { return Ok(None) };
+        if Some(value.site) != value_site(expr) {
+            return Ok(None);
+        }
+        // Inferring a local projects captured types, so it also needs the
+        // bounds of wildcards that other expression checks leave unresolved.
+        fn missing(classes: &Classes<'_>, mut arg: &Type, bounds: bool) -> Result<Option<String>> {
+            if bounds && let Type::Extends(t) | Type::Super(t) = arg {
+                arg = t;
+            }
+            while let Type::Array(t, _) = arg {
+                arg = t;
+            }
+            if let Some(name) = classes.missing_binary_result(arg)? {
+                return Ok(Some(name));
+            }
+            for nested in arg.direct_arguments() {
+                if let Some(name) = missing(classes, nested, bounds)? {
+                    return Ok(Some(name));
+                }
+            }
+            Ok(None)
+        }
+        for (i, arg) in ty.direct_arguments().iter().enumerate() {
+            if value.includes(i) && let Some(name) = missing(self.classes, arg, bounds)? {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
     /// javac's error type for a value whose declared class is missing: later uses stay silent.
     fn missing_value(&mut self, ty: Type, site: Option<usize>) -> Result<Type> {
         if self.classes.recover_missing
@@ -5044,8 +5123,9 @@ impl<'a, 'p> Context<'a, 'p> {
         context: CallContext,
         (access_frames, own_result): (usize, bool),
     ) -> Result<Type> {
-        let class_path_receiver = self.class_path_value.is_some()
-            && receiver.and_then(value_site) == self.class_path_value;
+        let class_path_receiver = self.class_path_value.as_ref()
+            .filter(|v| receiver.and_then(value_site) == Some(v.site))
+            .cloned();
         let super_target = match receiver {
             Some(Expr::Super(qualifier, offset)) => {
                 Some(self.super_receiver(qualifier.as_deref(), *offset, args)?)
@@ -5636,27 +5716,29 @@ impl<'a, 'p> Context<'a, 'p> {
         // A method like <T> T id(T x) does not introduce the actual
         // argument's type into the unnamed module. Check its declaration,
         // and follow concrete receiver arguments through generic accessors.
-        let projected = class_path_receiver && receiver_type.as_ref().is_some_and(|ty| {
-            let args = ty.direct_arguments();
-            args.contains(&result) || result.direct_arguments().iter().any(|t| args.contains(t))
+        let projected = class_path_receiver.and_then(|v| {
+            v.project(receiver_type.as_ref()?, &result, site?.arguments)
         });
-        if !result.direct_arguments().is_empty()
-            && (projected || method.owner.binary_on_class_path
-                && method.binary_signature.as_deref()
-                    .and_then(|sig| sig.split_once(')'))
-                    .is_some_and(|(_, ret)| !crate::signature::names_variable(ret)))
-        {
-            self.class_path_value = site.map(|s| s.arguments);
-        }
-        if (projected || method.owner.binary_on_class_path)
+        if (projected.is_some() || method.owner.binary_on_class_path)
             && let Some(site) = site
             && let Some(missing) = self.classes.missing_binary_result(
-                if projected { &result } else { &method.ret }
+                if projected.is_some() { &result } else { &method.ret }
             )?
         {
             self.case_error(site.arguments, BodyError::MissingClassFile(missing))?;
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+        }
+        if !result.direct_arguments().is_empty() {
+            if method.owner.binary_on_class_path
+                && method.binary_signature.as_deref()
+                    .and_then(|sig| sig.split_once(')'))
+                    .is_some_and(|(_, ret)| !crate::signature::names_variable(ret))
+            {
+                self.class_path_value = site.map(|s| ClassPathValue::all(s.arguments));
+            } else if projected.is_some() {
+                self.class_path_value = projected;
+            }
         }
         self.source_call(site.map(|s| s.selector), &call, &result);
         let is_static = method.flags & STATIC != 0;
@@ -9908,6 +9990,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.expr(lhs)?
         };
+        let missing = self.missing_class_path_argument(lhs, &declared_left, false)?;
         let left_read = self.take_erased_read(lhs);
         let failed_left = self.failed_value(lhs) || erroneous_value(lhs, &declared_left);
         let stacked_left = if declared_left == Type::Void {
@@ -9944,6 +10027,9 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             operands(self)?
         };
+        if let Some(missing) = missing.or(self.missing_class_path_argument(rhs, &declared_right, false)?) {
+            self.case_error(offset, BodyError::MissingClassFile(missing))?;
+        }
         if let Some(read) = self.take_erased_read(rhs)
             && !declared_right.reference()
         {

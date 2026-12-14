@@ -603,8 +603,11 @@ impl Context<'_, '_> {
             self.concat_literal(&mut call, &text);
             return self.concat_tail(call, terms, &None);
         }
-        let next = terms.peek().unwrap().0;
+        let &(next, first_site) = terms.peek().unwrap();
         let mut ty = self.deferring_read(first, |s| s.first_add_operand(first, next))?;
+        if let Some(missing) = self.missing_class_path_argument(first, &ty, false)? {
+            self.case_error(first_site.operator, BodyError::MissingClassFile(missing))?;
+        }
         if self
             .erased_read
             .as_ref()
@@ -647,7 +650,7 @@ impl Context<'_, '_> {
         self.collect_inline(rhs, (site.operator, site.right), &mut operands)?;
         let compound = Some((left.clone(), site.operator));
         for (expr, at) in operands {
-            let ty = self.string_operand(expr, at.right, &compound)?;
+            let ty = self.string_operand(expr, at, &compound)?;
             self.append_string(&ty)?;
         }
         Ok(())
@@ -790,7 +793,7 @@ impl Context<'_, '_> {
     fn string_operand(
         &mut self,
         expr: &Expr,
-        offset: usize,
+        site: OperatorSite,
         compound: &Option<(Type, usize)>,
     ) -> Result<Type> {
         let ty = match expr {
@@ -803,10 +806,13 @@ impl Context<'_, '_> {
             )?,
             _ => {
                 let ty = self.deferring_read(expr, |s| s.expr(expr))?;
+                if let Some(missing) = self.missing_class_path_argument(expr, &ty, false)? {
+                    self.case_error(site.operator, BodyError::MissingClassFile(missing))?;
+                }
                 self.concat_read(expr, ty)?
             }
         };
-        self.concat_operand(ty, offset, compound)
+        self.concat_operand(ty, site.right, compound)
     }
 
     /// Like javac's `TransTypes`, an erased generic read is cast only for the `String`
@@ -893,7 +899,7 @@ impl Context<'_, '_> {
                 && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
             {
                 let outer = std::mem::take(&mut self.code);
-                let result = self.string_operand(expr, site.right, compound);
+                let result = self.string_operand(expr, site, compound);
                 let code = std::mem::replace(&mut self.code, outer);
                 result?;
                 self.code.max_locals = self.code.max_locals.max(code.max_locals);
@@ -903,11 +909,11 @@ impl Context<'_, '_> {
             let ty = if stacked && call.slots != 0 {
                 let below = call.types.iter().cloned().map(Held::Value).collect();
                 self.code.hold_below(below)?;
-                let ty = self.string_operand(expr, site.right, compound);
+                let ty = self.string_operand(expr, site, compound);
                 self.code.release(call.types.len());
                 ty?
             } else {
-                self.string_operand(expr, site.right, compound)?
+                self.string_operand(expr, site, compound)?
             };
             call.argument(&self.concat_type(&ty));
         }
@@ -940,11 +946,11 @@ impl Context<'_, '_> {
             }
             let ty = if expr.branches() {
                 self.code.hold_below(vec![Held::Value(builder.clone())])?;
-                let ty = self.string_operand(expr, site.right, compound);
+                let ty = self.string_operand(expr, site, compound);
                 self.code.release(1);
                 ty?
             } else {
-                self.string_operand(expr, site.right, compound)?
+                self.string_operand(expr, site, compound)?
             };
             self.append_string(&ty)?;
         }

@@ -30,7 +30,7 @@ struct Typing {
 #[derive(Clone, Default)]
 struct Effects {
     failed_value_site: Option<usize>,
-    class_path_value: Option<usize>,
+    class_path_value: Option<ClassPathValue>,
     loose_applicability: bool,
     unchecked_argument: bool,
     /// Collected only where the caller collects them.
@@ -177,7 +177,7 @@ impl Context<'_, '_> {
 
     fn leave(&mut self, effects: &Effects) {
         self.failed_value_site = effects.failed_value_site;
-        self.class_path_value = effects.class_path_value;
+        self.class_path_value = effects.class_path_value.clone();
         self.loose_applicability |= effects.loose_applicability;
         self.unchecked_argument |= effects.unchecked_argument;
         if let (Some(events), Some(thrown)) = (&mut self.thrown, &effects.thrown) {
