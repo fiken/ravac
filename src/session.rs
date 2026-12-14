@@ -202,7 +202,7 @@ pub fn compile(
         ControlFlow::Break(outcome) => return Ok(outcome),
     };
     if let Some(dir) = session.header_dir {
-        native_headers::write(dir, &units, &origins, emit_count, &classes)?;
+        native_headers::write(dir, session.encoding, &units, &origins, emit_count, &classes)?;
     }
     let descriptor = module.as_ref().filter(|_| emit_descriptor);
     finished.outputs.write(
@@ -268,6 +268,7 @@ pub struct Session<'a> {
     pub binary: &'a Libraries,
     pub dest: &'a Path,
     pub header_dir: Option<&'a Path>,
+    pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub draw_diagnostics: bool,
     /// Declarations Enter skips because an earlier one has the name.

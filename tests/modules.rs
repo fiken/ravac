@@ -1877,3 +1877,34 @@ fn incremental_java_base_reads_object_from_output() {
         accepted(&w, label, &args);
     }
 }
+
+#[test]
+fn native_headers_use_the_source_encoding() {
+    let w = Workspace::new("jni-encoding");
+    let source = r"class Api { native void f(\u00c5 a, \u20ac b); } class \u00c5 {} class \u20ac {}";
+    for encoding in ["UTF-8", "US-ASCII", "ISO-8859-1", "windows-1252", "UTF-16"] {
+        let bytes = if encoding == "UTF-16" {
+            source.encode_utf16().flat_map(u16::to_be_bytes).collect()
+        } else {
+            source.as_bytes().to_vec()
+        };
+        fs::write(w.0.join("Api.java"), bytes).unwrap();
+        let mut results = Vec::new();
+        for (tool, mut compiler) in [("javac", jdk("javac")), ("ravac", ravac())] {
+            let dir = format!("{tool}-{encoding}");
+            success(compiler.current_dir(&w.0)
+                .args(["-encoding", encoding, "-h", &dir, "-d", &dir, "Api.java"]));
+            results.push(fs::read(w.0.join(dir).join("Api.h")).unwrap());
+        }
+        assert_eq!(results[0], results[1], "{encoding}");
+    }
+}
+
+#[test]
+fn native_header_directory_is_checked_even_without_native_methods() {
+    let w = Workspace::new("jni-bad-output");
+    write(&w.0, "T.java", "class T {}");
+    write(&w.0, "headers", "keep");
+    rejected(&w, "plain", &["-h", "headers", "T.java"]);
+    assert_eq!(fs::read(w.0.join("headers")).unwrap(), b"keep");
+}

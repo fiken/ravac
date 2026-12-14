@@ -356,10 +356,12 @@ fn run() -> Result<ExitCode> {
         &mut messages,
     );
     let mut invalid = resolved.is_err();
-    if explicit_dest && dest.exists() && !dest.is_dir() {
+    let invalid_output = explicit_dest.then_some(&dest).into_iter().chain(header_dir.as_ref())
+        .find(|path| path.exists() && !path.is_dir());
+    if let Some(path) = invalid_output {
         // javac looks at the other options only after this.
         let key = "compiler.err.file.not.directory";
-        messages = vec![messages::error_line(draw_diagnostics, key, &[&dest.display()])];
+        messages = vec![messages::error_line(draw_diagnostics, key, &[&path.display()])];
         invalid = true;
     }
     if !invalid {
@@ -982,6 +984,7 @@ fn run() -> Result<ExitCode> {
                 binary: &libraries,
                 dest: &dest,
                 header_dir: header_dir.as_deref(),
+                encoding: &encoding,
                 emit_count,
                 draw_diagnostics,
                 duplicates: &[],

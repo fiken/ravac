@@ -140,7 +140,7 @@ JNIEXPORT {ret} JNICALL {symbol}
     Ok(text)
 }
 
-pub(super) fn write(dir: &Path, units: &[Class], origins: &[usize], emit_count: usize, classes: &Classes<'_>) -> Result<()> {
+pub(super) fn write(dir: &Path, encoding: &crate::encoding::Encoding<'_>, units: &[Class], origins: &[usize], emit_count: usize, classes: &Classes<'_>) -> Result<()> {
     let mut files = HashMap::default();
     for (class, &file) in units.iter().zip(origins) {
         if file >= emit_count || class.local.is_some() || class.anonymous.is_some()
@@ -166,7 +166,7 @@ pub(super) fn write(dir: &Path, units: &[Class], origins: &[usize], emit_count: 
         }
         let text = header(class, classes)?;
         let path = dir.join(filename);
-        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, text))
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, encoding.encode_source(text)))
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())

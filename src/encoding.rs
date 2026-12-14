@@ -100,6 +100,11 @@ impl<'a> Encoding<'a> {
                     {
                         return b'?';
                     }
+                    if matches!(charset, Charset::Windows1252) && code > 255
+                        && let Some(i) = CP1252.iter().position(|&ch| ch == c)
+                    {
+                        return 0x80 + i as u8;
+                    }
                     u8::try_from(code).unwrap_or(b'?')
                 })
                 .collect(),
@@ -248,16 +253,17 @@ fn decode_utf16(
     out.finish()
 }
 
+const CP1252: &[char; 32] = &[
+    '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
+    '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+];
+
 fn decode_single_byte(
     bytes: &[u8],
     charset: Charset,
     limit: DiagnosticLimit,
 ) -> Result<String, Malformed> {
     let mut out = Malformed::new(bytes.len(), limit);
-    const CP1252: &[char; 32] = &[
-        '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
-        '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
-    ];
     for b in bytes {
         let ch = match charset {
             Charset::Ascii if !b.is_ascii() => None,

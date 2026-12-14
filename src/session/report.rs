@@ -351,7 +351,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
             }
             if let Some(dir) = session.header_dir {
-                super::native_headers::write(dir, units, origins, emit_count, classes)?;
+                super::native_headers::write(dir, session.encoding, units, origins, emit_count, classes)?;
             }
             if let Some(module) = module.filter(|_| emit_descriptor) {
                 output::write_files(&[module.class_file(binary, &classes, dest)?])?;
