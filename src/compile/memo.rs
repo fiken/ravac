@@ -92,7 +92,6 @@ impl Context<'_, '_> {
             || self.type_test_read.is_some()
             || self.guard_locals.is_some()
             || self.nested_argument_reason.is_some()
-            || self.branch_call_errors.is_some()
             || self.own_result
             || self.super_leak
             || matches!(self.lambda_receivers, references::ReceiverUses::Observe(_))
@@ -106,6 +105,7 @@ impl Context<'_, '_> {
             self.method.flags,
             self.before_super,
             self.recover_ambiguous_calls,
+            self.branch_call_errors.is_some(),
             self.initializing_field.is_some(),
             self.code.empty_stack(),
             self.constants_in_scope(),
@@ -140,7 +140,11 @@ impl Context<'_, '_> {
         // This probe binds the superclass of an anonymous class that the type may mention.
         let closed = self.anonymous_parents.len() == anonymous
             || matches!(&result, Ok(ty) if !ty.reference());
-        if closed && !self.super_leak && self.local_constants.len() == constants {
+        // Branch probes collect plain invocation errors. A cache hit must
+        // never skip a diagnostic, so keep only clean probes in this mode.
+        if closed && !self.super_leak && self.local_constants.len() == constants
+            && self.branch_call_errors.as_ref().is_none_or(Vec::is_empty)
+        {
             let typing = Typing {
                 result: result.clone(),
                 effects,
@@ -192,7 +196,9 @@ impl Context<'_, '_> {
     /// Keeps the types of the `&&` and `||` operands of a condition just typed, which compile to
     /// jumps instead of values.
     pub(super) fn keep_conditions(&mut self, expr: &Expr, (_, _, scope): Key) {
-        if self.failed_value_site.is_some() || self.loose_applicability || self.unchecked_argument {
+        if self.failed_value_site.is_some() || self.loose_applicability || self.unchecked_argument
+            || self.branch_call_errors.as_ref().is_some_and(|errors| !errors.is_empty())
+        {
             return;
         }
         let mut pending = vec![expr];

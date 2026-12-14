@@ -1111,3 +1111,23 @@ fn numeric_conditionals_use_the_declared_method_result() {
         }"#;
     compare_program("conditional-declared-method-result", src);
 }
+
+#[test]
+fn nested_overloads_use_the_enclosing_pattern_bindings() {
+    let mut argument = String::from("1");
+    for i in 0..24 {
+        argument = format!("o instanceof Integer x{i} ? Math.abs(x{i} + ({argument})) : 0");
+    }
+    let source = format!(r#"package demo;
+        class Main {{
+            public static void main(String[] args) {{
+                Object o = 2;
+                Object result = {argument};
+                System.out.println(result);
+            }}
+        }}"#);
+    let w = Workspace::new("deep-pattern-overloads");
+    fs::write(w.0.join("Main.java"), source).unwrap();
+    success(crate::common::ravac().current_dir(&w.0).args(["-d", "out", "Main.java"]));
+    assert_eq!(execute(&w.0.join("out")).stdout, b"49\n");
+}
