@@ -475,25 +475,13 @@ impl<'e> Solver<'_, '_, 'e> {
                     );
                 } else if call.generic() && explicit.is_none() {
                     let mut attempt = self.clone();
-                    if let Some(method) = attempt.method_type(call.owner, Some(&owner), &call) {
+                    let unbound = qualified && call.flags & STATIC == 0 && name != "<init>";
+                    let (receiver, params) = ctx.reference_inference_types(&owner, &params, unbound, base);
+                    if let Some(method) = attempt.method_type(call.owner, Some(&receiver), &call) {
                         *self = attempt;
                         if name != "<init>" {
                             output = method.result;
                         }
-                        // The parameters of the function type are the invocation's arguments,
-                        // captured, by fixed arity first, then by variable arity.
-                        let params: Vec<Type> = params
-                            .iter()
-                            .enumerate()
-                            .skip(usize::from(qualified && call.flags & STATIC == 0 && name != "<init>"))
-                            .map(|(i, p)| {
-                                types::capture_at(
-                                    ctx.classes,
-                                    p.clone(),
-                                    CaptureSite::part(&**base, 1 + i),
-                                )
-                            })
-                            .collect();
                         let fixed = (method.params.len() == params.len())
                             .then(|| {
                                 let mut fixed = self.clone();

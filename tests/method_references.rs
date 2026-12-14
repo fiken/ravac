@@ -1241,3 +1241,42 @@ public class Y {
         &[],
     );
 }
+
+#[test]
+fn unbound_generic_method_infers_owner_from_receiver_and_result_from_target() {
+    let output = compare_program(
+        "mref-unbound-generic-owner",
+        r#"package demo;
+        import java.util.function.BiFunction;
+        public class Main<E> {
+            interface Species<S> {}
+            <T> Main<T> cast(Species<E> s) { return new Main<>(); }
+            static <A,B,C> C apply(A a, B b, BiFunction<A,B,C> f) { return f.apply(a, b); }
+            public static void main(String[] args) {
+                Main<String> receiver = new Main<>();
+                Species<String> s = new Species<>() {};
+                BiFunction<Main<String>, Species<String>, Main<Integer>> f = Main::cast;
+                Main<String> x = apply(receiver, s, Main::cast);
+                Main<? extends Number> y = apply(receiver, s, Main::cast);
+                System.out.println(f.apply(receiver, s) != null && x != null && y != null);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"true\n");
+}
+
+#[test]
+fn unbound_generic_method_preserves_explicit_wildcard_qualifier() {
+    compare_diagnostics(
+        "mref-unbound-explicit-wildcard",
+        &[(
+            "Main.java",
+            r#"import java.util.function.BiFunction;
+            class Main<E> {
+                <U> E get(U value) { return null; }
+                BiFunction<Main<String>, Object, String> f = Main<?>::get;
+            }"#,
+        )],
+        &[],
+    );
+}

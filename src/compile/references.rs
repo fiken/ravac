@@ -4351,11 +4351,43 @@ impl<'a> Context<'a, '_> {
         Some(RawConstructor::Infer)
     }
 
+    /// A raw qualifier takes its type arguments from the unbound receiver (JLS 15.13.1).
+    pub(super) fn reference_inference_types<'t>(
+        &self,
+        owner: &'t Type,
+        params: &[Type],
+        unbound: bool,
+        base: &Expr,
+    ) -> (Cow<'t, Type>, Vec<Type>) {
+        let (receiver, actual) = if unbound {
+            let (first, rest) = params.split_first().expect("unbound reference has a receiver");
+            // An explicit qualifier such as Box<?> retains its own type arguments.
+            let receiver = if self.raw_reference_qualifier(base, owner, true) {
+                first
+            } else {
+                owner
+            };
+            (Cow::Owned(types::capture_receiver(self.classes, receiver.clone(), base)), rest)
+        } else {
+            (Cow::Borrowed(owner), params)
+        };
+        // javac captures each descriptor parameter type before checking it against the method.
+        let actual = actual
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                types::capture_at(self.classes, t.clone(), CaptureSite::part(base, 1 + i))
+            })
+            .collect();
+        (receiver, actual)
+    }
+
     fn infer_reference_result(
         &self,
         method: &mut calls::Candidate<'_>,
         owner_type: &Type,
-        actual: &[Type],
+        params: &[Type],
+        unbound: bool,
         result: &Type,
         base: &Expr,
     ) -> Option<String> {
@@ -4365,18 +4397,11 @@ impl<'a> Context<'a, '_> {
         {
             return None;
         }
-        // javac captures each descriptor parameter type before checking it against the method.
-        let actual: Vec<_> = actual
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                types::capture_at(self.classes, t.clone(), CaptureSite::part(base, 1 + i))
-            })
-            .collect();
+        let (receiver, actual) = self.reference_inference_types(owner_type, params, unbound, base);
         if let Some(call) = infer::from_arguments(
             self.classes,
             method.owner,
-            Some(owner_type),
+            Some(&receiver),
             method,
             &actual,
             CallContext::ReferenceResult(result),
@@ -4426,7 +4451,8 @@ impl<'a> Context<'a, '_> {
         if let Some(why) = self.infer_reference_result(
             &mut method,
             &owner,
-            &params[usize::from(unbound)..],
+            params,
+            unbound,
             result,
             base,
         ) {
@@ -4783,7 +4809,7 @@ impl<'a> Context<'a, '_> {
             method.result = result.clone();
         }
         if let Some(reason) =
-            self.infer_reference_result(&mut method, &owner_type, actual, &result, base)
+            self.infer_reference_result(&mut method, &owner_type, &params, unbound, &result, base)
         {
             if !argument && !self.probing_types && self.diagnostics.is_some() {
                 return self.reference_diagnostic(
