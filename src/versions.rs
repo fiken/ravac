@@ -219,6 +219,7 @@ impl<'a> VersionOptions<'a> {
                 ("--module-path", !modules.module_path.is_empty()),
                 ("--system", system),
                 ("--add-modules", !modules.roots.is_empty()),
+                ("--limit-modules", modules.limit.is_some()),
                 ("--add-exports", !modules.exports.is_empty()),
                 ("--add-reads", !modules.reads.is_empty()),
             ] {

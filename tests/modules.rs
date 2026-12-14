@@ -1660,3 +1660,17 @@ fn openjdk_native_headers_include_constants_overloads_and_member_classes() {
             fs::read_to_string(actual.join(&file)).unwrap(), "{file}");
     }
 }
+
+#[test]
+fn openjdk_limit_modules_keeps_dependencies_and_explicit_additions() {
+    let w = Workspace::new("jdk-limit-modules");
+    write(&w.0, "Test.java", "class Test { java.sql.Date d; java.util.logging.Logger l; }");
+    rejected(&w, "limited", &["--limit-modules", "java.base", "Test.java"]);
+    rejected(&w, "unknown", &["--limit-modules=missing.module", "Test.java"]);
+    accepted(&w, "requires", &["--limit-modules=java.sql", "Test.java"]);
+    accepted(&w, "legacy", &["--release", "9", "--limit-modules", "java.sql", "Test.java"]);
+    rejected(&w, "all-system", &["--limit-modules", "java.base", "--add-modules", "ALL-SYSTEM", "Test.java"]);
+    rejected(&w, "hidden-dependency", &["--limit-modules", "java.base", "--add-modules", "java.sql", "Test.java"]);
+    write(&w.0, "Test.java", "class Test { java.sql.Date d; }");
+    accepted(&w, "added", &["--limit-modules", "java.base", "--add-modules", "java.sql", "Test.java"]);
+}

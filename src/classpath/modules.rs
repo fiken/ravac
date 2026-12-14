@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(crate) struct ModuleOptions {
     pub roots: Vec<String>,
+    pub limit: Option<String>,
     pub exports: Vec<String>,
     /// Ordered `--patch-module module=path[:path...]` entries.
     pub patches: Vec<String>,
@@ -33,6 +34,7 @@ fn patch(option: &str) -> (&str, &str) {
 impl ModuleOptions {
     pub fn set_graph_option(&mut self, option: &str, value: &str) -> Result<()> {
         match option {
+            "--limit-modules" => self.limit = Some(value.to_owned()),
             "--add-modules" => self.roots.push(value.to_owned()),
             "--add-exports" => self.exports.push(value.to_owned()),
             "--add-reads" => self.reads.push(value.to_owned()),
@@ -287,12 +289,35 @@ impl SystemModules {
             }
         }
         let reader = options.module.as_ref().map(|(name, _)| name.as_str());
+        let mut errors = Vec::new();
+        // --limit-modules makes the named modules and their dependencies
+        // observable. Explicit additions can still bring other modules in.
+        let mut limited = HashSet::default();
+        if let Some(limit) = &options.limit {
+            let names = limit.split(',').filter(|n| !n.is_empty());
+            let mut closure: Vec<_> = names.map(str::to_owned).collect();
+            limited.insert("java.base".to_owned());
+            while let Some(name) = closure.pop() {
+                if !limited.insert(name.clone()) {
+                    continue;
+                }
+                if let Some((_, requires)) = options.module.as_ref().filter(|(own, _)| own == &name) {
+                    closure.extend(requires.iter().cloned());
+                } else if let Some(desc) = system.iter().chain(&located).find(|d| d.name == name) {
+                    closure.extend(desc.requires.iter().cloned());
+                } else {
+                    let key = "compiler.err.module.not.found";
+                    errors.push((key, messages::error_line(raw, key, &[&name])));
+                }
+            }
+        }
+        let observable = |d: &&Descriptor| options.limit.is_none() || limited.contains(&d.name);
         let mut pending = vec!["java.base".to_owned()];
         match &options.module {
             Some((_, requires)) => pending.extend(requires.iter().cloned()),
             None => {
                 // javac's `Modules.setupAllModules`.
-                let java_se = system.iter().any(|d| d.name == "java.se");
+                let java_se = system.iter().filter(observable).any(|d| d.name == "java.se");
                 let java_se = options.legacy_roots.then_some(java_se);
                 pending.extend(java_se.filter(|found| *found).map(|_| "java.se".to_owned()));
                 let root = |d: &&Descriptor| match java_se {
@@ -304,12 +329,14 @@ impl SystemModules {
                 pending.extend(roots.map(|d| d.name.clone()));
             }
         }
-        let mut errors = Vec::new();
+        if options.limit.is_some() {
+            pending.retain(|name| limited.contains(name));
+        }
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
             match root {
                 "" => continue,
-                "ALL-SYSTEM" => pending.extend(system.iter().map(|d| d.name.clone())),
-                "ALL-MODULE-PATH" => pending.extend(located.iter().map(|d| d.name.clone())),
+                "ALL-SYSTEM" => pending.extend(system.iter().filter(observable).map(|d| d.name.clone())),
+                "ALL-MODULE-PATH" => pending.extend(located.iter().filter(observable).map(|d| d.name.clone())),
                 _ if system.iter().chain(&located).any(|d| d.name == root) => {
                     pending.push(root.into())
                 }
@@ -318,6 +345,11 @@ impl SystemModules {
                     errors.push((key, messages::error_line(raw, key, &[&root])));
                 }
             }
+        }
+        // Explicit roots themselves become observable, but their dependencies
+        // must already be within the limit.
+        if options.limit.is_some() {
+            limited.extend(pending.iter().cloned());
         }
         let mut descriptors: HashMap<_, _> =
             system.into_iter().map(|d| (d.name.clone(), d)).collect();
@@ -345,6 +377,9 @@ impl SystemModules {
             resolved.extend(all_automatic().map(|d| d.name.clone()));
         }
         resolved.retain(|name| descriptors.contains_key(name));
+        if options.limit.is_some() {
+            resolved.retain(|name| limited.contains(name));
+        }
         let reads = options.module.as_ref().map(|(name, requires)| {
             let added = options
                 .reads
@@ -497,6 +532,9 @@ impl SystemModules {
                 .filter(|p| desc.exports.contains(*p) || qualified.contains(p.as_str()))
                 .cloned()
                 .collect();
+            if options.limit.is_some() && !limited.contains(&desc.name) && !resolved.contains(&desc.name) {
+                continue;
+            }
             observable.insert(
                 desc.name,
                 ModuleFacts {

@@ -356,12 +356,17 @@ fn run() -> Result<ExitCode> {
         invalid = true;
     }
     if !invalid {
-        for root in module_options.roots.iter().flat_map(|s| s.split(',')) {
-            if !matches!(root, "" | "ALL-SYSTEM" | "ALL-MODULE-PATH")
+        let added = module_options.roots.iter().map(|s| ("--add-modules", s));
+        let limits = module_options.limit.iter().map(|s| ("--limit-modules", s));
+        for (option, root) in added.chain(limits)
+            .flat_map(|(option, names)| names.split(',').map(move |s| (option, s)))
+        {
+            if !root.is_empty()
+                && !(option == "--add-modules" && matches!(root, "ALL-SYSTEM" | "ALL-MODULE-PATH"))
                 && !syntax::valid_qualified_name(root)
             {
                 let key = "compiler.err.bad.name.for.option";
-                let arguments: [&dyn std::fmt::Display; 2] = [&"--add-modules", &root];
+                let arguments: [&dyn std::fmt::Display; 2] = [&option, &root];
                 messages.push(messages::error_line(draw_diagnostics, key, &arguments));
                 invalid = true;
             }
@@ -739,7 +744,7 @@ fn run() -> Result<ExitCode> {
     let mut broken_archive = false;
     let mut unusable = None;
     let check_modules = versions.source >= 9;
-    let add_modules = !module_options.roots.is_empty();
+    let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some();
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = |named| {

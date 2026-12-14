@@ -3613,3 +3613,21 @@ public class Main {
     let output = String::from_utf8(output).unwrap();
     assert_eq!(output.matches("IntSupplier").count(), 1, "{output}");
 }
+
+#[test]
+fn array_lambda_result_cannot_replace_a_nested_type_variable_with_a_wildcard() {
+    let workspace = Workspace::new("inference-array-lambda-nested-variable");
+    let source = workspace.0.join("C.java");
+    std::fs::write(&source, r#"import java.util.*;
+        import java.util.function.Function;
+        class C {
+            static <T> List<T> defer(Function<String, ? extends Collection<T>> f) { return null; }
+            void test(List<?>[] lists) {
+                List<?> result = defer(s -> lists[0]);
+            }
+        }"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert!(!output.status.success());
+    }
+}

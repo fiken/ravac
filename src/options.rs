@@ -17,12 +17,12 @@ use std::{
 const NOT_UNICODE: &str = "option value is not valid Unicode";
 
 /// javac options that ravac does not implement.
-const UNSUPPORTED: [&str; 24] = [
+const UNSUPPORTED: [&str; 23] = [
     "--upgrade-module-path", "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
     "-Xbootclasspath/a:", "-Xbootclasspath:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
     "-Djava.endorsed.dirs=", "-profile", "--full-version", "-fullversion",
     "--default-module-for-created-files", "-moreinfo", "-prompt", "-warnunchecked",
-    "-XXuserPathsFirst", "--debug", "--add-opens", "--module", "-m", "--limit-modules",
+    "-XXuserPathsFirst", "--debug", "--add-opens", "--module", "-m",
     "--multi-release",
 ];
 
@@ -94,7 +94,7 @@ pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-proc:none|only|full] [-s directory] [-h directory] [-XDrawDiagnostics] [-d directory]
              [-cp classpath] [--source-path path | --module-source-path path]
              [-implicit:none|class] [-p|--module-path path] [--module-version version]
-             [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
+             [--limit-modules modules] [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
              [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
@@ -601,6 +601,7 @@ impl<'a> Options<'a> {
                         | "--module-version"
                         | "--add-reads"
                         | "--add-modules"
+                        | "--limit-modules"
                         | "--add-exports"
                         | "--patch-module"
                 ) || v.is_none() && k == "-p")
@@ -610,7 +611,7 @@ impl<'a> Options<'a> {
                     Some(v) => v,
                     None => text!(if option == "-p" { "--module-path" } else { option }),
                 };
-                if option == "--add-modules" && value.trim_matches(',').is_empty() {
+                if matches!(option, "--add-modules" | "--limit-modules") && value.trim_matches(',').is_empty() {
                     let message = if value.is_empty() {
                         msg!("compiler.err.no.value.for.option", option)
                     } else {

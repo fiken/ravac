@@ -992,6 +992,7 @@ impl Libraries {
             let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
             OnceCell::from(modules)
         } else if !options.roots.is_empty()
+            || options.limit.is_some()
             || !options.exports.is_empty()
             || !options.patches.is_empty()
             || options.module.is_some()

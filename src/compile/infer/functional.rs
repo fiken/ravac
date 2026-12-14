@@ -456,6 +456,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         let params: Vec<Type> = params
                             .iter()
                             .enumerate()
+                            .skip(usize::from(qualified && call.flags & STATIC == 0 && name != "<init>"))
                             .map(|(i, p)| {
                                 types::capture_at(
                                     ctx.classes,

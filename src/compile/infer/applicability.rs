@@ -1173,6 +1173,26 @@ pub(super) fn argument_target_uncached(
     let own = lifted
         .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
+    // An array read is attributed again with its wildcard element type. Restore
+    // wildcards inside inferred types before substituting them into the SAM.
+    // A capture inferred as T itself must stay intact (e.g. Collection<T>).
+    let mut values = values;
+    if let Expr::Lambda(lambda) = arg
+        && values.iter().any(|t| matches!(t, Type::Parameterized(..)))
+    {
+        let mut results = Vec::new();
+        match &lambda.body {
+            LambdaBody::Value(value) => results.push(&value.expr),
+            LambdaBody::Block(body) => specificity::return_expressions(body, &mut results),
+        }
+        for expr in results {
+            if matches!(expr, Expr::Index(..)) {
+                for t in &mut values {
+                    *t = uncapture(t, expr);
+                }
+            }
+        }
+    }
     let formal = Solver::apply(&f, &values);
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call

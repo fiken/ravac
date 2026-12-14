@@ -1184,12 +1184,11 @@ fn command_line_errors_match_javac() {
         assert_eq!(invalid.0, Some(2));
         assert!(invalid.2.starts_with("error: invalid flag: -foo\n"), "{invalid:?}");
     }
-    let unsupported = run(common::ravac(), "--limit-modules java.base T.java");
-    assert_eq!(unsupported.0, Some(1));
-    assert_eq!(unsupported.2, "error: ravac: unsupported option '--limit-modules'\n");
+    for line in ["--limit-modules java.base T.java", "--limit-modules=com.example.java T.java"] {
+        assert_eq!(run(common::ravac(), line), run(common::jdk("javac"), line));
+    }
     // An unsupported option stays one when its value ends in .java.
     for line in [
-        "--limit-modules=com.example.java T.java",
         "-Xbootclasspath/p:patch.java",
         "-Djava.ext.dirs=x.java",
     ] {

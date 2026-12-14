@@ -349,3 +349,39 @@ fn openjdk_recursive_enum_descriptor_overload() {
             }
         }"#);
 }
+
+#[test]
+fn openjdk_vector_unbound_reference_captures_species() {
+    compare_program("unbound-vector-conversion", r#"package demo;
+        class Vec<E> {
+            interface Species<F> {}
+            interface Op<O,I,S> { O apply(I v, S s); }
+            static <O,I,S> O convert(I v, S s, Op<O,I,S> op) { return op.apply(v,s); }
+            <F> Vec<F> cast(Species<F> s) { return new Vec<>(); }
+            static Vec<?> run(Vec<?> v, Species<?> s) {
+                return convert(v, s, Vec::cast);
+            }
+        }
+        class Main {
+            public static void main(String[] args) {
+                System.out.println(Vec.run(new Vec<>(), new Vec.Species<String>() {}) != null);
+            }
+        }"#);
+}
+
+#[test]
+fn openjdk_task_pipeline_preserves_wildcard_array_elements() {
+    compare_program("wildcard-task-futures", r#"package demo;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.stream.*;
+        class Main {
+            public static void main(String[] args) {
+                var futures = new CompletableFuture<?>[] { CompletableFuture.completedFuture("ok") };
+                var deps = Stream.of(0).map(i -> { return futures[i]; })
+                    .toArray(CompletableFuture<?>[]::new);
+                var roots = IntStream.of(0).mapToObj(i -> futures[i])
+                    .toArray(CompletableFuture[]::new);
+                System.out.println(deps[0].join() + " " + roots[0].join());
+            }
+        }"#);
+}
