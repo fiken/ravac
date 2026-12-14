@@ -1061,3 +1061,53 @@ fn nested_reference_calls_in_pattern_conditionals() {
     success(crate::common::ravac().current_dir(&w.0).args(["-d", "out", "Main.java"]));
     assert_eq!(execute(&w.0.join("out")).stdout, b"ok\n");
 }
+
+#[test]
+fn nested_primitive_overloads_and_pattern_conditionals() {
+    let mut number = String::from("-42");
+    let mut list = String::from("java.util.List.of(x0)");
+    let mut array = String::from("x0");
+    for i in 0..24 {
+        number = format!("Math.abs(yes ? {number} : 0)");
+        list = format!("copy(o instanceof String x{i} ? {list} : null)");
+        array = format!("(o instanceof String x{i} ? new Object[]{{{array}}} : null)");
+    }
+    let source = format!(r#"package demo;
+        class Main {{
+            static java.util.List<?> copy(java.util.List<?> x) {{ return x; }}
+            public static void main(String[] args) {{
+                Object o = "ok";
+                boolean yes = true;
+                System.out.println({number});
+                System.out.println({list});
+                Object a = {array};
+                while (a instanceof Object[] items) a = items[0];
+                System.out.println(a);
+            }}
+        }}"#);
+    let w = Workspace::new("deep-conditional-arguments");
+    fs::write(w.0.join("Main.java"), source).unwrap();
+    success(crate::common::ravac().current_dir(&w.0).args(["-d", "out", "Main.java"]));
+    assert_eq!(execute(&w.0.join("out")).stdout, b"42\n[ok]\nok\n");
+}
+
+#[test]
+fn numeric_conditionals_use_the_declared_method_result() {
+    let src = r#"package demo;
+        class Main {
+            static Integer boxed() { return 42; }
+            static <T> T id(T x) { return x; }
+            static String pick(int n) { return "int"; }
+            static String pick(long n) { return "long"; }
+            public static void main(String[] args) {
+                boolean yes = args.length == 0;
+                Object a = yes ? boxed() : 1.0;
+                Object b = yes ? id(42) : 1.0;
+                Object c = yes ? java.util.List.of(42).get(0) : 1.0;
+                System.out.println(a + " " + b + " " + c);
+                System.out.println(pick(yes ? boxed() : 0));
+                System.out.println(pick(yes ? boxed() : 0L));
+            }
+        }"#;
+    compare_program("conditional-declared-method-result", src);
+}

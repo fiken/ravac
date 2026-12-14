@@ -4507,6 +4507,33 @@ impl<'a, 'p> Context<'a, 'p> {
                 expand: false,
             }));
         }
+        // For standalone conditionals, applicability can settle fixed numeric
+        // parameter types. Running select here would emit each nested branch
+        // once in the probe and again when saving the arguments.
+        if self.diagnostics.is_none()
+            && self.classes.resolution_notes.is_none()
+            && candidates.len() > 1
+            && candidates.iter().all(|m| {
+                !m.generic()
+                    && m.flags & VARARGS == 0
+                    && m.params.len() == args.len()
+                    && m.params.iter().all(Type::numeric)
+            })
+            && args.iter().all(|arg| {
+                matches!(arg, Expr::Conditional(_, yes, no, _)
+                    if infer::standalone_conditional(self, yes, no))
+            })
+            && let Ok(Some((index, _, None))) =
+                self.applicable_overload(receiver_type.ty(), candidates, args)
+        {
+            return Ok(Some(BranchParameters {
+                params: candidates[index].params.clone(),
+                captured: vec![],
+                uncaptured: vec![],
+                selected: Some(index),
+                expand: false,
+            }));
+        }
         let mut pool = Pool::default();
         let mut diagnostics = vec![];
         let mut probe = self.type_probe(&mut pool);

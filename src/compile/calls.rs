@@ -300,6 +300,34 @@ pub(super) struct Candidate<'a> {
     pub(super) forced_target_error: bool,
 }
 
+impl Candidate<'_> {
+    fn method_variable_result(&self) -> bool {
+        let Some((formals, rest)) = self.binary_signature.as_deref().and_then(crate::signature::formals) else {
+            return false;
+        };
+        let ret = rest.split_once(')').map_or("", |(_, r)| r);
+        let ret = ret.split('^').next().unwrap_or(ret);
+        formals.iter().any(|(n, _)| ret == format!("T{n};"))
+    }
+
+    fn boolean_or_numeric_result(&self) -> Option<bool> {
+        if let Some(signature) = self.binary_signature.as_deref()
+            && signature.split_once(')')?.1.starts_with('T')
+        {
+            // A receiver's type argument may substitute a wrapper. Leave it
+            // to attribution unless the variable belongs to the method itself.
+            return self.method_variable_result().then_some(false);
+        }
+        match &self.result {
+            Type::Boolean => Some(true),
+            t if t.numeric() => Some(true),
+            t @ Type::Object(_) => Some(types::wrapper_primitive(t).is_some()),
+            Type::Parameterized(..) | Type::Array(..) => Some(false),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct ArgumentCode {
     code: Code,
     erased_read: Option<Box<erasure::ErasedRead>>,
@@ -2058,40 +2086,26 @@ impl<'a> Context<'a, '_> {
     /// its own type parameters. JLS 15.25 classifies such an operand by the type
     /// before instantiation, so it is neither numeric nor boolean.
     pub(super) fn method_variable_result(&self, expr: &Expr) -> bool {
-        self.reference_call_result(expr, false)
-    }
-
-    pub(super) fn reference_call_result(&self, expr: &Expr, conditional: bool) -> bool {
         let Expr::Call(receiver, name, args, _, _) = expr else {
             return false;
         };
         let Ok(Some(methods)) = self.argument_methods(receiver.as_deref(), name, args) else {
             return false;
         };
-        !methods.is_empty()
-            && methods.iter().all(|m| {
-                // If every candidate has a known non-wrapper reference result,
-                // JLS 15.25 needs no argument attribution. Probing a nested call
-                // outside its pattern scope would otherwise type it once for
-                // every subset of the enclosing bindings.
-                if conditional
-                    && m.binary_signature.is_none()
-                    && matches!(m.result, Type::Object(_) | Type::Array(..))
-                    && types::wrapper_primitive(&m.result).is_none()
-                {
-                    return true;
-                }
-                let Some((formals, rest)) = m
-                    .binary_signature
-                    .as_deref()
-                    .and_then(crate::signature::formals)
-                else {
-                    return false;
-                };
-                let ret = rest.split_once(')').map_or("", |(_, r)| r);
-                let ret = ret.split('^').next().unwrap_or(ret);
-                formals.iter().any(|(n, _)| ret == format!("T{n};"))
-            })
+        !methods.is_empty() && methods.iter().all(Candidate::method_variable_result)
+    }
+
+    /// Classify an operand before attributing the conditional's arms. Probing the
+    /// arguments outside their pattern scope can otherwise type a nested call
+    /// once for every subset of the enclosing bindings.
+    pub(super) fn boolean_or_numeric_call(&self, expr: &Expr) -> Option<bool> {
+        let Expr::Call(receiver, name, args, _, _) = expr else {
+            return None;
+        };
+        let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
+        let mut results = methods.iter().map(Candidate::boolean_or_numeric_result);
+        let first = results.next()??;
+        results.all(|result| result == Some(first)).then_some(first)
     }
 
     /// Whether the enclosing inference sees the type of `arg` uncaptured: a nested generic call

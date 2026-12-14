@@ -812,10 +812,15 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
                     || *ty == Type::Boolean
                     || types::wrapper_primitive(ty).is_some();
             }
+            Expr::ArrayInit(..) | Expr::NewArray(..) => return false,
+            Expr::New(ty, ..) => return types::wrapper_primitive(ty).is_some(),
+            Expr::Call(..) => {
+                if let Some(result) = ctx.boolean_or_numeric_call(e) {
+                    return result;
+                }
+            }
+            _ if poly(e) => return false,
             _ => {}
-        }
-        if poly(e) || ctx.reference_call_result(e, true) {
-            return false;
         }
         // `isBooleanOrNumeric` attributes a switch without a target.
         let ty = match e {

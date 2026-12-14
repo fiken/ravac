@@ -4309,3 +4309,18 @@ fn lifted_upper_bound_conflicts_depend_on_the_enclosing_formal() {
         }
     }
 }
+
+#[test]
+fn numeric_overloads_keep_the_nested_conditional_diagnostic() {
+    compare_diagnostics(
+        "numeric-overload-nested-callback",
+        &[("Test.java", r#"import java.util.function.Function;
+class Test {
+    static Double read(Function<String, Double> fn) { return fn.apply("x"); }
+    static void pick(int x) {}
+    static void pick(double x) {}
+    static void test(boolean p) { pick(p ? read(s -> missing) : 1); }
+}"#)],
+        &[],
+    );
+}
