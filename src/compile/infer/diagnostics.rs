@@ -2082,6 +2082,35 @@ pub(in crate::compile) fn captured_call_argument<'e>(
             scopes.inherit(expr, &solver.deferred[first..]);
         }
         solver.lift_arguments(ctx, tail, &params[prefix.len() + 1..])?;
+        // Resolve a recursive lower bound before its capture. Multiple
+        // captures and shared wildcard formals still need a joint solve.
+        let capture = {
+            let mut captures = solver.vars.iter().enumerate().filter(|(_, v)| v.capture.is_some());
+            captures.next().and_then(|(i, v)| {
+                let Type::Super(lower) = &v.capture.as_ref()?.wildcard else { return None };
+                // A declared bound on the consumer can constrain the
+                // source too. Only separate an unbounded reader.
+                if captures.next().is_some() || !solver.vars.iter_from(i + 1).all(|v| {
+                    v.upper.iter().take(v.declared_upper_count).all(is_object)
+                }) {
+                    return None;
+                }
+                ivar(lower)
+            })
+        };
+        let direct = match &nested_calls[..] {
+            [] => total == 1,
+            [call] => ivar(formal).is_some() && matches!(arg, Expr::Call(_, _, args, _, _)
+                if matches!(&args[..], [inner] if call.site == std::ptr::from_ref(inner) as usize)),
+            _ => false,
+        };
+        let mut resolved_lower = false;
+        if !branch && direct && let Some(lower) = capture && solver.cyclic(lower) {
+            solver.uninferred_nodes = true;
+            solver.resolve_some(&[lower], false)?;
+            solver.uninferred_nodes = false;
+            resolved_lower = true;
+        }
         // Dependent declarations must keep the original capture when checking the other arguments.
         if solver.dependent_declarations() {
             return None;
@@ -2142,9 +2171,9 @@ pub(in crate::compile) fn captured_call_argument<'e>(
         }) {
             return None;
         }
-        Some((Solver::apply(formal, &values), values))
+        Some((Solver::apply(formal, &values), values, resolved_lower))
     };
-    let (target, values) = if method.flags & VARARGS == 0 {
+    let (target, values, resolved_lower) = if method.flags & VARARGS == 0 {
         (total == params.len()).then(|| solve(solver, &params, false))??
     } else if total == params.len()
         && let Some(fixed) = solve(solver.clone(), &params, false)
@@ -2161,7 +2190,10 @@ pub(in crate::compile) fn captured_call_argument<'e>(
     if !projected.is_empty()
         && projected
             .iter()
-            .all(|&i| matches!(values[i], Type::Capture(_)))
+            // When both bounds coincide, the wildcard has a unique
+            // instantiation. Keep that target for the nested invocation.
+            .all(|&i| matches!(&values[i], Type::Capture(c)
+                if !resolved_lower || !matches!(&c.wildcard, Type::Super(lower) if **lower == c.upper)))
     {
         return None;
     }

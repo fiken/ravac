@@ -1058,6 +1058,56 @@ class Main {
 }
 
 #[test]
+fn recursive_lower_bound_is_resolved_before_wildcard_capture() {
+    let output = compare_program(
+        "recursive-wildcard-lower",
+        r#"package demo;
+import java.util.List;
+class Main {
+    static <A extends Comparable<A>> A value() { return null; }
+    static <T> List<? super T> box(T t) { return null; }
+    static <T> T read(List<? super T> xs) { return null; }
+    static <T> T first(T a, T b) { return a; }
+    public static void main(String[] args) {
+        String a = read(box(value()));
+        String b = first(null, read(box(value())));
+        System.out.println(a + ":" + b);
+    }
+}"#,
+    );
+    assert_eq!(output, b"null:null\n");
+}
+
+#[test]
+fn wildcard_arguments_keep_their_shared_constraint() {
+    let w = Workspace::new("shared-wildcard-lower");
+    let source = w.0.join("Negative.java");
+    let template = r#"import java.util.List;
+class Negative {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T> List<? super T> box(T x) { return null; }
+    static <T> T read(List<? super T> x) { return null; }
+    static <T> T both(List<? super T> x, List<? super T> y) { return null; }
+    static <T extends CharSequence> T text(List<? super T> xs) { return null; }
+    TARGET test(boolean flag) { return CALL; }
+}"#;
+    for (target, call) in [
+        ("Runnable", r#"both(box(value()), box("s"))"#),
+        ("Runnable", r#"read(flag ? box(value()) : box("s"))"#),
+        ("Integer", "text(box(value()))"),
+    ] {
+        let program = template.replace("TARGET", target).replace("CALL", call);
+        std::fs::write(&source, program).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let result = compiler.arg(&source).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{call}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn nested_calls_preserve_wildcard_results_for_sibling_arguments() {
     compare_program(
         "inference-nested-wildcard-results",
