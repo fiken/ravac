@@ -1575,6 +1575,7 @@ impl Parser<'_> {
         if let Some(offset) = application {
             if matches!(enclosing, Some(Type::Object(_)))
                 && (self.lookup.parameters)(owner)? != ClassParameters::None
+                && !self.checks.enter_issues.iter().rev().any(|issue| issue.arity_at(offset))
             {
                 if self.warnings.rawtypes {
                     self.raw_validations.push(offset);

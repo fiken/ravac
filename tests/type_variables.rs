@@ -961,3 +961,18 @@ fn missing_base_with_badly_formed_argument_skips_constructor_lookup() {
         &[],
     );
 }
+
+#[test]
+fn malformed_inner_types_report_the_failed_selection_once() {
+    for (case, source) in [
+        ("raw", "class X<T> { class Inner {} class Y extends X.Inner<Missing<T>> {} }"),
+        ("qualifier", "class X { class Inner {} interface Y extends X<String>.Inner<Integer> {} }"),
+        ("kind", "class X { class Inner<T> {} interface Y extends X.Inner<Missing> {} }"),
+    ] {
+        compare_diagnostics(
+            &format!("invalid-inner-{case}"),
+            &[("X.java", source)],
+            &[],
+        );
+    }
+}

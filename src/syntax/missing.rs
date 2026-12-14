@@ -1745,11 +1745,16 @@ impl Parser<'_> {
         {
             return Ok(true);
         }
-        if !self.checks.enter_issues[first_issue..]
-            .iter()
-            .any(EnterIssue::invalid_type_tree)
-        {
+        let issues = &self.checks.enter_issues[first_issue..];
+        let invalid = issues.iter().any(EnterIssue::invalid_type_tree);
+        if !invalid && !issues.iter().any(|i| i.offset > offset && i.unresolved()) {
             return Ok(false);
+        }
+        // If the qualifier failed, there is no member type to check.
+        if self.checks.enter_issues[first_issue..].iter().any(|issue| {
+            issue.offset < offset && matches!(issue.problem, Problem::TypeArity(_))
+        }) {
+            return Ok(true);
         }
         if let Some(name) = ty.declared_name()
             && let Some(flags) = (self.lookup.flags)(name)?
@@ -1758,8 +1763,9 @@ impl Parser<'_> {
         {
             self.record_enter_issue(offset, Problem::SupertypeKind(error));
             self.checks.enter_issues[first_issue..].rotate_right(1);
+            return Ok(true);
         }
-        Ok(true)
+        Ok(invalid)
     }
 
     pub(super) fn check_arity(&mut self, ty: &mut Type, offset: Option<usize>) -> Result<bool> {
