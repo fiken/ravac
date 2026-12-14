@@ -797,18 +797,27 @@ impl Parser<'_> {
             Err(_) if self.recover_syntax_error() => return Ok(None),
             Err(error) => return Err(error),
         };
-        if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)? {
-            return Ok(None);
-        }
-        if self.checks.enter_issues[issues..]
-            .iter_mut()
-            .any(|issue| issue.recover_missing_supertype(site.offset))
-        {
-            // The whole supertype is dropped, with any missing types in its arguments.
-            for issue in &mut self.checks.enter_issues[issues..] {
-                issue.recover_missing_type();
+        let invalid = self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)?;
+        let errors = &mut self.checks.enter_issues[issues..];
+        let missing_base = errors.iter_mut().any(|i| i.recover_missing_supertype(site.offset));
+        if invalid || missing_base {
+            // Missing arguments do not prevent checking the body once the
+            // supertype is dropped. An arity error inside an argument leaves
+            // the erased base and its inherited members available.
+            let mut missing = false;
+            for issue in &mut *errors {
+                missing |= issue.recover_missing_type();
             }
-            return Ok(None);
+            let nested_arity = |at| {
+                let mut invalid = errors.iter().filter(|i| i.invalid_type_tree()).peekable();
+                invalid.peek().is_some() && invalid.all(|i| i.offset > at && i.arity_at(i.offset))
+            };
+            if missing_base || !missing || !site.application.is_some_and(nested_arity)
+                || !matches!(ty.declared_name(), Some(name) if name != "java/lang/Object"
+                    && (self.lookup.flags)(name)?.is_some())
+            {
+                return Ok(None);
+            }
         }
         if let Type::Variable(name, _) = ty {
             // javac's TypeEnter reports it while completing the class header.

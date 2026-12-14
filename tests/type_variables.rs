@@ -916,3 +916,48 @@ fn unresolved_members_of_type_variables_do_not_gain_object_errors() {
         );
     }
 }
+
+#[test]
+fn missing_type_arguments_in_an_invalid_superclass_allow_body_diagnostics() {
+    let errors = compare_diagnostics(
+        "invalid-base-with-missing-argument",
+        &[("X.java", r#"class Base<T> {}
+class X extends Base<String, Missing> {
+    void f() { super.toString(); }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("kindname.variable, super"));
+}
+
+#[test]
+fn bad_arity_inside_a_type_argument_preserves_inherited_members() {
+    compare_diagnostics(
+        "invalid-nested-base-argument",
+        &[("X.java", r#"class Outer { static class Plain {} }
+class Base<T> { int n; void f() {} }
+class X extends Base<Outer.Plain<Missing>> {
+    @Override public void f() { super.f(); }
+    int x = n;
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn invalid_qualified_base_does_not_check_object_constructors() {
+    compare_diagnostics(
+        "invalid-qualified-super",
+        &[("E.java", "class E<T> extends T.A<Missing> { E() { super(1); } }")],
+        &[],
+    );
+}
+
+#[test]
+fn missing_base_with_badly_formed_argument_skips_constructor_lookup() {
+    compare_diagnostics(
+        "missing-base-nested-arity",
+        &[("X.java", "class X extends Unknown<String<Missing>> { X(){ super(1); } }")],
+        &[],
+    );
+}
