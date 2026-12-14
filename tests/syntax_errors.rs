@@ -990,6 +990,24 @@ class T { public void f() { bad(); } }
 }
 
 #[test]
+fn annotated_type_names_can_qualify_this() {
+    compare(
+        "annotated-this-selector",
+        "X.java",
+        "class X { void m() { X.@Marker Y.this(); } }",
+        &[],
+    );
+    compare(
+        "annotated-this-missing-member",
+        "X.java",
+        r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class X { class Y { void m() { X.@A Y.Missing.this.f(); } } }"#,
+        &[],
+    );
+}
+
+#[test]
 fn this_after_a_primary_is_not_an_enclosing_instance() {
     compare(
         "this-after-primary",

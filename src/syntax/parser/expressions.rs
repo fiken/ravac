@@ -1458,25 +1458,25 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // Only an unparenthesized type name can qualify an enclosing
-            // instance. After another primary the selector is an identifier.
-            if self.peek() == "this" && self.words[first..self.pos].chunks(2)
-                .all(|pair| matches!(pair, [(_, name), (_, ".")] if identifier(name)))
-                && self.take("this")
-            {
-                fn path(expr: &Expr) -> Option<String> {
-                    match expr {
-                        Expr::Name(name, _) => Some(name.clone()),
-                        Expr::Field(owner, name, _) => Some(format!("{}/{name}", path(owner)?)),
-                        _ => None,
+            // instance. A component after a dot may carry type annotations.
+            if self.peek() == "this" {
+                let mut i = first;
+                let mut name = String::new();
+                while i < self.pos && identifier(self.words[i].1) && self.words[i + 1].1 == "." {
+                    if !name.is_empty() {
+                        name.push('/');
                     }
+                    name.push_str(self.words[i].1);
+                    i = self.after_annotations(i + 2);
                 }
-                let name = match &expr {
-                    Expr::ScopedName(name, ..) => name.clone(),
-                    expr => path(expr).ok_or("expected an enclosing type name before .this")?,
-                };
-                self.variable_use("this");
-                expr = Expr::EnclosingThis(self.named_type(first, &name, &[], None)?, *offset);
-                continue;
+                if i == self.pos {
+                    self.pos += 1;
+                    self.variable_use("this");
+                    let dots = &qualifier_dots[..qualifier_dots.len() - 1];
+                    let ty = self.named_type(first, &name, dots, None)?;
+                    expr = Expr::EnclosingThis(ty, *offset);
+                    continue;
+                }
             }
             let after = self.after_annotations(self.pos);
             if self.peek() == "@"
