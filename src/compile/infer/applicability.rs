@@ -1185,9 +1185,10 @@ pub(super) fn argument_target_uncached(
     // target can still constrain its result through a nested invocation.
     let top_level = ctx.argument_frames.len() == 1;
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
-    let standalone = nullary && (top_level || matches!(target, Some(Type::Object(_))))
+    let unconstrained = target.is_none() && method.inference_target.is_none();
+    let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
         || top_level && ctx.pool.emitting && implicit_lambda(arg) && target.is_some_and(is_object)
-        || top_level && target.is_none() && method.inference_target.is_none() && ctx.pool.emitting;
+        || top_level && unconstrained && ctx.pool.emitting;
     let original_vars = solver.vars.len();
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {
         inputs.iter().any(|p| {

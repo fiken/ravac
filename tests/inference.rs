@@ -4359,3 +4359,26 @@ class Main {
         }
     }
 }
+
+#[test]
+fn nested_suppliers_keep_fresh_variables_without_an_inference_target() {
+    compare_program(
+        "unconstrained-recursive-supplier",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Number & Comparable<X>> List<X> items() { return List.of(); }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    static <T> T read(Supplier<? extends T> s) { return s.get(); }
+    static String check(Object o) { return "object"; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "string"; }
+    public static void main(String[] args) {
+        System.out.println(check(get(() -> value())));
+        System.out.println(pick(read(() -> items())));
+    }
+}"#,
+    );
+}
