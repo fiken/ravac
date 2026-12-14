@@ -1,68 +1,64 @@
 # Architecture
 
-Ravac is a single Rust crate that reads Java sources and writes class files. These notes describe its compilation pipeline, known limitations and planned structure.
+ravac is a single Rust crate that reads Java sources and writes class files. This is an introduction to how it is put together.
 
-## Compilation pipeline
+## Overview
 
-1. **Options and setup** (`main.rs`, `versions.rs`, `phases.rs`). `run` parses the command line and builds `classpath::Libraries` for the JDK and classpath.
-2. **Reading and tokenization** (`encoding.rs`, `syntax/unicode.rs`, `syntax.rs`). Ravac decodes and tokenizes sources in parallel from 64 files. Each token is an `(offset, &str)` pair. A file's token list occupies dedicated `mmap` pages (`syntax/words.rs`) returned to the system after parsing. mimalloc cannot reuse freed medium-sized blocks for the syntax tree's small allocations.
-3. **Parsing** (`syntax.rs`, `syntax/`). `Parser` builds `Class`, `Method`, `Stmt` and `Expr` nodes. It resolves type names using `Lookup` and `Imports` and lowers enums, records and local classes into synthetic members and statements. Syntax errors include source positions and javac diagnostic keys. Inside blocks, parsing resumes after errors as in `JavacParser` (`skip`, `doRecover`).
-4. **Class table** (`classpath.rs`, `classpath/`). `Classes` collects source classes and lazily loads class files from directories, JARs, `jmods` and `ct.sym`. Opening a JAR retains only its class packages. Its first lookup loads names and entries (`classpath/archive.rs`). Source and loaded classes share the `syntax::Class` representation.
-5. **Class compilation** (`compile.rs`, `compile/`). `compile::compile` processes one class at a time. Builds of 32 files or more can fork children that compile separate subsets from a copy-on-write snapshot (`parallel.rs`). The parent recompiles files with diagnostics. `Context` checks types, analyzes flow and writes bytecode to `classfile::Code` in one pass. Lambdas and overload resolution use speculative compilation (`compile/probes.rs`). Generic inference uses a JLS 18 solver in `compile/infer.rs`, falling back to the older implementation in `compile/generics.rs` when needed.
-6. **Encoding and writing** (`classfile.rs`, `classfile/`, `output.rs`). Ravac encodes the constant pool, stack map frames and attributes, then commits the output files together.
+```
+sources → headers → parsing → Enter → body loop → report → class files
+```
 
-### Deferred method bodies
+All steps share a class table with the classes from the sources, the classpath and the JDK.
 
-When a build is likely to fork, the parser skips eligible method and constructor bodies (`Source::defer_bodies`) to reduce work in the parent before fork. Serial builds of 32 files or more (`parallel::defers`) also defer bodies, keeping only one file's bodies in memory at a time. `Parser::deferrable_body` checks tokens and excludes bodies containing classes, annotations, `assert`, `_` or `&`, bodies in local and anonymous classes, and enum constructors. It saves parser state in a `DeferredBody` and leaves an empty `syntax::Body` on the method.
+ravac follows javac's phases and borrows many of its names, such as Enter, Attr and Flow. This makes it easier to match javac's behavior and the order of its error messages.
 
-Immediately before a file compiles, `Reparse::fill_bodies` (`main.rs`) fills the bodies. `Source::for_bodies` tokenizes only the bodies and `Source::parse_bodies` parses them using the saved state. This happens in the child, or in the parent for files it compiles itself. When a file finishes without diagnostics in serial mode, ravac encodes its classes, sends them to a writer thread and releases the bodies (`EarlyOutputs`, `Streaming`). A failed build removes the new files. A Lower error requiring a phase schedule restarts the build.
+## From source to class file
 
-If a body produces anything beyond statements and positions for call and type arguments (errors, warnings unrelated to type uses, or new classes), the child marks the file dirty. In the parent this triggers a restart without deferral. Ravac also restarts if compilation stops before the bodies, for example on declaration errors, if an expected fork does not occur, or if it reads an unfilled body (the `UnfilledBody` panic). `compile_sources` returns `Outcome::Restart(Reason)` for these, and `run` (`main.rs`) starts the next round. Between `restart::defer` and `restart::settle` any return restarts the round, and diagnostics are held (`console::hold`) so restarting produces no duplicate output.
+`main.rs` reads the command line and the source files, then starts a compilation round. `session.rs` runs the steps of the round:
 
-With deferred bodies the parent validates declaration annotations (`annotation::attribute` and `annotation::check`) after fork while children compile. If validation reports anything or changes `Classes::noise`, ravac restarts without deferral and validates the annotations before fork.
+1. **Headers** (`session/headers.rs`). Finds the declared classes and resolves their supertypes, so that names can be looked up during parsing.
+2. **Parsing** (`session/parse.rs`, `syntax/`). Builds a syntax tree of classes, methods, statements and expressions. The parser also resolves type names and turns enums, records and local classes into simpler constructs.
+3. **Enter** (`session/enter.rs`). Puts the source classes in the class table and checks their declarations.
+4. **Body loop** (`session/bodies.rs`, `compile/`). Compiles one class at a time. Type checking, flow analysis and bytecode generation happen in the same pass.
+5. **Report** (`session/report.rs`, `session/write.rs`). Prints diagnostics in javac's order and writes the class files.
 
-### Limits of deferral
+Sometimes a round has to start again with changed inputs, for example when class lookup finds more source files to compile. `restart.rs` lists the reasons.
 
-- Body errors or warnings cause a second parse, repeating the parent's parsing work.
-- `-XDrawDiagnostics`, non-default lint categories, annotation processing, modules, source levels below 14 and several other options disable deferral (see `splittable` and `defer` in `main.rs`). The parent then parses everything.
-- Code that reads `Method::body` before the body loop triggers a restart or a lost child. Recovery costs time and preserves the result.
-- Set `RAVAC_DEFER=0` to disable deferral.
+## Main parts
 
-### Supporting modules
+| Path | Responsibility |
+|---|---|
+| `options.rs`, `arguments.rs` | Command line options |
+| `syntax/` | Lexer, parser, syntax tree and the `Type` model |
+| `classpath/` | Class table. Loads classes on demand from directories, JARs and the JDK |
+| `types/` | Type relations such as subtyping, capture and least upper bound, like javac's `Types` |
+| `compile/` | Type checking, overload resolution, flow analysis and code generation |
+| `compile/infer/` | Type inference, following chapter 18 of the Java language specification |
+| `classfile/` | Constant pool, stack map frames, attributes and class file encoding |
+| `annotation/`, `module/`, `lint/` | Annotations, modules and `-Xlint` warnings |
+| `diagnostics/`, `messages.rs` | Error messages in javac's format, with texts read from the JDK |
+| `phases/` | javac's phase order for `--should-stop` and compile policies |
+| `processing.rs` | Runs annotation processors in a JVM, then compiles the generated sources |
+| `parallel.rs` | Parallel compilation |
+| `output.rs` | Writes the class files to disk |
 
-- `diagnostics.rs` formats javac-compatible messages. `lint.rs` and `lint/` handle `-Xlint` categories.
-- `processing.rs` starts a JVM for annotation processors and then compiles generated sources.
-- `phases/schedule.rs` reproduces javac's phase order for `--should-stop` and compilation policies.
-- The parser, class table and code generator share `annotation.rs`, `constant.rs` and `signature.rs`.
+Classes from source and from class files share one representation, `syntax::Class`. The rest of the compiler rarely needs to know where a class came from.
 
-## Invariants
+## Why it is fast
 
-- Match javac's class files byte for byte where possible and always pass `java -Xverify:all`.
-- Behavior-preserving refactors should produce byte-identical class files to the previous ravac on a large real-world build.
-- Diagnostics follow source argument order even when reads run in parallel.
+**Parallel compilation.** On Unix, builds of 32 files or more can be split between forked child processes. Each child starts with a copy-on-write snapshot of the class table and compiles its own share of the files. The parent collects the results in serial order and recompiles files that produced diagnostics, so the output is the same as in a serial build. `RAVAC_JOBS` sets the number of children, and `RAVAC_JOBS=1` turns forking off.
 
-## Known limitations
+**Deferred method bodies.** In larger builds, the parser skips most method bodies at first. Each body is parsed just before its file is compiled, usually in a child process. This leaves less work for the parent and uses less memory. If a deferred body turns out to need something from the whole build, such as reporting an error, the round restarts with all bodies parsed up front. `RAVAC_DEFER=0` turns deferral off.
 
-- Type checking, flow analysis and code generation share a pass. Type checking an expression also generates code.
-- Names and types use owned strings (`Type::Object(String)`) without interning.
-- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. At fork no other thread may be alive except the main thread waiting for the compiler thread (checked in debug builds), since a child could inherit a lock the thread holds. Any state the parent reads after the body loop must count as noise (`Noise` in `main.rs`, `Classes::noise`) or changes in children are lost. `Classes::noise` names every field, so a new field must be classified.
-- Errors use `Result<T, String>` with a separate channel for positioned diagnostics (`BodyDiagnostic`).
-- Several functions are particularly long, including `Parser::members`, `compile_sources`, `Parser::expression` and `Context::statement`.
+**Lazy loading.** ravac reads classes from the classpath and the JDK only when they are needed.
 
-## Planned structure
+## Rules the code depends on
 
-Each step reduces the work needed for the next.
+- Match javac's behavior, also where it differs from the language specification. Class files must pass `java -Xverify:all`.
+- Diagnostics come in the same order whether the build runs in parallel or not.
+- When ravac forks, no other thread may run except the main thread, which waits for the compiler thread. Otherwise a child could inherit a locked lock.
+- State that the parent reads after the body loop must be part of `Noise` (`session/bodies.rs`) or `ClassNoise` (`classpath.rs`). Otherwise changes made in a child are lost.
 
-1. Split the lexer, tree, types and parser into modules. Move flags and the driver out of `main.rs`.
-2. Use one diagnostic type with a key, position and arguments.
-3. Intern symbols and types. Give source and loaded classes separate types behind a common lookup interface.
-4. Separate parsing, name resolution and lowering.
-5. Run type checking, flow analysis and code generation as separate passes over a typed tree.
-6. Make the class table thread-safe and compile method bodies in parallel.
+## Tests
 
-## Tests and measurements
-
-- Integration tests in `tests/` compare results with javac on the JVM. Group new tests by topic in separate files using `tests/common/mod.rs`.
-- `bench/openjdk_jtreg.py` runs OpenJDK's javac tests. The passing tests appear in `bench/openjdk-21-passed.txt` so `git diff` shows regressions. Update this list only on `main`.
-- `bench/README.md` describes performance measurements. Use `cargo build --profile profiling` for a release build with symbols.
-- `tools/` contains version-controlled helper scripts. Keep downloads and runs in the Git-ignored `work/` directory.
+The tests in `tests/` compile programs with both ravac and javac and compare the results. [bench/README.md](bench/README.md) covers the OpenJDK and ECJ test suites, the benchmarks and how to check a refactor.

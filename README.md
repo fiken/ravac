@@ -24,21 +24,21 @@ Other gotchas:
 - Java 25 is the newest supported version.
 - Windows is untested. If ravac works there, it compiles serially.
 
-ravac is written with AI coding agents. Correctness is checked by testing against javac, not by line-by-line human review.
-
 ## Installation
+
+ravac needs a JDK for the class library. It reads it from `JAVA_HOME`, or from `--system`. JDK 21 and 25 are tested.
+
+### Homebrew (macOS)
 
 ```sh
 brew install fiken/tap/ravac
 ```
 
-Or with Cargo:
+### Cargo
 
 ```sh
 cargo install --git https://github.com/fiken/ravac
 ```
-
-ravac needs a JDK for the class library. It reads it from `JAVA_HOME`, or from `--system`. JDK 21 and 25 are tested.
 
 ## Get started
 
@@ -95,7 +95,7 @@ target/release/ravac -d out examples/mutual/Main.java examples/mutual/Worker.jav
 java -cp out demo.Main
 ```
 
-[ARCHITECTURE.md](ARCHITECTURE.md) describes how the compiler works.
+[ARCHITECTURE.md](ARCHITECTURE.md) is an introduction to how the compiler works.
 
 ## Testing
 
@@ -103,7 +103,7 @@ java -cp out demo.Main
 cargo test
 ```
 
-The tests need JDK 21 or newer on `PATH` or in `JAVA_HOME`. They compile programs with both ravac and javac and compare the results. [bench/README.md](bench/README.md) explains how to run the OpenJDK and ECJ test suites and the benchmarks.
+The tests need JDK 21 or newer on `PATH` or in `JAVA_HOME`. They compile programs with both ravac and javac and compare the results. [bench/README.md](bench/README.md#how-to-run) explains how to run the OpenJDK and ECJ test suites and the benchmarks.
 
 ## Contributing
 
