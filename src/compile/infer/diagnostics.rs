@@ -148,6 +148,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         };
         if plain {
             use crate::messages::text;
+            if first == Bound::Upper && second == Bound::Upper
+                && let Some((_, scope)) = self.origins.iter().flatten().find(|(r, _)| r.contains(&a))
+            {
+                let mut clauses = WhereClauses::default();
+                clauses.variable(self.classes, &var.name, *scope);
+                let bounds = clauses.plain_inference_bounds(self.classes, first_bounds, *scope);
+                let label = clauses.plain_name(&var.name, *scope).unwrap_or_else(|| var.name.clone());
+                let types = printer.plain().print_types(&bounds);
+                let mut message = text("compiler.misc.incompatible.upper.bounds", &[&label, &types]);
+                message.push_str(&clauses.render_plain(self.classes));
+                return Some(message);
+            }
             let mut printer = printer.plain();
             let first_types = printer.print_types(&first_bounds);
             if first == second {
@@ -2018,13 +2030,16 @@ pub(in crate::compile) fn unsolvable_callbacks(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     if method.fixed_parameters || !method.generic()
         || !args.iter().any(|arg| poly(arg) || nested_calls(arg, 1))
     {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
+    if ctx.diagnostics.is_none() {
+        solver.origins = Some(vec![]);
+    }
     solver.jls = true;
     solver.infer_captures = true;
     solver.uninferred_nodes = true;
@@ -2040,7 +2055,13 @@ pub(in crate::compile) fn unsolvable_callbacks(
     if !failed.is_empty() || solver.solve().is_some() || !solver.uninferred_upper {
         return None;
     }
-    solver.failure_message()
+    let raw = solver.failure_message()?;
+    let plain = if ctx.diagnostics.is_none() {
+        Some(solver.format_failure(false, true)?)
+    } else {
+        None
+    };
+    Some((raw, plain))
 }
 
 fn rejection(

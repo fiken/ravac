@@ -2270,3 +2270,29 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn recursive_callback_failure_reports_the_bound_on_the_enclosing_call() {
+    let source = r#"import java.util.function.Function;
+class T {
+    static <X extends Comparable<X>> X value(String s) { return null; }
+    static <X extends Comparable<X>> X input() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T, R> R map(T t, Function<? super T, ? extends R> f) { return f.apply(t); }
+    static Object simple() { return id(map("s", x -> value("text"))); }
+    static Object recursive() { return id(map(input(), x -> value(null))); }
+}"#;
+    compare_diagnostics("recursive-callback-upper-bound", &[("T.java", source)], &[]);
+    let workspace = common::Workspace::new("recursive-callback-upper-bound-plain");
+    std::fs::write(workspace.0.join("T.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "T.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

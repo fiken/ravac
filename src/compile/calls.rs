@@ -3117,14 +3117,13 @@ impl<'a> Context<'a, '_> {
                 if index == 0 {
                     return None;
                 }
-                // A nullary generic result has no constraint from the lambda
-                // inputs. Resolving it with the preceding calls can erase a
-                // recursive bound before the enclosing call checks it.
+                // Resolving a generic result with the preceding calls can erase
+                // a recursive bound if none of its arguments constrain it.
+                // Treat the lambda inputs as known for this check.
                 if let Expr::Lambda(lambda) = arg
                     && !lambda.params.is_empty()
                     && specificity::lambda_results(lambda).iter().any(|e| {
-                        matches!(e, Expr::Call(_, _, args, None, _) if args.is_empty())
-                            && infer::poly_argument(self, e)
+                        matches!(e, Expr::Call(_, _, _, None, _)) && infer::forwards(self, &[], e)
                     })
                 {
                     return None;
@@ -4284,6 +4283,28 @@ impl<'a> Context<'a, '_> {
                 )? {
                     return Ok(None);
                 }
+                // A recursive lambda result may leave the nested call without
+                // a target. Report the failed bound at the enclosing invocation
+                // before returning the argument's conversion error.
+                let reported = self.classes.plain_failure.borrow().is_some();
+                if let [method] = &*methods
+                    && self.pool.emitting
+                    && !self.probing_types
+                    && self.diagnostic_count() == first
+                    && !reported
+                    && let Some(paren) = self.call_parens.last().copied().flatten()
+                    && let Some((reason, plain)) =
+                        infer::unsolvable_callbacks(self, method, receiver_type, args)
+                {
+                    let raw = || format!("compiler.err.prob.found.req: {reason}");
+                    if let Some(plain) = plain {
+                        let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
+                        self.classes.plain_attr_error(paren, message, raw);
+                    } else {
+                        self.case_error(paren, BodyError::Invocation(raw()))?;
+                    }
+                    return Ok(None);
+                }
                 return Err(error);
             }
         };
@@ -4431,7 +4452,9 @@ impl<'a> Context<'a, '_> {
                     _ => None,
                 },
             )
-            .or_else(|| infer::unsolvable_callbacks(self, method, receiver_type, args))
+            .or_else(|| {
+                infer::unsolvable_callbacks(self, method, receiver_type, args).map(|(raw, _)| raw)
+            })
         {
             self.case_error(
                 paren,

@@ -379,6 +379,10 @@ impl<'a> WhereClauses<'a> {
                 self.visit(classes, &bound, scope);
             }
         }
+        self.plain_fresh_type(ty, candidate)
+    }
+
+    fn plain_fresh_type(&self, ty: &Type, candidate: usize) -> Type {
         crate::syntax::map_variables(ty, &|name, bound| {
             let id = format!("{candidate}:{name}");
             let index = self.variables.iter().position(
@@ -389,6 +393,28 @@ impl<'a> WhereClauses<'a> {
                 .unwrap_or_else(|| self.variables[index].0.clone());
             Some(Type::Variable(label.into(), bound.clone().into()))
         })
+    }
+
+    /// A failed inference may mention both the declared variable and its
+    /// fresh copy. Use the same labels in the bounds and the where clause.
+    pub(crate) fn plain_inference_bounds(
+        &mut self,
+        classes: &'a Classes<'_>,
+        bounds: Vec<Type>,
+        scope: Declaration<'a>,
+    ) -> Vec<Type> {
+        let Type::Intersection(bounds) = self.plain_fresh(classes, &Type::Intersection(bounds), 0, scope)
+        else {
+            unreachable!()
+        };
+        for i in 0..self.variables.len() {
+            let (_, bound, origin) = &self.variables[i];
+            self.variables[i].1 = match origin {
+                Origin::Declared(scope) => self.plain_type(bound, *scope),
+                Origin::Fresh(_) => self.plain_fresh_type(bound, 0),
+            };
+        }
+        bounds
     }
 
     /// `ty` as javac's rich formatter prints it: with the names of the where clauses.

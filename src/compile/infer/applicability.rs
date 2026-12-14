@@ -1082,7 +1082,7 @@ pub(in crate::compile) fn fixed_argument_target(
 // A callback can forward an input or the result of a call that has
 // no concrete argument to determine its type. Follow these through
 // generic invocations, but stop at standalone results like x.toString().
-fn forwards(ctx: &Context<'_, '_>, params: &[String], e: &Expr) -> bool {
+pub(in crate::compile) fn forwards(ctx: &Context<'_, '_>, params: &[String], e: &Expr) -> bool {
     !specificity::all_results(e, &mut |part| match part {
         Expr::Name(name, _) => !params.contains(name),
         Expr::Call(receiver, name, args, None, _) if poly_argument(ctx, part) => {

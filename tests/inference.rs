@@ -4105,6 +4105,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Runnable & Comparable<? super A>", "use(get(() -> value()))"),
         ("List<A>", "var x = first(get(() -> value()), \"s\")"),
         ("Comparable<A>", "var x = id(map(value(), v -> value()))"),
+        ("Comparable<A>", "Object x = id(map(value(), v -> from(null)))"),
         ("Comparable<A>", r#"Object x = id(map("s", v -> value()))"#),
         ("Comparable<A>", r#"Object x = id(map("s", v -> from("text")))"#),
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
