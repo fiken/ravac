@@ -689,22 +689,30 @@ impl<'a> Context<'a, '_> {
         let left = ty.clone().read_type();
         // Like javac's `Lower`, concatenation reads a generic field as its erased type and
         // converts it with `String.valueOf`.
-        if op == BinaryOp::Add
-            && left == Type::Object("java/lang/String".into())
-            && let UpdateTarget::Field { field, .. } = target
-            && field.ty.descriptor() != left.descriptor()
-        {
-            target.reserve_store(self);
-            target.read_cast(self, ty, duplicate, false)?;
-            let result = self.compound_concat(field.ty.erased(), rhs, site)?;
-            return self.convert_at(&result, ty, Some(site.right), None);
-        }
-        target.reserve_store(self);
-        target.read(self, ty, duplicate)?;
-        if op == BinaryOp::Add && ty.reference() {
+        let string = Type::Object("java/lang/String".into());
+        // Its `AssignopDependencyScanner` rewrites `x += y` to `x = (T) x + y`.
+        let rewritten = op == BinaryOp::Add
+            && ty.reference()
+            && matches!(target, UpdateTarget::Field { field, .. } if self.updates_field(rhs, field));
+        if op == BinaryOp::Add && ty.reference() && !rewritten {
             self.concat_result = Some(ty.erased());
         }
-        let result = self.binary_value(left, op, rhs, site, true);
+        target.reserve_store(self);
+        let result = if op == BinaryOp::Add
+            && let UpdateTarget::Field { field, .. } = target
+            && left.reference()
+            && types::unboxed(&left).is_none()
+            && field.ty.descriptor() != left.descriptor()
+            && (left == string
+                || self.type_probe(&mut Pool::default()).expr(rhs).ok() == Some(string))
+        {
+            target.read_cast(self, ty, duplicate, rewritten)?;
+            let read = if rewritten { left } else { field.ty.clone() };
+            self.compound_concat(read.erased(), rhs, site)
+        } else {
+            target.read(self, ty, duplicate)?;
+            self.binary_value(left, op, rhs, site, true)
+        };
         self.concat_result = None;
         let result = result?;
         if result.numeric() && ty.numeric() {
@@ -848,14 +856,28 @@ impl<'a> Context<'a, '_> {
     /// assignment or an increment.
     fn updates_field(&self, expr: &Expr, field: &Field) -> bool {
         expr.any_operand(&|e| {
-            let place: &Expr = match e {
-                Expr::Compound(place, ..) | Expr::Increment(place, ..) => place,
+            let (place, increment): (&Expr, _) = match e {
+                Expr::Compound(place, ..) => (place, false),
+                Expr::Increment(place, ..) => (place, true),
                 _ => return false,
             };
-            match place {
-                Expr::Name(n, _) => *n == field.name && self.slot(n).is_none(),
-                Expr::Field(_, n, _) => *n == field.name,
-                _ => false,
+            let receiver = match place {
+                Expr::Name(n, _) if *n == field.name && self.slot(n).is_none() => None,
+                Expr::Field(receiver, n, _) if *n == field.name => Some(receiver.as_ref()),
+                _ => return false,
+            };
+            match self.type_probe(&mut Pool::default()).field_access(
+                receiver,
+                &field.name,
+                place.member_offset(),
+                FieldUse::Write,
+            ) {
+                // TransTypes casts an incremented generic field, which hides its symbol.
+                Ok(Member::Field(_, other, _, ty, _)) => {
+                    std::ptr::eq(other, field)
+                        && !(increment && ty.read_type().descriptor() != field.ty.descriptor())
+                }
+                _ => true,
             }
         })
     }

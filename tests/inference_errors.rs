@@ -1981,3 +1981,82 @@ class T {{
         assert!(errors.contains(error), "{statement}: {errors}");
     }
 }
+
+#[test]
+fn erroneous_conditional_arms_keep_functional_overloads_ambiguous() {
+    let diagnostics = compare_diagnostics(
+        "erroneous-conditional-arm-ambiguity",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> void f(java.util.function.Supplier<T> s) {}
+    static void f(Runnable r) {}
+    static void sum(boolean c, Object o) { f(c ? ((short) 3 + o) : null); }
+    static void missing(boolean c) { f(c ? null : undefined); }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("ref.ambiguous").count(), 2);
+}
+
+#[test]
+fn erroneous_operators_have_no_follow_up_errors() {
+    let diagnostics = compare_diagnostics(
+        "erroneous-operator-operands",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> T id(T t) { return t; }
+    static <T> void f(java.util.function.Supplier<T> s) {}
+    static void f(Runnable r) {}
+    static <T extends Float, Y extends Byte> void m(boolean c, Object o, Float x, T t, Y y, Character h) {
+        boolean a = (o + x) == 1.5f;
+        boolean b = (o + x) == (c ? 1.5f : t);
+        boolean d = 1.5f == (o + x);
+        boolean e = id(y & "p") == h;
+        boolean g = o == (!c ? (t ^ t) : y);
+        boolean i = o == (c ? t : (t ^ t));
+        f((short) 3 + o);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("operator.cant.be.applied.1").count(), 7);
+    assert_eq!(diagnostics.lines().count(), 8);
+}
+
+#[test]
+fn conditionals_with_an_erroneous_arm_have_the_type_of_the_first() {
+    let diagnostics = compare_diagnostics(
+        "conditional-erroneous-arm",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T extends Double, F extends Float, S extends String> void m(boolean c, int[] a, T t, F f, S s, Float x, Object o, long l, Long w) {
+        a[c ? t : (f | x)] = 1;
+        int p = a[c ? (f | x) : t];
+        int u = c ? t : (f | x);
+        boolean v = l == (c ? (l + o) : w);
+        boolean y = l == (c ? (l + o) : f);
+        boolean z = (c ? f : (l + o)) == l;
+        boolean q = (c ? o : (l + o)) == l;
+        boolean r = l == (c ? (l + o) : o);
+        boolean k = l == (c ? s : (l + o));
+        String g = "" + (c ? (l + o) : t) + (c ? t : missing);
+        (c ? s : missing).foo();
+        (c ? missing : s).foo();
+        boolean e = (c ? (s | x) : w) instanceof CharSequence h && h.length() > 0;
+        boolean j = (c ? w : (s | x)) instanceof CharSequence;
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("incomparable.types").count(), 0);
+    assert_eq!(diagnostics.matches("operator.cant.be.applied.1: ==").count(), 2);
+}

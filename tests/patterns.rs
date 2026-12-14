@@ -2130,6 +2130,81 @@ fn component_patterns_cover_only_the_bounds_that_javac_tests() {
 }
 
 #[test]
+fn primitive_instanceof_finds_the_box_below_captured_and_branching_operands() {
+    if javac_major() < 25 {
+        return;
+    }
+    let diagnostics = compare_diagnostics(
+        "primitive-instanceof-operand-bounds",
+        &[(
+            "X.java",
+            r#"class X {
+    static class Box<T> { T t; }
+    static boolean captured(Box<? extends Comparable<?>> b) { return b.t instanceof int; }
+    static boolean promoted(Box<? extends Integer> b, Integer i, boolean c) { return (c ? b.t : i) instanceof short; }
+    static boolean switched(Box<? extends Boolean> b, Comparable<?> o, int i) {
+        return (switch (i) { case 0 -> o; default -> b.t; }) instanceof boolean;
+    }
+    static boolean wrong(Comparable<?> o) { return o instanceof int; }
+}
+"#,
+        )],
+        &["--release", "25", "--enable-preview"],
+    );
+    assert_eq!(diagnostics.matches("inconvertible.types").count(), 1);
+}
+
+#[test]
+fn unrelated_classes_below_sealed_types_are_disjoint() {
+    compare_diagnostics(
+        "sealed-disjoint-classes",
+        &[(
+            "X.java",
+            r#"class X {
+    static class Box<T> { T t; }
+    sealed interface I permits A, B {}
+    static non-sealed class A implements I {}
+    static final class B implements I {}
+    static sealed class S permits T {}
+    static final class T extends S {}
+    static class Other {}
+    interface Free {}
+    static boolean captured(Box<? extends I> a, Box<? extends Other> b) { return a.t == b.t; }
+    static boolean classes(Box<? extends S> a, Box<? extends Other> b) { return a.t == b.t; }
+    static Object cast(Other o) { return (I) o; }
+    static Object free(I i) { return (Free) i; }
+    static Object tested(I i) { return i instanceof Other o ? o : null; }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn erroneous_operands_of_primitive_type_tests_are_not_checked() {
+    if common::javac_major() < 25 {
+        return;
+    }
+    let diagnostics = compare_diagnostics(
+        "primitive-test-erroneous-operand",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> T id(T t) { return t; }
+    static boolean a(Object o) { return id(id(o) + o) instanceof char; }
+    static boolean b(Object o, Integer i) { return id(o + i) instanceof int k && k > 0; }
+    static boolean c() { return id(missing) instanceof int; }
+    static boolean d() { return null instanceof int; }
+}
+"#,
+        )],
+        &["--enable-preview", "--release", "25"],
+    );
+    assert_eq!(diagnostics.matches("inconvertible.types").count(), 1);
+}
+
+#[test]
 fn record_patterns_over_generic_sealed_hierarchies_run_like_javac() {
     compare_program(
         "record-generic-sealed",

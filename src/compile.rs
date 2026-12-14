@@ -422,6 +422,8 @@ enum ConditionalContext<'a> {
     Applicability(&'a Type),
     /// A method argument typed before its target is known.
     PendingArgument,
+    /// A poly conditional typed without its target.
+    Evidence,
     StringOperand,
     /// javac's `Gen.pt` for a standalone numeric conditional.
     Coerce(&'a Type),
@@ -2369,7 +2371,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let actual = actual?;
         let stacked = match self.take_erased_read(&value.expr) {
             Some(read) => self.coerce_read(&read, erased_target)?,
-            None if actual.reference() && actual != Type::Null => actual.erased(),
+            None if actual == Type::Null => erased_target.clone(),
+            None if actual.reference() => actual.erased(),
             None => ty.erased(),
         };
         let actual = types::capture_value(self.classes, actual, &value.expr);
@@ -2562,6 +2565,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (ConditionalContext::AnonymousQualifier, _) => self.anonymous_qualifier(expr),
             (ConditionalContext::ReturnEvidence, _) => self.probe_return(expr),
+            (ConditionalContext::Evidence, _) => {
+                self.invocation_expr(expr, CallContext::Evidence)
+            }
             _ => self.expr(expr),
         }
     }
@@ -2698,8 +2704,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let lambdas = self.pool.lambda_mark();
-        let left = left?;
-        let left_erased = self.take_erased_read(yes);
+        let mut left = left?;
+        let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
+        let mut left_erased = self.take_erased_read(yes);
         let mut yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
@@ -2727,7 +2734,31 @@ impl<'a, 'p> Context<'a, 'p> {
         if pruned == Some(false) {
             self.drop_pruned_lambdas(lambdas);
         }
-        let right = right?;
+        let mut right = right?;
+        let right_failed = self.failed_value(no) || erroneous_value(no, &right);
+        // javac's `condType` gives a conditional the type of its first arm if the other is erroneous.
+        let untargeted = matches!(
+            context,
+            ConditionalContext::Standalone | ConditionalContext::StringOperand
+        );
+        if untargeted && left != Type::Void && right != Type::Void {
+            if left_failed {
+                self.within_code(&mut left_code, |s| {
+                    s.discard(&left);
+                    s.code.default_value(&right);
+                });
+                left = right.clone();
+                left_erased = None;
+            } else if right_failed {
+                self.within_code(&mut right_code, |s| {
+                    s.discard(&right);
+                    s.code.default_value(&left);
+                });
+                self.take_erased_read(no);
+                right = left.clone();
+            }
+        }
+        let left_failed = left_failed && untargeted;
         if let (Some(yes_false), Some(mut no_false)) = (yes_false, no_false) {
             if left == Type::Boolean && right == Type::Boolean {
                 no_false.merge(yes_false);
@@ -2829,7 +2860,16 @@ impl<'a, 'p> Context<'a, 'p> {
             wrap_errors(self);
             return Ok(result);
         }
-        let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        let right_erased = self
+            .erased_read
+            .as_ref()
+            .is_some_and(|r| Some(r.offset) == erasure::read_site(no));
+        let ty = match context {
+            ConditionalContext::Argument(target) if left_erased.is_some() || right_erased => {
+                target.clone()
+            }
+            _ => self.conditional_type(&left, yes, &right, no, context)?,
+        };
         // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
         // standalone conditional.
         if ty.reference()
@@ -2888,6 +2928,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 true,
             )?;
         }
+        // javac 25 joins the arms in the frame instead of forcing the conditional's type.
+        let joined = match (&left, &right) {
+            (arm, Type::Null) if left_erased.is_none() => Some(arm),
+            (Type::Null, arm) if !right_erased => Some(arm),
+            _ => None,
+        }
+        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference())
+        .filter(|arm| **arm != Type::Null)
+        .map(Type::erased);
         let arm_site = |index| {
             offsets
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
@@ -2903,6 +2952,7 @@ impl<'a, 'p> Context<'a, 'p> {
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
+                    || ty.reference() && !self.needless_checkcast(&left, &ty)?
                     || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {
@@ -2913,8 +2963,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa7, -ty.width());
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.code.append_expression(right_code)?;
-        self.code.land_value(end, &ty, self.frame_locals())?;
+        self.code
+            .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         wrap_errors(self);
+        if left_failed {
+            self.failed_value_site = offsets.map(|o| o.question);
+        }
         Ok(ty)
     }
     /// Converts a conditional arm already on the stack to the conditional's type.
@@ -4657,6 +4711,14 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (Expr::Conditional(c, y, n, offsets), CallContext::Infer) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::PendingArgument)
+            }
+            (Expr::Switch(switch), CallContext::Evidence) => {
+                self.switch_value(switch, YieldContext::Evidence)
+            }
+            (Expr::Conditional(c, y, n, offsets), CallContext::Evidence)
+                if !infer::standalone_conditional(self, y, n) =>
+            {
+                self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Evidence)
             }
             _ => self.expr(expr),
         }
@@ -8874,7 +8936,13 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Option<Type>> {
         let source = self
             .type_test_value(value, site.value)?
-            .map(|source| types::capture_conversion(self.classes, source, value));
+            .map(|source| match value {
+                // `isCastable` finds the box below a captured operand's bound as declared, and a
+                // conditional or switch is not captured.
+                _ if !ty.reference() && matches!(source, Type::Capture(_)) => source,
+                Expr::Conditional(..) | Expr::Switch(_) if !ty.reference() => source,
+                _ => types::capture_conversion(self.classes, source, value),
+            });
         if self.type_test_source.is_none() {
             self.type_test_source.clone_from(&source);
         }
@@ -8894,7 +8962,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.primitive_pattern_site(site.target, site.value);
             }
             if let Some(error) = self.pattern_cast_error(from, ty, true)? {
-                self.pattern_error(site.value, error)?;
+                if !self.failed_value(value) && !erroneous_value(value, from) {
+                    self.pattern_error(site.value, error)?;
+                }
                 self.discard(from);
                 self.code.default_value(ty);
                 return Ok(Some(ty.clone()));
@@ -8935,6 +9005,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(source) = source else {
             return Ok(None);
         };
+        if self.failed_value(value) || erroneous_value(value, &source) {
+            return Ok(None);
+        }
         if !types::reference_cast(self.classes, &source, ty)? {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
             return Ok(None);
@@ -9712,15 +9785,13 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             declared_left.clone()
         };
-        let mut erased = false;
-        let (mut left, declared_right) =
-            self.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
+        let reference_left = equality && declared_left.reference();
+        let operands = |s: &mut Self| {
+            s.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
                 if let Some(read) = left_read {
                     if !right.reference() {
                         ctx.coerce_read(&read, left)?;
                     } else if !failed_left {
-                        // javac leaves the read uncast below the right operand.
-                        erased = true;
                         return Ok(read.stacked);
                     }
                 }
@@ -9733,9 +9804,18 @@ impl<'a, 'p> Context<'a, 'p> {
                     ctx.unbox_operand(left)?
                 };
                 Ok(ctx.promote_left(&left, right))
-            })?;
-        if erased {
-            left = declared_left.clone();
+            })
+        };
+        // The operator for references takes `Object`, so TransTypes casts neither operand.
+        let (mut left, declared_right) = if reference_left {
+            self.deferring_read(rhs, operands)?
+        } else {
+            operands(self)?
+        };
+        if let Some(read) = self.take_erased_read(rhs)
+            && !declared_right.reference()
+        {
+            self.coerce_read(&read, &declared_right)?;
         }
         if declared_right == Type::Void {
             self.report_body_error(site.right, BodyError::VoidNotAllowed)?;
@@ -9817,8 +9897,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let inverse = if left.reference() && right.reference() {
             if equality {
-                let left = types::capture_conversion(self.classes, left, lhs);
-                let right = types::capture_conversion(self.classes, right, rhs);
+                let left = types::capture_conversion(self.classes, declared_left, lhs);
+                let right = types::capture_conversion(self.classes, declared_right, rhs);
                 if !types::reference_cast(self.classes, &left, &right)?
                     && !types::reference_cast(self.classes, &right, &left)?
                 {

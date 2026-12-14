@@ -23,6 +23,21 @@ impl Context<'_, '_> {
         })
     }
 
+    /// An erroneous arm beside a number or `null` keeps the type it was recovered with, which no
+    /// functional parameter accepts.
+    fn recovered_number(&self, a: &Type, left: &Expr, b: &Type, right: &Expr) -> bool {
+        let number = |t: &Type| {
+            let t = types::wrapper_primitive(t).unwrap_or_else(|| t.clone());
+            t.numeric() || t == Type::Boolean
+        };
+        let failed =
+            |arm: &Expr| !infer::poly_argument(self, arm) && self.evidence(arm).is_none();
+        (number(a) || number(b))
+            && (number(a) || *a == Type::Null)
+            && (number(b) || *b == Type::Null)
+            && (failed(left) || failed(right))
+    }
+
     pub(super) fn conditional_type(
         &self,
         a: &Type,
@@ -31,26 +46,6 @@ impl Context<'_, '_> {
         right: &Expr,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
-        let x = types::wrapper_primitive(a).unwrap_or_else(|| a.clone());
-        let y = types::wrapper_primitive(b).unwrap_or_else(|| b.clone());
-        // JLS 15.25 classifies a generic method operand by its type before
-        // instantiation, which only matters where the conditional can be a poly
-        // expression.
-        let poly = matches!(
-            context,
-            ConditionalContext::Assignment(_)
-                | ConditionalContext::Argument(_)
-                | ConditionalContext::PendingArgument
-        ) && (self.method_variable_result(left) || self.method_variable_result(right));
-        let primitive =
-            (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean) && !poly;
-        let nullable_primitive = !poly
-            && match (&x, &y) {
-                (Type::Null, other) | (other, Type::Null) => {
-                    other.numeric() || *other == Type::Boolean
-                }
-                _ => false,
-            };
         if let ConditionalContext::Argument(target) = context
             && a == b
             && a.reference()
@@ -58,13 +53,40 @@ impl Context<'_, '_> {
         {
             return Ok(a.clone());
         }
-        if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
-            context
-            && !primitive
-            && !nullable_primitive
-        {
-            return Ok(target.clone());
+        // `conditional_value` gave a standalone conditional its own context.
+        match context {
+            ConditionalContext::Assignment(target) => return Ok(target.clone()),
+            ConditionalContext::Argument(target)
+                if !self.recovered_number(a, left, b, right) =>
+            {
+                return Ok(target.clone());
+            }
+            _ => {}
         }
+        // JLS 15.25 classifies a generic method operand by its type before
+        // instantiation, which only matters where the conditional can be a poly
+        // expression. `isBooleanOrNumeric` also rejects type variables, which `condType` unboxes.
+        let pending = matches!(context, ConditionalContext::PendingArgument);
+        let variable =
+            |t: &Type| matches!(t, Type::Variable(..) | Type::Capture(_) | Type::Intersection(_));
+        let unboxable = !matches!(
+            context,
+            ConditionalContext::PendingArgument
+                | ConditionalContext::Evidence
+                | ConditionalContext::ReturnEvidence
+        );
+        let unboxed = |t: &Type| {
+            if variable(t) && unboxable {
+                types::unboxed(t)
+            } else {
+                types::wrapper_primitive(t)
+            }
+            .unwrap_or_else(|| t.clone())
+        };
+        let (x, y) = (unboxed(a), unboxed(b));
+        let primitive = (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
+            && !(pending
+                && (self.method_variable_result(left) || self.method_variable_result(right)));
         if a == b {
             return Ok(a.clone());
         }
@@ -94,10 +116,11 @@ impl Context<'_, '_> {
         if let Some(ty) = switches::accepting_type(self.classes, &arms)? {
             return Ok(ty.clone());
         }
-        if matches!(context, ConditionalContext::StringOperand) {
-            return Ok(Type::Object("java/lang/Object".into()));
-        }
         types::common_reference_type(self.classes, &arms)
+            .or_else(|| {
+                matches!(context, ConditionalContext::StringOperand)
+                    .then(|| Type::Object("java/lang/Object".into()))
+            })
             .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 

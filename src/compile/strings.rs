@@ -150,6 +150,15 @@ fn literal_arithmetic(expr: &Expr) -> bool {
     }
 }
 
+/// Whether javac's `Operators.stringPromotion` gives `String` for a reference operand.
+fn string_bound(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(_, upper) => string_bound(upper),
+        Type::Capture(c) => string_bound(&c.upper),
+        _ => matches!(ty, Type::Object(s) if s == STRING),
+    }
+}
+
 impl Context<'_, '_> {
     pub(super) fn is_implicit_str(&self, processor: &Expr) -> Result<bool> {
         let Expr::Name(name, _) = processor else {
@@ -730,7 +739,7 @@ impl Context<'_, '_> {
 
     fn concat_type(&mut self, ty: &Type) -> Type {
         if ty.reference()
-            && !matches!(ty, Type::Object(s) if s == STRING)
+            && ty.erased() != Type::Object(STRING.into())
             && types::unboxed(ty).is_none()
         {
             let value_of =
@@ -806,7 +815,7 @@ impl Context<'_, '_> {
         let Some(read) = self.take_erased_read(expr) else {
             return Ok(ty);
         };
-        if ty == Type::Object(STRING.into()) || !ty.reference() {
+        if string_bound(&ty) || !ty.reference() {
             self.coerce_read(&read, &ty)?;
             return Ok(ty);
         }
@@ -966,8 +975,10 @@ impl Context<'_, '_> {
         right: &Expr,
         site: OperatorSite,
     ) -> Result<Type> {
+        let mut flat = Vec::new();
+        self.flatten_concat(right, site, &mut flat)?;
         let compound = Some((Type::Object(STRING.into()), site.operator));
-        self.concat_from_value(first, site.left, std::iter::once((right, site)), &compound)
+        self.concat_from_value(first, site.left, flat.into_iter(), &compound)
     }
 
     /// Adds `right` to the value on the stack. If this starts string concatenation, include the

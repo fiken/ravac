@@ -73,8 +73,9 @@ impl Context<'_, '_> {
         Some((std::ptr::from_ref(expr) as usize, site, self.typing_scope()?))
     }
 
-    pub(super) fn switch_typing_key(&self, switch: &Switch) -> Option<Key> {
-        let address = std::ptr::from_ref(switch) as usize;
+    /// The key of a switch typed on its own, or as an argument without its target.
+    pub(super) fn switch_typing_key(&self, switch: &Switch, argument: bool) -> Option<Key> {
+        let address = std::ptr::from_ref(switch) as usize + usize::from(argument);
         Some((address, switch.offset, self.typing_scope()?))
     }
 

@@ -9,6 +9,8 @@ pub(super) enum YieldContext {
     BranchScopes(infer::BranchScopes),
     Standalone,
     PendingArgument,
+    /// An argument typed without its target.
+    Evidence,
     AnonymousQualifier,
     Assignment(Type),
     Argument(Type),
@@ -1518,7 +1520,9 @@ impl Context<'_, '_> {
         );
         let declared = match &entry.context {
             YieldContext::Assignment(t) | YieldContext::Argument(t) => Some(t.clone()),
-            YieldContext::Standalone | YieldContext::AnonymousQualifier => {
+            YieldContext::Standalone
+            | YieldContext::Evidence
+            | YieldContext::AnonymousQualifier => {
                 entry.result.clone().or_else(|| entry.expected.clone())
             }
             _ => None,
@@ -1550,7 +1554,14 @@ impl Context<'_, '_> {
                 expected
             }
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
-            YieldContext::Standalone | YieldContext::PendingArgument => self.expr(expr)?,
+            YieldContext::Evidence | YieldContext::PendingArgument
+                if matches!(expr, Expr::Conditional(..) | Expr::Switch(_)) =>
+            {
+                self.invocation_expr(expr, CallContext::Evidence)?
+            }
+            YieldContext::Standalone | YieldContext::Evidence | YieldContext::PendingArgument => {
+                self.expr(expr)?
+            }
             YieldContext::AnonymousQualifier => self.anonymous_qualifier(expr)?,
             YieldContext::Coerce(pt, own) => self.coerced_value(expr, &pt, &own)?,
             YieldContext::Condition(_) => unreachable!(),
@@ -1863,8 +1874,9 @@ impl Context<'_, '_> {
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
-        match self.switch_typing_key(switch) {
-            Some(key) if matches!(context, YieldContext::Standalone) => {
+        let argument = matches!(context, YieldContext::Evidence);
+        match self.switch_typing_key(switch, argument) {
+            Some(key) if argument || matches!(context, YieldContext::Standalone) => {
                 self.typed_once(key, |s| s.computed_switch(switch, context))
             }
             _ => self.computed_switch(switch, context),

@@ -3561,3 +3561,55 @@ fn nested_calls_without_arguments_resolve_their_own_overload() {
     );
     assert_eq!(output, b"java.util.LinkedListjava.util.LinkedList");
 }
+
+#[test]
+fn null_results_exclude_primitive_parameters() {
+    let output = compare_program(
+        "null-results-primitive-parameters",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static String pick(Object... o) { return "objects"; }
+    static String pick(int i) { return "int"; }
+    static <T extends Short> String nested(T t, boolean c) { return String.valueOf(c ? null : c ? t : (short) 2); }
+    static String read(Map<String, ? extends Integer> m, boolean c) { return String.valueOf(c ? m.get("k") : null); }
+    static String varargs(List<? extends Byte> l, boolean c) { return pick(c ? l.get(0) : null); }
+    public static void main(String[] args) {
+        System.out.println(nested((short) 1, false) + read(Map.of("k", 1), true) + read(Map.of(), false));
+        System.out.println(varargs(List.of((byte) 1), true));
+    }
+}"#,
+    );
+    assert_eq!(output, b"21null\nobjects\n");
+}
+
+#[test]
+fn poly_conditional_results_in_lambdas_prefer_reference_returns() {
+    let output = compare_program(
+        "poly-conditional-specificity",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static String f(Supplier<Integer> s) { return "Supplier " + s.get(); }
+    static String f(IntSupplier s) { return "IntSupplier " + s.getAsInt(); }
+    static String g(Function<String, Object> s) { return "Function " + s.apply("k"); }
+    static String g(ToIntFunction<String> s) { return "ToIntFunction " + s.applyAsInt("k"); }
+    static <T> String h(Supplier<T> s) { return "Supplier " + s.get(); }
+    static String h(BooleanSupplier s) { return "BooleanSupplier " + s.getAsBoolean(); }
+    static <T> T id(T t) { return t; }
+    static <T extends Integer> String block(boolean c, T t, Integer i) { return f(() -> { return c ? t : i; }); }
+    static String wild(boolean c, Map<String, ? extends Integer> m, List<? extends Integer> l) {
+        return f(() -> c ? m.get("k") : l.get(0)) + g((String k) -> c ? m.get(k) : l.get(0)) + f(() -> (c ? (c ? l.get(0) : null) : 1));
+    }
+    static String bool(boolean c, List<? extends Boolean> l) { return h(() -> c ? l.get(0) : l.get(0)); }
+    static String generic(boolean c, Integer i) { return h(() -> c ? id(i) : (byte) 1) + f(() -> c ? 1 : i); }
+    public static void main(String[] args) {
+        System.out.println(block(true, null, 1) + wild(true, new HashMap<>(), Arrays.asList((Integer) null)));
+        System.out.println(bool(true, Arrays.asList((Boolean) null)) + generic(true, 2));
+    }
+}"#,
+    );
+    let output = String::from_utf8(output).unwrap();
+    assert_eq!(output.matches("IntSupplier").count(), 1, "{output}");
+}

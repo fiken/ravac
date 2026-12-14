@@ -2053,3 +2053,252 @@ class Main {{
     // On JDK 21, the lambda's error has the position of the record handler's.
     assert!(errors.matches("compiler.err.limit.code\n").count() >= 4);
 }
+
+#[test]
+fn conditionals_unbox_type_variables_bounded_by_boxes() {
+    compare_methods(
+        "conditionals-unbox-type-variables",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static String read(boolean c, List<? extends Integer> l, Map<String, ? extends Integer> m) { return "x" + (c ? l.get(0) : m.get("k")); }
+    static Object inferred(boolean c, Box<? extends Boolean> a) { var o = c ? a.t : a.get(); return o; }
+    static Object promoted(boolean c, Box<? extends Character> a, Box<? extends Short> b) { var o = c ? a.t : b.t; return o; }
+    static Object constant(boolean c, Box<? extends Byte> a) { var o = c ? a.t : 1; return o; }
+    static Object nested(boolean c, Box<? extends Long> a, Box<? extends Integer> b) { var o = c ? (c ? a.t : b.t) : b.get(); return o; }
+    static <T extends Integer, U extends T> Object variables(boolean c, T a, U b) { var o = c ? a : b; return o; }
+    static <T extends Double & Comparable<Double>> Object bounds(boolean c, T a, Box<Double> b) { var o = c ? b.t : a; return o; }
+    static <T extends Integer> Object same(boolean c, T a, T b) { var o = c ? a : b; return o; }
+    static String compound(boolean c, Box<? extends Float> a) { String s = "q"; s += c ? a.t : a.get(); return s; }
+    static Object cast(boolean c, Box<? extends Integer> a) { return (Object) (c ? a.t : a.get()); }
+    static Object poly(boolean c, Box<? extends Integer> a) { Object o = c ? a.t : a.get(); return o; }
+    static Object argument(boolean c, Box<? extends Integer> a) { return Optional.ofNullable(c ? a.t : a.get()); }
+    static Object arm(int i, Box<? extends Integer> a) { var o = switch (i) { case 0 -> i > 1 ? a.t : a.get(); default -> a.t; }; return o; }
+    static void run(String name, Supplier<Object> value) {
+        try { System.out.println(name + value.get()); } catch (NullPointerException e) { System.out.println(name + "null"); }
+    }
+    public static void main(String[] args) {
+        var none = new Box<Object>(null);
+        for (boolean c : new boolean[] {true, false}) {
+            run("read ", () -> read(c, Arrays.asList((Integer) null), new HashMap<>()));
+            run("inferred ", () -> inferred(c, new Box<>(null)));
+            run("promoted ", () -> promoted(c, new Box<>('c'), new Box<>((short) 3)));
+            run("constant ", () -> constant(c, new Box<>((byte) 7)));
+            run("nested ", () -> nested(c, new Box<>(4L), new Box<>(5)));
+            run("variables ", () -> variables(c, null, null));
+            run("bounds ", () -> bounds(c, null, new Box<>(null)));
+            run("same ", () -> same(c, null, null));
+            run("compound ", () -> compound(c, new Box<>(null)));
+            run("cast ", () -> cast(c, new Box<>(null)));
+            run("poly ", () -> poly(c, new Box<>(null)));
+            run("argument ", () -> argument(c, new Box<>(null)));
+            run("arm ", () -> arm(c ? 0 : 1, new Box<>(null)));
+        }
+    }
+}
+"#,
+        &[
+            "read", "inferred", "promoted", "constant", "nested", "variables", "bounds", "same",
+            "compound", "cast", "poly", "argument", "arm",
+        ],
+    );
+}
+
+#[test]
+fn concatenation_casts_reads_bounded_by_string() {
+    compare_methods(
+        "concatenation-string-bounds",
+        r#"package demo;
+import java.util.*;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static class Chars<T extends CharSequence> { T t; Chars(T t) { this.t = t; } }
+    static String captured(Box<? extends String> b) { return b.t + "x" + b.get(); }
+    static <T extends String, U extends T> String variable(Box<U> b, T t) { return "x" + b.t + t + b.get(); }
+    static <T extends String & java.io.Serializable> String bounds(Box<T> b, T t) { return b.t + "x" + t; }
+    static String object(Box<? super String> b, Box<? extends CharSequence> c) { return b.t + "x" + c.get(); }
+    static String arms(Box<? extends String> b, boolean c) { return (c ? b.t : b.get()) + "x" + (c ? b.t : 1); }
+    static Object update(Box<? extends String> b) { b.t += "x"; return b.t += "y" + b.t; }
+    static <T extends String> Object updateVariable(Box<T> b, T t) { b.t += "x"; t += "y"; return b.t + "" + t; }
+    static Object updateObject(Box<? super String> b, Box<CharSequence> c, Chars<CharSequence> d) {
+        b.t += "x"; c.t += "y"; d.t += "z" + c.t + 1; return b.t + "" + c.t + d.t;
+    }
+    static Object updateString(Box<String> b) { b.t += "x" + b.t + 1; b.t += 1; b.t += null; return b.t; }
+    @SuppressWarnings("unchecked")
+    static void polluted() {
+        Box<? extends String> b = (Box<String>) (Box<?>) new Box<>(7);
+        try { System.out.println(captured(b)); } catch (ClassCastException e) { System.out.println("cast"); }
+        System.out.println(b.t += "x");
+    }
+    public static void main(String[] args) {
+        for (String s : new String[] {"s", null}) {
+            System.out.println(captured(new Box<>(s)) + variable(new Box<>(s), s) + bounds(new Box<>(s), s));
+            System.out.println(object(new Box<>(s), new Box<>(s)) + arms(new Box<>(s), true) + arms(new Box<>(s), false));
+            System.out.println(update(new Box<>(s)) + "" + updateVariable(new Box<>(s), s));
+            System.out.println(updateObject(new Box<>(s), new Box<>(s), new Chars<>(s)) + "" + updateString(new Box<>(s)));
+        }
+        polluted();
+    }
+}
+"#,
+        &[
+            "captured", "variable", "bounds", "object", "arms", "update", "updateVariable",
+            "updateObject", "updateString", "polluted",
+        ],
+    );
+}
+
+#[test]
+fn poly_conditionals_pass_their_target_to_each_arm() {
+    compare_methods(
+        "poly-conditional-arms",
+        r#"package demo;
+class Main {
+    interface Named {}
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static int n;
+    static Integer boxed(Box<? extends Integer> b, boolean c) { Integer r = c ? n++ : c ? b.t : b.get(); return r; }
+    static Character constant(Box<? extends Character> b, boolean c) { Character r = c ? (b != null ? b.t : 65) : 'x'; return r; }
+    static String argument(Box<String> b, String s, boolean c) { return String.valueOf(c ? b.t : s) + c(c ? s : b.get()); }
+    static String c(Object o) { return "c" + o; }
+    static <T extends Named & Comparable<T>> Object bounds(T t, Box<String> b, boolean c) { var r = c ? t : b.t; return r; }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Box<String> polluted = (Box<String>) (Box<?>) new Box<>(7);
+        for (boolean c : new boolean[] {true, false}) {
+            System.out.println(boxed(new Box<>(null), c) + " " + constant(new Box<>(null), c));
+            System.out.println(argument(polluted, "s", c) + bounds(null, new Box<>("b"), c));
+        }
+    }
+}
+"#,
+        &["boxed", "constant", "argument", "bounds"],
+    );
+}
+
+#[test]
+fn reference_comparisons_leave_generic_reads_erased() {
+    compare_methods(
+        "reference-comparisons-erased",
+        r#"package demo;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static boolean branches(Box<String> a, String s, boolean c) { return a.t == (c ? s : null); }
+    static boolean switched(Box<Long> a, int i) { return a.get() != (switch (i) { case 0 -> a.t; default -> null; }); }
+    static boolean reads(Box<String> a, Box<? extends String> b) { return a.t == b.t || b.get() != a.get(); }
+    static <T extends Integer> boolean variable(Box<T> a, T t) { return t == a.t && a.t == null; }
+    static boolean numeric(Box<? extends Integer> a, int i) { return a.t == i && i != a.get(); }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Box<String> a = (Box<String>) (Box<?>) new Box<>(7);
+        System.out.println(branches(a, "s", true) + " " + branches(a, "s", false) + " " + reads(a, a) + " " + variable(new Box<>(1), 1));
+        System.out.println(switched(new Box<>(1L), 0) + " " + switched(new Box<>(1L), 1) + " " + numeric(new Box<>(1), 1));
+    }
+}
+"#,
+        &["branches", "switched", "reads", "variable", "numeric"],
+    );
+}
+
+#[test]
+fn compound_concatenation_casts_fields_updated_by_its_operand() {
+    compare_methods(
+        "compound-concat-dependency",
+        r#"package demo;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } Box<T> self() { return this; } }
+    static class Other<T> { T t; }
+    static <X extends String> Object variable(Box<X> b, Box<String> d) { return b.t += (d.t += "y"); }
+    static Object exact(Box<String> b, Box<String> d) { return b.self().t += "x" + (d.t += "y"); }
+    static Object bounded(Box<? extends CharSequence> b, Box<String> d) { return b.t += "x" + (d.t += "y"); }
+    static Object object(Box<? super String> b, Box<String> d) { return b.t += (d.t += "y"); }
+    static Object unrelated(Box<String> b, Other<String> d) { return b.t += (d.t += "y"); }
+    static Object increment(Box<String> b, Box<Integer> d) { return b.t += d.t++; }
+    interface Body { Object run(Box b, Box d); }
+    static void run(Body body, Object d) {
+        for (Object t : new Object[] {7, "s", null}) {
+            try { System.out.println(body.run(new Box(t), new Box(d))); } catch (ClassCastException e) { System.out.println("cast"); }
+        }
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        run((b, d) -> variable(b, d), "d");
+        run((b, d) -> exact(b, d), "d");
+        run((b, d) -> bounded(b, d), "d");
+        run((b, d) -> object(b, d), "d");
+        run((b, d) -> unrelated(b, new Other()), "d");
+        run((b, d) -> increment(b, d), 1);
+    }
+}
+"#,
+        &["variable", "exact", "bounded", "object", "unrelated", "increment"],
+    );
+}
+
+/// Compiles `demo.Main` with both compilers and compares the operand stacks of its frames.
+fn compare_frame_stacks(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let [reference, ours] =
+        [(jdk("javac"), "reference"), (ravac(), "ours")].map(|(mut compiler, out)| {
+            let out = workspace.0.join(out);
+            success(compiler.arg("-d").arg(&out).arg(&file));
+            let stacks = javap(&out, "demo.Main")
+                .lines()
+                .filter(|line| line.starts_with("stack = [ ") || line.starts_with("static "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (execute(&out).stdout, stacks)
+        });
+    assert_eq!(ours, reference);
+}
+
+#[test]
+fn compared_assignments_keep_the_stack_type_of_their_value() {
+    compare_frame_stacks(
+        "compared-assignment-frames",
+        r#"package demo;
+public class Main {
+    static class Box<T> { T t; T get() { return t; } }
+    static class Num<T extends Number> { T t; }
+    static boolean exact(int c, String s, Box<String> b) { return (b.t = s) == (c > 0 ? s : null); }
+    static boolean subclass(int c, StringBuilder s, Box<CharSequence> b) { return (b.t = s) == (c > 0 ? s : null); }
+    static boolean read(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.t) == (c > 0 ? s : null); }
+    static boolean call(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.get()) != (c > 0 ? s : null); }
+    static boolean nested(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.t = s) == (c > 0 ? s : null); }
+    static boolean boxed(int c, Integer n, Box<Integer> b) { return (b.t = c) == (c > 0 ? n : null); }
+    static boolean cast(int c, Integer n, Num<Integer> b, Box<Integer> d) { return (b.t = d.t) == (c > 0 ? n : null); }
+    static boolean none(int c, String s, Box<String> b) { return (b.t = null) == (c > 0 ? s : null); }
+    public static void main(String[] args) {
+        Box<String> b = new Box<>(), d = new Box<>();
+        System.out.println(exact(1, "a", b) + " " + read(1, "a", b, d) + " " + call(1, "a", b, d) + " " + nested(1, "a", b, d));
+        System.out.println(subclass(1, new StringBuilder(), new Box<>()) + " " + boxed(1, 1, new Box<>()) + " " + cast(1, 1, new Num<>(), new Box<>()) + " " + none(0, "a", b));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn conditionals_with_a_null_arm_have_the_frames_of_javac() {
+    compare_frame_stacks(
+        "null-arm-frames",
+        r#"package demo;
+public class Main {
+    static Object binding(Object o) { return o instanceof Double v ? v : null; }
+    static Object plain(int c, String s) { return c > 0 ? s : null; }
+    static CharSequence first(int c, String s) { return c > 0 ? null : s; }
+    static Object array(int c, int[] s) { return c > 0 ? s : null; }
+    static Object read(int c, java.util.List<String> s) { return c > 0 ? s.get(0) : null; }
+    static <T extends Runnable> Object variable(int c, T t) { return c > 0 ? t : null; }
+    public static void main(String[] args) {
+        System.out.println(binding(1.5) + " " + binding("") + " " + plain(1, "a") + " " + first(1, "b") + " " + first(0, "b"));
+        System.out.println(array(0, null) + " " + read(1, java.util.List.of("c")) + " " + variable(0, null));
+    }
+}
+"#,
+    );
+}
