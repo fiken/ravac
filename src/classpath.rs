@@ -917,8 +917,9 @@ impl Libraries {
     }
 
     /// `class_path` gives the class path and the source roots once the platform is set up.
+    /// Its argument tells whether the sources belong to a named, non-automatic module.
     pub fn new<'r>(
-        class_path: impl FnOnce() -> (ClassPath, &'r [PathBuf]),
+        class_path: impl FnOnce(bool) -> (ClassPath, &'r [PathBuf]),
         platform: (Option<&Path>, crate::versions::Versions),
         mut options: ModuleOptions,
         prefer_source: bool,
@@ -965,6 +966,11 @@ impl Libraries {
                 })
                 .unzip();
         let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
+        let patch_paths = if options.patch_reader.is_some() {
+            options.patch_paths()?
+        } else {
+            Vec::new()
+        };
         let modules = if let Some(descriptors) = descriptors {
             let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
             OnceCell::from(modules)
@@ -988,9 +994,18 @@ impl Libraries {
                     .map(|(entry, _)| entry),
             );
         }
-        let module_count = entries.len();
-        let (class_path, source_roots) = class_path();
+        let mut module_count = entries.len();
+        let named = modules.get().is_some_and(|m| m.reader().is_some());
+        let (class_path, source_roots) = class_path(named);
         entries.extend(class_path.entries(versions.target));
+        // Binary patches override the original classes on the module path.
+        if !patch_paths.is_empty() {
+            let patches: Vec<_> = entries
+                .extract_if(module_count.., |entry| patch_paths.contains(&entry.path))
+                .collect();
+            module_count += patches.len();
+            entries.splice(system_count..system_count, patches);
+        }
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {

@@ -11,6 +11,8 @@ pub(crate) struct ModuleOptions {
     pub exports: Vec<String>,
     /// Ordered `--patch-module module=path[:path...]` entries.
     pub patches: Vec<String>,
+    /// Module selected by a source file under a patch path.
+    pub patch_reader: Option<String>,
     /// `--add-reads module=other[,other...]`.
     pub reads: Vec<String>,
     pub module_source_path: Option<crate::module::source_path::ModuleSourcePath>,
@@ -37,6 +39,22 @@ impl ModuleOptions {
             _ => return Err(format!("unsupported option '{option}'")),
         }
         Ok(())
+    }
+
+    /// Like javac's singleModuleOverride, a patch only selects a module when
+    /// compiling sources in the patch itself.
+    pub fn patch_for_sources(&self, inputs: &[std::path::PathBuf]) -> Option<String> {
+        let mut matches = self.patches.iter().filter_map(|option| {
+            let (name, paths) = patch(option);
+            let roots: Vec<_> = std::env::split_paths(paths)
+                .filter_map(|p| p.canonicalize().ok())
+                .collect();
+            inputs.iter().filter_map(|p| p.canonicalize().ok())
+                .any(|p| roots.iter().any(|root| p.starts_with(root)))
+                .then_some(name)
+        });
+        let name = matches.next()?;
+        matches.next().is_none().then(|| name.to_owned())
     }
 
     /// Directories and archives that patch modules, in argument order.
@@ -248,9 +266,21 @@ impl SystemModules {
     pub(super) fn from_descriptors(
         system: Vec<Descriptor>,
         located: Vec<Descriptor>,
-        options: ModuleOptions,
+        mut options: ModuleOptions,
         raw: bool,
     ) -> Result<Self> {
+        if let Some(name) = options.patch_reader.take()
+            && let Some(desc) = system.iter().chain(&located).find(|d| d.name == name)
+        {
+            if desc.automatic {
+                options.roots.push(name);
+            } else {
+                // Read both the patched module's own classes and its dependencies.
+                let mut reads = desc.requires.clone();
+                reads.push(name.clone());
+                options.module = Some((name, reads));
+            }
+        }
         let reader = options.module.as_ref().map(|(name, _)| name.as_str());
         let mut pending = vec!["java.base".to_owned()];
         match &options.module {
@@ -406,7 +436,12 @@ impl SystemModules {
             }
         }
         // Sources compiled as part of a patched module see all its packages.
-        let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
+        let patched: HashSet<_> = options
+            .patches
+            .iter()
+            .map(|p| patch(p).0)
+            .filter(|name| reader.is_none_or(|module| module == *name))
+            .collect();
         let mut hidden = HashMap::default();
         let mut visible = HashMap::default();
         let mut observable = HashMap::default();

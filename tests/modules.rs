@@ -1433,3 +1433,68 @@ fn malformed_output_descriptor_reports_the_first_classfile_error() {
         }
     }
 }
+
+// Logback tests patch the classic module, whose interfaces extend interfaces in core.
+#[test]
+fn patched_module_resolves_inherited_interfaces_from_required_module() {
+    let workspace = Workspace::new("patch-required-interface");
+    let root = &workspace.0;
+    write(root, "core/module-info.java", "module core { exports p to client; }");
+    write(root, "core/p/A.java", "package p; public interface A {}");
+    write(root, "core/hidden/I.java", "package hidden; public interface I {}");
+    write(
+        root,
+        "client/module-info.java",
+        "module client { requires core; }",
+    );
+    write(
+        root,
+        "client/q/B.java",
+        "package q; public interface B extends p.A {}",
+    );
+    write(root, "patch/q/C.java", "package q; class C implements B { p.A a; }");
+    success(jdk("javac").current_dir(root).args([
+        "--module-source-path",
+        ".",
+        "-d",
+        "mods",
+        "-m",
+        "core,client",
+    ]));
+    write(root, "cp/dep/Helper.java", "package dep; public class Helper {}");
+    write(root, "patch/q/D.java", "package q; class D { dep.Helper h; }");
+    write(root, "patch/q/F.java", "package q; class F { hidden.I i; }");
+    fs::create_dir(root.join("other")).unwrap();
+    write(root, "overlay/q/B.java", "package q; public interface B { int N = 1; }");
+    success(jdk("javac").current_dir(root).args(["-d", "overlay", "overlay/q/B.java"]));
+    write(root, "patch/q/E.java", "package q; class E { int n = B.N; }");
+    let mut replacement = std::ffi::OsString::from("client=");
+    replacement.push(std::env::join_paths(["overlay", "patch"]).unwrap());
+    let modules = std::env::join_paths(["mods/client", "mods/core"]).unwrap();
+    let mut patch = std::ffi::OsString::from("client=");
+    patch.push(std::env::join_paths(["mods/client", "patch"]).unwrap());
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler
+            .current_dir(root)
+            .arg("--module-path")
+            .arg(&modules)
+            .arg("--patch-module")
+            .arg(&replacement)
+            .args(["-d", out, "patch/q/E.java"]));
+    }
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        compiler
+            .current_dir(root)
+            .arg("--module-path")
+            .arg(&modules)
+            .arg("--patch-module")
+            .arg(&patch)
+            .args(["-cp", "cp", "-d", out]);
+        success(compiler.arg("patch/q/C.java"));
+        compiler.arg("patch/q/D.java");
+        assert!(!compiler.output().unwrap().status.success());
+        success(compiler.args(["--add-reads", "client=ALL-UNNAMED"]));
+        compiler.args(["--patch-module", "core=other", "patch/q/F.java"]);
+        assert!(!compiler.output().unwrap().status.success());
+    }
+}

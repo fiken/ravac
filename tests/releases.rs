@@ -332,3 +332,74 @@ void main() {
         &["--release", "24"],
     );
 }
+
+// Jakarta Inject uses --release 9. In JDK 11's ct.sym only module descriptors
+// have a module directory. Ordinary signatures start with the package name.
+#[test]
+fn release_nine_reads_signatures_in_jdk_eleven_layout() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let w = Workspace::new("jdk11-signatures");
+    let root = &w.0;
+    fs::create_dir_all(root.join("lib")).unwrap();
+    fs::write(root.join("release"), "JAVA_VERSION=\"11\"\n").unwrap();
+    fs::write(
+        root.join("Use.java"),
+        "import java.lang.annotation.Retention; class Use { Retention r; }",
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(root)
+            .args(["--release", "9", "-d", "reference", "Use.java"]),
+    );
+
+    // Generate just the platform types used by the example, without requiring JDK 11.
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/module-info.java"),
+        "module java.base { exports java.lang; exports java.lang.annotation; }",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/Object.java"),
+        "package java.lang; public class Object {}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/Retention.java"),
+        "package java.lang.annotation; public interface Retention {}",
+    )
+    .unwrap();
+    success(jdk("javac").current_dir(root).args([
+        "--system",
+        "none",
+        "-d",
+        "platform",
+        "src/module-info.java",
+        "src/Object.java",
+        "src/Retention.java",
+    ]));
+    let mut zip = ZipWriter::new(fs::File::create(root.join("lib/ct.sym")).unwrap());
+    for (prefix, class) in [
+        ("9-modules/java.base", "module-info"),
+        ("9A", "java/lang/Object"),
+        ("8769A", "java/lang/annotation/Retention"),
+    ] {
+        zip.start_file(
+            format!("{prefix}/{class}.sig"),
+            SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(&fs::read(root.join(format!("platform/{class}.class"))).unwrap())
+            .unwrap();
+    }
+    zip.finish().unwrap();
+    success(
+        common::ravac()
+            .current_dir(root)
+            .env("JAVA_HOME", root)
+            .args(["--release", "9", "-d", "ours", "Use.java"]),
+    );
+}

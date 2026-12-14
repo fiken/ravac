@@ -45,6 +45,8 @@ impl Signatures {
         let code = char::from_digit(release.into(), 36)
             .unwrap()
             .to_ascii_uppercase();
+        // Older ct.sym archives put only module descriptors under module names.
+        let legacy = archive.index_for_name("9-modules/java.base/module-info.sig").is_some();
         let mut classes = HashMap::default();
         let mut modules = Vec::new();
         for index in 0..archive.len() {
@@ -57,7 +59,11 @@ impl Signatures {
             if !versions.contains(code) {
                 continue;
             }
-            let Some((_, class)) = tail.split_once('/') else {
+            let class = if legacy && !versions.ends_with("-modules") {
+                tail
+            } else if let Some((_, class)) = tail.split_once('/') {
+                class
+            } else {
                 continue;
             };
             let Some(name) = class.strip_suffix(".sig") else {

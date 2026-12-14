@@ -10222,7 +10222,7 @@ fn with_test_context(test: impl FnOnce(&mut Context<'_, '_>)) {
         )
         .unwrap();
     let libraries = Libraries::new(
-        || (ClassPath::new(vec![], versions.target), &[]),
+        |_| (ClassPath::new(vec![], versions.target), &[]),
         (Some(&home), versions),
         Default::default(),
         false,

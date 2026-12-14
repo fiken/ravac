@@ -331,7 +331,7 @@ fn run() -> Result<ExitCode> {
         if let Some(roots) = &mut source_roots {
             roots.splice(0..0, patches.iter().cloned());
         }
-        paths.splice(0..0, patches);
+        paths.splice(0..0, patches.iter().cloned());
     }
     for path in &mut paths {
         if path.as_os_str().is_empty() {
@@ -655,7 +655,7 @@ fn run() -> Result<ExitCode> {
         })
     });
     // javac checks a class path even if the module being compiled cannot see it.
-    let mut visible_paths = usize::MAX;
+    let mut hide_unnamed = false;
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
         None if versions.source >= 9 && !multi_module_layout => {
@@ -672,7 +672,12 @@ fn run() -> Result<ExitCode> {
         }
         None => None,
     };
-    if let Some((reader, _)) = &module_options.module {
+    if !patches.is_empty() && module_options.module.is_none() && versions.source >= 9 && !multi_module_layout {
+        module_options.patch_reader = module_options.patch_for_sources(&inputs);
+    }
+    let reader = module_options.module.as_ref().map(|(name, _)| name)
+        .or(module_options.patch_reader.as_ref());
+    if let Some(reader) = reader {
         if reader == "java.base" && module.is_some() && inputs.is_empty() {
             let key = "compiler.err.no.java.lang";
             lint.expected.report(Some(key));
@@ -691,10 +696,10 @@ fn run() -> Result<ExitCode> {
         if dest.is_dir() {
             paths.insert(0, dest.clone());
         }
-        if !reads_unnamed {
-            visible_paths = usize::from(dest.is_dir());
+        hide_unnamed = !reads_unnamed;
+        if module_options.patch_reader.is_none() {
+            source_roots.get_or_insert_with(Vec::new);
         }
-        source_roots.get_or_insert_with(Vec::new);
     }
     let opening = match opened {
         Some((early, class_path)) if early == paths => class_path.opened(),
@@ -718,7 +723,7 @@ fn run() -> Result<ExitCode> {
     let add_modules = !module_options.roots.is_empty();
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
-    let class_path = || {
+    let class_path = |named| {
         let mut class_path = opening.join();
         class_path.check(&mut |paths, probe| {
             broken_archive |= check(paths, class_path_pos.is_some(), probe, &mut path_warnings);
@@ -727,7 +732,14 @@ fn run() -> Result<ExitCode> {
             let option = source_path_pos.is_some();
             check(roots, option, &classpath::Disk, &mut path_warnings);
         }
-        class_path.paths.truncate(visible_paths);
+        // A patched automatic module can read the unnamed module.
+        if named && hide_unnamed {
+            if patches.is_empty() {
+                class_path.paths.truncate(usize::from(dest.is_dir()));
+            } else {
+                class_path.paths.retain(|p| p == &dest || patches.contains(p));
+            }
+        }
         // Once it enters the sources, zipfs opens the archives javac can see and fails on the first
         // one it rejects.
         unusable = class_path.unusable().map(|(path, error)| {
