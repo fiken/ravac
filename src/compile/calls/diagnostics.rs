@@ -2226,6 +2226,29 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_nested_callback_bounds(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        index: usize,
+        target: &Type,
+        first: usize,
+    ) -> Result<bool> {
+        let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, &args[index], target)
+        else {
+            return Ok(false);
+        };
+        if self.diagnostics.is_none() {
+            self.report_plain_callback_result(method, args, index, target, &actual, &reason, &suffix)?;
+            return Ok(true);
+        }
+        self.report_nested_argument_error(
+            owner, receiver, method, args, index, target, first, Some((actual, reason)),
+        )
+    }
+
     pub(super) fn report_plain_callback_result(
         &mut self,
         method: &Candidate<'_>,

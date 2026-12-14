@@ -2539,3 +2539,27 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn nested_callback_checks_bounds_even_when_the_standalone_input_fits() {
+    let errors = compare_diagnostics(
+        "selected-callback-bounded-input",
+        &[("T.java", r#"import java.util.function.*;
+class T {
+    static <X extends CharSequence> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object o) {}
+    static void pick(CharSequence o) {}
+    static void take(CharSequence o) {}
+    void run(boolean flag) {
+        pick(map(value(), x -> "ok"));
+        take(map(value(), x -> x));
+        pick(map(get(() -> flag ? id(value()) : null), x -> x));
+    }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds: U,").count(), 2);
+}

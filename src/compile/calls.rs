@@ -3917,6 +3917,19 @@ impl<'a> Context<'a, '_> {
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
             self.argument_selector = outer;
             self.own_result = false;
+            // A deferred callback can fail against a fixed parameter even
+            // when the standalone argument type happens to fit it.
+            if let Expr::Call(_, _, _, None, Some(site)) = arg
+                && self.forced_target_errors.contains(&site.arguments)
+                && self.diagnostic_count() == before
+                && let Some(method) = selected.filter(|m| !m.generic() || m.fixed_parameters)
+                && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+                && self.report_nested_callback_bounds(
+                    owner, receiver, method, args, index, target, before,
+                )?
+            {
+                return Ok(None);
+            }
             let mut result_failure = None;
             if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
                 && let Some(method) =
@@ -5474,19 +5487,11 @@ impl<'a> Context<'a, '_> {
         {
             let target = &methods[index].params[0];
             if self.diagnostic_count() == reported
-                && let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, &args[0], target)
+                && self.report_nested_callback_bounds(
+                    owner, receiver, &methods[index], args, 0, target, reported,
+                )?
             {
-                if self.diagnostics.is_none() {
-                    self.report_plain_callback_result(
-                        &methods[index], args, 0, target, &actual, &reason, &suffix,
-                    )?;
-                    return Ok(ControlFlow::Break(None));
-                }
-                if self.report_nested_argument_error(
-                    owner, receiver, &methods[index], args, 0, target, reported, Some((actual, reason)),
-                )? {
-                    return Ok(ControlFlow::Break(None));
-                }
+                return Ok(ControlFlow::Break(None));
             }
             if self.diagnostic_count() == reported
                 && self.report_inapplicable(
