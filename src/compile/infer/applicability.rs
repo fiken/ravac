@@ -672,6 +672,33 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
         })
 }
 
+// A call with signature <X> X id(X) passes the same constraint on to
+// its argument. Follow that chain to the nullary result, unless a class
+// bound requires a separate compatibility check against the input.
+fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
+    while let Expr::Call(receiver, name, args, None, _) = expr {
+        let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
+            else { return false };
+        let [method] = methods.as_slice() else { return false };
+        let mut solver = Solver::new(ctx.classes);
+        let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+        let Some(result) = ivar(&sig.result) else { return false };
+        if args.is_empty() {
+            return solver.vars[result].upper.iter().all(|bound| {
+                is_object(bound) || bound.declared_name().is_some_and(|name| {
+                    solver.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+                })
+            });
+        }
+        let [arg] = args.as_slice() else { return false };
+        if sig.params != [sig.result] || !solver.vars[result].upper.iter().all(is_object) {
+            return false;
+        }
+        expr = arg;
+    }
+    false
+}
+
 fn chain_callback(
     ctx: &Context<'_, '_>,
     args: &[Expr],
@@ -697,7 +724,8 @@ fn chain_callback(
     inputs.iter().any(|t| ivar(t) == Some(input))
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
-                || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()))
+                || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
+                || forwarded_chain_result(ctx, part))
         })
 }
 
@@ -1510,6 +1538,18 @@ pub(super) fn argument_target_uncached(
     } else {
         (prefix, args)
     };
+    // A standalone result does not need another lift when the target
+    // is already part of the fresh intersection. An input that mentions
+    // the result (even through a type argument) still needs that link.
+    let keeps_target = |param: &Type, bound: &Type| {
+        param == &result_type && implicit_lambda(arg)
+            && matches!(bound, Type::Intersection(bounds)
+                if target.is_some_and(|t| !is_object(t) && bounds.contains(t)))
+            && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter()
+                .all(|r| !poly_argument(ctx, r)))
+            && !input_from_result()
+            && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == *param)
+    };
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     for (j, actual) in prefix.iter().enumerate() {
         let param = param_for(j)?;
@@ -1518,6 +1558,7 @@ pub(super) fn argument_target_uncached(
         if let Type::Variable(name, bound) = actual
             && name.starts_with(crate::syntax::FRESH_VARIABLE)
             && !matches!(&**bound, Type::Variable(..))
+            && !keeps_target(&param, bound)
             && (!poly(arg)
                 || matches!(&**bound, Type::Parameterized(..))
                 || matches!(&**bound, Type::Intersection(..)) && implicit_lambda(arg))

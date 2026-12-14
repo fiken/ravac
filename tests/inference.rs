@@ -4537,6 +4537,114 @@ class Main {
 }
 
 #[test]
+fn concrete_lambda_result_keeps_the_target_of_a_fresh_intersection() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <T,U> U f(T t, U u, Function<T,U> h) { return h.apply(t); }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Number o) { return "Number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(f(1, value(), x -> 1)));
+    }
+}"#;
+    let output = compare_program("fresh-intersection-target", source);
+    assert_eq!(output, b"Number\n");
+    compare_diagnostics("fresh-intersection-target-raw", &[("Main.java", source)], &[]);
+}
+
+#[test]
+fn intersection_target_shared_through_a_parameterized_callback_input() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <T,U> U f(T t, U u, Function<java.util.List<U>,U> h) { return null; }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Number o) { return "Number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(f(1, text(), x -> 1)));
+    }
+}"#;
+    let output = compare_program("shared-intersection-target", source);
+    assert_eq!(output, b"Number\n");
+    compare_diagnostics("shared-intersection-target-raw", &[("Main.java", source)], &[]);
+}
+
+#[test]
+fn independent_recursive_arguments_do_not_reject_the_callback() {
+    let source = r#"import java.util.function.Function;
+class T {
+    static <X extends Enum<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <R> R empty(Object x) { return null; }
+    static <T,U extends T,V extends U> V link(T t, Function<U,V> f) { return f.apply(null); }
+    static <T,U extends T,V extends U> V both(T t, Function<U,V> f, Function<String,Object> g) {
+        return f.apply(null);
+    }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() {
+        pick(link(value(), x -> empty(value())));
+        pick(link(value(), x -> id(empty(value()))));
+        pick(both(value(), x -> null, y -> id(value())));
+    }
+}"#;
+    let workspace = Workspace::new("independent-callback-inputs");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    success(ravac().arg(&file));
+    compare_diagnostics("independent-callback-inputs-raw", &[("T.java", source)], &[]);
+}
+
+#[test]
+fn forwarded_callback_results_keep_the_original_target_constraints() {
+    let output = compare_program(
+        "forwarded-callback-bounds",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X id(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(list(), null, x -> id(any()))));
+        System.out.println(pick(link(list(), null, x -> id(id(any())))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\n");
+}
+
+#[test]
+fn forwarded_callback_results_still_check_parameterized_class_bounds() {
+    let workspace = Workspace::new("forwarded-callback-class-bounds");
+    let source = workspace.0.join("T.java");
+    let template = r#"import java.util.function.Function;
+class T {
+    static <X> X id(X x) { return x; }
+    static <X extends BOUND> X value() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() { pick(link(value(), null, x -> id(value()))); }
+}"#;
+    for bound in ["java.util.ArrayList<X>", "Enum<X>"] {
+        std::fs::write(&source, template.replace("BOUND", bound)).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let result = compiler.arg(&source).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{bound}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn chained_variable_bounds_preserve_the_overload_and_lambda_stack_map() {
     let output = compare_program(
         "chained-bounds-lambda-stack-map",

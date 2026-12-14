@@ -1078,6 +1078,49 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 }
 
+pub(in crate::compile) fn unresolved_lambda_error(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<String> {
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    solver.method_type(method.owner, receiver, method)?;
+    for arg in args {
+        if matches!(arg, Expr::Call(_, _, _, None, _)) {
+            solver.lift_call(ctx, arg)?;
+        }
+    }
+    let Expr::Lambda(lambda) = args.last()? else { return None };
+    let LambdaBody::Value(body) = &lambda.body else { return None };
+    let result = ivar(&solver.lift_call(ctx, &body.expr)?)?;
+    let variable = &solver.vars[result];
+    if variable.lower.iter().any(proper)
+        || !variable.lower.iter().filter_map(ivar).any(|i| solver.vars[i].recursive_upper(i))
+    {
+        return None;
+    }
+    let mut clauses = WhereClauses::default();
+    let origins = solver.origins.take()?;
+    for (_, decl) in &origins {
+        clauses.formals(ctx.classes, *decl);
+    }
+    for (range, decl) in &origins {
+        for i in range.clone() {
+            if let Some(label) = clauses.plain_name(&solver.vars[i].name, *decl) {
+                solver.vars[i].name = label;
+            }
+        }
+    }
+    use crate::messages::message;
+    let names = variable_names(&solver.vars);
+    let why = message("compiler.misc.incompatible.arg.types.in.lambda", &[]);
+    let why = message("compiler.misc.infer.no.conforming.assignment.exists", &[&names, &why]);
+    let mut text = message("compiler.err.prob.found.req", &[&why]);
+    text.push_str(&clauses.render_plain(ctx.classes));
+    Some(text)
+}
+
 // A deferred lambda can fail only after the selected parameter has
 // constrained the enclosing call. Keep the standalone type for display.
 pub(in crate::compile) fn nested_callback_bounds(

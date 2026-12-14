@@ -4593,6 +4593,27 @@ impl<'a> Context<'a, '_> {
         )? {
             return Ok(None);
         }
+        // A nested call with an unresolved callback can fail before
+        // report_inapplicable has a plain diagnostic. Preserve the failure
+        // rather than falling back to a less specific overload.
+        if let [method] = methods
+            && self.pool.emitting && !self.probing_types && self.diagnostics.is_none()
+            && !method.fixed_parameters && method.generic()
+            && matches!(context, CallContext::Target(_))
+            && self.argument_selector.is_some()
+            && let Some((Expr::Lambda(lambda), prefix)) = args.split_last()
+            && !lambda.params.is_empty() && lambda.explicit_types.is_empty()
+            && !prefix.iter().any(|arg| infer::poly(arg))
+            && let Some((ty, inputs)) = actual.split_last()
+            && !ty.direct_arguments().is_empty()
+            && ty.direct_arguments().iter().all(Type::unbounded_wildcard)
+            && inputs.iter().any(|ty| matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE)))
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && let Some(message) = infer::unresolved_lambda_error(self, method, receiver_type, args)
+        {
+            self.plain_call_error(paren, message, "compiler.err.prob.found.req")?;
+            return Ok(None);
+        }
         // A lifted failure of a returned call already rejected the invocation.
         if self.diagnostics.is_some() && self.diagnostic_count() > first {
             return Ok(None);
