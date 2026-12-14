@@ -2638,3 +2638,23 @@ class T {
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X"));
     assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: T"));
 }
+
+#[test]
+fn earlier_lifted_upper_conflict_precedes_a_siblings_fresh_lower_bound() {
+    let errors = compare_diagnostics(
+        "exact-reference-sibling-conflict-order",
+        &[("T.java", r#"import java.util.List;
+import java.util.function.Function;
+class T {
+    static <X extends List<X>> X get() { return null; }
+    static <T> T id(T x) { return x; }
+    static <T> T first(T x, T y) { return x; }
+    static <A> A use(A a, A b, Function<A,A> f) { return a; }
+    void test() {
+        var result = use(id(get()), first(1, get()), Object::toString);
+    }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X"));
+}

@@ -562,7 +562,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && let Some((set, exception, narrower)) =
                     self.conflicting_throws_cycle(batch[0], &remaining, &values)
             {
-                match self.clone().uninferred_cycle(&set, values.clone(), true, narrower) {
+                let check = if narrower { CycleCheck::Merged } else { CycleCheck::BoundsOnly };
+                match self.clone().uninferred_cycle(&set, values.clone(), true, check) {
                     Ok((solver, saved)) if solver.upper_glb_violation(&saved, false).is_none() => {
                         *self = solver;
                         values = saved;
@@ -594,7 +595,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && let set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
                 && self.dependent_callback_result(&set)
-                && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, false)
+                && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
             {
                 *self = solver;
                 values = saved;
@@ -695,13 +696,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                         .any(|&s| self.node_edge(s, b) && self.node_edge(b, s))
                             });
                         let (solver, saved) =
-                            match self.clone().uninferred_cycle(&set, values.clone(), fresh, true) {
+                            match self.clone().uninferred_cycle(&set, values.clone(), fresh, CycleCheck::Merged) {
                                 Ok(solved) => solved,
                                 Err(mut error) => {
                                     if !fresh {
                                         error = self
                                             .clone()
-                                            .uninferred_cycle(&set, values, true, false)
+                                            .uninferred_cycle(&set, values, true, CycleCheck::BoundsOnly)
                                             .err()
                                             .unwrap_or(Uninferred::Other);
                                     }
@@ -731,7 +732,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, rest)) = &before
                     && let set = solver.cycle(batch[0], rest)
-                    && let Ok((solver, saved)) = solver.clone().uninferred_cycle(&set, saved.clone(), true, false)
+                    && let Ok((solver, saved)) = solver.clone().uninferred_cycle(&set, saved.clone(), true, CycleCheck::BoundsOnly)
                 {
                     *self = solver;
                     values = saved;
@@ -823,7 +824,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             match solver
                 .clone()
-                .uninferred_cycle(&node, values.clone(), true, true)
+                .uninferred_cycle(&node, values.clone(), true, CycleCheck::Merged)
             {
                 Ok((solver, values)) => {
                     let rest = rest.iter().copied().filter(|r| !node.contains(r));
@@ -1026,13 +1027,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return None;
         }
         if let Err(Uninferred::Upper(failed)) =
-            self.clone().uninferred_cycle(&node, vec![None; n], true, true)
+            self.clone().uninferred_cycle(&node, vec![None; n], true, CycleCheck::ExactReference)
         {
             // Substitution can expose an upper bound conflict before we
             // check a concrete lower bound on a fresh variable. javac
-            // reports the lower bound in that case.
+            // reports the lower bound only if its variable was introduced
+            // before the variable with the upper bound conflict.
             if let Err(Uninferred::Lower(i, _, _)) =
-                self.clone().uninferred_cycle(&node, vec![None; n], true, false)
+                self.clone().uninferred_cycle(&node, vec![None; n], true, CycleCheck::BoundsOnly)
+                && i < failed.0
             {
                 let lower = self.vars[i].lower.iter()
                     .map(|b| self.show(b)).collect::<Vec<_>>().join(",");
@@ -1054,11 +1057,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         set: &[usize],
         mut values: Vec<Option<Type>>,
         fresh: bool,
-        node: bool,
+        check: CycleCheck,
     ) -> std::result::Result<(Self, Vec<Option<Type>>), Uninferred> {
         if set.iter().any(|&a| self.vars[a].capture.is_some()) {
             return Err(Uninferred::Other);
         }
+        let node = check != CycleCheck::BoundsOnly;
         let (mentioning, plain): (Vec<usize>, Vec<usize>) = set.iter().partition(|&&a| {
             self.vars[a].upper.iter().any(|u| {
                 let mut found = false;
@@ -1125,7 +1129,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 values[b] = Some(t.clone());
                 self.vars[b].eq.push(t);
             }
-            if node && let Some(a) = self.stale_closure(set, &order, &values) {
+            if node && let Some(a) = self.stale_closure(set, &order, &values, check) {
                 // javac's `substBounds` adds a bound that mentions the variable in front.
                 let mut bounds = self.vars[a].upper.to_vec();
                 let mut node = set.to_vec();
@@ -1201,9 +1205,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         node: &[usize],
         order: &[usize],
         values: &[Option<Type>],
+        mode: CycleCheck,
     ) -> Option<usize> {
         let mut solver = self.clone();
-        order.iter().enumerate().rev().find_map(|(i, &a)| {
+        let check = |(i, &a): (usize, &usize)| {
             let uppers = &self.vars[a].upper;
             uppers
                 .iter()
@@ -1221,7 +1226,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     })
                 })
                 .then_some(a)
-        })
+        };
+        let mut iter = order.iter().enumerate();
+        if mode == CycleCheck::ExactReference {
+            iter.find_map(check)
+        } else {
+            iter.rev().find_map(check)
+        }
     }
 
     /// The discovery order of javac's dependency graph over `set`, whose reverse is the order
@@ -1424,6 +1435,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let values: Vec<Option<Type>> = values.iter().cloned().map(Some).collect();
         substitute(t, &values)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CycleCheck {
+    BoundsOnly,
+    Merged,
+    /// Exact reference applicability checks lifted inputs in discovery order.
+    ExactReference,
 }
 
 /// A solver with the instantiations so far and the variables left.
