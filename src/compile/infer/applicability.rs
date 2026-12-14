@@ -1358,13 +1358,29 @@ pub(super) fn argument_target_uncached(
     {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
     }
-    // An unbounded wildcard accepts the fresh recursive result of a
-    // nullary lambda unless the target introduces another instantiation
-    // of a generic upper bound through inheritance or an intersection.
-    if nullary
-        && let Some(target @ Type::Parameterized(name, args)) = target
-        && args.iter().all(Type::unbounded_wildcard)
-        && !solver.vars.iter_from(original_vars).any(|var| {
+    // Keep recursive variables fresh while checking a lambda result against
+    // its target. An explicitly typed lambda can also stand on its own when
+    // the preceding arguments have concrete types. If a nested call lifted
+    // other variables too, let the solver check their dependencies together.
+    let direct_recursive = matches!(arg, Expr::Lambda(l) if !l.params.is_empty())
+        && ctx.pool.emitting
+        && (target.is_some()
+            || explicit_lambda(arg)
+                && unconstrained
+                && !prefix.is_empty()
+                && prefix.iter().all(|t| !t.contains_variable(&|_| true)))
+        && solver.vars.len() > original_vars
+        && solver.vars.iter_from(original_vars).enumerate()
+            .all(|(n, var)| var.recursive_upper(original_vars + n));
+    let wildcard_target = nullary && matches!(target, Some(Type::Parameterized(_, args))
+        if args.iter().all(Type::unbounded_wildcard));
+    // An inherited type or a component of an intersection may impose a
+    // second instantiation of the same generic bound, even for a wildcard.
+    let repeats_bound = || {
+        let Some(target @ Type::Parameterized(name, _)) = target else {
+            return false;
+        };
+        solver.vars.iter_from(original_vars).any(|var| {
             let declared = var.declared_upper_count;
             var.upper.iter().skip(declared).any(|ty| ty == target)
                 && var.upper.iter().take(declared).any(|ty| {
@@ -1373,7 +1389,8 @@ pub(super) fn argument_target_uncached(
                             && ctx.classes.is_subtype(name, bound).unwrap_or(true))
                 })
         })
-    {
+    };
+    if (wildcard_target || direct_recursive) && !repeats_bound() {
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
     }

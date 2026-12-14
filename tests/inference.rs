@@ -4106,6 +4106,8 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
         ("Comparable<A>", "var x = id(map(value(), v -> value()))"),
         ("Comparable<A>", r#"Object x = id(map("s", v -> value()))"#),
         ("Comparable<? super A>", "all(map(value(), v -> v))"),
+        ("Number & Comparable<A>", r#"Comparable<?> x = map("s", (String v) -> value())"#),
+        ("Comparable<A>", r#"Number x = map("s", v -> id(value()))"#),
     ] {
         std::fs::write(&source, template.replace("BOUND", bound).replace("CALL", call)).unwrap();
         let mut raw = ravac();
@@ -4378,6 +4380,27 @@ class Main {
     public static void main(String[] args) {
         System.out.println(check(get(() -> value())));
         System.out.println(pick(read(() -> items())));
+    }
+}"#,
+    );
+}
+
+#[test]
+fn mapped_recursive_results_keep_the_overload_target() {
+    compare_program(
+        "mapped-recursive-results",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,R> R map(T t, Function<? super T, ? extends R> f) { return f.apply(t); }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number n) { return "number"; }
+    static Object direct() { return map("s", (String x) -> value()); }
+    static Number number() { return map("s", x -> value()); }
+    public static void main(String[] args) {
+        System.out.println(pick(direct()) + " " + pick(number()));
+        System.out.println(pick(map("s", x -> value())));
     }
 }"#,
     );
