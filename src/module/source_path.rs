@@ -146,7 +146,7 @@ impl ModuleSourcePath {
     ) -> Result<std::result::Result<Vec<Selection>, Report>> {
         let mut selected: Vec<Selection> = Vec::new();
         let mut report = Report::default();
-        for path in inputs {
+        for (position, path) in inputs.into_iter().enumerate() {
             let descriptor = path.file_name().is_some_and(|n| n == SOURCE);
             let text = &texts[&path];
             let names = elsa::sync::FrozenVec::new();
@@ -196,10 +196,16 @@ impl ModuleSourcePath {
             }
             let name = owner.unwrap();
             let index = selected.iter().position(|item| item.name == name).unwrap_or_else(|| {
-                selected.push(Selection { name, roots, explicit: false, inputs: Vec::new() });
+                selected.push(Selection {
+                    name, roots, explicit: false, inputs: Vec::new(), first_class: usize::MAX,
+                });
                 selected.len() - 1
             });
-            selected[index].explicit |= descriptor;
+            if descriptor {
+                selected[index].explicit = true;
+            } else {
+                selected[index].first_class = selected[index].first_class.min(position);
+            }
             selected[index].inputs.push(path);
         }
         Ok(if report.errors.is_empty() {
@@ -214,6 +220,7 @@ pub(crate) struct Selection {
     pub name: String,
     pub roots: Vec<PathBuf>,
     pub explicit: bool,
+    pub first_class: usize,
     pub inputs: Vec<PathBuf>,
 }
 
@@ -222,6 +229,7 @@ pub(crate) struct Batch<'a> {
     pub modules: &'a [ModuleUnit],
     pub generated: Option<&'a Path>,
     pub output: &'a Path,
+    pub generation_started: &'a std::cell::Cell<bool>,
 }
 
 /// Keep intermediate outputs visible to subsequent modules, but do not
@@ -230,16 +238,15 @@ pub fn publish(root: &Path, output: &Path) -> Result<()> {
     if !root.exists() {
         return Ok(());
     }
+    if root.is_file() {
+        let bytes = std::fs::read(root).map_err(|e| e.to_string())?;
+        return crate::output::write_files(&[(output.to_owned(), bytes)]);
+    }
     for entry in std::fs::read_dir(root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let dest = output.join(entry.file_name());
         let path = entry.path();
-        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-            publish(&path, &dest)?;
-        } else {
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            crate::output::write_files(&[(dest, bytes)])?;
-        }
+        publish(&path, &dest)?;
     }
     Ok(())
 }

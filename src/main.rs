@@ -224,10 +224,12 @@ fn compile_inputs(
     let single_module = batch.is_some();
     let mut siblings = &[][..];
     let mut staged = None;
+    let mut generation_started = None;
     let files = if let Some(batch) = batch {
         inputs = batch.inputs;
         siblings = batch.modules;
         staged = Some(batch.output);
+        generation_started = Some(batch.generation_started);
         module_options.staged = Some(batch.output.join("classes"));
         if header_dir.is_some() {
             header_dir = Some(batch.output.join("headers"));
@@ -663,25 +665,44 @@ fn compile_inputs(
                         return Ok(lint.expected.finish(status));
                     }
                 };
-                let (jobs, modules): (Vec<_>, Vec<_>) = ordered.into_iter().unzip();
+                let (mut jobs, modules): (Vec<_>, Vec<_>) = ordered.into_iter().unzip();
                 let output = processing::Scratch::new()?;
-                for item in jobs {
+                let classes = output.0.join("classes");
+                let mut failure = None;
+                for item in &mut jobs {
+                    let generation_started = std::cell::Cell::new(false);
                     let batch = module::source_path::Batch {
-                        inputs: item.inputs,
+                        generation_started: &generation_started,
+                        inputs: std::mem::take(&mut item.inputs),
                         modules: &modules,
                         output: &output.0,
                         generated: generated_classes.as_deref(),
                     };
                     let status = compile_inputs(arguments, vm, Some(batch))?;
                     if status != ExitCode::SUCCESS {
-                        return Ok(status);
+                        // An Enter error prevents all output. A later error
+                        // leaves the descriptors and preceding classes.
+                        if !generation_started.get() {
+                            return Ok(status);
+                        }
+                        failure = Some(failure.map_or(item.first_class, |f: usize| f.min(item.first_class)));
                     }
                 }
-                module::source_path::publish(&output.0.join("classes"), &dest)?;
-                if let Some(dir) = &header_dir {
-                    module::source_path::publish(&output.0.join("headers"), dir)?;
+                for item in &jobs {
+                    let from = classes.join(&item.name);
+                    let to = dest.join(&item.name);
+                    if failure.is_some_and(|first| item.first_class > first) {
+                        let descriptor = Path::new("module-info.class");
+                        module::source_path::publish(&from.join(descriptor), &to.join(descriptor))?;
+                        continue;
+                    }
+                    module::source_path::publish(&from, &to)?;
+                    if let Some(dir) = &header_dir {
+                        let headers = output.0.join("headers").join(&item.name);
+                        module::source_path::publish(&headers, &dir.join(&item.name))?;
+                    }
                 }
-                return Ok(ExitCode::SUCCESS);
+                return Ok(if failure.is_some() { ExitCode::FAILURE } else { ExitCode::SUCCESS });
             }
             Ok(mut items) => {
                 if let Some(mut selection) = items.pop() {
@@ -944,6 +965,8 @@ fn compile_inputs(
     }
     let module = module.as_ref().map(|unit| module::Compilation {
         unit,
+        multi_module_layout,
+        generation_started,
         emit_descriptor: emit_implicit || selection.as_ref().is_none_or(|s| s.explicit),
         version: module_version.as_deref(),
         source_roots: &source_roots,
@@ -1092,8 +1115,8 @@ fn compile_inputs(
                 }
                 continue;
             }
-            Ok(Outcome::Restart(Reason::OrderedHeaders)) => {
-                debug_assert!(defer_allowed && header_dir.is_some());
+            Ok(Outcome::Restart(Reason::OrderedOutput)) => {
+                debug_assert!(defer_allowed);
                 defer_allowed = false;
                 console::skip(console::printed() - printed);
                 continue;

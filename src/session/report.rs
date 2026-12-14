@@ -253,11 +253,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 ));
             }
         }
-        if schedule.is_none() && session.header_dir.is_some()
+        if schedule.is_none() && session.ordered_output()
             && (!diagnostics.is_empty() || lint.werror && (!report.flow_warnings.is_empty()
                 || !report.warn_warnings.is_empty()))
         {
-            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedHeaders)));
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
         }
         let count = report.warnings.len();
         for (name, output) in classes.local_outputs.take() {
@@ -364,11 +364,24 @@ impl<'c, 'd> Bodies<'c, 'd> {
             for note in report.notes {
                 diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
             }
+            // javac generates the module descriptors after Enter and
+            // before attributing the ordinary classes on the module path.
+            let generate = binary.stop.allows(Phase::Generate, false);
+            let early_descriptor = session.module.is_some_and(|m| m.multi_module_layout)
+                && entered == 0 && module_errors == 0 && !has_bound_errors
+                && binary.policy.is_none_or(|p| p.generates_in_batches());
+            if generate && early_descriptor
+                && let Some(started) = session.module.and_then(|m| m.generation_started)
+            {
+                started.set(true);
+            }
+            if let Some(module) = module.filter(|_| emit_descriptor)
+                && generate && (lint.error_count == 0 || early_descriptor)
+            {
+                output::write_files(&[module.class_file(binary, &classes, dest)?])?;
+            }
             if lint.error_count != 0 {
                 return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
-            }
-            if let Some(module) = module.filter(|_| emit_descriptor) {
-                output::write_files(&[module.class_file(binary, &classes, dest)?])?;
             }
             return Ok(ControlFlow::Break(Outcome::Done(ExitCode::SUCCESS)));
         }

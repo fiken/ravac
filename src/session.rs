@@ -287,6 +287,10 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
+    fn ordered_output(&self) -> bool {
+        self.header_dir.is_some() || self.module.is_some_and(|m| m.multi_module_layout)
+    }
+
     /// The class table with this round's lint settings.
     pub fn classes(&self, lint: &Lint) -> Classes<'a> {
         let Self {

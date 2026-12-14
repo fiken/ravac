@@ -14,9 +14,9 @@ pub enum Reason {
     /// With deferred bodies, a diagnostic, a mismatch or a step that needs all classes together.
     /// The next round parses bodies eagerly.
     Deferred,
-    /// An eager compilation with -h encountered an error. Replay the round
+    /// A build with JNI headers or module outputs encountered an error. Replay the round
     /// with a phase schedule to write earlier class files and headers.
-    OrderedHeaders,
+    OrderedOutput,
     /// Qualified parents of anonymous classes were resolved for the next round.
     QualifiedParents,
     /// Methods with a jump beyond 16 bits were found. The next round compiles them with wide jumps.

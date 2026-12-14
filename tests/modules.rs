@@ -2129,3 +2129,28 @@ fn only_the_readable_exporter_supplies_a_class_to_the_reader() {
     args.splice(4..4, ["src/other/module-info.java", "src/other/api/A.java"]);
     accepted(&w, "two", &args);
 }
+
+#[test]
+fn a_module_body_error_leaves_descriptors_and_earlier_classes() {
+    let w = Workspace::new("partial-source-modules");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/Good.java", "package p; class Good { native void f(); }");
+    write(&w.0, "src/app/p/Bad.java", "package p; class Bad { int i = api.A.x; }");
+    write(&w.0, "src/lib/module-info.java", "module lib {}");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { public static int x; }");
+    let mut sources = ["src/app/module-info.java", "src/app/p/Good.java", "src/app/p/Bad.java",
+        "src/lib/module-info.java", "src/lib/api/A.java"];
+    for order in ["app-first", "lib-first"] {
+        let mut args = vec!["--module-source-path", "src"];
+        args.extend(sources);
+        rejected(&w, order, &args);
+        sources.rotate_right(2);
+    }
+    write(&w.0, "src/app/p/Bad.java", "package p; class Bad { int i = \"x\"; }");
+    rejected(&w, "simple", &["--module-source-path", "src", "-XDcompilePolicy=simple",
+        "src/app/module-info.java", "src/app/p/Good.java", "src/app/p/Bad.java", "src/lib/module-info.java"]);
+    rejected(&w, "implicit", &["--module-source-path", "src", "-implicit:none",
+        "src/app/p/Good.java", "src/app/p/Bad.java", "src/lib/module-info.java"]);
+    accepted(&w, "flow", &["--module-source-path", "src", "-XDshould-stop.ifNoError=FLOW",
+        "src/app/module-info.java", "src/app/p/Good.java", "src/lib/module-info.java"]);
+}

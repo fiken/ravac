@@ -36,6 +36,10 @@ impl Policy {
         }
     }
 
+    pub fn generates_in_batches(self) -> bool {
+        self.order != Order::Simple
+    }
+
     pub fn attributes_after_error(self) -> bool {
         self.order != Order::ByFile
     }

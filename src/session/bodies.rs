@@ -109,14 +109,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
         // up front if this build cannot split or names can collide.
         let files = inputs.len().min(emit_count);
         let can_split = splittable(binary, duplicates, draw_diagnostics, track_keys, false);
-        let schedule_headers = session.header_dir.is_some() && !defer
+        let schedule_output = session.ordered_output() && !defer
             && (!session.defer_allowed || !can_split || !parallel::defers(files)
-                || super::native_headers::collides(units, classes));
+                || session.header_dir.is_some() && super::native_headers::collides(units, classes));
         let mut schedule = binary
             .policy
             .or_else(|| {
                 (binary.source_output.is_some()
-                    || schedule_headers
+                    || schedule_output
                     || binary.dump_lambda_deduplication
                     || lint.listener_messages.needs_schedule(lint.werror)
                     || classes.this_escape.is_some() && lint.werror)
@@ -972,13 +972,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
             split.abort();
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));
         }
-        // On an unsuccessful -h compilation replay in phase order to
+        // On an unsuccessful compilation replay in phase order to
         // preserve the classes and headers preceding the first error.
-        if session.header_dir.is_some() && schedule.is_none()
+        if session.ordered_output() && schedule.is_none()
             && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
                 || !erasure_errors.is_empty() || !pending.is_empty())
         {
-            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedHeaders)));
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
         }
         if defer {
             restart::settle();
