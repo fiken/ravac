@@ -246,6 +246,8 @@ pub(crate) struct SystemModules {
     pub(super) own_patches: HashSet<std::path::PathBuf>,
     patch_exports: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     observable: HashMap<String, ModuleFacts>,
+    /// Present on the module paths, but excluded by --limit-modules.
+    excluded: HashSet<String>,
     resolved: HashSet<String>,
     /// The module of each package, kept when a named module is compiled.
     owners: HashMap<String, String>,
@@ -292,6 +294,11 @@ impl SystemModules {
         }
         let reader = options.module.as_ref().map(|(name, _)| name.as_str());
         let mut errors = Vec::new();
+        let roots = options.roots.iter().flat_map(|arg| arg.split(','));
+        if reader.is_some() && roots.clone().any(|name| name == "ALL-MODULE-PATH") {
+            let key = "compiler.err.addmods.all.module.path.invalid";
+            errors.push((key, messages::error_line(raw, key, &[])));
+        }
         // --limit-modules makes the named modules and their dependencies
         // observable. Explicit additions can still bring other modules in.
         let mut limited = HashSet::default();
@@ -307,7 +314,10 @@ impl SystemModules {
                     closure.extend(requires.iter().cloned());
                 } else if let Some(desc) = system.iter().chain(&located).find(|d| d.name == name) {
                     closure.extend(desc.requires.iter().cloned());
-                } else {
+                } else if !options.module.as_ref().is_some_and(|(own, requires)| {
+                    limit.split(',').any(|n| n == own) && requires.contains(&name)
+                }) {
+                    // The source module reports missing dependencies at their directives.
                     let key = "compiler.err.module.not.found";
                     errors.push((key, messages::error_line(raw, key, &[&name])));
                 }
@@ -332,13 +342,18 @@ impl SystemModules {
             }
         }
         if options.limit.is_some() {
-            pending.retain(|name| limited.contains(name));
+            // Patching puts the reader itself in pending alongside its
+            // dependencies. The limit only applies to its dependencies.
+            pending.retain(|name| limited.contains(name) || reader == Some(name.as_str()));
         }
-        for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
+        for root in roots {
             match root {
                 "" => continue,
                 "ALL-SYSTEM" => pending.extend(system.iter().filter(observable).map(|d| d.name.clone())),
                 "ALL-MODULE-PATH" => pending.extend(located.iter().filter(observable).map(|d| d.name.clone())),
+                // The source module is already a root. Its binary namesake
+                // must not introduce a second set of dependencies.
+                _ if reader == Some(root) => continue,
                 _ if system.iter().chain(&located).any(|d| d.name == root) => {
                     pending.push(root.into())
                 }
@@ -465,9 +480,9 @@ impl SystemModules {
                 .chain(
                     targets
                         .split(',')
-                        .filter(|t| *t != "ALL-UNNAMED" && Some(*t) != reader),
+                        .filter(|t| *t != "ALL-UNNAMED"),
                 )
-                .filter(|m| !resolved.contains(*m));
+                .filter(|m| Some(*m) != reader && !resolved.contains(*m));
             for module in missing.filter(|_| !options.suppress_option_warnings) {
                 let key = "compiler.warn.module.for.option.not.found";
                 let args: [&dyn std::fmt::Display; 2] = [&"--add-exports", &module];
@@ -491,6 +506,7 @@ impl SystemModules {
             .collect();
         let mut hidden = HashMap::default();
         let mut visible = HashMap::default();
+        let mut excluded = HashSet::default();
         let mut observable = HashMap::default();
         let mut owners = HashMap::default();
         let mut base_exports = None;
@@ -535,6 +551,7 @@ impl SystemModules {
                 .cloned()
                 .collect();
             if options.limit.is_some() && !limited.contains(&desc.name) && !resolved.contains(&desc.name) {
+                excluded.insert(desc.name);
                 continue;
             }
             observable.insert(
@@ -560,6 +577,7 @@ impl SystemModules {
             warnings,
             errors,
             observable,
+            excluded,
             resolved,
             owners,
             internal_annotation_readers,
@@ -598,9 +616,13 @@ impl SystemModules {
         })
     }
 
-    /// Qualified exports can name source modules outside the resolved graph.
+    pub fn excluded(&self, name: &str) -> bool {
+        self.excluded.contains(name)
+    }
+
+    /// Qualified exports can name modules outside the resolved graph.
     pub fn known_target(&self, name: &str) -> bool {
-        self.observable.contains_key(name)
+        self.observable.contains_key(name) || self.excluded(name)
             || self.source_path.as_ref().is_some_and(|path| path.contains_module(name))
     }
 

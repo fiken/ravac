@@ -244,6 +244,16 @@ enum EntryKind {
 }
 
 impl Entry {
+    fn module_name(&self) -> Option<&str> {
+        match &self.kind {
+            EntryKind::Image { module, .. } => Some(module.as_str()),
+            EntryKind::Jmod if self.module_path_name.is_none() => {
+                self.path.file_stem().and_then(|s| s.to_str())
+            }
+            _ => self.module_path_name.as_deref(),
+        }
+    }
+
     fn classfile_path(&self, name: &str) -> String {
         match self.kind {
             EntryKind::Directory => self.path.join(name).display().to_string(),
@@ -944,15 +954,22 @@ impl Libraries {
         let platform_level = release
             .or(platform_version.as_ref().ok().copied().flatten())
             .unwrap_or(0);
-        let (system, signatures, descriptors) = match (home, release) {
+        // A source module replaces its binary namesake. A patch, in
+        // contrast, still needs the original module's classes.
+        let own = options.module.as_ref().map(|(name, _)| name.as_str());
+        let own_base = own == Some("java.base");
+        let (mut system, signatures, descriptors) = match (home, release) {
             (Some(home), Some(r)) if platform_version? != Some(r) => {
-                let (symbols, descriptors) = Signatures::open(home, r)?;
+                let (symbols, descriptors) = Signatures::open(home, r, own)?;
                 (vec![], Some(symbols), Some(descriptors))
             }
             (Some(home), _) => (platform_entries(home)?, None, None),
             (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
             (None, None) => (vec![], None, None),
         };
+        if let Some(name) = own {
+            system.retain(|entry| entry.module_name() != Some(name));
+        }
         let mut unusable_modules = Vec::new();
         // Upgrades replace entire platform modules, including their descriptors.
         // With --system none they can supply the platform by themselves.
@@ -965,8 +982,9 @@ impl Libraries {
             for (desc, entry) in module_path::locate(
                 &options.upgrade_path, versions.target, &mut unusable_modules,
             )? {
-                if options.module_source_path.as_ref()
-                    .is_some_and(|layout| layout.contains_module(&desc.name))
+                if own == Some(desc.name.as_str())
+                    || options.module_source_path.as_ref()
+                        .is_some_and(|layout| layout.contains_module(&desc.name))
                 {
                     continue;
                 }
@@ -1081,7 +1099,7 @@ impl Libraries {
             debug: output.1,
             concat_mode: output.2,
             fail_complete: None,
-            no_system: home.is_none() || upgraded.contains("java.base"),
+            no_system: home.is_none() || own_base || upgraded.contains("java.base"),
             compiler_level: versions.latest,
             source_level: versions.source,
             target_level: versions.target,
@@ -2702,10 +2720,14 @@ impl<'a> Classes<'a> {
             return Ok(true);
         }
         let mut path = self.path.borrow_mut();
+        // A hidden subpackage in another module does not establish the
+        // parent package in the source module (e.g. java.util.logging).
+        let subpackage = |p: &str| include_subpackages
+            && self.modules.get().is_none_or(|m| !m.hides(p));
         if path
             .signatures
             .as_ref()
-            .is_some_and(|s| s.has_package(&prefix, include_subpackages))
+            .is_some_and(|s| s.has_package(&prefix, subpackage))
         {
             return Ok(true);
         }
@@ -2741,7 +2763,7 @@ impl<'a> Classes<'a> {
             .is_some_and(|entries| exists(package, entries))
             || include_subpackages
                 && index.packages.iter().any(|(p, entries)| {
-                    p.starts_with(&prefix) && entries[0] < self.system_count && exists(p, entries)
+                    p.starts_with(&prefix) && entries[0] < self.system_count && subpackage(p)
                 })
         {
             return Ok(true);
@@ -3764,13 +3786,7 @@ impl Decoding {
         let restricted_visible = libraries.lint_restricted
             && (libraries.source_level < 9
                 || entry.is_some_and(|entry| {
-                    let module = match &entry.kind {
-                        EntryKind::Image { module, .. } => Some(module.as_str()),
-                        EntryKind::Jmod if entry.module_path_name.is_none() => {
-                            entry.path.file_stem().and_then(|s| s.to_str())
-                        }
-                        _ => entry.module_path_name.as_deref(),
-                    };
+                    let module = entry.module_name();
                     module == Some("java.base")
                         || libraries
                             .modules

@@ -1779,3 +1779,101 @@ fn upgraded_java_base_does_not_inherit_missing_builtins() {
     write(&w.0, "Test.java", "class Test { String s; }");
     rejected(&w, "string", &["--upgrade-module-path", "up", "Test.java"]);
 }
+
+#[test]
+fn named_module_roots_and_limited_dependencies_match_javac() {
+    let w = Workspace::new("module-limited-roots");
+    write(&w.0, "module-info.java", "module app { exports p to java.sql; }");
+    write(&w.0, "p/T.java", "package p; public class T { public T() {} }");
+    accepted(&w, "target", &[
+        "--limit-modules", "java.base", "--add-modules", "app", "-Xlint:module", "-Werror",
+        "module-info.java", "p/T.java",
+    ]);
+    rejected(&w, "all", &[
+        "--add-modules", "ALL-MODULE-PATH", "module-info.java", "p/T.java",
+    ]);
+    accepted(&w, "own-export", &[
+        "--add-exports", "app/p=app", "-Werror", "module-info.java", "p/T.java",
+    ]);
+    write(&w.0, "module-info.java", "module app { requires missing; }");
+    rejected(&w, "own-limit", &["--limit-modules", "app", "module-info.java"]);
+    for (label, directives) in [
+        ("two", "requires java.sql; requires java.logging;"),
+        ("duplicate", "requires java.sql; requires java.sql;"),
+        ("absent", "requires java.sql; requires missing;"),
+    ] {
+        write(&w.0, "module-info.java", &format!("    module app {{ {directives} }}"));
+        rejected(&w, label, &["--limit-modules", "java.base", "module-info.java"]);
+    }
+}
+
+#[test]
+fn source_module_does_not_read_its_own_upgrade() {
+    let w = Workspace::new("source-over-upgrade");
+    write(&w.0, "lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "lib/api/A.java", "package api; public class A {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "up/lib", "lib/module-info.java", "lib/api/A.java",
+    ]));
+    write(&w.0, "module-info.java", "module lib {}");
+    write(&w.0, "p/T.java", "package p; class T { api.A field; }");
+    rejected(&w, "own", &[
+        "--upgrade-module-path", "up", "--add-reads", "lib=lib", "--add-modules", "lib",
+        "module-info.java", "p/T.java",
+    ]);
+}
+
+#[test]
+fn limited_patch_reads_its_own_binary_classes() {
+    let w = Workspace::new("limited-module-patch");
+    write(&w.0, "src/p/T.java", "package p; public class T { java.sql.Date date; }");
+    accepted(&w, "patch", &[
+        "--limit-modules", "java.base", "--patch-module", "java.sql=src", "src/p/T.java",
+    ]);
+    accepted(&w, "added", &[
+        "--limit-modules", "java.base", "--add-modules", "java.sql",
+        "--patch-module", "java.sql=src", "src/p/T.java",
+    ]);
+}
+
+#[test]
+fn source_java_base_replaces_platform_and_upgrade_classes() {
+    let w = Workspace::new("source-java-base");
+    write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "java/lang/Object.java", "package java.lang; public class Object {}");
+    write(&w.0, "java/lang/String.java", "package java.lang; public class String {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--system", "none", "-d", "up/java.base", "module-info.java",
+        "java/lang/Object.java", "java/lang/String.java",
+    ]));
+    for (i, ty) in ["String", "Integer", "java.util.List<?>"].iter().enumerate() {
+        write(&w.0, "p/T.java", &format!("package p; class T {{ {ty} field; }}"));
+        rejected(&w, &format!("upgrade-{i}"), &[
+            "--upgrade-module-path", "up", "module-info.java", "java/lang/Object.java", "p/T.java",
+        ]);
+        rejected(&w, &format!("platform-{i}"), &[
+            "module-info.java", "java/lang/Object.java", "p/T.java",
+        ]);
+    }
+}
+
+#[test]
+fn incremental_java_base_reads_object_from_output() {
+    let w = Workspace::new("incremental-java-base");
+    write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "java/lang/Object.java", "package java.lang; public class Object {}");
+    write(&w.0, "p/T.java", "package p; public class T { Object value; }");
+    for (label, options) in [
+        ("current", &[][..]),
+        ("none", &["--system", "none"]),
+        ("historical", &["--release", "17"]),
+    ] {
+        for tool in ["javac", "ravac"] {
+            success(jdk("javac").current_dir(&w.0).args(options)
+                .args(["-d", &format!("{label}-{tool}"), "module-info.java", "java/lang/Object.java"]));
+        }
+        let mut args = options.to_vec();
+        args.push("p/T.java");
+        accepted(&w, label, &args);
+    }
+}

@@ -70,7 +70,7 @@ pub fn compile(
     // Wait for Enter to index source packages before diagnosing its absence.
     if binary.no_system
         && binary.system_modules()?.module("java.base").is_none()
-        && (session.module.is_none_or(|m| m.unit.name() != "java.base")
+        && (binary.system_modules()?.reader() != Some("java.base")
             || !libraries.has_package("java/lang", false)?)
     {
         let key = "compiler.err.no.java.lang";

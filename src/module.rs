@@ -607,14 +607,17 @@ impl ModuleUnit {
         let mut findings = Findings::new(self, raw);
         let own = self.name();
         let mut required = HashSet::default();
+        let mut excluded = None;
         for requires in &self.declaration.requires {
             let Named { offset, name, .. } = &requires.module;
             if name == own || modules.requires(name, own) {
                 findings.error(*offset, Issue::CyclicRequires(name.clone()));
-            } else if modules.module(name).is_none() {
+            } else if modules.module(name).is_none() && !modules.excluded(name) {
                 findings.error(*offset, Issue::ModuleNotFound(name.clone()));
             } else if !required.insert(name) {
                 findings.error(*offset, Issue::DuplicateRequires(name.clone()));
+            } else if modules.excluded(name) {
+                excluded.get_or_insert(name);
             }
         }
         let directives = [
@@ -649,6 +652,15 @@ impl ModuleUnit {
             }
         }
         let mut report = findings.report(lint.expected.active(), true);
+        // javac resolves names and checks duplicates before checking the
+        // graph. Only the first excluded dependency is reported, at the module.
+        if let Some(name) = excluded {
+            let message = Issue::ModuleNotFound(name.clone()).message(raw);
+            report.errors.push(self.located(self.declaration.start, &message, raw));
+            if lint.expected.active() {
+                report.keys.push("compiler.err.module.not.found".into());
+            }
+        }
         // javac withholds warnings when the module graph has errors.
         if !report.errors.is_empty() {
             report.warnings.clear();

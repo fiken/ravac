@@ -29,14 +29,15 @@ pub(super) struct Signatures {
 }
 
 impl Signatures {
-    pub(super) fn has_package(&self, prefix: &str, include_subpackages: bool) -> bool {
+    pub(super) fn has_package(&self, prefix: &str, subpackage: impl Fn(&str) -> bool) -> bool {
         self.classes.keys().any(|n| {
-            n.strip_prefix(prefix)
-                .is_some_and(|tail| include_subpackages || !tail.contains('/'))
+            n.starts_with(prefix) && n.rsplit_once('/').is_some_and(|(package, _)| {
+                package.len() + 1 == prefix.len() || subpackage(package)
+            })
         })
     }
 
-    pub(super) fn open(home: &Path, release: u8) -> Result<(Self, Vec<Descriptor>)> {
+    pub(super) fn open(home: &Path, release: u8, own: Option<&str>) -> Result<(Self, Vec<Descriptor>)> {
         let path = home.join("lib/ct.sym");
         let mut entry = Entry::new(path.clone(), 0);
         let archive = entry
@@ -61,7 +62,10 @@ impl Signatures {
             }
             let class = if legacy && !versions.ends_with("-modules") {
                 tail
-            } else if let Some((_, class)) = tail.split_once('/') {
+            } else if let Some((module, class)) = tail.split_once('/') {
+                if own == Some(module) {
+                    continue;
+                }
                 class
             } else {
                 continue;
