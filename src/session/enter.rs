@@ -375,6 +375,20 @@ impl<'u> Entered<'u> {
                 let file_order = syntax::missing::file_completion_order(&source_checks);
                 let file_segments = syntax::missing::file_completion_segments(&source_checks);
                 let anchored = std::cell::Cell::new(false);
+                // Before modules, a wildcard import enters its parent packages
+                // when javac completes the importing file's first class.
+                let enter_packages = |file: usize| -> Result<()> {
+                    if classes.source_level < 9 {
+                        for (_, check) in &source_checks[file].imports {
+                            if let syntax::imports::Check::Package(p) = check
+                                && classes.has_package(p, false)?
+                            {
+                                classes.record_legacy_package(p);
+                            }
+                        }
+                    }
+                    Ok(())
+                };
                 let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                     let order: Vec<(usize, usize, usize)> = if phase == Phase::Declaration {
                         file_segments.clone()
@@ -386,6 +400,9 @@ impl<'u> Entered<'u> {
                     let mut slots = vec![None; source_checks.len()];
                     for (index, &(file, start, end)) in order.iter().enumerate() {
                         let checks = &source_checks[file];
+                        if phase == Phase::Declaration && start == 0 && !checks.class_bodies.is_empty() {
+                            enter_packages(file)?;
+                        }
                         let mut slot = slots[file];
                         let last = !order[index + 1..].iter().any(|&(f, ..)| f == file);
                         let begin = diagnostics.len();
@@ -485,6 +502,7 @@ impl<'u> Entered<'u> {
                         origin != file || unit.name.ends_with("package-info")
                     });
                     if classless {
+                        enter_packages(file)?;
                         continue;
                     }
                     let (own, rest) = imports.into_iter().partition(|e| e.0 == file);

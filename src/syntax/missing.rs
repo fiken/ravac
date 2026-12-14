@@ -136,7 +136,12 @@ pub(crate) fn package_message(
     raw: bool,
 ) -> Result<String> {
     let name = package.replace('/', ".");
-    Ok(match (classes.has_package(package, true)?, raw) {
+    // Implicit java.lang and source classes enter enclosing packages.
+    // Platform subpackages in other modules do not establish their parents.
+    let exists = classes.has_source_package(package)
+        || classes.legacy_subpackage_seen(package)
+        || classes.has_package(package, package == "java")?;
+    Ok(match (exists, raw) {
         (true, true) => format!(
             "compiler.err.cant.resolve.location: kindname.class, {absent}, , , (compiler.misc.location: kindname.package, {name}, null)"
         ),

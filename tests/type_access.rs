@@ -980,3 +980,31 @@ public interface Visible extends Hidden {}"#),
         &[],
     );
 }
+
+#[test]
+fn missing_types_require_a_visible_package_not_just_a_platform_subpackage() {
+    let errors = compare_diagnostics(
+        "missing-platform-parent",
+        &[("A.java", r#"import javax.annotation.*;
+class A {
+    @javax.annotation.Resource Object resource;
+    java.Missing other;
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.doesnt.exist: javax.annotation").count(), 2);
+}
+
+#[test]
+fn legacy_wildcard_imports_enter_parent_packages_in_file_order() {
+    let legacy = &["--release", "8", "-Xlint:-options"];
+    let first = ("First.java", "import org.w3c.dom.*; class First {}");
+    let second = ("Second.java", "class Second { org.Missing field; }");
+    let before = compare_diagnostics("legacy-package-before", &[first, second], legacy);
+    let after = compare_diagnostics("legacy-package-after", &[second, first], legacy);
+    assert!(before.contains("compiler.err.cant.resolve.location"));
+    assert!(after.contains("compiler.err.doesnt.exist: org"));
+    let classless = ("Imports.java", "import org.w3c.dom.*;");
+    let deferred = compare_diagnostics("legacy-package-deferred", &[classless, second], legacy);
+    assert_eq!(deferred, after);
+}

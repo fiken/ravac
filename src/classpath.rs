@@ -2662,6 +2662,20 @@ impl<'a> Classes<'a> {
         Ok(false)
     }
 
+    /// Before modules, completing a package also enters its parents.
+    pub fn record_legacy_package(&self, mut package: &str) {
+        if self.source_level >= 9 {
+            return;
+        }
+        let mut seen = self.legacy_packages.borrow_mut();
+        while let Some((parent, _)) = package.rsplit_once('/') {
+            if !seen.insert(parent.to_owned()) {
+                break;
+            }
+            package = parent;
+        }
+    }
+
     pub fn legacy_subpackage_seen(&self, package: &str) -> bool {
         self.source_level < 9
             && (package == "java"
@@ -3530,16 +3544,7 @@ impl<'a> Classes<'a> {
                     }
                 }
             }
-            if self.source_level < 9 {
-                let mut parent = ArchiveIndex::package(name);
-                let mut seen = self.legacy_packages.borrow_mut();
-                while let Some((next, _)) = parent.rsplit_once('/') {
-                    if !seen.insert(next.to_owned()) {
-                        break;
-                    }
-                    parent = next;
-                }
-            }
+            self.record_legacy_package(ArchiveIndex::package(name));
             if class
                 .definition
                 .as_ref()
