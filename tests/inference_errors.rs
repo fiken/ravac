@@ -2433,3 +2433,43 @@ fn incompatible_fresh_bounds_in_nested_throws_calls() {
         assert!(errors.contains("compiler.misc.incompatible.upper.bounds: B,"), "{errors}");
     }
 }
+
+#[test]
+fn nested_lambda_failure_keeps_the_most_specific_overload() {
+    let errors = compare_diagnostics(
+        "selected-nested-lambda",
+        &[("T.java", r#"import java.util.function.Function;
+class T {
+    static <X> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void run() {
+        pick(id(map("s", x -> x)));
+        pick(id(map(value(), x -> x)));
+    }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.incompatible.bounds: U,"));
+}
+
+#[test]
+fn nested_lambda_numeric_overloads_keep_the_inferred_result_diagnostic() {
+    compare_diagnostics(
+        "selected-nested-lambda-primitive",
+        &[("T.java", r#"import java.util.function.Function;
+class T {
+    static <T> T id(T t) { return t; }
+    static <R> R map(Function<String,R> f) { return f.apply("4"); }
+    static void pick(int x) {}
+    static void pick(double x) {}
+    void run() {
+        pick(id(map(s -> Double.valueOf(s))));
+        pick(id(map(Double::valueOf)));
+    }
+}"#)],
+        &[],
+    );
+}

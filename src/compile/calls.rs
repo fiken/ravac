@@ -5413,6 +5413,32 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        // A nested callback may fail once the enclosing invocation
+        // receives the selected overload's target. Retrying with standalone
+        // argument types would silently select a less specific overload.
+        if !matches!(selected, Ok(Some(_)))
+            && !self.probing_types
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && matches!(methods[index].params.as_slice(), [param] if param.reference())
+            && matches!(args, [Expr::Call(_, _, inner, None, _)]
+                if inner.iter().any(|arg| self.has_nested_callback(arg)))
+        {
+            if self.diagnostic_count() == reported
+                && self.report_inapplicable(
+                    owner,
+                    receiver,
+                    RejectedCandidates::Selected(&methods[index]),
+                    args,
+                    None,
+                    self.call_parens.last().copied().flatten().or(offset),
+                )?
+            {
+                return Ok(ControlFlow::Break(None));
+            }
+            return selected.map(|_| ControlFlow::Break(None));
+        }
         let returns_void = |i: usize| {
             let param = methods[i].functional_parameter(0)?;
             let (_, _, result) = self.functional_signature(&param).ok()?;
