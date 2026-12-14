@@ -4796,12 +4796,10 @@ impl<'a> Context<'a, '_> {
                 .borrow_mut()
                 .record(self.class, offset, true, method.owner, &method);
         }
-        if self.pool.emitting
-            && let Some(offset) = base.member_offset()
-        {
-            method.report_raw_call(self.classes, offset);
+        if self.pool.emitting {
             if self.classes.rawtypes
                 && unbound
+                && let Some(offset) = base.member_offset()
                 && matches!(owner_type, Type::Object(_))
                 && matches!(
                     types::as_super(self.classes, &params[0], &receiver.name)?,
@@ -4816,6 +4814,14 @@ impl<'a> Context<'a, '_> {
                         kind: crate::lint::WarningKind::RawType(receiver.name.clone(), Vec::new()),
                     });
             }
+            // javac checks the qualifier before warning about the selected method.
+            let order = match base {
+                Expr::New(_, args, ..) | Expr::Anonymous(_, args) => args.end,
+                // The cast warning sorts at its end, before the closing parenthesis.
+                Expr::ReferenceCast(_, _, site, _) => site.end + 1,
+                _ => base.member_offset().unwrap_or(offset),
+            };
+            method.report_raw_call_at(self.classes, offset, order);
         }
         let actual = &params[usize::from(unbound)..];
         // For a signature-polymorphic method javac uses the functional descriptor as the method

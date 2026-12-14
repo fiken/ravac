@@ -105,6 +105,25 @@ fn generic_references_report_incompatible_return_bounds() {
 }
 
 #[test]
+fn raw_method_reference_warnings_point_to_the_receiver_expression() {
+    let source = r#"import java.util.function.Consumer;
+class Raw<T> {
+    void take(T t) {}
+    static Raw field;
+    static Raw give() { return null; }
+    void run(Raw r) {
+        Consumer<String> a = new Raw()::take;
+        Consumer<String> b = (r)::take;
+        Consumer<String> c = Raw.field::take;
+        Consumer<String> d = give()::take;
+        Consumer<String> e = new Raw<String>()::take;
+        Consumer<String> f = ((Raw)r)::take;
+    }
+}"#;
+    compare_diagnostics("raw-reference-warning", &[("Raw.java", source)], &["-Xlint:all"]);
+}
+
+#[test]
 fn raw_constructor_references_check_parameter_bounds() {
     compare_diagnostics(
         "mref-constructor-parameters",
