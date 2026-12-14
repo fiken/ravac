@@ -1352,6 +1352,34 @@ impl Libraries {
         }
     }
 
+    /// Index only the current module's patch archives, once for all its directives.
+    pub fn binary_patches(&self) -> Result<crate::module::BinaryPatches> {
+        let mut patches = crate::module::BinaryPatches::default();
+        let Some(modules) = self.modules.get().filter(|m| !m.own_patches.is_empty()) else {
+            return Ok(patches);
+        };
+        let mut path = self.path.borrow_mut();
+        let end = path.binary_count;
+        for entry in &mut path.entries[self.module_count..end] {
+            if !modules.own_patches.contains(&entry.path) {
+                continue;
+            }
+            if matches!(entry.kind, EntryKind::Directory) {
+                patches.directories.push(entry.path.clone());
+                continue;
+            }
+            for member in entry.archive()?.names() {
+                if let Some((package, file)) = member.rsplit_once('/')
+                    && let Some(name) = file.strip_suffix(".class")
+                    && crate::syntax::valid_identifier(name)
+                {
+                    patches.classes.entry(package.into()).or_default().insert(name.into());
+                }
+            }
+        }
+        Ok(patches)
+    }
+
     pub fn patch_exports(&self, source: &Path) -> Option<&HashSet<String>> {
         self.modules.get()?.patch_exports(source)
     }

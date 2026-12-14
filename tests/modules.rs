@@ -1498,3 +1498,23 @@ fn patched_module_resolves_inherited_interfaces_from_required_module() {
         assert!(!compiler.output().unwrap().status.success());
     }
 }
+
+// AssertJ compiles its Java 9 descriptor against already compiled Java 8 classes.
+#[test]
+fn descriptor_sees_packages_and_services_in_its_binary_patch() {
+    let w = Workspace::new("patch-descriptor");
+    let root = &w.0;
+    write(root, "p/Task.java", "package p; public interface Task {}");
+    write(root, "q/Impl.java", "package q; public class Impl implements p.Task {}");
+    write(root, "module-info.java",
+          "module client { exports p; opens q; provides p.Task with q.Impl; }");
+    success(jdk("javac").current_dir(root).args([
+        "--release", "8", "-d", "classes", "p/Task.java", "q/Impl.java",
+    ]));
+    success(jdk("jar").current_dir(root).args(["cf", "patch.jar", "-C", "classes", "."]));
+    for (name, patch) in [("directory", "client=classes"), ("archive", "client=patch.jar")] {
+        accepted(&w, name, &["--release", "9", "--patch-module", patch, "module-info.java"]);
+    }
+    write(root, "module-info.java", "module client { exports p; }");
+    rejected(&w, "foreign-patch", &["--patch-module", "java.base=classes", "module-info.java"]);
+}

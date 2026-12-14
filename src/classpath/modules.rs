@@ -235,6 +235,8 @@ pub(crate) struct SystemModules {
     /// The named module the sources belong to. Without one they are in the unnamed module.
     reader: Option<String>,
     hidden: HashMap<String, (String, Hidden)>,
+    /// Only patches of the module whose declaration is being compiled.
+    pub(super) own_patches: HashSet<std::path::PathBuf>,
     patch_exports: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     observable: HashMap<String, ModuleFacts>,
     resolved: HashSet<String>,
@@ -376,6 +378,11 @@ impl SystemModules {
             warnings.insert(messages::warning_line(raw, None, key, &[&names]));
         }
         let own = reader.unwrap_or("ALL-UNNAMED");
+        let own_patches = options.patches.iter()
+            .map(|option| patch(option))
+            .filter(|(name, _)| Some(*name) == reader)
+            .flat_map(|(_, paths)| std::env::split_paths(paths))
+            .collect();
         let patch_exports = options
             .patches
             .iter()
@@ -504,6 +511,7 @@ impl SystemModules {
         Ok(Self {
             reader: reader.map(str::to_owned),
             hidden,
+            own_patches,
             patch_exports,
             warnings,
             errors,

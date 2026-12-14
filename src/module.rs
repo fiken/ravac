@@ -260,6 +260,7 @@ impl<'a> Compilation<'a> {
         raw: bool,
     ) -> syntax::Result<Checked<'a>> {
         let members = Members {
+            patches: classes.binary_patches()?,
             classes: own,
             output,
             source_roots: self.source_roots,
@@ -854,8 +855,16 @@ impl ModuleUnit {
     }
 }
 
+/// Binary members contributed by --patch-module to a source declaration.
+#[derive(Default)]
+pub(crate) struct BinaryPatches {
+    pub directories: Vec<PathBuf>,
+    pub classes: HashMap<String, HashSet<String>>,
+}
+
 /// The packages and classes that belong to the module being compiled.
 pub(crate) struct Members<'a> {
+    patches: BinaryPatches,
     /// Binary names of the classes compiled in this run.
     pub classes: HashSet<&'a str>,
     /// Where earlier compiled classes and other sources of the module are.
@@ -880,6 +889,17 @@ impl Members<'_> {
         compiled
             || holds(self.output, "class")
             || self.source_roots.iter().any(|root| holds(root, "java"))
+            || self.patches.classes.contains_key(&path)
+            || self.patches.directories.iter().any(|root| {
+                std::fs::read_dir(root.join(&path)).is_ok_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        entry.file_name().to_str()
+                            .and_then(|name| name.strip_suffix(".class"))
+                            .is_some_and(syntax::valid_identifier)
+                            && entry.path().is_file()
+                    })
+                })
+            })
     }
 
     fn has_class(&self, binary: &str) -> bool {
@@ -890,6 +910,10 @@ impl Members<'_> {
                 .source_roots
                 .iter()
                 .any(|root| root.join(format!("{top}.java")).is_file())
+            || self.patches.directories.iter().any(|root| root.join(format!("{binary}.class")).is_file())
+            || binary.rsplit_once('/').is_some_and(|(p, name)| {
+                self.patches.classes.get(p).is_some_and(|classes| classes.contains(name))
+            })
     }
 }
 
