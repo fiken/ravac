@@ -2456,6 +2456,27 @@ class T {
 }
 
 #[test]
+fn conditional_nested_callback_failure_does_not_reopen_overload_selection() {
+    let errors = compare_diagnostics(
+        "conditional-selected-nested-lambda",
+        &[("T.java", r#"import java.util.function.Function;
+class T {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object x) { return "Object"; }
+    static String pick(String x) { return "String"; }
+    String run(boolean flag) {
+        pick(first(map(1, x -> x), null));
+        return pick(first(flag ? map(value(), x -> x) : null, null));
+    }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.incompatible.bounds: U,"));
+}
+
+#[test]
 fn nested_lambda_numeric_overloads_keep_the_inferred_result_diagnostic() {
     compare_diagnostics(
         "selected-nested-lambda-primitive",

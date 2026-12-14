@@ -994,6 +994,50 @@ pub(in crate::compile) fn known_callback_inputs(ctx: &Context<'_, '_>, call: &Ex
             .all(|arg| solver.proper_callback_inputs(ctx, &arg.formal))
 }
 
+impl<'c, 'l> Solver<'c, 'l, '_> {
+    fn for_callback_error(classes: &'c Classes<'l>, plain: bool, upper_only: bool) -> Self {
+        let mut solver = Solver::new(classes);
+        if plain {
+            solver.origins = Some(vec![]);
+        }
+        if !upper_only {
+            solver.trace = Some(Box::default());
+            solver.proper_first = true;
+        }
+        solver.jls = true;
+        solver.infer_captures = true;
+        solver.uninferred_nodes = true;
+        solver
+    }
+}
+
+// A deferred lambda can fail only after the selected parameter has
+// constrained the enclosing call. Keep the standalone type for display.
+pub(in crate::compile) fn nested_callback_bounds(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    target: &Type,
+) -> Option<(Type, String, String)> {
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
+    let result = solver.lift_call(ctx, call)?;
+    let mut standalone = solver.clone();
+    standalone.reduce_deferred(ctx)?;
+    let actual = Solver::apply(&result, &standalone.solve()?);
+    solver.return_compatible(&result, target).ok()?;
+    let nodes = std::mem::take(&mut solver.deferred);
+    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true)?;
+    if failed.is_empty() && solver.solve().is_some() {
+        return None;
+    }
+    if ctx.diagnostics.is_some() {
+        return Some((actual, solver.failure_message()?, String::new()));
+    }
+    solver.trace.as_mut()?.methods = solver.origins.take()?;
+    let clauses = solver.failure_clauses_with_labels(true);
+    let suffix = clauses.map(|c| c.render_plain(solver.classes)).unwrap_or_default();
+    Some((actual, solver.format_failure(false, true)?, suffix))
+}
+
 pub(in crate::compile) fn callback_result_mismatch(
     ctx: &Context<'_, '_>,
     call: &Expr,
@@ -2165,17 +2209,7 @@ pub(in crate::compile) fn callback_failure(
     {
         return None;
     }
-    let mut solver = Solver::new(ctx.classes);
-    if ctx.diagnostics.is_none() {
-        solver.origins = Some(vec![]);
-    }
-    if !upper_only {
-        solver.trace = Some(Box::default());
-        solver.proper_first = true;
-    }
-    solver.jls = true;
-    solver.infer_captures = true;
-    solver.uninferred_nodes = true;
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), upper_only);
     let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
     let own = solver.vars.len();
     let (mut solver, params, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;

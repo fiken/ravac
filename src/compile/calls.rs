@@ -3908,7 +3908,7 @@ impl<'a> Context<'a, '_> {
                 if let Some((actual, reason)) = &result_failure
                     && self.diagnostics.is_none()
                 {
-                    self.report_plain_callback_result(method, args, index, target, actual, reason)?;
+                    self.report_plain_callback_result(method, args, index, target, actual, reason, "")?;
                     return Ok(None);
                 }
             }
@@ -5421,7 +5421,10 @@ impl<'a> Context<'a, '_> {
         // receives the selected overload's target. Retrying with standalone
         // argument types would silently select a less specific overload.
         if !matches!(selected, Ok(Some(_)))
-            && !self.probing_types
+            // A branch probe can be the only pass that reports this call.
+            && (!self.probing_types
+                || self.diagnostics.is_some()
+                || self.branch_call_errors.is_some())
             && ambiguous.is_none()
             && applicable.len() > 1
             && !methods[index].generic()
@@ -5429,6 +5432,22 @@ impl<'a> Context<'a, '_> {
             && matches!(args, [Expr::Call(_, _, inner, None, _)]
                 if inner.iter().any(|arg| self.has_nested_callback(arg)))
         {
+            let target = &methods[index].params[0];
+            if self.diagnostic_count() == reported
+                && let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, &args[0], target)
+            {
+                if self.diagnostics.is_none() {
+                    self.report_plain_callback_result(
+                        &methods[index], args, 0, target, &actual, &reason, &suffix,
+                    )?;
+                    return Ok(ControlFlow::Break(None));
+                }
+                if self.report_nested_argument_error(
+                    owner, receiver, &methods[index], args, 0, target, reported, Some((actual, reason)),
+                )? {
+                    return Ok(ControlFlow::Break(None));
+                }
+            }
             if self.diagnostic_count() == reported
                 && self.report_inapplicable(
                     owner,

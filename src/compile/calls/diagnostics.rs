@@ -2234,6 +2234,7 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         actual: &Type,
         reason: &str,
+        suffix: &str,
     ) -> Result<()> {
         let Expr::Call(_, _, _, _, Some(site)) = &args[index] else {
             return Err(reason.into());
@@ -2241,7 +2242,7 @@ impl<'a> Context<'a, '_> {
         let compact = self.classes.compact_method_diagnostics;
         let mut printer = TypePrinter::new(self.classes).plain();
         let reason = reason.replace('\n', "\n  ");
-        let (at, message) = if compact {
+        let (at, mut message) = if compact {
             (site.arguments, msg!("compiler.err.prob.found.req", reason))
         } else {
             let formals = printer.print_types(&method.params);
@@ -2293,6 +2294,7 @@ impl<'a> Context<'a, '_> {
         } else {
             "compiler.err.cant.apply.symbol"
         };
+        message.push_str(suffix);
         self.plain_call_error(at, message, key)
     }
 
