@@ -299,35 +299,23 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             Expr::Lambda(lambda) => {
                 let single = match &lambda.body {
-                    LambdaBody::Value(body) => Some(&body.expr),
-                    LambdaBody::Block(statements) => match statements.as_slice() {
-                        [only] => {
-                            let mut out = vec![];
-                            specificity::return_expressions(std::slice::from_ref(only), &mut out);
-                            match (&only.kind, out.as_slice()) {
-                                (Stmt::Return { .. }, [value]) => Some(*value),
-                                // This probe only knows the lambda parameters. Avoid
-                                // lifting through a declaration or pattern binding.
-                                (Stmt::If(condition, yes, no, _), [value])
-                                    if [yes, no].iter().any(|branch| {
-                                        let mut body = branch.as_slice();
-                                        while body.len() == 1 && let Stmt::Block(inner) = &body[0].kind {
-                                            body = inner;
-                                        }
-                                        body.len() == 1
-                                            && matches!(body[0].kind, Stmt::Return { value: Some(_), .. })
-                                    }) && condition.recovered_bindings(true).is_empty()
-                                        && condition.recovered_bindings(false).is_empty() =>
-                                {
-                                    Some(*value)
-                                }
-                                _ => None,
+                    LambdaBody::Value(body) => Some((&body.expr, None)),
+                    LambdaBody::Block(statements) => {
+                        let mut out = vec![];
+                        specificity::return_expressions(statements, &mut out);
+                        match out.as_slice() {
+                            [value] => {
+                                let scope = match statements.as_slice() {
+                                    [only] if matches!(only.kind, Stmt::Return { .. }) => None,
+                                    _ => Some(statements),
+                                };
+                                Some((*value, scope))
                             }
+                            _ => None,
                         }
-                        _ => None,
-                    },
+                    }
                 };
-                if let Some(body) = single
+                if let Some((body, block)) = single
                     && (poly(body) || matches!(body, Expr::Call(_, _, _, None, _)))
                 {
                     let mut pool = Pool::default();
@@ -335,26 +323,32 @@ impl<'e> Solver<'_, '_, 'e> {
                     for (name, input) in lambda.params.iter().zip(&params) {
                         probe.declare(name, input).ok()?;
                     }
+                    // A block may introduce local variables and pattern bindings
+                    // before its return. Lift the call in that return's actual scope.
+                    let scopes = match block {
+                        Some(stmts) => ctx.return_scopes(stmts, &params, lambda, sam)?,
+                        None => BranchScopes::Outer,
+                    };
                     if poly(body) {
-                        return self.functional(&probe, body, &result);
+                        return scopes.with_scope(&probe, body, |p| self.functional(p, body, &result));
                     }
-                    // A generic call returned by the body is lifted against the
-                    // function type's result (JLS 18.2.1).
-                    if !probe.standalone_call(body).ok()? {
+                    let lifted = scopes.with_scope(&probe, body, |p| {
+                        if p.standalone_call(body).ok()? {
+                            return None;
+                        }
                         let mut attempt = self.clone();
                         let pending = attempt.deferred.len();
-                        if attempt.argument(&probe, body, &result).is_some() {
-                            // The call's own functional arguments see the lambda's
-                            // parameters, so they are reduced here.
-                            let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
-                            let reduced = attempt.reduce_deferred(&probe);
-                            outer.append(&mut attempt.deferred);
-                            attempt.deferred = outer;
-                            if reduced.is_some() {
-                                *self = attempt;
-                                return Some(());
-                            }
-                        }
+                        attempt.argument(p, body, &result)?;
+                        // Reduce only the call's own deferred arguments here.
+                        let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
+                        attempt.reduce_deferred(p)?;
+                        outer.append(&mut attempt.deferred);
+                        attempt.deferred = outer;
+                        Some(attempt)
+                    });
+                    if let Some(attempt) = lifted {
+                        *self = attempt;
+                        return Some(());
                     }
                 }
                 match ctx.lambda_returns(lambda, &params, sam, probes::ReturnMode::Inference) {

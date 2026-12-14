@@ -3659,3 +3659,37 @@ fn nested_overload_with_recursive_bound_beats_applicable_object_overload() {
         }"#);
     assert_eq!(output, b"true\n");
 }
+
+#[test]
+fn diamond_lifts_returned_calls_in_the_scope_of_locals_and_patterns() {
+    let output = compare_program("diamond-lambda-return-scope", r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static class Col<T,A,R> {
+                final R result;
+                Col(Supplier<A> create, BiConsumer<A,T> add, Function<A,R> finish) {
+                    result = finish.apply(create.get());
+                }
+            }
+            static <T> List<T> copy(Object[] a) { return Collections.emptyList(); }
+            static <T> Col<T,?,List<T>> pattern() {
+                return new Col<>(ArrayList::new, List::add, list -> {
+                    if (list instanceof ArrayList<?> items) {
+                        return copy(items.toArray());
+                    }
+                    throw new AssertionError();
+                });
+            }
+            static <T> Col<T,?,List<T>> local() {
+                return new Col<>(ArrayList::new, List::add, list -> {
+                    Object[] items = list.toArray();
+                    return copy(items);
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(pattern().result + " " + local().result);
+            }
+        }"#);
+    assert_eq!(output, b"[] []\n");
+}
