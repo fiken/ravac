@@ -1028,3 +1028,29 @@ fn abstract_and_default_methods_are_checked_in_closure_order() {
         &[],
     );
 }
+
+#[test]
+fn inherited_class_method_overrides_a_narrower_default_after_erasure() {
+    let source = r#"package demo;
+        class Main {
+            interface Node {}
+            interface Primitive<T extends Primitive<T>> extends Node {
+                default T child() { throw new IndexOutOfBoundsException(); }
+            }
+            static class Base<T extends Node> {
+                public T child() { return null; }
+            }
+            abstract static class Branch<T extends Primitive<T>>
+                    extends Base<T> implements Primitive<T> {}
+            static class Leaf extends Branch<Leaf> {}
+            public static void main(String[] args) {
+                Primitive<Leaf> node = new Leaf();
+                System.out.println(node.child());
+            }
+        }"#;
+    compare_class_files(
+        "default-class-bridge-bytecode",
+        &[("demo/Main.java", source)],
+        &["demo.Main$Branch", "demo.Main$Leaf"],
+    );
+}

@@ -921,14 +921,23 @@ pub(super) fn check_implementations<'a>(
             .get_or_init(|| clashes::first_unimplemented_abstract(classes, class, raw))
             .clone()
     };
+    let emitting = pool.emitting;
     for owner in supers.iter().chain(interfaces) {
         for required in owner
             .methods
             .iter()
             .rev()
-            .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
+            .filter(|m| {
+                m.flags & (ABSTRACT | PRIVATE) == ABSTRACT
+                    || emitting && owner.flags & INTERFACE != 0
+                        && m.flags & (PRIVATE | STATIC | 0x0040) == 0
+                        && !m.name.starts_with('<')
+            })
         {
-            if flags & ABSTRACT == 0
+            // A concrete superclass method wins over a default even when the
+            // descriptors differ after erasure (e.g. Nodes.ConcNode.OfPrimitive).
+            let default = required.flags & ABSTRACT == 0;
+            if !default && flags & ABSTRACT == 0
                 && !constant_bodies
                 && required.generic()
                 && matches!(required.ret, Type::Variable(..))
@@ -987,6 +996,7 @@ pub(super) fn check_implementations<'a>(
                                 classes, &receiver, declaring, m, owner, required,
                             ))
                 }
+                None if default => false,
                 None => {
                     inherited_default(owner, required, interfaces, classes)?
                         && interface_candidate(class, owner, required, classes)?
@@ -1047,6 +1057,9 @@ pub(super) fn check_implementations<'a>(
                     bridge(class, declaring, target, required, classes, pool)?;
                 }
                 bridges.generated.insert((required.name.clone(), signature));
+                continue;
+            }
+            if default {
                 continue;
             }
             if required.flags & (PUBLIC | PROTECTED) == 0
