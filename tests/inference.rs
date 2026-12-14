@@ -4193,3 +4193,23 @@ fn mixed_callback_returns_require_consistent_descriptor_inputs() {
         }
     }
 }
+
+#[test]
+fn supplier_results_keep_recursive_bounds_in_assignments() {
+    let out = compare_program("supplier-recursive-assignment", r#"package demo;
+        import java.util.function.Supplier;
+        class Main {
+            static <X extends Number & Comparable<X>> X value() { return null; }
+            static <T> T get(Supplier<T> s) { return s.get(); }
+            static <T> T read(Supplier<? extends T> s) { return s.get(); }
+            static String pick(Object o) { return "object"; }
+            static String pick(Number n) { return "number"; }
+            public static void main(String[] args) {
+                Object a = get(() -> value());
+                Number b = read(() -> { return value(); });
+                var c = get(() -> value());
+                System.out.println(pick(a) + " " + pick(b) + " " + pick(c));
+            }
+        }"#);
+    assert_eq!(out, b"object number object\n");
+}

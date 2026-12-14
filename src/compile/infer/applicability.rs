@@ -1176,8 +1176,11 @@ pub(super) fn argument_target_uncached(
     // result determines a callback input (e.g. groupingBy). For a nested
     // callback whose output constrains the invocation, prematurely resolving
     // a recursive bound to Object can make an invalid overload applicable.
-    let standalone = target.is_none() && method.inference_target.is_none()
-        && ctx.argument_frames.len() == 1 && ctx.pool.emitting;
+    // A top-level nullary lambda has no input constraints from an
+    // enclosing call. Preserve fresh bounds even in assignment contexts.
+    let standalone = ctx.argument_frames.len() == 1
+        && (matches!(arg, Expr::Lambda(l) if l.params.is_empty())
+            || target.is_none() && method.inference_target.is_none() && ctx.pool.emitting);
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {
         inputs.iter().any(|p| {
             let mut linked = false;
