@@ -1190,3 +1190,25 @@ fn tests_of_raw_supertypes_are_unsafe_where_casts_do_not_warn() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn deeply_nested_wildcards_are_related_like_javac() {
+    compare_diagnostics(
+        "deep-wildcards",
+        &[("Main.java", r#"import java.util.*;
+record Bx<T>(T t) {}
+class Main {
+    void pattern(Bx<? extends Bx<? extends Bx<? extends Bx<? extends Bx<? extends Bx<? extends Bx<? extends Bx<? extends Number>>>>>>>> b) {
+        if (b instanceof Bx(Bx(Bx(Bx(Bx(Bx(Bx(Bx(var x))))))))) { Number y = x; }
+    }
+    Object narrow(List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends Number>>>>>>>> l) {
+        return (List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends Integer>>>>>>>>) l;
+    }
+    Object apart(List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends Number>>>>>>>> l) {
+        return (List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends List<? extends String>>>>>>>>) l;
+    }
+}
+"#)],
+        &["-Xlint:unchecked"],
+    );
+}

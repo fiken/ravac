@@ -9,6 +9,9 @@ use std::rc::Rc;
 /// More nested steps than any sensible program needs; javac overflows its stack on the rest.
 const DEPTH_LIMIT: usize = 300;
 const STEP_LIMIT: usize = 200_000;
+/// From here on, answers are remembered. Nested wildcards make the relations ask the same question
+/// exponentially often, in javac too.
+const REMEMBER_FROM: usize = 1_000;
 
 /// The name prefix of a variable that stands for a node in a `Type`.
 const NODE_PREFIX: &str = "#node.";
@@ -16,7 +19,7 @@ const NODE_PREFIX: &str = "#node.";
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Id(u32);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Wild {
     Unbound,
     Extends,
@@ -75,6 +78,56 @@ enum Symbol<'s> {
     Node(Id),
 }
 
+/// The structure of a node, with equal parts as equal numbers.
+#[derive(PartialEq, Eq, Hash)]
+enum Shape {
+    Class(ClassRef, Option<u32>, Vec<u32>, bool),
+    Array(u32),
+    Compound(Vec<u32>),
+    Wildcard(Wild, u32, Option<Id>),
+    Node(Id),
+    /// A stack of active pairs: the rest and the last pair.
+    Active(u32, u32, u32),
+}
+
+/// The active pairs of one of javac's recursion guards.
+#[derive(Default)]
+struct ActivePairs {
+    pairs: Vec<(Id, Id)>,
+    /// The shape of the stack up to each pair, as far as it was needed.
+    shapes: Vec<u32>,
+}
+
+impl ActivePairs {
+    fn pop(&mut self) {
+        self.pairs.pop();
+        self.shapes.truncate(self.pairs.len());
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Relation {
+    Subtype,
+    CapturedSubtype,
+    Same,
+    Castable,
+    SilentlyCastable,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Question {
+    relation: Relation,
+    types: (u32, u32),
+    active: (Option<u32>, Option<u32>),
+}
+
+#[derive(Clone, Copy)]
+struct Answer {
+    holds: bool,
+    unchecked: bool,
+    quiet: bool,
+}
+
 pub(crate) struct Relations<'c, 'p> {
     classes: &'c Classes<'p>,
     nodes: Vec<Node>,
@@ -85,8 +138,10 @@ pub(crate) struct Relations<'c, 'p> {
     plain: Vec<(ClassRef, Id)>,
     variables: Vec<(Type, Id)>,
     /// The active pairs of javac's `containsTypeRecursive`, `disjointType` and `adaptRecursive`.
-    containing: Vec<(Id, Id)>,
-    disjoint: Vec<(Id, Id)>,
+    containing: ActivePairs,
+    disjoint: ActivePairs,
+    shapes: HashMap<Shape, u32>,
+    answers: HashMap<Question, Answer>,
     depth: usize,
     steps: usize,
     /// javac's warning, kept where the innermost check cares for it.
@@ -113,8 +168,10 @@ impl<'c, 'p> Relations<'c, 'p> {
             declarations: vec![],
             plain: vec![("java/lang/Object".into(), Id(0))],
             variables: vec![],
-            containing: vec![],
-            disjoint: vec![],
+            containing: ActivePairs::default(),
+            disjoint: ActivePairs::default(),
+            shapes: HashMap::default(),
+            answers: HashMap::default(),
             depth: 0,
             steps: 0,
             silent: 0,
@@ -137,6 +194,89 @@ impl<'c, 'p> Relations<'c, 'p> {
         let within = self.depth < DEPTH_LIMIT && self.steps < STEP_LIMIT;
         self.depth += usize::from(within);
         within
+    }
+
+    // Remembered answers
+
+    fn shape(&mut self, t: Id, known: &mut HashMap<Id, u32>) -> u32 {
+        if let Some(&shape) = known.get(&t) {
+            return shape;
+        }
+        let shape = match self.node(t).clone() {
+            Node::Class {
+                name,
+                outer,
+                args,
+                erased,
+            } => {
+                let outer = outer.map(|outer| self.shape(outer, known));
+                let args = args.iter().map(|&arg| self.shape(arg, known)).collect();
+                Shape::Class(name, outer, args, erased)
+            }
+            Node::Array(element) => Shape::Array(self.shape(element, known)),
+            Node::Compound(bounds, _) => {
+                Shape::Compound(bounds.iter().map(|&b| self.shape(b, known)).collect())
+            }
+            Node::Wildcard {
+                kind,
+                bound,
+                formal,
+            } => Shape::Wildcard(kind, self.shape(bound, known), formal),
+            _ => Shape::Node(t),
+        };
+        let shape = self.number(shape);
+        known.insert(t, shape);
+        shape
+    }
+
+    fn number(&mut self, shape: Shape) -> u32 {
+        let next = self.shapes.len() as u32;
+        *self.shapes.entry(shape).or_insert(next)
+    }
+
+    fn active_shape(&mut self, active: &mut ActivePairs) -> Option<u32> {
+        for i in active.shapes.len()..active.pairs.len() {
+            let (t, s) = active.pairs[i];
+            let known = &mut HashMap::default();
+            let (t, s) = (self.shape(t, known), self.shape(s, known));
+            let rest = active.shapes.last().copied().unwrap_or(u32::MAX);
+            active.shapes.push(self.number(Shape::Active(rest, t, s)));
+        }
+        active.shapes.last().copied()
+    }
+
+    fn remember(&mut self, relation: Relation, t: Id, s: Id, ask: impl FnOnce(&mut Self) -> bool) -> bool {
+        if self.steps < REMEMBER_FROM {
+            return ask(self);
+        }
+        let known = &mut HashMap::default();
+        let types = (self.shape(t, known), self.shape(s, known));
+        let mut containing = std::mem::take(&mut self.containing);
+        let mut disjoint = std::mem::take(&mut self.disjoint);
+        let active = (self.active_shape(&mut containing), self.active_shape(&mut disjoint));
+        (self.containing, self.disjoint) = (containing, disjoint);
+        let question = Question {
+            relation,
+            types,
+            active,
+        };
+        let outer = (self.unchecked, self.quiet);
+        let answer = match self.answers.get(&question) {
+            Some(&answer) => answer,
+            None => {
+                (self.unchecked, self.quiet) = (false, false);
+                let answer = Answer {
+                    holds: ask(self),
+                    unchecked: self.unchecked,
+                    quiet: self.quiet,
+                };
+                self.answers.insert(question, answer);
+                answer
+            }
+        };
+        self.unchecked = outer.0 | answer.unchecked;
+        self.quiet = outer.1 | answer.quiet;
+        answer.holds
     }
 
     // Reading `Type`s
@@ -986,7 +1126,11 @@ impl<'c, 'p> Relations<'c, 'p> {
         if !self.enter() {
             return false;
         }
-        let result = self.subtype_in(t, s, capture);
+        let relation = match capture {
+            true => Relation::CapturedSubtype,
+            false => Relation::Subtype,
+        };
+        let result = self.remember(relation, t, s, |r| r.subtype_in(t, s, capture));
         self.depth -= 1;
         result
     }
@@ -1088,13 +1232,13 @@ impl<'c, 'p> Relations<'c, 'p> {
 
     fn contains_recursive(&mut self, t: Id, s: Id) -> bool {
         let pairs = std::mem::take(&mut self.containing);
-        let active = self.active(&pairs, t, s);
+        let active = self.active(&pairs.pairs, t, s);
         self.containing = pairs;
         if active {
             let rewritten = self.rewrite_supers(s);
             return self.contains_all(&self.arguments(t), &self.arguments(rewritten));
         }
-        self.containing.push((t, s));
+        self.containing.pairs.push((t, s));
         let result = self.contains_all(&self.arguments(t), &self.arguments(s));
         self.containing.pop();
         result
@@ -1175,7 +1319,7 @@ impl<'c, 'p> Relations<'c, 'p> {
         if !self.enter() {
             return false;
         }
-        let result = self.same_in(t, s);
+        let result = self.remember(Relation::Same, t, s, |r| r.same_in(t, s));
         self.depth -= 1;
         result
     }
@@ -1332,7 +1476,13 @@ impl<'c, 'p> Relations<'c, 'p> {
         if !self.enter() {
             return true;
         }
-        let result = self.castable_in(t, s) && !self.sealed_apart(t, s);
+        let relation = match self.silent {
+            0 => Relation::Castable,
+            _ => Relation::SilentlyCastable,
+        };
+        let result = self.remember(relation, t, s, |r| {
+            r.castable_in(t, s) && !r.sealed_apart(t, s)
+        });
         self.depth -= 1;
         result
     }
@@ -1778,12 +1928,12 @@ impl<'c, 'p> Relations<'c, 'p> {
 
     fn guarded(&mut self, t: Id, s: Id, check: impl FnOnce(&mut Self) -> bool) -> Option<bool> {
         let pairs = std::mem::take(&mut self.disjoint);
-        let active = self.active(&pairs, t, s);
+        let active = self.active(&pairs.pairs, t, s);
         self.disjoint = pairs;
         if active {
             return None;
         }
-        self.disjoint.push((t, s));
+        self.disjoint.pairs.push((t, s));
         let result = check(self);
         self.disjoint.pop();
         Some(result)
