@@ -2352,3 +2352,27 @@ class T {
     run(raw);
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn a_deferred_lambda_result_does_not_reopen_varargs_selection() {
+    compare_diagnostics(
+        "fixed-varargs-lambda-result",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.Function;
+class T {
+    static <A> A val() { return null; }
+    static <A extends Comparable<A>> A recursive() { return null; }
+    static <T, R> R map(T t, Function<? super T, ? extends R> f) { return f.apply(t); }
+    @SafeVarargs static <T> void all(T... args) {}
+    @SafeVarargs static <T> T more(String[] s, T... args) { return null; }
+    static Object test(boolean flag) {
+        all(map(val(), x -> x));
+        Arrays.asList(map(1, x -> x));
+        List.of(map("s", x -> x));
+        all(flag ? map(recursive(), x -> x) : null);
+        return more(map(val(), x -> x.missing()), map(1, x -> x));
+    }
+}"#)],
+        &[],
+    );
+}

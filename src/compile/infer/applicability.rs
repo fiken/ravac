@@ -1271,7 +1271,12 @@ pub(super) fn argument_target_uncached(
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
-        || top_level && ctx.pool.emitting && implicit_lambda(arg) && target.is_some_and(is_object)
+        // A probe of a nested call can already have a fresh input. Preserve
+        // it when checking the implicit lambda against an Object result.
+        || implicit_lambda(arg) && target.is_some_and(is_object)
+            && (top_level && ctx.pool.emitting || prefix.iter().any(|ty| {
+                matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+            }))
         || top_level && unconstrained && ctx.pool.emitting;
     let original_vars = solver.vars.len();
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {

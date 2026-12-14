@@ -4526,3 +4526,27 @@ fn nested_calls_keep_the_common_lower_bound_until_an_argument_changes_it() {
         }}"#);
     assert_eq!(compare_program("common-lower-bound", &source), b"string\ntext\nobject\n");
 }
+
+#[test]
+fn nested_lambdas_keep_the_component_type_of_a_varargs_call() {
+    compare_program(
+        "varargs-fresh-inputs",
+        r#"package demo;
+import java.util.Arrays;
+import java.util.function.Function;
+class Main {
+    @SuppressWarnings("unchecked")
+    static <A extends Comparable<A>> A val() { return (A) Integer.valueOf(17); }
+    static <T, R> R map(T t, Function<? super T, ? extends R> f) { return f.apply(t); }
+    @SafeVarargs static <T> void all(T... args) {
+        System.out.println(args.getClass().getComponentType() + " " + Arrays.toString(args));
+    }
+    public static void main(String[] args) {
+        all(map(val(), x -> x), map(val(), x -> x));
+        all(map(val(), x -> { return x; }), 1);
+        all(map(1, x -> new String[]{"s"}));
+        System.out.println(Arrays.asList(map(val(), x -> x), map(val(), x -> x)));
+    }
+}"#,
+    );
+}

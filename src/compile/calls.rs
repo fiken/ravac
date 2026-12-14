@@ -4198,8 +4198,50 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
         check: ArgumentCheck,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
+        let original = match check {
+            ArgumentCheck::Invocation { originals: Some(source), .. } => source,
+            _ => args,
+        };
+        if let [method] = &*methods
+            && self.report_fixed_varargs_failure(method, receiver.ty(), original)?
+        {
+            return Ok(None);
+        }
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check)?;
         Ok(selected.map(|call| call.attach(methods)))
+    }
+
+    // A varargs declaration can apply in fixed arity before deferred
+    // lambda results are checked (JLS 15.12.2.2, 18.5.2.2). A failure at
+    // that point does not make the expanded invocation available.
+    fn report_fixed_varargs_failure(
+        &mut self,
+        method: &Candidate<'a>,
+        receiver: Option<&Type>,
+        args: &[Expr],
+    ) -> Result<bool> {
+        if method.flags & VARARGS != 0
+            && args.len() == method.method.params.len()
+            && self.pool.emitting
+            && !self.probing_types
+            && let Some((last, prefix)) = args.split_last()
+            && self.has_nested_callback(last)
+            && !prefix.iter().any(|arg| infer::poly(arg) || self.has_nested_callback(arg))
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && let Some((reason, plain)) = infer::callback_failure(
+                self, method, receiver, args, infer::CallbackCheck::FixedArity,
+            )
+        {
+            let raw = || format!("compiler.err.prob.found.req: {reason}");
+            if let Some(plain) = plain {
+                let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
+                self.classes.plain_attr_error(paren, message, raw);
+            } else {
+                self.case_error(paren, BodyError::Invocation(raw()))?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4225,6 +4267,11 @@ impl<'a> Context<'a, '_> {
                 self.applicable_overload(receiver_type, methods, args)?
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
+            if ambiguous.is_none()
+                && self.report_fixed_varargs_failure(&methods[index], receiver_type, args)?
+            {
+                return Ok(None);
+            }
             if let ControlFlow::Break(selected) = self.select_preselected_overload(
                 owner, receiver, methods, args, context, offset, check, index, applicable,
                 ambiguous,
@@ -5378,7 +5425,7 @@ impl<'a> Context<'a, '_> {
                 && self.classes.plain_failure.borrow().is_none()
                 && let Some(paren) = self.call_parens.last().copied().flatten()
                 && let Some((reason, plain)) =
-                    infer::callback_failure(self, &methods[index], receiver.ty(), args, false)
+                    infer::callback_failure(self, &methods[index], receiver.ty(), args, infer::CallbackCheck::Selected)
             {
                 let raw = || format!("compiler.err.prob.found.req: {reason}");
                 if let Some(plain) = plain {

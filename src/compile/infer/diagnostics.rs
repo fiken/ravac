@@ -2141,7 +2141,14 @@ pub(in crate::compile) fn unsolvable_callbacks(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<(String, Option<String>)> {
-    callback_failure(ctx, method, receiver, args, true)
+    callback_failure(ctx, method, receiver, args, CallbackCheck::UpperBounds)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::compile) enum CallbackCheck {
+    UpperBounds,
+    Selected,
+    FixedArity,
 }
 
 pub(in crate::compile) fn callback_failure(
@@ -2149,10 +2156,12 @@ pub(in crate::compile) fn callback_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-    upper_only: bool,
+    check: CallbackCheck,
 ) -> Option<(String, Option<String>)> {
+    let upper_only = check == CallbackCheck::UpperBounds;
     if method.fixed_parameters || !method.generic()
-        || !args.iter().any(|arg| poly(arg) || nested_calls(arg, 1))
+        || check != CallbackCheck::FixedArity
+            && !args.iter().any(|arg| poly(arg) || nested_calls(arg, 1))
     {
         return None;
     }
@@ -2168,7 +2177,11 @@ pub(in crate::compile) fn callback_failure(
     solver.infer_captures = true;
     solver.uninferred_nodes = true;
     let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
-    let (mut solver, params, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    let own = solver.vars.len();
+    let (mut solver, params, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    if check == CallbackCheck::FixedArity && (expanded || solver.deferred.is_empty()) {
+        return None;
+    }
     let mut nodes = std::mem::take(&mut solver.deferred);
     for (arg, param) in args.iter().zip(&params) {
         if poly(arg) && !pertinent(ctx, arg, param) {
@@ -2180,6 +2193,14 @@ pub(in crate::compile) fn callback_failure(
         || upper_only && (!failed.is_empty() || !solver.uninferred_upper)
     {
         return None;
+    }
+    if check == CallbackCheck::FixedArity {
+        // Only the nested invocation's failure against the array is final
+        // here. The enclosing variables still depend on the target type.
+        let (failed, ..) = solver.failure?;
+        if failed < own || !solver.vars[failed].upper.iter().any(|t| matches!(t, Type::Array(..))) {
+            return None;
+        }
     }
     let raw = solver.failure_message()?;
     let plain = if ctx.diagnostics.is_none() {
