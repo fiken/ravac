@@ -543,11 +543,60 @@ pub(crate) fn compatible_cast_arguments(
     Ok(true)
 }
 
+/// The `DisjointChecker` of javac 24 and newer.
+fn disjoint<'a>(classes: &'a Classes<'_>, left: &'a Class, right: &'a Class) -> Result<bool> {
+    let mut pending = vec![(left, right)];
+    let mut seen = HashSet::default();
+    while let Some((a, b)) = pending.pop() {
+        // javac takes a pair that it reaches twice as overlapping.
+        if !seen.insert((&a.name, &b.name))
+            || classes.is_subtype(&a.name, &b.name)?
+            || classes.is_subtype(&b.name, &a.name)?
+        {
+            return Ok(false);
+        }
+        let interface = |class: &Class| class.flags & INTERFACE != 0;
+        if !interface(a) && !interface(b) || (a.flags | b.flags) & FINAL != 0 {
+            continue;
+        }
+        // Before Java 17 an enum with constant bodies is not sealed.
+        let permitted = |class: &'a Class| match &class.sealing {
+            Sealing::Sealed(children) if classes.source_level >= 17 => Some(children),
+            _ => None,
+        };
+        // A class is expanded before an interface.
+        let (first, second) = if interface(a) && !interface(b) { (b, a) } else { (a, b) };
+        let (other, children) = match (permitted(first), permitted(second)) {
+            (Some(children), _) => (second, children),
+            (None, Some(children)) => (first, children),
+            (None, None) => return Ok(false),
+        };
+        for child in children {
+            pending.push((other, classes.get(child)?));
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn may_share_subtype<'a>(
     classes: &'a Classes<'_>,
     left: &'a Class,
     right: &'a Class,
 ) -> Result<bool> {
+    if classes.is_subtype(&left.name, &right.name)? || classes.is_subtype(&right.name, &left.name)? {
+        return Ok(true);
+    }
+    if (left.flags | right.flags) & FINAL != 0 || (left.flags | right.flags) & INTERFACE == 0 {
+        return Ok(false);
+    }
+    // javac's `sideCast` visits the supertypes of the interface.
+    let interface = if right.flags & INTERFACE != 0 { right } else { left };
+    if classes.pass_supertypes(&interface.name)? {
+        return Ok(true);
+    }
+    if classes.compiler_level >= 24 {
+        return Ok(!disjoint(classes, left, right)?);
+    }
     let mut pending = vec![(left, right)];
     let mut seen = HashSet::default();
     while let Some((a, b)) = pending.pop() {
@@ -557,20 +606,9 @@ pub(crate) fn may_share_subtype<'a>(
         if classes.is_subtype(&a.name, &b.name)? || classes.is_subtype(&b.name, &a.name)? {
             return Ok(true);
         }
-        // Before javac 24, `areDisjoint` takes unrelated classes below a sealed type as
-        // overlapping.
-        let initial = a.name == left.name && b.name == right.name;
-        let unrelated = initial || classes.compiler_level >= 24;
-        if a.flags & FINAL != 0
-            || b.flags & FINAL != 0
-            || unrelated && (a.flags | b.flags) & INTERFACE == 0
-        {
+        // `areDisjoint` takes unrelated classes below a sealed type as overlapping.
+        if (a.flags | b.flags) & FINAL != 0 {
             continue;
-        }
-        if initial {
-            // javac's `sideCast` visits the supertypes of the interface.
-            let interface = if b.flags & INTERFACE != 0 { b } else { a };
-            classes.pass_supertypes(&interface.name)?;
         }
         // Before Java 17 an enum with constant bodies is not sealed.
         let sealed = classes.source_level >= 17;

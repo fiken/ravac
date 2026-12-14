@@ -1040,6 +1040,8 @@ fn classes_with_unusable_ancestors_are_rejected_where_javac_loads_them() {
         ("A", bodies("p.B b = null; b = (p.B) o; o = b;"), false),
         ("A", bodies("p.C c = new p.C(); p.B b = c;"), false),
         ("I", bodies("if (o instanceof p.K k) k.hashCode();"), true),
+        ("I", "class T { p.K f(T t) { return (p.K) t; } }".into(), true),
+        ("J", "class T { p.S f(T t) { return (p.S) t; } }".into(), true),
         ("I", bodies("o = new p.D();"), false),
     ];
     // javac may report the variables of a pattern with an unusable type as well.
