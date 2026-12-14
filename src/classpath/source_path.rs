@@ -38,6 +38,7 @@ impl BadSource {
 
 pub(super) struct SourcePath {
     roots: Vec<usize>,
+    forward: HashMap<usize, HashSet<String>>,
     archives_indexed: bool,
     packages: HashSet<String>,
     files: HashMap<String, usize>,
@@ -77,6 +78,7 @@ impl SourcePath {
         }
         Self {
             roots,
+            forward: HashMap::default(),
             archives_indexed: false,
             packages: HashSet::default(),
             files: HashMap::default(),
@@ -84,6 +86,21 @@ impl SourcePath {
             prefer_source,
             fail_complete: None,
             pending: Vec::new(),
+        }
+    }
+
+    pub(super) fn forward(
+        &mut self,
+        entries: &mut Vec<Entry>,
+        root: &std::path::Path,
+        packages: &HashSet<String>,
+        target: u8,
+    ) {
+        if root.is_dir() {
+            let index = entries.len();
+            entries.push(Entry::new(root.to_owned(), target));
+            self.forward.insert(index, packages.clone());
+            self.roots.push(index);
         }
     }
 
@@ -117,6 +134,9 @@ impl SourcePath {
             return Ok(true);
         }
         for &i in &self.roots {
+            if self.forward.get(&i).is_some_and(|allowed| !allowed.contains(package)) {
+                continue;
+            }
             let entry = &mut entries[i];
             if matches!(entry.kind, EntryKind::Directory)
                 && entry
@@ -135,7 +155,9 @@ impl SourcePath {
         let package = ArchiveIndex::package(name);
         if !self.packages.contains(package) {
             for (order, &i) in self.roots.iter().enumerate() {
-                if !matches!(entries[i].kind, EntryKind::Directory) {
+                if self.forward.get(&i).is_some_and(|allowed| !allowed.contains(package))
+                    || !matches!(entries[i].kind, EntryKind::Directory)
+                {
                     continue;
                 }
                 for file in entries[i].directory(package)? {

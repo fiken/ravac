@@ -152,7 +152,7 @@ fn packages(entry: &mut Entry) -> Result<HashSet<String>> {
     Ok(packages)
 }
 
-fn directory_packages(
+pub(super) fn directory_packages(
     directory: &Path,
     package: &str,
     packages: &mut HashSet<String>,

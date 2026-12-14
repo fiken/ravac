@@ -161,9 +161,10 @@ impl<'s> Headers<'s> {
         // never find them.
         let mut hidden = HashSet::default();
         if release >= 9 {
-            for (source, decls) in sources.iter().zip(&mut declarations) {
+            for ((source, decls), path) in sources.iter().zip(&mut declarations).zip(inputs) {
                 if let Some((name, _)) = source.package_name()
                     && source.package_offset().is_some()
+                    && !binary.system_modules()?.forward_source(path)
                     && binary
                         .system_modules()?
                         .package_in_other_module(&name.replace('.', "/"))

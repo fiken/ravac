@@ -37,7 +37,7 @@ impl Signatures {
         })
     }
 
-    pub(super) fn open(home: &Path, release: u8, own: Option<&str>) -> Result<(Self, Vec<Descriptor>)> {
+    pub(super) fn open(home: &Path, release: u8, replaced: impl Fn(&str) -> bool) -> Result<(Self, Vec<Descriptor>)> {
         let path = home.join("lib/ct.sym");
         let mut entry = Entry::new(path.clone(), 0);
         let archive = entry
@@ -63,7 +63,7 @@ impl Signatures {
             let class = if legacy && !versions.ends_with("-modules") {
                 tail
             } else if let Some((module, class)) = tail.split_once('/') {
-                if own == Some(module) {
+                if replaced(module) {
                     continue;
                 }
                 class

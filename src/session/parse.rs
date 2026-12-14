@@ -164,6 +164,7 @@ impl<'s> Parsed<'s> {
             let other_module = if release >= 9
                 && let Some(start) = source.package_offset()
                 && let Some((name, _)) = source.package_name()
+                && !binary.system_modules()?.forward_source(path)
             {
                 let modules = binary.system_modules()?;
                 modules

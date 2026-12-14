@@ -2017,3 +2017,115 @@ fn eager_native_headers_replay_errors_in_generation_order() {
         assert_eq!(results[0], results[1], "{name}");
     }
 }
+
+#[test]
+fn compile_explicit_modules_in_dependency_order() {
+    let w = Workspace::new("explicit-source-modules");
+    write(&w.0, "src/app/module-info.java", "module app { requires middle; }");
+    write(&w.0, "src/app/p/Main.java",
+        "package p; public class Main { api.A a = middle.B.build(); }");
+    write(&w.0, "src/middle/module-info.java",
+        "module middle { requires transitive lib; exports middle; }");
+    write(&w.0, "src/middle/middle/B.java",
+        "package middle; public class B { public static api.A build() { return new api.A(); } }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A {}");
+    accepted(&w, "client-first", &[
+        "--module-source-path", "src", "-implicit:none",
+        "src/app/module-info.java", "src/app/p/Main.java",
+        "src/middle/module-info.java", "src/lib/module-info.java",
+        "src/lib/api/A.java", "src/middle/middle/B.java",
+    ]);
+    accepted(&w, "implicit-descriptors", &[
+        "--module-source-path", "src", "src/app/p/Main.java", "src/lib/api/A.java",
+        "src/middle/middle/B.java",
+    ]);
+    write(&w.0, "src/lib/module-info.java", "module lib { requires middle; exports api; }");
+    rejected(&w, "cycle", &[
+        "--module-source-path", "src", "src/app/module-info.java",
+        "src/middle/module-info.java", "src/lib/module-info.java",
+    ]);
+}
+
+#[test]
+fn source_modules_share_roots_and_respect_read_edges() {
+    let w = Workspace::new("source-module-options");
+    write(&w.0, "src/app/module-info.java", "module app {}");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A {}");
+    let sources = ["--module-source-path", "src", "-Werror",
+        "src/app/module-info.java", "src/app/p/T.java",
+        "src/lib/module-info.java", "src/lib/api/A.java"];
+    let mut args = sources.to_vec();
+    args.extend(["--add-reads", "app=lib", "--add-reads", "lib=app"]);
+    accepted(&w, "reads", &args);
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    for flag in ["--limit-modules", "--add-modules"] {
+        let mut args = sources.to_vec();
+        args.extend([flag, "app"]);
+        accepted(&w, flag, &args);
+    }
+    write(&w.0, "src/lib/module-info.java", "module lib {}");
+    let mut args = sources.to_vec();
+    args.extend(["--add-exports", "lib/api=app"]);
+    accepted(&w, "exports", &args);
+}
+
+#[test]
+fn explicit_source_base_replaces_host_classes_for_other_modules() {
+    let w = Workspace::new("source-module-base");
+    write(&w.0, "src/app/module-info.java", "module app {}");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { Object x; }");
+    write(&w.0, "src/java.base/module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "src/java.base/java/lang/Object.java", "package java.lang; public class Object {}");
+    let sources = ["--module-source-path", "src", "src/app/module-info.java", "src/app/p/T.java",
+        "src/java.base/module-info.java", "src/java.base/java/lang/Object.java"];
+    let mut args = sources.to_vec();
+    args.extend(["--system", "none"]);
+    accepted(&w, "standalone", &args);
+    write(&w.0, "src/app/p/T.java", "package p; public class T { String x; }");
+    rejected(&w, "no-host-string", &sources);
+}
+
+#[test]
+fn source_modules_reject_split_packages_before_writing_outputs() {
+    let w = Workspace::new("source-module-split");
+    write(&w.0, "src/a/module-info.java", "module a { requires b; requires c; }");
+    for (name, class) in [("b", "B"), ("c", "C")] {
+        write(&w.0, &format!("src/{name}/module-info.java"), &format!("module {name} {{ exports dup; }}"));
+        write(&w.0, &format!("src/{name}/dup/{class}.java"), &format!("package dup; public class {class} {{}}"));
+    }
+    rejected(&w, "split", &["--module-source-path", "src", "src/a/module-info.java",
+        "src/b/module-info.java", "src/b/dup/B.java", "src/c/module-info.java", "src/c/dup/C.java"]);
+}
+
+#[test]
+fn mutually_readable_modules_can_reference_each_other() {
+    let w = Workspace::new("source-module-mutual");
+    write(&w.0, "src/app/module-info.java", "module app { exports p; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { p.T t; }");
+    accepted(&w, "mutual", &["--module-source-path", "src", "--add-reads", "app=lib",
+        "--add-reads", "lib=app", "src/app/module-info.java", "src/app/p/T.java",
+        "src/lib/module-info.java", "src/lib/api/A.java"]);
+}
+
+#[test]
+fn only_the_readable_exporter_supplies_a_class_to_the_reader() {
+    let w = Workspace::new("source-module-other");
+    write(&w.0, "src/app/module-info.java", "module app { requires lib; }");
+    write(&w.0, "src/app/p/T.java", "package p; public class T { api.A a; }");
+    write(&w.0, "src/lib/module-info.java", "module lib {}");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { public static int x; }");
+    let mut args = vec!["--module-source-path", "src", "src/app/module-info.java",
+        "src/app/p/T.java", "src/lib/module-info.java", "src/lib/api/A.java"];
+    rejected(&w, "hidden", &args);
+    write(&w.0, "src/app/p/T.java", "package p; public class T { int i = api.A.x; }");
+    write(&w.0, "src/other/module-info.java", "module other { exports api; }");
+    write(&w.0, "src/other/api/A.java", "package api; public class A { public static String x; }");
+    write(&w.0, "src/lib/module-info.java", "module lib { exports api; }");
+    args.splice(4..4, ["src/other/module-info.java", "src/other/api/A.java"]);
+    accepted(&w, "two", &args);
+}

@@ -569,16 +569,24 @@ impl SearchPath {
         name: &str,
         class_file: &str,
         jmod_file: &str,
+        modules: Option<&SystemModules>,
     ) -> Result<Option<usize>> {
+        // A second module may contain the same binary name without
+        // exporting its package to this reader.
+        let eligible = |entry: &Entry| {
+            entry.module_path_name.as_ref().is_none_or(|name| {
+                modules.is_none_or(|m| m.provides(name, ArchiveIndex::package(class_file)))
+            })
+        };
         if let Some(index) = &self.index {
             for i in index.candidates(name) {
-                if self.entries[i].contains_class(class_file, jmod_file)? {
+                if eligible(&self.entries[i]) && self.entries[i].contains_class(class_file, jmod_file)? {
                     return Ok(Some(i));
                 }
             }
         } else {
             for (i, entry) in self.entries[..self.binary_count].iter_mut().enumerate() {
-                if entry.contains_class(class_file, jmod_file)? {
+                if eligible(entry) && entry.contains_class(class_file, jmod_file)? {
                     return Ok(Some(i));
                 }
             }
@@ -723,7 +731,7 @@ impl SearchPath {
         let class_file = &jmod_file["classes/".len()..];
         let mut binary = match signature {
             Some(_) => None,
-            None => self.class_entry(name, class_file, &jmod_file)?,
+            None => self.class_entry(name, class_file, &jmod_file, platform.modules.get())?,
         };
         let package = ArchiveIndex::package(name);
         if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
@@ -957,18 +965,20 @@ impl Libraries {
         // A source module replaces its binary namesake. A patch, in
         // contrast, still needs the original module's classes.
         let own = options.module.as_ref().map(|(name, _)| name.as_str());
-        let own_base = own == Some("java.base");
+        let siblings = std::mem::take(&mut options.siblings);
+        let replaced = |name: &str| own == Some(name) || siblings.iter().any(|d| d.name == name);
+        let own_base = replaced("java.base");
         let (mut system, signatures, descriptors) = match (home, release) {
             (Some(home), Some(r)) if platform_version? != Some(r) => {
-                let (symbols, descriptors) = Signatures::open(home, r, own)?;
+                let (symbols, descriptors) = Signatures::open(home, r, replaced)?;
                 (vec![], Some(symbols), Some(descriptors))
             }
             (Some(home), _) => (platform_entries(home)?, None, None),
             (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
             (None, None) => (vec![], None, None),
         };
-        if let Some(name) = own {
-            system.retain(|entry| entry.module_name() != Some(name));
+        if own.is_some() || !siblings.is_empty() {
+            system.retain(|entry| entry.module_name().is_none_or(|name| !replaced(name)));
         }
         let mut unusable_modules = Vec::new();
         // Upgrades replace entire platform modules, including their descriptors.
@@ -1015,13 +1025,27 @@ impl Libraries {
             paths.sort();
             for path in paths {
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-                if name != own && layout.current_output(name, &path.join("module-info.class"))
+                if name != own && !replaced(name) && layout.current_output(name, &path.join("module-info.class"))
                     && let Ok(Some((module, entry))) =
                         module_path::module(&path, versions.target, &mut Vec::new())
                     && module.name == name
                 {
                     candidates.push((module, entry));
                 }
+            }
+        }
+        if let Some(output) = &options.module_output {
+            for mut desc in siblings {
+                let dir = output.join(&desc.name);
+                for root in std::iter::once(dir.clone()).chain(options.staged.iter().map(|p| p.join(&desc.name))) {
+                    if root.is_dir() {
+                        module_path::directory_packages(&root, "", &mut desc.packages)
+                            .map_err(|e| format!("{}: {e}", root.display()))?;
+                    }
+                }
+                let mut entry = Entry::of(dir, true, versions.target);
+                entry.module_path_name = Some(desc.name.clone());
+                candidates.push((desc, entry));
             }
         }
         let external = module_path::locate(&options.module_path, versions.target, &mut unusable_modules)?;
@@ -1037,6 +1061,7 @@ impl Libraries {
         } else {
             Vec::new()
         };
+        let staged = options.staged.take();
         let modules = if let Some(descriptors) = descriptors {
             let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
             OnceCell::from(modules)
@@ -1053,13 +1078,19 @@ impl Libraries {
         // Only modules in the module graph contribute classes.
         if let Some(modules) = modules.get() {
             let mut seen = HashSet::default();
-            entries.extend(
-                located_entries
-                    .into_iter()
-                    .zip(&located_names)
-                    .filter(|(_, name)| modules.resolved(name) && seen.insert(*name))
-                    .map(|(entry, _)| entry),
-            );
+            for (entry, name) in located_entries.into_iter().zip(&located_names) {
+                if !modules.resolved(name) || !seen.insert(name) {
+                    continue;
+                }
+                if let Some(path) = staged.as_ref().map(|root| root.join(name))
+                    && path.is_dir()
+                {
+                    let mut stage = Entry::of(path, true, versions.target);
+                    stage.module_path_name = Some(name.clone());
+                    entries.push(stage);
+                }
+                entries.push(entry);
+            }
         }
         let mut module_count = entries.len();
         let named = modules.get().is_some_and(|m| m.reader().is_some());
@@ -1074,7 +1105,12 @@ impl Libraries {
             entries.splice(system_count..system_count, patches);
         }
         let binary_count = entries.len();
-        let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
+        let mut sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
+        if let Some(graph) = modules.get() {
+            for (root, packages) in &graph.forward_roots {
+                sources.forward(&mut entries, root, packages, versions.target);
+            }
+        }
         Ok(Self {
             sibling_output: false,
             source_output: None,

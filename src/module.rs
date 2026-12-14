@@ -47,6 +47,7 @@ pub(crate) struct Annotations {
 
 enum Issue {
     ModuleNotFound(String),
+    PackageClash(String, String, String, String),
     DuplicateRequires(String),
     CyclicRequires(String),
     Conflicting(&'static str, String),
@@ -78,6 +79,10 @@ impl Issue {
         let one = |key: &str, argument: &String| (key.to_owned(), vec![argument.clone()]);
         let none = |key: &str| (key.to_owned(), vec![]);
         match self {
+            Self::PackageClash(module, package, first, second) => (
+                "package.clash.from.requires".into(),
+                vec![module.clone(), package.clone(), first.clone(), second.clone()],
+            ),
             Self::ModuleNotFound(m) => one("module.not.found", m),
             Self::DuplicateRequires(m) => one("duplicate.requires", m),
             Self::CyclicRequires(m) => one("cyclic.requires", m),
@@ -618,6 +623,12 @@ impl ModuleUnit {
                 findings.error(*offset, Issue::DuplicateRequires(name.clone()));
             } else if modules.excluded(name) {
                 excluded.get_or_insert(name);
+            }
+        }
+        if findings.errors.is_empty() {
+            for (package, first, second) in modules.clashes(&self.declaration.requires) {
+                let issue = Issue::PackageClash(own.to_owned(), package, first, second);
+                findings.error(self.declaration.start, issue);
             }
         }
         let directives = [

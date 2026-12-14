@@ -165,6 +165,14 @@ fn run() -> Result<ExitCode> {
         Ok(args) => args,
         Err(code) => return Ok(code),
     };
+    compile_inputs(&arguments, &vm, None)
+}
+
+fn compile_inputs(
+    arguments: &[std::ffi::OsString],
+    vm: &[std::ffi::OsString],
+    batch: Option<module::source_path::Batch<'_>>,
+) -> Result<ExitCode> {
     let options::Options {
         release_options,
         class_operands,
@@ -209,9 +217,27 @@ fn run() -> Result<ExitCode> {
         platform,
         analyzers,
         module_version,
-    } = match options::Options::parse(&arguments, &vm)? {
+    } = match options::Options::parse(arguments, vm)? {
         Ok(options) => options,
         Err(code) => return Ok(code),
+    };
+    let single_module = batch.is_some();
+    let mut siblings = &[][..];
+    let mut staged = None;
+    let files = if let Some(batch) = batch {
+        inputs = batch.inputs;
+        siblings = batch.modules;
+        staged = Some(batch.output);
+        module_options.staged = Some(batch.output.join("classes"));
+        if header_dir.is_some() {
+            header_dir = Some(batch.output.join("headers"));
+        }
+        if let Some(generated) = batch.generated {
+            paths.insert(0, generated.to_owned());
+        }
+        inputs.iter().map(|p| p.metadata().ok()).collect()
+    } else {
+        files
     };
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
     // javac applies `--release` only after it has read every argument.
@@ -220,7 +246,7 @@ fn run() -> Result<ExitCode> {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
         let mut invalid = versions.release_conflicts(explicit_system, !module_options.upgrade_path.is_empty());
         let supported = versions.set("--release", name).is_ok();
-        if !supported && !processing::provider_path_available(&vm) {
+        if !supported && !processing::provider_path_available(vm) {
             let key = "compiler.err.unsupported.release.version";
             diagnosticln!("{}", messages::error_line(false, key, &[&value]));
             invalid = true;
@@ -552,7 +578,8 @@ fn run() -> Result<ExitCode> {
         opened = Some((paths.clone(), class_path));
     }
     let found = || opened.as_ref().is_some_and(|(_, class_path)| class_path.has_processor());
-    if class_names_error.is_none() && processing.enabled() || discover && found() {
+    let mut generated_classes = None;
+    if !single_module && (class_names_error.is_none() && processing.enabled() || discover && found()) {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;
         let status = processing.run(&inputs, &dest, &scratch)?;
@@ -575,6 +602,7 @@ fn run() -> Result<ExitCode> {
         }
         let generated = scratch.0.join("classes");
         if generated.is_dir() {
+            generated_classes = Some(generated.clone());
             paths.insert(0, generated);
         }
     }
@@ -615,24 +643,68 @@ fn run() -> Result<ExitCode> {
             print_counts!();
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
-        match layout.select(
-            &mut inputs,
+        let selected = layout.select(
+            std::mem::take(&mut inputs),
             &source_texts,
             versions.source,
             draw_diagnostics,
-        )? {
-            Ok(Some(selection)) => {
-                module_options.module_output = Some(dest.clone());
-                dest.push(&selection.name);
-                if let Some(dir) = &mut header_dir {
-                    dir.push(&selection.name);
+        )?;
+        match selected {
+            Ok(items) if items.len() > 1 => {
+                drop(source_texts);
+                let plan = module::source_path::Selection::ordered(
+                    items, load_module, versions, draw_diagnostics, &module_options.reads,
+                )?;
+                let ordered = match plan {
+                    Ok(ordered) => ordered,
+                    Err(report) => {
+                        let status = report.print(&mut lint);
+                        print_counts!();
+                        return Ok(lint.expected.finish(status));
+                    }
+                };
+                let (jobs, modules): (Vec<_>, Vec<_>) = ordered.into_iter().unzip();
+                let output = processing::Scratch::new()?;
+                for item in jobs {
+                    let batch = module::source_path::Batch {
+                        inputs: item.inputs,
+                        modules: &modules,
+                        output: &output.0,
+                        generated: generated_classes.as_deref(),
+                    };
+                    let status = compile_inputs(arguments, vm, Some(batch))?;
+                    if status != ExitCode::SUCCESS {
+                        return Ok(status);
+                    }
                 }
-                source_roots = Some(selection.roots.clone());
-                Some(selection)
+                module::source_path::publish(&output.0.join("classes"), &dest)?;
+                if let Some(dir) = &header_dir {
+                    module::source_path::publish(&output.0.join("headers"), dir)?;
+                }
+                return Ok(ExitCode::SUCCESS);
             }
-            Ok(None) => {
-                source_roots = Some(Vec::new());
-                None
+            Ok(mut items) => {
+                if let Some(mut selection) = items.pop() {
+                    inputs = std::mem::take(&mut selection.inputs);
+                    let mut later = false;
+                    for unit in siblings {
+                        if unit.name() == selection.name {
+                            later = true;
+                        } else {
+                            module_options.add_sibling(unit, later);
+                        }
+                    }
+                    module_options.module_output = Some(dest.clone());
+                    dest.push(&selection.name);
+                    if let Some(dir) = &mut header_dir {
+                        dir.push(&selection.name);
+                    }
+                    source_roots = Some(selection.roots.clone());
+                    Some(selection)
+                } else {
+                    source_roots = Some(Vec::new());
+                    None
+                }
             }
             Err(report) => {
                 let status = report.print(&mut lint);
@@ -949,6 +1021,9 @@ fn run() -> Result<ExitCode> {
     for (path, source) in inputs.iter().zip(sources) {
         texts.extend(append(path, source, &mut malformed));
     }
+    if let (Some(output), Some(selection)) = (staged, &selection) {
+        dest = output.join("classes").join(&selection.name);
+    }
     libraries.sibling_output = !explicit_dest;
     libraries.source_output = print_source.then(|| output::source::Options {
         directory: explicit_dest.then(|| dest.clone()),
@@ -958,7 +1033,7 @@ fn run() -> Result<ExitCode> {
         lambdas: Default::default(),
         calls: Default::default(),
     });
-    let emit_count = if emit_implicit {
+    let mut emit_count = if emit_implicit {
         usize::MAX
     } else {
         inputs.len()
@@ -1047,8 +1122,10 @@ fn run() -> Result<ExitCode> {
             lint.print_counts();
             // The process exits shortly. Releasing the class table and source text takes measurable
             // time.
-            std::mem::forget(libraries);
-            std::mem::forget(texts);
+            if !single_module {
+                std::mem::forget(libraries);
+                std::mem::forget(texts);
+            }
             return match result? {
                 Outcome::Done(_) if class_names_error.is_some() => {
                     Ok(lint.expected.finish(ExitCode::FAILURE))
@@ -1074,7 +1151,20 @@ fn run() -> Result<ExitCode> {
                     }
                 };
                 if known_paths.insert(&path, inode(&path)) {
-                    texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
+                    let Some(text) = append(&path, load(&path, bytes)?, &mut malformed) else {
+                        continue;
+                    };
+                    // A forward reference to a sibling supplies types only.
+                    // Its own compilation is responsible for its outputs.
+                    if single_module && emit_implicit && libraries.system_modules()?.forward_source(&path) {
+                        emit_count = emit_count.min(inputs.len());
+                    } else if single_module && emit_implicit && emit_count < inputs.len() {
+                        texts.insert(emit_count, text);
+                        inputs.insert(emit_count, path);
+                        emit_count += 1;
+                        continue;
+                    }
+                    texts.push(text);
                     inputs.push(path);
                 }
             }

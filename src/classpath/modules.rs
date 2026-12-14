@@ -17,6 +17,9 @@ pub(crate) struct ModuleOptions {
     /// `--add-reads module=other[,other...]`.
     pub reads: Vec<String>,
     pub module_source_path: Option<crate::module::source_path::ModuleSourcePath>,
+    pub(super) siblings: Vec<Descriptor>,
+    pub(super) forward_modules: HashSet<String>,
+    pub staged: Option<std::path::PathBuf>,
     pub module_output: Option<std::path::PathBuf>,
     pub module_path: Vec<std::path::PathBuf>,
     pub upgrade_path: Vec<std::path::PathBuf>,
@@ -33,6 +36,34 @@ fn patch(option: &str) -> (&str, &str) {
 }
 
 impl ModuleOptions {
+    /// All explicitly selected modules are roots, even those compiled later
+    /// or built without writing an implicit module-info.class.
+    pub fn add_sibling(&mut self, unit: &crate::module::ModuleUnit, later: bool) {
+        let (name, requires) = unit.dependences();
+        if later && !self.reads.is_empty() {
+            self.forward_modules.insert(name.clone());
+        }
+        self.roots.push(name.clone());
+        let mut desc = Descriptor { name, requires, ..Descriptor::default() };
+        for r in &unit.declaration.requires {
+            if r.transitive {
+                desc.transitive.push(r.module.name.clone());
+            }
+        }
+        for export in &unit.declaration.exports {
+            let package = export.package.name.replace('.', "/");
+            desc.export_order.push(package.clone());
+            desc.packages.insert(package.clone());
+            if export.targets.is_empty() {
+                desc.exports.insert(package);
+            } else {
+                let targets = export.targets.iter().map(|t| t.name.clone()).collect();
+                desc.qualified.push((package, targets));
+            }
+        }
+        self.siblings.push(desc);
+    }
+
     pub fn set_graph_option(&mut self, option: &str, value: &str) -> Result<()> {
         match option {
             "--limit-modules" => self.limit = Some(value.to_owned()),
@@ -232,6 +263,7 @@ pub enum ModuleImport {
 
 #[derive(Default)]
 pub(crate) struct SystemModules {
+    pub(super) forward_roots: Vec<(std::path::PathBuf, HashSet<String>)>,
     source_path: Option<crate::module::source_path::ModuleSourcePath>,
     internal_annotation_readers: HashSet<String>,
     pub base_exports: Option<std::sync::Arc<[String]>>,
@@ -568,7 +600,21 @@ impl SystemModules {
         // A package exported by a readable module remains visible if another module has the same
         // package.
         hidden.retain(|package, _| !visible.contains_key(package));
+        // Cycles introduced by --add-reads are legal. Restrict lookups
+        // in a later module to its exports to the current reader.
+        let mut forward_roots = Vec::new();
+        if let Some(layout) = &options.module_source_path {
+            for name in options.forward_modules {
+                let packages: HashSet<_> = visible.iter()
+                    .filter(|(_, owner)| **owner == name)
+                    .map(|(package, _)| package.clone()).collect();
+                if !packages.is_empty() {
+                    forward_roots.extend(layout.roots(&name).into_iter().map(|p| (p, packages.clone())));
+                }
+            }
+        }
         Ok(Self {
+            forward_roots,
             source_path: options.module_source_path,
             reader: reader.map(str::to_owned),
             hidden,
@@ -680,6 +726,14 @@ impl SystemModules {
         self.resolved.contains(name)
     }
 
+    pub fn forward_source(&self, path: &std::path::Path) -> bool {
+        self.forward_roots.iter().any(|(root, _)| path.starts_with(root))
+    }
+
+    pub(super) fn provides(&self, module: &str, package: &str) -> bool {
+        self.exporters.get(package).is_none_or(|owner| owner == module)
+    }
+
     /// Whether a module in the graph exports `package` to the sources.
     pub(super) fn exports(&self, package: &str) -> bool {
         self.exporters.contains_key(package)
@@ -688,6 +742,32 @@ impl SystemModules {
     /// Whether `package` is in modules that all hide it from the sources.
     pub(super) fn hides(&self, package: &str) -> bool {
         self.hidden.contains_key(package)
+    }
+
+    /// Follow the readable modules in declaration order so diagnostics
+    /// name both exporters in the same order as the requires clauses.
+    pub fn clashes(&self, requires: &[crate::syntax::module::Requires]) -> Vec<(String, String, String)> {
+        let mut pending = std::collections::VecDeque::from_iter(requires.iter().map(|r| r.module.name.as_str()));
+        // Additional reads can introduce clashes too.
+        if let Some(reads) = &self.reads {
+            let mut added: Vec<_> = reads.iter().map(String::as_str).collect();
+            added.sort_unstable();
+            pending.extend(added);
+        }
+        let mut seen = HashSet::default();
+        let mut exported = HashMap::default();
+        let mut clashes = Vec::new();
+        while let Some(name) = pending.pop_front() {
+            if seen.insert(name) && let Some(module) = self.module(name) {
+                pending.extend(module.transitive.iter().map(String::as_str));
+                for package in &module.exports {
+                    if let Some(previous) = exported.insert(package, name) {
+                        clashes.push((package.replace('/', "."), previous.to_owned(), name.to_owned()));
+                    }
+                }
+            }
+        }
+        clashes
     }
 
     /// Whether `target` is reachable from `from` through `requires` directives.

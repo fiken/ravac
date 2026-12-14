@@ -24,7 +24,7 @@ impl Completion {
                 }
                 let file = format!("{name}.class");
                 if path
-                    .class_entry(name, &file, &format!("classes/{file}"))?
+                    .class_entry(name, &file, &format!("classes/{file}"), classes.libraries.modules.get())?
                     .is_some()
                 {
                     break;

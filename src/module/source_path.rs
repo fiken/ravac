@@ -1,5 +1,5 @@
 use super::{ModuleUnit, Report, SOURCE};
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::messages::{diag, frag, msg};
 use crate::syntax::{Result, Source, unicode::Translated};
 use std::env;
@@ -93,7 +93,7 @@ impl ModuleSourcePath {
             .map(|(name, _)| name.as_str())
     }
 
-    fn roots(&self, name: &str) -> Vec<PathBuf> {
+    pub(crate) fn roots(&self, name: &str) -> Vec<PathBuf> {
         if let Some((_, roots)) = self.modules.iter().find(|(n, _)| n == name) {
             return roots.clone();
         }
@@ -139,15 +139,14 @@ impl ModuleSourcePath {
 
     pub fn select(
         &self,
-        inputs: &mut Vec<PathBuf>,
+        inputs: Vec<PathBuf>,
         texts: &HashMap<PathBuf, Translated>,
         release: u8,
         raw: bool,
-    ) -> Result<std::result::Result<Option<Selection>, Report>> {
-        let mut selected: Option<Selection> = None;
+    ) -> Result<std::result::Result<Vec<Selection>, Report>> {
+        let mut selected: Vec<Selection> = Vec::new();
         let mut report = Report::default();
-        let mut retained = Vec::with_capacity(inputs.len());
-        for path in inputs.drain(..) {
+        for path in inputs {
             let descriptor = path.file_name().is_some_and(|n| n == SOURCE);
             let text = &texts[&path];
             let names = elsa::sync::FrozenVec::new();
@@ -196,23 +195,13 @@ impl ModuleSourcePath {
                 continue;
             }
             let name = owner.unwrap();
-            if let Some(other) = selected.as_ref()
-                && other.name != name
-            {
-                return Err(
-                    "compiling several source modules together is not yet supported".into(),
-                );
-            }
-            selected
-                .get_or_insert_with(|| Selection {
-                    name,
-                    roots,
-                    explicit: false,
-                })
-                .explicit |= descriptor;
-            retained.push(path);
+            let index = selected.iter().position(|item| item.name == name).unwrap_or_else(|| {
+                selected.push(Selection { name, roots, explicit: false, inputs: Vec::new() });
+                selected.len() - 1
+            });
+            selected[index].explicit |= descriptor;
+            selected[index].inputs.push(path);
         }
-        *inputs = retained;
         Ok(if report.errors.is_empty() {
             Ok(selected)
         } else {
@@ -225,9 +214,106 @@ pub(crate) struct Selection {
     pub name: String,
     pub roots: Vec<PathBuf>,
     pub explicit: bool,
+    pub inputs: Vec<PathBuf>,
+}
+
+pub(crate) struct Batch<'a> {
+    pub inputs: Vec<PathBuf>,
+    pub modules: &'a [ModuleUnit],
+    pub generated: Option<&'a Path>,
+    pub output: &'a Path,
+}
+
+/// Keep intermediate outputs visible to subsequent modules, but do not
+/// install them in the requested directory on a graph or resolution error.
+pub fn publish(root: &Path, output: &Path) -> Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let dest = output.join(entry.file_name());
+        let path = entry.path();
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            publish(&path, &dest)?;
+        } else {
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            crate::output::write_files(&[(dest, bytes)])?;
+        }
+    }
+    Ok(())
 }
 
 impl Selection {
+    /// Each module has its own namespace and output directory. Resolve its
+    /// explicit dependencies first, keeping command line order where possible.
+    pub fn ordered(
+        selected: Vec<Self>,
+        load: impl Fn(&Path) -> Result<Translated>,
+        versions: crate::versions::Versions,
+        raw: bool,
+        reads: &[String],
+    ) -> Result<std::result::Result<Vec<(Self, ModuleUnit)>, Report>> {
+        let mut units = HashMap::default();
+        for item in &selected {
+            let mut inputs = item.inputs.clone();
+            let unit = match ModuleUnit::locate(&mut inputs, Some(&item.roots), &load, true, versions, raw)? {
+                Ok(unit) => unit,
+                Err(message) => return Ok(Err(item.descriptor_error(message, raw))),
+            };
+            let report = item.check(unit.as_ref(), raw);
+            if !report.errors.is_empty() {
+                return Ok(Err(report));
+            }
+            units.insert(item.name.clone(), unit.unwrap());
+        }
+        let mut pending = selected;
+        let mut ordered = Vec::new();
+        while !pending.is_empty() {
+            // A read edge added on the command line can be cyclic. Prefer
+            // its target first without requiring an acyclic reads graph.
+            let ready = pending.iter().enumerate().filter(|(_, item)| {
+                (item.name == "java.base" || !units.contains_key("java.base"))
+                    && units[&item.name].declaration.requires.iter()
+                        .all(|r| !units.contains_key(&r.module.name))
+            }).min_by_key(|(_, item)| {
+                reads.iter().filter_map(|s| s.split_once('='))
+                    .filter(|(from, _)| *from == item.name)
+                    .flat_map(|(_, targets)| targets.split(','))
+                    .any(|name| units.contains_key(name))
+            });
+            if let Some((index, _)) = ready {
+                let item = pending.remove(index);
+                let unit = units.remove(&item.name).unwrap();
+                ordered.push((item, unit));
+                continue;
+            }
+            // A remaining module may only depend on a cycle. Diagnose edges
+            // which actually lead back to the declaring module.
+            let mut report = Report::default();
+            for item in &pending {
+                let unit = &units[&item.name];
+                for req in &unit.declaration.requires {
+                    let mut seen = HashSet::default();
+                    let mut stack = vec![&req.module.name];
+                    while let Some(name) = stack.pop() {
+                        if name == &item.name || item.name == "java.base" && units.contains_key(name) {
+                            let issue = super::Issue::CyclicRequires(req.module.name.clone());
+                            report.errors.push(unit.located(req.module.offset, &issue.message(raw), raw));
+                            report.keys.push("compiler.err.cyclic.requires".into());
+                            break;
+                        }
+                        if seen.insert(name) && let Some(next) = units.get(name) {
+                            stack.extend(next.declaration.requires.iter().map(|r| &r.module.name));
+                        }
+                    }
+                }
+            }
+            return Ok(Err(report));
+        }
+        Ok(Ok(ordered))
+    }
+
     pub fn check(&self, unit: Option<&ModuleUnit>, raw: bool) -> Report {
         let name = &self.name;
         let Some(unit) = unit else {
