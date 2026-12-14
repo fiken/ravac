@@ -2252,3 +2252,29 @@ fn incremental_module_selection_preserves_current_classes() {
         assert_eq!(modified("lib/module-info.class"), timestamp);
     }
 }
+
+#[test]
+fn system_none_uses_java_base_on_the_regular_module_path() {
+    let w = Workspace::new("base-without-system");
+    write(&w.0, "src/module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "src/java/lang/Object.java", "package java.lang; public class Object {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--system", "none", "-d", "mods/java.base", "src/module-info.java", "src/java/lang/Object.java",
+    ]));
+    write(&w.0, "Test.java", "class Test {}");
+    accepted(&w, "regular", &["--system", "none", "-p", "mods", "Test.java"]);
+}
+
+#[test]
+fn system_none_enters_subpackages_and_package_descriptors_before_object_lookup() {
+    let w = Workspace::new("source-java-lang");
+    write(&w.0, "module-info.java", "module java.base {}");
+    write(&w.0, "package-info.java", "/* abc */ package java.lang.example;");
+    write(&w.0, "T.java", "package java.lang.example; class T {}");
+    accepted(&w, "pkg", &["--system", "none", "module-info.java", "package-info.java"]);
+    write(&w.0, "e/package-info.java", "/* empty */");
+    rejected(&w, "pkg-class", &[
+        "--system", "none", "-Xpkginfo:always", "module-info.java", "e/package-info.java", "package-info.java",
+    ]);
+    rejected(&w, "child", &["--system", "none", "module-info.java", "T.java"]);
+}

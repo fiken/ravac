@@ -73,7 +73,14 @@ pub fn compile(
     if binary.no_system
         && binary.system_modules()?.module("java.base").is_none()
         && (binary.system_modules()?.reader() != Some("java.base")
-            || !libraries.has_package("java/lang", false)?)
+            || !(libraries.has_source_package("java/lang")
+                || inputs.iter().zip(&headers.sources).any(|(path, source)| {
+                    path.ends_with("package-info.java")
+                        && source.package_name().is_some_and(|(package, _)| {
+                            package == "java.lang" || package.starts_with("java.lang.")
+                        })
+                })
+                || libraries.has_package("java/lang", false)?))
     {
         let key = "compiler.err.no.java.lang";
         lint.expected.report(Some(key));
@@ -81,6 +88,13 @@ pub fn compile(
         lint.error_count += 1;
         return Ok(Outcome::Done(ExitCode::FAILURE));
     }
+    let package_site = (binary.no_system && libraries.package_info_always)
+        .then(|| inputs.iter().zip(&headers.sources).take(emit_count).enumerate()
+            .find_map(|(file, (path, source))| {
+                path.ends_with("package-info.java").then_some(())?;
+                source.package_offset().map(|offset| (file, offset))
+            }))
+        .flatten();
     let lookup = syntax::Lookup {
         import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
@@ -215,6 +229,19 @@ pub fn compile(
         }
     }
     let descriptor = module.as_ref().filter(|_| emit_descriptor);
+    // An otherwise empty package descriptor first needs Object at generation.
+    // javac has already written module-info.class by this point.
+    if let Some((file, offset)) = package_site
+        && units.iter().zip(&origins).any(|(c, &i)| i == file && c.name.ends_with("/package-info"))
+        && classes.find("java/lang/Object")?.is_none()
+    {
+        if let Some(module) = descriptor {
+            crate::output::write_files(&[module.class_file(binary, &classes, dest)?])?;
+        }
+        let message = diagnostics::missing_class_message(&classes, "java/lang/Object", draw_diagnostics);
+        let error = locate.at(file, offset, message);
+        return Ok(Outcome::Done(print_diagnostics(&[error], &[], &[], lint)));
+    }
     finished.outputs.write(
         &units, &origins, emit_count, &classes, descriptor, binary, dest,
     )?;
