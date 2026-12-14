@@ -2704,3 +2704,34 @@ class T {{
         }
     }
 }
+
+#[test]
+fn exact_references_report_shadowed_variables_in_lifted_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <X extends CharSequence> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <T> T id(T a) { return a; }
+    static <T> T first(T a, T b) { return a; }
+    static <X> X same(X a, Function<X,X> f) { return a; }
+    String[] array(Object a) { return null; }
+    static class Co implements java.io.Serializable {
+        Co(java.io.Serializable a) {}
+    }
+    void test() {
+        var upper = same(id(text()), this::array);
+        var lower = same(first(list(), ""), Co::new);
+    }
+}
+"#;
+    compare_diagnostics("exact-reference-shadowed", &[("Test.java", source)], &[]);
+    let workspace = common::Workspace::new("exact-reference-shadowed-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

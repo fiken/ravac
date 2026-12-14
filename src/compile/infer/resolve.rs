@@ -1013,7 +1013,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         input: usize,
         own: usize,
         values: Option<&[Type]>,
-    ) -> Option<String> {
+        params: &[Type],
+    ) -> Option<(String, Option<Box<PlainBounds>>)> {
         let n = self.vars.len();
         let node = self.merged_node(input, &(0..n).collect::<Vec<_>>());
         // An unrelated sibling can require a fresh type or make the
@@ -1033,19 +1034,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             // check a concrete lower bound on a fresh variable. javac
             // reports the lower bound only if its variable was introduced
             // before the variable with the upper bound conflict.
-            if let Err(Uninferred::Lower(i, _, _)) =
+            if let Err(Uninferred::Lower(i, _, fresh)) =
                 self.clone().uninferred_cycle(&node, vec![None; n], true, CycleCheck::BoundsOnly)
                 && i < failed.0
             {
                 let lower = self.vars[i].lower.iter()
                     .map(|b| self.show(b)).collect::<Vec<_>>().join(",");
-                return Some(format!(
+                let raw = format!(
                     "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {lower})",
                     self.vars[i].name
-                ));
+                );
+                return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params)));
             }
+            let variable = failed.0;
             self.uninferred_bounds(failed);
-            return self.failure_message();
+            return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params)));
         }
         None
     }

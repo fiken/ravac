@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Localized reason and the declarations referenced by the diagnostic.
+pub(in crate::compile) struct PlainBounds {
+    pub required: String,
+    pub reason: String,
+    pub suffix: String,
+}
+
 impl<'c, 'l> Solver<'c, 'l, '_> {
     // javac folds the inferred upper bounds before the declared ones. If
     // an unrelated bound formed an intersection with the target, closure
@@ -155,6 +162,59 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         None
+    }
+
+    pub(super) fn plain_reference_bounds(
+        &self,
+        variable: usize,
+        lower: Option<&Type>,
+        params: &[Type],
+    ) -> Option<Box<PlainBounds>> {
+        let origins = self.origins.as_ref()?;
+        let owner = origins.first()?.1;
+        let mut clauses = WhereClauses::default();
+        clauses.formals(self.classes, owner);
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+        let var = &self.vars[variable];
+        let scope = |i| origins.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s);
+        let declare = |clauses: &mut WhereClauses<'c>, i: usize| {
+            if let Some(scope) = scope(i) {
+                clauses.variable(self.classes, &self.vars[i].name, scope);
+            }
+        };
+        let named = |clauses: &WhereClauses<'c>, ty: &Type| {
+            crate::syntax::map_inference(ty, &mut |i| {
+                let i = i as usize;
+                let name = &self.vars[i].name;
+                let label = clauses.plain_name(name, scope(i)?).unwrap_or_else(|| name.clone());
+                Some(Type::Variable(label.into(), object().into()))
+            })
+        };
+        let reason = if let Some(ty) = lower {
+            clauses.plain_fresh(self.classes, ty, 0, owner);
+            for bound in var.lower.iter() {
+                visit(bound, &mut |i| declare(&mut clauses, i));
+            }
+            let bounds = var.lower.iter().map(|b| named(&clauses, b)).collect();
+            let bounds = clauses.plain_inference_bounds(self.classes, bounds, owner);
+            let inferred = clauses.plain_fresh(self.classes, ty, 0, owner);
+            crate::messages::text("compiler.misc.inferred.do.not.conform.to.lower.bounds",
+                &[&printer.print(&inferred), &printer.print_types(&bounds)])
+        } else {
+            declare(&mut clauses, variable);
+            let bounds = var.diagnostic_bounds(Bound::Upper, false)
+                .map(|b| named(&clauses, b)).collect();
+            let bounds = clauses.plain_inference_bounds(self.classes, bounds, owner);
+            let label = clauses.plain_name(&var.name, scope(variable)?).unwrap_or_else(|| var.name.clone());
+            crate::messages::text("compiler.misc.incompatible.upper.bounds",
+                &[&label, &printer.print_types(&bounds)])
+        };
+        let params = params.iter().map(|p| named(&clauses, p)).collect::<Vec<_>>();
+        Some(Box::new(PlainBounds {
+            required: crate::diagnostics::TypePrinter::new(self.classes).plain().print_types(&params),
+            reason,
+            suffix: clauses.render_plain(self.classes),
+        }))
     }
 
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
@@ -2464,6 +2524,21 @@ pub(in crate::compile) fn callback_failure(
         None
     };
     Some((raw, plain))
+}
+
+pub(in crate::compile) fn plain_reference_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<PlainBounds> {
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let rejection = solver.applicability(ctx, method, &params, args)?.err()?;
+    if method.driver_inapplicable != rejection.reason {
+        return None;
+    }
+    rejection.plain.map(|text| *text)
 }
 
 fn rejection(

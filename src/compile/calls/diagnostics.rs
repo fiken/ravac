@@ -2679,6 +2679,50 @@ impl<'a> Context<'a, '_> {
             }
         }
         if self.diagnostics.is_none() {
+            if self.pool.emitting
+                && let RejectedCandidates::Overloads([method]) = candidates
+                && method.driver_inapplicable.is_some()
+                && args.iter().any(|a| matches!(a, Expr::MethodReference(..)))
+                && let Some(known) = known
+                && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
+            {
+                let mut printer = TypePrinter::new(self.classes).plain();
+                let found = args.iter().zip(known).map(|(arg, ty)| {
+                    if let Expr::MethodReference(base, name, ..) = arg {
+                        let name = if name == "<init>" { "new" } else { name.as_str() };
+                        if let Some((prefix, last)) = crate::constant::member(base) {
+                            let mut qualifier = prefix.map_or_else(String::new, |prefix| {
+                                format!("{}.", prefix.replace('/', "."))
+                            });
+                            qualifier.push_str(last);
+                            return format!("{qualifier}::{name}");
+                        }
+                        match &**base {
+                            Expr::This(_) => return format!("this::{name}"),
+                            Expr::Super(None, _) => return format!("super::{name}"),
+                            Expr::New(ty, args, false, _) if args.values.is_empty() => {
+                                return format!("new {}()::{name}", printer.print(ty));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let standalone = self.diagnostic_standalone_type(arg);
+                    TypePrinter::new(self.classes).plain().print(standalone.as_ref().unwrap_or(ty))
+                }).collect::<Vec<_>>().join(",");
+                let mut text = msg!(
+                    "compiler.err.cant.apply.symbol",
+                    messages::kind(false, "method"),
+                    method.name,
+                    failure.required,
+                    found,
+                    messages::kind(false, method.owner.diagnostic_kind()),
+                    printer.class_name(&method.owner.name),
+                    failure.reason.replace('\n', "\n  ")
+                );
+                text.push_str(&failure.suffix);
+                self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                return Ok(true);
+            }
             let uninferred = |methods: &[Candidate<'a>]| {
                 known.is_some_and(|known| {
                     let args: Vec<_> = args.iter().zip(known).map(|(e, t)| (e, Some(t))).collect();

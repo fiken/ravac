@@ -1709,6 +1709,7 @@ pub(super) fn argument_target_uncached(
 /// Why a method is not applicable (JLS 18.5.1).
 #[derive(Default)]
 pub(in crate::compile) struct Rejection {
+    pub(super) plain: Option<Box<PlainBounds>>,
     pub(in crate::compile) reason: Option<String>,
     /// The arguments fit, but javac finds no glb for the bounds of a variable
     /// (`instantiateAsUninferredVars`).
@@ -1748,6 +1749,7 @@ impl<'e> Solver<'_, '_, 'e> {
             if !lift(&mut attempt) {
                 rejection = Rejection {
                     reason: attempt.failure_message(),
+                    plain: None,
                     unsolvable: attempt.uninferred_upper
                         && matches!(attempt.failure, Some((i, Bound::Upper, Bound::Upper))
                             if i >= self.vars.len()),
@@ -1759,17 +1761,17 @@ impl<'e> Solver<'_, '_, 'e> {
             if attempt.trace.is_some() && attempt.vars.len() > self.vars.len()
                 && values.as_ref().is_none_or(|values| values.iter().skip(self.vars.len())
                     .any(|t| matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))))
-                && let Some(reason) = args.iter().zip(&params).find_map(|(arg, param)| {
+                && let Some((reason, plain)) = args.iter().zip(&params).find_map(|(arg, param)| {
                     if !matches!(arg, Expr::MethodReference(..)) || !pertinent(ctx, arg, param) {
                         return None;
                     }
                     let (_, inputs, _) = ctx.functional_signature(param).ok()?;
                     input_variables(&inputs).into_iter().find_map(|i| {
-                        attempt.reference_node_failure(i, self.vars.len(), values.as_deref())
+                        attempt.reference_node_failure(i, self.vars.len(), values.as_deref(), &params)
                     })
                 })
             {
-                rejection = Rejection { reason: Some(reason), unsolvable: true };
+                rejection = Rejection { reason: Some(reason), plain, unsolvable: true };
                 continue;
             }
             if values.is_some() {
@@ -1803,6 +1805,7 @@ impl<'e> Solver<'_, '_, 'e> {
             let failed = if node.uninferred_upper || lifted { &node } else { &solved };
             rejection = Rejection {
                 reason: failed.failure_message(),
+                plain: None,
                 unsolvable: node.uninferred_upper || lifted,
             };
         }
