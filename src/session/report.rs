@@ -210,6 +210,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 .with_raw(&lint::warnings_error(true)),
             ));
         }
+        // Module warnings precede body diagnostics and consume -Xmaxwarns slots.
+        let reserved = module_report.map_or(0, |r| r.warnings.len());
+        lint.warning_count += reserved;
         let mut report = lint.report(
             &mut warnings,
             inputs,
@@ -218,7 +221,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
             draw_diagnostics,
             schedule.is_some(),
             attribution,
+            module_report.and_then(|r| r.deferred.as_ref()),
         );
+        lint.warning_count -= reserved;
         // When attribution continues after -Werror, Enter warnings precede positioned body warnings.
         report.warnings.splice(
             ..0,
@@ -296,7 +301,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             let entered = before_attr.min(diagnostics.len());
             let leading = lint.preview.leading_errors.min(entered);
             let import_warnings = lint.preview.imports.len();
-            schedule.count_warnings(import_warnings);
+            schedule.count_warnings(import_warnings + reserved);
             for (i, diagnostic) in diagnostics.drain(..entered).enumerate() {
                 lint.preview.flush_imports(i);
                 if i == leading {
@@ -354,7 +359,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 },
             )?;
             lint.error_count = errors_seen;
-            lint.warning_count += warnings_seen;
+            lint.warning_count += warnings_seen - reserved;
             for message in errors {
                 if lint.error_count < lint.error_limit.0 {
                     diagnosticln!("{}", console::ravac_error(&message));
@@ -367,9 +372,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
             // javac generates the module descriptors after Enter and
             // before attributing the ordinary classes on the module path.
             let generate = binary.stop.allows(Phase::Generate, false);
-            let early_descriptor = entered == 0 && module_errors == 0 && !has_bound_errors
+            let descriptors = entered == 0 && !has_bound_errors
                 && binary.policy.is_none_or(|p| p.generates_in_batches());
-            if generate && early_descriptor
+            // A warning on the requiring module does not discard descriptors
+            // generated for its dependencies.
+            let early_descriptor = descriptors && module_errors == 0;
+            if generate && descriptors
+                && (module_errors == 0
+                    || module_report.is_some_and(module::Report::dependency_warning_failed))
                 && let Some(started) = session.generation_started
             {
                 started.set(true);

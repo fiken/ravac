@@ -477,6 +477,60 @@ fn extra_module_declarations_precede_graph_errors_of_the_first_module() {
 }
 
 #[test]
+fn deprecated_required_modules_honor_lint_and_werror() {
+    let w = Workspace::new("deprecated-modules");
+    write(&w.0, "module-info.java", "module app { requires java.xml.ws.annotation; }");
+    let (ok, raw) = compare(&w, "legacy", &[
+        "--release", "9", "-Xlint:-options", "-Werror", "module-info.java",
+    ]);
+    assert!(!ok);
+    assert!(raw.contains("compiler.warn.has.been.deprecated.for.removal.module"));
+    for (name, annotation) in [("old", "@Deprecated"), ("gone", "@Deprecated(forRemoval=true)")] {
+        let file = format!("{name}/module-info.java");
+        write(&w.0, &file, &format!("{annotation} module {name} {{}}"));
+        success(jdk("javac").current_dir(&w.0).args(["-d", &format!("mp/{name}"), &file]));
+    }
+    let check = |name: &str, annotation: &str, flags: &[&str]| {
+        write(&w.0, "module-info.java", &format!(
+            "{annotation} module app {{ requires gone; requires old; }}"
+        ));
+        let mut args = vec!["-p", "mp"];
+        args.extend_from_slice(flags);
+        args.push("module-info.java");
+        compare(&w, name, &args)
+    };
+    assert!(check("default", "", &[]).0);
+    assert!(!check("strict", "", &["-Werror"]).0);
+    assert!(check("limited", "", &["-Xlint:deprecation", "-Xmaxwarns", "1"]).0);
+    assert!(check("quiet", "", &["-Xlint:-removal", "-Werror"]).0);
+    assert!(check("suppressed", r#"@SuppressWarnings("removal")"#, &["-Werror"]).0);
+    check("deprecated", "@Deprecated", &["-Xlint:deprecation"]);
+}
+
+#[test]
+fn deprecated_sibling_modules_share_notes_and_error_counts_with_sources() {
+    let w = Workspace::new("deprecated-siblings");
+    write(&w.0, "src/old/module-info.java", "@Deprecated module old {}");
+    write(&w.0, "src/gone/module-info.java", "@Deprecated(forRemoval=Integer.MAX_VALUE > 0) module gone {}");
+    let check = |label: &str, dependency: &str, field: &str| {
+        write(&w.0, "src/app/module-info.java", &format!("module app {{ requires {dependency}; }}"));
+        write(&w.0, "src/app/p/Test.java", &format!("package p; public class Test {{ {field} }}"));
+        compare(&w, label, &["--module-source-path", "src", "-m", "app", "-Werror"])
+    };
+    let (ok, raw) = check("plural", "old", "Object x = new java.util.Date(1,2,3);");
+    assert!(ok && raw.contains("compiler.note.deprecated.plural"));
+    let (ok, raw) = check("missing", "gone", "Missing x;");
+    assert!(!ok && !raw.contains("compiler.err.warnings.and.werror"));
+    assert!(!check("strict", "gone", "int x;").0);
+    write(&w.0, "src/app/p/Test.java",
+        "package p; public class Test { Object x = new java.util.Date(1,2,3); }");
+    let (ok, raw) = compare(&w, "limited", &[
+        "--module-source-path", "src", "-m", "app", "-Xlint:all", "-Xmaxwarns", "1",
+    ]);
+    assert!(ok && raw.contains("compiler.note.deprecated.filename: Test.java"));
+}
+
+#[test]
 fn module_warnings_follow_lint_options() {
     let w = Workspace::new("module-warnings");
     module_path(&w);

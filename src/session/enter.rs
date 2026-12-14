@@ -101,6 +101,7 @@ impl<'u> Entered<'u> {
             enter_issues,
             missing_types,
             annotations,
+            siblings,
         } = checks;
         libraries.free_headers = parallel::jobs(inputs.len().min(emit_count)) <= 1;
         let mut classes = libraries.bind(&units)?;
@@ -194,11 +195,12 @@ impl<'u> Entered<'u> {
         if module_constants {
             compile::resolve_constants(&units, &classes)?;
         }
-        let module = module
+        let mut module = module
             .map(|module| {
                 let own = units.iter().map(|c| c.name.as_str()).collect();
                 module.check(
                     annotations,
+                    siblings,
                     &classes,
                     own,
                     dest,
@@ -799,6 +801,7 @@ impl<'u> Entered<'u> {
                 draw_diagnostics,
                 false,
                 None,
+                module_report.and_then(|r| r.deferred.as_ref()),
             );
             return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
                 &diagnostics,
@@ -933,6 +936,9 @@ impl<'u> Entered<'u> {
                 )
                 .with_raw(&lint::warnings_error(true)),
             ));
+        }
+        if (!diagnostics.is_empty() || !errors.is_empty()) && let Some(m) = &mut module {
+            m.report.cancel_werror();
         }
         let before_attr = diagnostics.len();
         let has_bound_errors = !bound_errors.is_empty();

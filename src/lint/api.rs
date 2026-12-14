@@ -135,13 +135,12 @@ impl Deprecation {
         })
     }
 
-    fn new(
-        symbol: Symbol,
+    pub(crate) fn for_removal(
         annotations: &[Annotation],
         context: &Class,
         classes: &Classes<'_>,
-    ) -> Self {
-        let removal = annotations.iter().any(|a| {
+    ) -> bool {
+        annotations.iter().any(|a| {
             a.is_deprecated()
                 && a.values.iter().any(|(k, v)| {
                     k == "forRemoval"
@@ -154,7 +153,16 @@ impl Deprecation {
                             ),
                         }
                 })
-        });
+        })
+    }
+
+    fn new(
+        symbol: Symbol,
+        annotations: &[Annotation],
+        context: &Class,
+        classes: &Classes<'_>,
+    ) -> Self {
+        let removal = Self::for_removal(annotations, context, classes);
         Self {
             annotation_scan: false,
             overriding: false,

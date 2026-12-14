@@ -178,6 +178,8 @@ pub(crate) struct Report {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
     keys: Vec<Box<str>>,
+    pub deferred: Option<crate::lint::ModuleNotes>,
+    dependency_warning: bool,
     /// Set when `-Werror` turns the warnings into a failure.
     warnings_error: Option<String>,
 }
@@ -188,6 +190,14 @@ impl Report {
             errors: vec![error],
             ..Self::default()
         }
+    }
+
+    pub fn dependency_warning_failed(&self) -> bool {
+        self.dependency_warning && self.warnings_error.is_some()
+    }
+
+    pub fn cancel_werror(&mut self) {
+        self.warnings_error = None;
     }
 
     pub fn error_count(&self) -> usize {
@@ -243,6 +253,7 @@ pub(crate) struct Compilation<'a> {
     /// `--module-version`.
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],
+    pub siblings: &'a [source_path::Selection],
     pub graph: &'a Report,
 }
 
@@ -255,9 +266,32 @@ pub(crate) struct Checked<'a> {
 }
 
 impl<'a> Compilation<'a> {
+    /// An implicit dependency may not have a binary descriptor yet.
+    pub fn deprecated_siblings(
+        &self,
+        lookup: &syntax::Lookup<'_>,
+        release: u8,
+        names: &elsa::sync::FrozenVec<Box<str>>,
+        raw: bool,
+    ) -> syntax::Result<HashMap<String, Box<syntax::Class>>> {
+        let mut result = HashMap::default();
+        for job in self.siblings {
+            let Some(unit) = job.unit.as_ref().filter(|u| u.declaration.annotated) else { continue };
+            if !self.unit.declaration.requires.iter().any(|r| r.module.name == job.name) {
+                continue;
+            }
+            let Ok(data) = unit.annotations(lookup, release, names, raw)? else { continue };
+            if data.host.annotations.iter().any(crate::annotation::Annotation::is_deprecated) {
+                result.insert(job.name.clone(), Box::new(data.host));
+            }
+        }
+        Ok(result)
+    }
+
     pub fn check(
         &'a self,
         annotations: Option<Result<Annotations, String>>,
+        siblings: HashMap<String, Box<syntax::Class>>,
         classes: &Classes<'_>,
         own: HashSet<&str>,
         output: &Path,
@@ -325,6 +359,51 @@ impl<'a> Compilation<'a> {
             lint,
             raw,
         )?;
+        let before_requires = report.warnings.len();
+        let mut deferred = [false; 2];
+        let mut reported = [false; 2];
+        let enabled = [
+            lint.enabled(Category::Deprecation, false),
+            lint.removal_enabled(classes.compiler_level),
+        ];
+        for req in &self.unit.declaration.requires {
+            let name = &req.module.name;
+            let offset = req.module.offset;
+            let Some(removal) = siblings.get(name)
+                .map(|host| crate::lint::api::Deprecation::for_removal(&host.annotations, host, classes))
+                .or_else(|| modules.module(name).and_then(|m| m.deprecated))
+            else { continue };
+            let (category, message) = if removal {
+                (Category::Removal, "compiler.warn.has.been.deprecated.for.removal.module")
+            } else {
+                if annotations.as_ref().is_some_and(|host| host.deprecated
+                    || host.annotations.iter().any(crate::annotation::Annotation::is_deprecated))
+                {
+                    continue;
+                }
+                (Category::Deprecation, "compiler.warn.has.been.deprecated.module")
+            };
+            if suppressions.is_suppressed(category, offset) {
+                continue;
+            }
+            let k = usize::from(removal);
+            if enabled[k] && lint.warning_count + report.warnings.len() < lint.warning_limit.0 {
+                let text = crate::lint::warn(raw, Some(category.name()), message, &[name]);
+                report.warnings.push(self.unit.located(offset, &text, raw));
+                report.keys.push(message.into());
+                reported[k] = true;
+            } else {
+                deferred[k] = true;
+            }
+        }
+        let dependency_warnings = report.warnings.len() - before_requires;
+        if deferred.contains(&true) {
+            report.deferred = Some(crate::lint::ModuleNotes {
+                path: self.unit.path.clone(),
+                deferred,
+                reported,
+            });
+        }
         for (pos, symbol) in preview_warnings {
             if !suppressions.is_suppressed(Category::Preview, pos)
                 && lint.report_reflective_preview(
@@ -348,6 +427,9 @@ impl<'a> Compilation<'a> {
         let warned = !report.warnings.is_empty()
             || !self.unit.declaration.annotated && !self.graph.warnings.is_empty();
         if lint.werror && report.errors.is_empty() && warned {
+            report.dependency_warning = dependency_warnings > 0
+                && dependency_warnings == report.warnings.len()
+                && self.graph.warnings.is_empty();
             report.warnings_error = Some(crate::lint::warnings_error(raw));
         }
         Ok(Checked {
@@ -461,6 +543,8 @@ impl<'a> Findings<'a> {
                 })
                 .collect(),
             warnings_error: None,
+            deferred: None,
+            dependency_warning: false,
         }
     }
 }

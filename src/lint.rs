@@ -21,6 +21,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+/// Merge module and ordinary source deprecations into one note per category.
+pub(crate) struct ModuleNotes {
+    pub path: PathBuf,
+    pub deferred: [bool; 2],
+    pub reported: [bool; 2],
+}
+
 #[derive(Default)]
 pub(crate) struct Lint {
     pub expected: crate::diagnostics::keys::ExpectedKeys,
@@ -647,6 +654,8 @@ impl Category {
     /// The `-Xlint` key of the categories that module declarations warn in.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Deprecation => "deprecation",
+            Self::Removal => "removal",
             Self::Opens => "opens",
             Self::RequiresTransitiveAutomatic => "requires-transitive-automatic",
             _ => "module",
@@ -1224,6 +1233,10 @@ impl Lint {
         self.category_enabled(category, default && !self.quiet)
     }
 
+    pub(crate) fn removal_enabled(&self, compiler_level: u8) -> bool {
+        self.category_enabled(Category::Removal, compiler_level >= 25 || !self.quiet)
+    }
+
     fn category_enabled(&self, category: Category, default: bool) -> bool {
         let bit = 1 << category as u32;
         if category == Category::Options && self.disabled & bit != 0 {
@@ -1288,17 +1301,28 @@ impl Lint {
         raw: bool,
         scheduled: bool,
         attribution: Option<AttributionOrder>,
+        module: Option<&ModuleNotes>,
     ) -> Report {
-        let removal = self.category_enabled(
-            Category::Removal,
-            classes.compiler_level >= 25 || !self.quiet,
-        );
+        let removal = self.removal_enabled(classes.compiler_level);
         let mut result = Report::default();
-        let mut deferred: [BTreeSet<usize>; 3] = Default::default();
-        let mut reported: [HashSet<usize>; 3] = Default::default();
+        let mut deferred: [BTreeSet<&PathBuf>; 3] = Default::default();
+        let mut reported: [HashSet<&PathBuf>; 3] = Default::default();
+        if let Some(notes) = module {
+            for k in 0..2 {
+                if notes.deferred[k] {
+                    deferred[k].insert(&notes.path);
+                }
+                if notes.reported[k] {
+                    reported[k].insert(&notes.path);
+                }
+            }
+        }
         let mut seen = HashSet::default();
         let mut attr_warned = false;
-        let listener_limits = scheduled && self.listener_messages.needs_schedule(self.werror);
+        // Even when the schedule determines warning order, slots already
+        // used before attribution cannot be assigned to a mandatory warning.
+        let apply_limits = scheduled && (self.warning_count >= self.warning_limit.0
+            || self.listener_messages.needs_schedule(self.werror));
         for (i, source) in sources.iter_mut().enumerate() {
             identity::resolve(source, classes);
             self.listener_messages.apply(&paths[i], &texts[i], source);
@@ -1463,7 +1487,7 @@ impl Lint {
                 if let Some((k, enabled)) = mandatory
                     && !enabled
                 {
-                    deferred[k].insert(i);
+                    deferred[k].insert(&paths[i]);
                     continue;
                 }
                 if self.quiet
@@ -1533,12 +1557,12 @@ impl Lint {
                         let visible = scheduled || self.warning_count < self.warning_limit.0;
                         if let Some((k, _)) = mandatory {
                             if !visible
-                                || listener_limits && self.warning_count >= self.warning_limit.0
+                                || apply_limits && self.warning_count >= self.warning_limit.0
                             {
-                                deferred[k].insert(i);
+                                deferred[k].insert(&paths[i]);
                                 continue;
                             }
-                            reported[k].insert(i);
+                            reported[k].insert(&paths[i]);
                         }
                         if !scheduled {
                             self.expected.report(key.as_deref());
@@ -1610,11 +1634,11 @@ impl Lint {
         .into_iter()
         .enumerate()
         {
-            let Some(&first) = deferred[k].first() else {
+            let Some(&path) = deferred[k].first() else {
                 continue;
             };
             let multiple = deferred[k].len() > 1;
-            let additional = enabled && (multiple || reported[k].contains(&first));
+            let additional = enabled && (multiple || reported[k].contains(path));
             let suffix = if additional { ".additional" } else { "" };
             let subject = if multiple { "plural" } else { "filename" };
             if self.expected.active() {
@@ -1622,12 +1646,12 @@ impl Lint {
                     .report(Some(&format!("compiler.note.{key}.{subject}{suffix}")));
             }
             let file = if raw {
-                paths[first]
+                path
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
             } else {
-                paths[first].as_os_str().to_string_lossy()
+                path.as_os_str().to_string_lossy()
             };
             let args: &[&dyn std::fmt::Display] = if multiple { &[] } else { &[&file] };
             let text = note(raw, &format!("compiler.note.{key}.{subject}{suffix}"), args);

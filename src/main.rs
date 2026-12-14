@@ -1116,6 +1116,7 @@ fn compile_inputs(
         version: module_version.as_deref(),
         source_roots: &source_roots,
         graph: &graph,
+        siblings: jobs,
     });
     let mut option_warnings = lint.warning_count;
     if !lint.quiet {

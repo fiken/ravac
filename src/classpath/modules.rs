@@ -129,6 +129,7 @@ pub(super) struct Descriptor {
     resolution: u16,
     /// A plain JAR on the module path: exports every package and reads every module.
     pub automatic: bool,
+    pub deprecated: Option<bool>,
     /// Why the descriptor cannot be read.
     unreadable: Option<Unreadable>,
 }
@@ -228,6 +229,14 @@ impl Descriptor {
                     }
                 }
                 "ModuleResolution" => desc.resolution = data.u2()?,
+                "Deprecated" => { desc.deprecated.get_or_insert(false); }
+                "RuntimeVisibleAnnotations" => {
+                    if let Some(marker) = super::marker_annotation(
+                        data.0, &constants, "java/lang/Deprecated", "forRemoval",
+                    )? {
+                        desc.deprecated = Some(!marker.values.is_empty());
+                    }
+                }
                 _ => {}
             }
         }
@@ -250,6 +259,7 @@ enum Hidden {
 pub(crate) struct ModuleFacts {
     pub version: Option<String>,
     pub automatic: bool,
+    pub deprecated: Option<bool>,
     requires: Vec<String>,
     transitive: Vec<String>,
     /// Packages exported to the sources' module.
@@ -615,6 +625,7 @@ impl SystemModules {
                 ModuleFacts {
                     version: desc.version,
                     automatic: desc.automatic,
+                    deprecated: desc.deprecated,
                     requires: desc.requires,
                     transitive: desc.transitive,
                     exports,
