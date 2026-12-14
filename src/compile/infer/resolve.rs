@@ -312,6 +312,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return Some(vec![t.clone(); self.vars.len()]);
         }
+        // With only variable dependencies and Object as the sole proper
+        // upper bound of each variable, every instantiation is Object.
+        if self.vars.len() > 1
+            && self.vars.iter().all(|v| {
+                !v.throws && v.capture.is_none() && v.eq.is_empty()
+                    && v.lower.iter().all(variable)
+                    && v.upper.iter().any(is_object)
+                    && v.upper.iter().all(|b| is_object(b) || variable(b))
+            })
+        {
+            return Some(vec![object(); self.vars.len()]);
+        }
         self.solve()
     }
 

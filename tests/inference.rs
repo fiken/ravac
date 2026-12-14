@@ -4597,3 +4597,25 @@ class Main {
     );
     assert_eq!(out, b"String\nObject\nObject\nObject\n");
 }
+
+#[test]
+fn unconstrained_nested_invocations_infer_object_until_a_target_is_supplied() {
+    let mut expr = String::from("get()");
+    for _ in 0..16 {
+        expr = format!("pair({expr}, get())");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    static <T> T get() {{ return null; }}
+    static <T> T pair(T x, T y) {{ return x; }}
+    static String pick(Object x) {{ return "object"; }}
+    static String pick(String x) {{ return "string"; }}
+    public static void main(String[] args) {{
+        var standalone = {expr};
+        String targeted = {expr};
+        System.out.println(pick(standalone));
+        System.out.println(pick(targeted));
+    }}
+}}"#);
+    assert_eq!(compare_program("unconstrained-pairs", &source), b"object\nstring\n");
+}
