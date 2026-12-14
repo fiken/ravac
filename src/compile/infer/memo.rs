@@ -50,7 +50,7 @@ pub(super) fn cached_argument_target(
     types.extend(prefix.iter().map(Some));
     let salt = (
         if fixed { "fixed target" } else { "target" },
-        ctx.argument_frames.len() == 1,
+        ctx.top_level_call(),
         ctx.pool.emitting,
         misfit,
         method.owner.name.as_str(),

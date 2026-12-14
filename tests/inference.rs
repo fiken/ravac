@@ -4405,3 +4405,24 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn a_receiver_is_inferred_independently_of_the_enclosing_invocation() {
+    compare_program(
+        "standalone-recursive-receiver",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    @SuppressWarnings("unchecked")
+    static <X extends Comparable<X>> X value() { return (X) Integer.valueOf(42); }
+    static <T, R> R map(T t, Function<? super T, ? extends R> f) { return f.apply(t); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(map("s", x -> value()).toString());
+        System.out.println(map("s", x -> { return value(); }).equals(42));
+        System.out.println(pick(map("s", x -> value()).hashCode()));
+    }
+}"#,
+    );
+}

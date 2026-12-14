@@ -758,6 +758,8 @@ struct Context<'a, 'p> {
     /// holds each call's start, innermost last.
     argument_positions: Vec<usize>,
     argument_frames: Vec<usize>,
+    /// A receiver is attributed without constraints from the surrounding call.
+    receiver_depth: usize,
     /// Method lookup classes keyed by class address, shared across contexts for the same class and
     /// their probes.
     method_owners: calls::MethodOwners<'a>,
@@ -922,6 +924,7 @@ impl<'a, 'p> Context<'a, 'p> {
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             argument_frames: vec![],
+            receiver_depth: 0,
             method_owners: Default::default(),
             call_parens: vec![],
             branch_call_errors: None,
@@ -5026,6 +5029,11 @@ impl<'a, 'p> Context<'a, 'p> {
         self.call_parens.pop();
         result
     }
+    /// The invocation is the outermost call of an expression or its receiver.
+    fn top_level_call(&self) -> bool {
+        self.argument_frames.len() == self.receiver_depth + 1
+    }
+
     /// Argument positions for the call currently being resolved.
     fn call_positions(&self) -> &[usize] {
         let start = self.argument_frames.last().copied();
@@ -5063,7 +5071,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 // receiver.
                 let outer = self.super_leak;
                 self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
+                let outer_depth = self.receiver_depth;
+                self.receiver_depth = self.argument_frames.len();
                 let qualifier = self.receiver_qualifier(expr, site.map(|s| s.selector));
+                self.receiver_depth = outer_depth;
                 self.super_leak = outer;
                 Some(qualifier?)
             }

@@ -1183,7 +1183,7 @@ pub(super) fn argument_target_uncached(
     // a recursive bound to Object can make an invalid overload applicable.
     // A nullary lambda has no input to constrain. A concrete, non-generic
     // target can still constrain its result through a nested invocation.
-    let top_level = ctx.argument_frames.len() == 1;
+    let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
