@@ -4537,6 +4537,28 @@ class Main {
 }
 
 #[test]
+fn null_lambda_results_preserve_fresh_inputs_during_overload_selection() {
+    let output = compare_program(
+        "fresh-input-null-result",
+        r#"package demo;
+import java.util.function.*;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "object"; }
+    static String pick(Comparable<?> o) { return "comparable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(args.length == 0 ? map(value(), x -> null) : null));
+        System.out.println(pick(id(get(() -> map(value(), x -> null)))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"comparable\ncomparable\n");
+}
+
+#[test]
 fn fresh_sibling_preserves_the_overload_for_conditional_lambda_results() {
     let output = compare_program(
         "fresh-sibling-conditional",

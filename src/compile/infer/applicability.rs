@@ -1341,10 +1341,10 @@ pub(super) fn argument_target_uncached(
     let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
-    let direct_results = || matches!(arg, Expr::Lambda(l)
+    let direct_results = |allow_calls: bool| matches!(arg, Expr::Lambda(l)
         if specificity::lambda_results(l).iter().all(|e| {
             specificity::all_results(e, &mut |expr| match expr {
-                Expr::Call(_, _, args, None, _) =>
+                Expr::Call(_, _, args, None, _) if allow_calls =>
                     !args.iter().any(|a| poly_argument(ctx, a)),
                 Expr::Null => true,
                 _ => false,
@@ -1355,14 +1355,17 @@ pub(super) fn argument_target_uncached(
     // argument linked to the result, or another poly call inside the body,
     // needs joint inference with the enclosing call.
     let independent_callback = || implicit_lambda(arg) && !prefix.is_empty()
-        && target.is_some() && (!top_level || ctx.pool.emitting) && args.len() == 1
+        && target.is_some() && args.len() == 1
         && solver.vars.iter().all(|v| v.upper.iter().all(proper))
         && !params.iter().take(index).any(|p| {
             let mut linked = false;
             visit(p, &mut |i| visit(&result_type, &mut |r| linked |= r == i));
             linked
         })
-        && direct_results();
+        // A callback with no non-null result adds no lower bound. Keep recursive
+        // inputs fresh even in a top-level probe, or its standalone
+        // Object result can discard a valid overload.
+        && direct_results(!top_level || ctx.pool.emitting);
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
@@ -1371,7 +1374,7 @@ pub(super) fn argument_target_uncached(
                 || prefix.iter().enumerate().any(|(i, ty)| {
                     matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
                         && (target.is_some_and(is_object)
-                            || params.get(i) == Some(&result_type) && direct_results())
+                            || params.get(i) == Some(&result_type) && direct_results(true))
                 }))
         || independent_callback()
         || top_level && unconstrained && ctx.pool.emitting;
