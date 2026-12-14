@@ -771,7 +771,7 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
-    Some(reduced && (!resolve || solver.solve().is_some()))
+    Some(reduced && (!resolve || solver.solution().is_some()))
 }
 
 /// Use the nested call's bounds before deferred callbacks contribute their constraints (JLS 18.5.2.2).
@@ -1476,7 +1476,7 @@ pub(super) fn argument_target_uncached(
     let recursive_callback = matches!(arg, Expr::Call(..))
         && solver.vars.iter_from(original_vars).enumerate()
             .any(|(n, var)| var.recursive_upper(original_vars + n));
-    let Some(values) = solver.solve() else {
+    let Some(values) = solver.solution() else {
         // A recursive return bound may conflict with the invocation target even
         // when all inputs of an exact reference are fixed. Attribute it before
         // reporting the return constraint, as javac does.

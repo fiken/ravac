@@ -4504,3 +4504,25 @@ fn lifted_wildcard_overloads_check_inherited_and_repeated_bounds() {
         }"#);
     assert_eq!(output, b"child\nraw\nobject\nobject\nlist\ncomparable\nobject\ncomparable\ncomparable\n");
 }
+
+#[test]
+fn nested_calls_keep_the_common_lower_bound_until_an_argument_changes_it() {
+    let mut nested = String::from("\"value\"");
+    for _ in 0..16 {
+        nested = format!("first(id({nested}), \"other\")");
+    }
+    let source = format!(r#"package demo;
+        public class Main {{
+            static <T> T id(T x) {{ return x; }}
+            static <T> T first(T x, T y) {{ return x; }}
+            static String pick(Object x) {{ return "object"; }}
+            static String pick(CharSequence x) {{ return "text"; }}
+            static String pick(String x) {{ return "string"; }}
+            public static void main(String[] args) {{
+                System.out.println(pick({nested}));
+                System.out.println(pick(first({nested}, new StringBuilder())));
+                System.out.println(pick(first({nested}, new Object())));
+            }}
+        }}"#);
+    assert_eq!(compare_program("common-lower-bound", &source), b"string\ntext\nobject\n");
+}

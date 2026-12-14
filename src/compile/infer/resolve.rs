@@ -58,6 +58,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// Every unresolved dependency of a must also reach a. Paths back
     /// may pass through resolved variables, so reverse the full graph once.
     fn closed_cycle(&self, a: usize, remaining: &[usize]) -> bool {
+        // A dense bound set often has a direct path back from every remaining variable.
+        let me = inference(a);
+        if remaining.iter().all(|&d| {
+            d == a || self.vars[d].upper.contains(&me) || self.vars[d].lower.contains(&me)
+                || self.vars[d].eq.contains(&me)
+        }) {
+            return true;
+        }
         let cycle = self.cycle(a, remaining);
         if cycle.len() <= 3 {
             return cycle[1..].iter().all(|&d| self.depends_on(d, a));
@@ -287,6 +295,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Some(Type::Variable(var.name.clone().into(), upper));
         }
         types::glb(self.classes, upper).non_error()
+    }
+
+    /// When only the result is needed, a common concrete lower bound
+    /// determines every variable if the remaining constraints can only
+    /// relate those variables to each other, that type or Object.
+    pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
+        let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
+        if self.vars.len() > 1
+            && let Some(t @ Type::Object(_)) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
+            && self.vars.iter().all(|v| {
+                v.capture.is_none() && v.eq.is_empty() && v.lower.contains(t)
+                    && v.lower.iter().all(|b| b == t || variable(b))
+                    && v.upper.iter().all(|b| b == t || is_object(b) || variable(b))
+            })
+        {
+            return Some(vec![t.clone(); self.vars.len()]);
+        }
+        self.solve()
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
