@@ -3738,10 +3738,8 @@ impl<'a> Context<'a, '_> {
                     || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
                     || matches!(t, Type::Object(name) if name != "java/lang/Object"
                         // Keep Object as the target of a nested callback with
-                        // standalone inputs, even when it imposes no bound.
-                        || !m.generic() && matches!(arg, Expr::Call(_, _, args, None, _)
-                            if matches!(args.split_last(), Some((Expr::Lambda(_), prefix))
-                                if !prefix.is_empty() && !prefix.iter().any(|a| infer::poly_argument(self, a))))
+                        // independent inputs, even when it imposes no bound.
+                        || !m.generic() && infer::independent_callback_result(self, arg)
                         || (infer::functional_branch(arg) && m.inferred_parameter(index))
                         || binding_conditional)
                     || matches!(t, Type::Array(..) if m.flags & VARARGS == 0

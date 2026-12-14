@@ -564,6 +564,37 @@ pub(in crate::compile) fn invoked_methods<'a>(
     Some((receiver_type, methods))
 }
 
+/// Can an Object formal target this invocation without prematurely resolving
+/// a nested call that constrains its lambda result?
+pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
+    if prefix.is_empty() {
+        return false;
+    }
+    if !prefix.iter().any(|a| poly_argument(ctx, a)) {
+        return true;
+    }
+    // A poly input can constrain the result through a shared variable or
+    // declared bound. Only supply Object if these variables are independent.
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else {
+        return false;
+    };
+    let [method] = methods.as_slice() else { return false };
+    if !generic_result(method) || method.flags & VARARGS != 0 {
+        return false;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    let Some(r) = ivar(&sig.result) else { return false };
+    solver.vars.iter().all(|v| v.upper.iter().all(proper))
+        && !sig.params.iter().take(prefix.len()).any(|p| {
+            let mut linked = false;
+            visit(p, &mut |i| linked |= i == r);
+            linked
+        })
+}
+
 /// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
 fn generic_result(method: &Method) -> bool {
     generic_result_signature(method.binary_signature.as_deref())

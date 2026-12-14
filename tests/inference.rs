@@ -4590,8 +4590,10 @@ class Main {
     public static void main(String[] args) {
         System.out.println(pick(map(value(), x -> value())));
         System.out.println(number(map("abc", x -> value())));
+        System.out.println(number(map(value(), x -> value())));
+        System.out.println(number(map(args.length == 0 ? value() : null, x -> value())));
     }
 }"#,
     );
-    assert_eq!(out, b"String\nObject\n");
+    assert_eq!(out, b"String\nObject\nObject\nObject\n");
 }
