@@ -2104,3 +2104,22 @@ fn conditionals_with_an_erroneous_arm_have_the_type_of_the_first() {
     assert_eq!(diagnostics.matches("incomparable.types").count(), 0);
     assert_eq!(diagnostics.matches("operator.cant.be.applied.1: ==").count(), 2);
 }
+
+// Reduced from ECJ GenericsRegressionTest.testGH4235.
+#[test]
+fn recursive_return_bound_error_does_not_blame_the_constructor_reference() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static class Base<A extends Base<A, T>, T> {}
+    static class Sub<A extends Sub<A>> extends Base<A, String> {}
+    static class End extends Sub<End> { End(String s) {} }
+    interface Box<T, A> {}
+    static <T, A extends Base<A, T>> Box<T, A> make(Function<T, A> f) { return null; }
+    Box<String, ? extends Sub<?>> test() {
+        return make(End::new);
+    }
+}
+"#;
+    let diagnostics = compare_diagnostics("recursive-reference-bound", &[("Test.java", source)], &[]);
+    assert!(diagnostics.contains("compiler.misc.incompatible.upper.bounds"));
+}

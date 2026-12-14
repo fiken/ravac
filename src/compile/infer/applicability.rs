@@ -1135,7 +1135,18 @@ pub(super) fn argument_target_uncached(
             return Some(Solver::apply(&formal, &solver.solve()?));
         }
     }
-    let values = solver.solve()?;
+    let Some(values) = solver.solve() else {
+        // A recursive return bound may conflict with the invocation target even
+        // when all inputs of an exact reference are fixed. Attribute it before
+        // reporting the return constraint, as javac does.
+        if exact_reference && solver.upper_glb_failure && solver.recursive_upper_error().is_some() {
+            let target = uncapture(&solver.instantiate(&f), arg);
+            if proper(&target) && ctx.accepts_target(arg, &target) {
+                return Some(target);
+            }
+        }
+        return None;
+    };
     if diamond {
         for (k, later) in args.iter().enumerate().skip(1) {
             let required = Solver::apply(&param_for(index + k)?, &values);
