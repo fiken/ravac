@@ -339,6 +339,63 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .collect()
     }
 
+    // javac chooses the throws default and other upper bounds of an
+    // unresolved cycle together. Solving a lower variable first can turn
+    // its upper bound into a concrete exception argument. Check whether
+    // any of the simultaneous choices would violate the throws default.
+    fn conflicting_throws_cycle(
+        &self,
+        pick: usize,
+        remaining: &[usize],
+        values: &[Option<Type>],
+    ) -> Option<(Vec<usize>, usize, bool)> {
+        let v = &self.vars[pick];
+        if !v.lower.is_empty() {
+            return None;
+        }
+        for i in v.upper.iter().filter_map(ivar).filter(|&i| self.vars[i].throws) {
+            let var = &self.vars[i];
+            let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();
+            let Some(runtime) = generics::runtime_exception_bound(self.classes, &upper) else {
+                continue;
+            };
+            let conflict = var.lower.iter().filter_map(ivar).any(|j| {
+                let lower = values[j].clone().or_else(|| self.candidate(j, values));
+                lower.is_some_and(|t| !self.assignable(&t, &runtime))
+            });
+            if !conflict {
+                continue;
+            }
+            let set = self.merged_node(pick, remaining);
+            if !set.contains(&i) || set.iter().any(|&a| {
+                let v = &self.vars[a];
+                v.capture.is_some() || !v.eq.is_empty()
+                    || a != i && v.throws
+                    || v.upper.iter().take(v.declared_upper_count).any(|t| ivar(t).is_some())
+                    || v.lower.iter().any(|t| ivar(t).is_none())
+                    || v.upper.iter().any(|t| !proper(t) && ivar(t).is_none())
+            }) {
+                return None;
+            }
+            // An intermediate call can acquire an incompatible fresh bound
+            // if a nested result needs a narrower type than the exception.
+            let upper = types::glb(self.classes, upper).non_error()?;
+            let declared = |j: usize| {
+                let v = &self.vars[j];
+                v.upper.iter().take(v.declared_upper_count)
+            };
+            let intermediate = |j: usize| self.vars[j].upper.iter().filter_map(ivar)
+                .filter(|&k| k != i);
+            let narrower = set.iter().any(|&j| {
+                intermediate(j).any(|k| declared(j).any(|t| !declared(k).any(|u| u == t))
+                    && (self.vars[j].upper.iter().any(|t| proper(t) && !self.assignable(&upper, t))
+                        || intermediate(k).next().is_some() && declared(k).all(is_object)))
+            });
+            return Some((set, i, narrower));
+        }
+        None
+    }
+
     /// Resolves the given variables, which must be closed under dependency.
     pub(super) fn solve_set(
         &mut self,
@@ -449,6 +506,34 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             } else {
                 ready
             };
+            if cyclic
+                && let Some((set, exception, narrower)) =
+                    self.conflicting_throws_cycle(batch[0], &remaining, &values)
+            {
+                match self.clone().uninferred_cycle(&set, values.clone(), true, narrower) {
+                    Ok((solver, saved)) if solver.upper_glb_violation(&saved).is_none() => {
+                        *self = solver;
+                        values = saved;
+                        remaining.retain(|&i| values[i].is_none());
+                        self.substitute_resolved(&values, &remaining)?;
+                        started.retain(|(first, _)| !set.contains(first));
+                        continue;
+                    }
+                    Err(Uninferred::Upper(failed)) => {
+                        // A bound inherited from the throws parameter itself
+                        // is part of applicability, not a separate call target.
+                        let var = &self.vars[failed.0];
+                        let outer = &self.vars[exception];
+                        let inherited = var.upper.iter().skip(var.declared_upper_count)
+                            .filter(|t| proper(t) && !is_object(t))
+                            .all(|t| outer.upper.iter().take(outer.declared_upper_count).any(|u| t == u));
+                        self.uninferred_bounds(failed);
+                        self.uninferred_upper |= inherited;
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
             let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
                 && self.vars[a].capture.is_none()

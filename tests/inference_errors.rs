@@ -2376,3 +2376,60 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn lifted_throws_defaults_resolve_with_nested_upper_bounds() {
+    compare_diagnostics(
+        "nested-throws-upper-bounds",
+        &[("T.java", r#"class T {
+    static <A extends Error> A error() { return null; }
+    static <A extends Exception> A ex() { return null; }
+    static <A extends RuntimeException> A runtime() { return null; }
+    static <E extends Throwable> E take(E x) throws E { return x; }
+    static void unchecked() { take(runtime()); }
+    static void declared() throws Throwable { take(error()); }
+    static void missing() {
+        take(error());
+        take(ex());
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn repeated_throws_bounds_do_not_make_the_intermediate_call_incompatible() {
+    let diagnostics = compare_diagnostics(
+        "repeated-throws-bound",
+        &[("T.java", r#"class T {
+    static <A extends Exception> A ex() { return null; }
+    static <M extends Exception> M mid(M x) { return x; }
+    static <I> I id(I x) { return x; }
+    static <B extends Throwable> B value() { return null; }
+    static <E extends Throwable> E take(E x) throws E { return x; }
+    static Object same() throws Throwable { return take(mid(mid(ex()))); }
+    static Object single() throws Throwable { return take(id(value())); }
+}"#)],
+        &[],
+    );
+    assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn incompatible_fresh_bounds_in_nested_throws_calls() {
+    use common::{Workspace, jdk, ravac};
+    let dir = Workspace::new("nested-throws-fresh");
+    std::fs::write(dir.0.join("T.java"), r#"class T {
+    static <I> I id(I x) { return x; }
+    static <B extends Throwable> B value() { return null; }
+    static <E extends Throwable> E take(E x) throws E { return x; }
+    static Object bad() throws Throwable { return take(id(id(value()))); }
+}"#).unwrap();
+    for mut compiler in [jdk("javac"), ravac()] {
+        let result = compiler.current_dir(&dir.0)
+            .args(["-XDrawDiagnostics", "T.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(errors.contains("compiler.misc.incompatible.upper.bounds: B,"), "{errors}");
+    }
+}
