@@ -185,6 +185,24 @@ pub fn compile(
         emit_descriptor,
         state,
     } = entered;
+    let descriptor = module.as_ref().filter(|_| emit_descriptor);
+    // An otherwise empty package descriptor first needs Object at generation.
+    // javac has already written module-info.class by this point.
+    if let Some((file, offset)) = package_site
+        && state.errors.is_empty() && state.diagnostics.is_empty()
+        && state.entered_issues == 0 && state.after_parse_werror.is_empty()
+        && module.as_ref().is_none_or(|m| m.report.error_count() == 0)
+        && binary.stop.allows(crate::phases::Phase::Generate, false)
+        && units.iter().zip(&origins).any(|(c, &i)| i == file && c.name.ends_with("/package-info"))
+        && classes.find("java/lang/Object")?.is_none()
+    {
+        if let Some(module) = descriptor {
+            crate::output::write_files(&[module.class_file(binary, &classes, dest)?])?;
+        }
+        let message = diagnostics::missing_class_message(&classes, "java/lang/Object", draw_diagnostics);
+        let error = locate.at(file, offset, message);
+        return Ok(Outcome::Done(print_diagnostics(&[error], &[], &[], lint)));
+    }
     if defer && session.header_dir.is_some() && native_headers::collides(&units, &classes) {
         return Ok(Outcome::Restart(Reason::Deferred));
     }
@@ -227,20 +245,6 @@ pub fn compile(
                 return Err(error);
             }
         }
-    }
-    let descriptor = module.as_ref().filter(|_| emit_descriptor);
-    // An otherwise empty package descriptor first needs Object at generation.
-    // javac has already written module-info.class by this point.
-    if let Some((file, offset)) = package_site
-        && units.iter().zip(&origins).any(|(c, &i)| i == file && c.name.ends_with("/package-info"))
-        && classes.find("java/lang/Object")?.is_none()
-    {
-        if let Some(module) = descriptor {
-            crate::output::write_files(&[module.class_file(binary, &classes, dest)?])?;
-        }
-        let message = diagnostics::missing_class_message(&classes, "java/lang/Object", draw_diagnostics);
-        let error = locate.at(file, offset, message);
-        return Ok(Outcome::Done(print_diagnostics(&[error], &[], &[], lint)));
     }
     finished.outputs.write(
         &units, &origins, emit_count, &classes, descriptor, binary, dest,
@@ -318,7 +322,7 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn ordered_output(&self) -> bool {
-        self.header_dir.is_some() || self.module.is_some_and(|m| m.multi_module_layout)
+        self.header_dir.is_some() || self.module.is_some()
     }
 
     /// The class table with this round's lint settings.

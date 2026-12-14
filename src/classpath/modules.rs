@@ -788,6 +788,12 @@ impl SystemModules {
     }
 
     pub fn inaccessible_package(&self, package: &str, raw: bool) -> Option<String> {
+        let detail = self.access_reason(package, raw)?;
+        let package = package.replace('/', ".");
+        Some(diag!(raw, "compiler.err.package.not.visible", package, detail))
+    }
+
+    pub fn access_reason(&self, package: &str, raw: bool) -> Option<String> {
         let (owner, reason) = self.hidden.get(package)?;
         let package = package.replace('/', ".");
         let key = |detail: &str| format!("compiler.misc.not.def.access.{detail}");
@@ -814,11 +820,6 @@ impl SystemModules {
                 frag!(raw, &key("not.exported.from.unnamed"), package, owner)
             }
         };
-        Some(diag!(
-            raw,
-            "compiler.err.package.not.visible",
-            package,
-            detail
-        ))
+        Some(detail)
     }
 }

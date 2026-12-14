@@ -2277,4 +2277,45 @@ fn system_none_enters_subpackages_and_package_descriptors_before_object_lookup()
         "--system", "none", "-Xpkginfo:always", "module-info.java", "e/package-info.java", "package-info.java",
     ]);
     rejected(&w, "child", &["--system", "none", "module-info.java", "T.java"]);
+    let args = ["--system", "none", "-Xpkginfo:always", "module-info.java", "package-info.java"];
+    write(&w.0, "package-info.java", "package java.lang; import foo.Bar;");
+    rejected(&w, "pkg-import", &args);
+    write(&w.0, "package-info.java", "@Missing package java.lang;");
+    rejected(&w, "pkg-annotation", &args);
+    write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
+    write(&w.0, "package-info.java", "package java.lang;");
+    rejected(&w, "pkg-export", &args);
+}
+
+#[test]
+fn public_members_on_an_unreadable_receiver_are_inaccessible() {
+    let w = Workspace::new("unreadable-receiver");
+    write(&w.0, "src/aux/module-info.java", "module aux { exports hidden; }");
+    write(&w.0, "src/aux/hidden/B.java", "package hidden; public class B { public int k; public int get() { return k; } }");
+    write(&w.0, "src/lib/module-info.java", "module lib { requires aux; exports api; }");
+    write(&w.0, "src/lib/api/A.java", "package api; public class A { public hidden.B b; }");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path", "src", "-d", "mods", "-m", "lib",
+    ]));
+    write(&w.0, "module-info.java", "module app { requires lib; }");
+    let args = ["--module-path", "mods", "module-info.java", "p/C.java"];
+    write(&w.0, "p/C.java", "package p; class C { Object f(api.A a) { return a.b; } }");
+    accepted(&w, "object", &args);
+    write(&w.0, "p/C.java", "package p; class C { int f(api.A a) { return a.b.k + a.b.get(); } }");
+    rejected(&w, "members", &args);
+    write(&w.0, "module-info.java", "module app { requires lib; requires aux; }");
+    accepted(&w, "readable", &args);
+}
+
+#[test]
+fn single_module_output_respects_source_path_and_generation_phase() {
+    let w = Workspace::new("single-module-generation");
+    write(&w.0, "module-info.java", "module app {}");
+    write(&w.0, "p/Good.java", "package p; public class Good {}");
+    write(&w.0, "p/Bad.java", "package p; class Bad { int f() { return missing; } }");
+    rejected(&w, "explicit", &["p/Good.java", "p/Bad.java", "module-info.java"]);
+    rejected(&w, "implicit", &["-sourcepath", ".", "-implicit:none", "p/Good.java", "p/Bad.java"]);
+    rejected(&w, "simple", &["-XDcompilePolicy=simple", "module-info.java", "p/Bad.java"]);
+    write(&w.0, "p/Bad.java", "package p; class Bad { Missing value; }");
+    rejected(&w, "early", &["module-info.java", "p/Good.java", "p/Bad.java"]);
 }

@@ -813,6 +813,7 @@ fn compile_inputs(
             layout.current_output(&item.name, &dest.join("module-info.class"))
         })
     });
+    let emit_descriptor = emit_implicit || inputs.iter().any(|path| path.ends_with("module-info.java"));
     let module = if current_descriptor {
         None
     } else {
@@ -1047,9 +1048,8 @@ fn compile_inputs(
     }
     let module = module.as_ref().map(|unit| module::Compilation {
         unit,
-        multi_module_layout,
         generation_started,
-        emit_descriptor: emit_implicit || selection.as_ref().is_none_or(|s| s.explicit),
+        emit_descriptor,
         version: module_version.as_deref(),
         source_roots: &source_roots,
         graph: &graph,

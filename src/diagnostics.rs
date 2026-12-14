@@ -1245,6 +1245,7 @@ pub enum BodyError {
     AmbiguousField(String, [String; 2]),
     InaccessibleMember(String, String, u16),
     InaccessibleEnclosingType(String, String),
+    ReceiverMember(String, String),
     ImplicitParameterType(Box<BodyError>),
 }
 
@@ -1553,6 +1554,7 @@ impl BodyError {
                 )
             }
             Self::ImplicitParameterType(error) => error.plain_message(classes),
+            Self::ReceiverMember(member, owner) => receiver_member(classes, member, owner, false),
             Self::InaccessibleEnclosingType(member, owner) => {
                 msg!(
                     "compiler.err.not.def.access.class.intf.cant.access",
@@ -1770,6 +1772,7 @@ impl BodyError {
                 );
             }
             BodyError::ImplicitParameterType(error) => return error.raw_message(classes),
+            BodyError::ReceiverMember(member, owner) => return receiver_member(classes, member, owner, true),
             BodyError::InaccessibleEnclosingType(member, owner) => {
                 return format!("compiler.err.not.def.access.class.intf.cant.access: {member}, {owner}");
             }
@@ -2353,4 +2356,26 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     } else {
         TypePrinter::new(classes).print(&owner.declaration_type())
     }
+}
+
+fn receiver_member(classes: &Classes<'_>, member: &str, owner: &str, raw: bool) -> String {
+    let location = if raw {
+        classes.qualified_name(owner)
+    } else {
+        TypePrinter::new(classes).plain().class_name(owner)
+    };
+    if let Some((package, _)) = owner.rsplit_once('/')
+        && let Ok(graph) = classes.system_modules()
+        && let Some(reason) = graph.access_reason(package, raw)
+    {
+        return crate::messages::diag!(
+            raw,
+            "compiler.err.not.def.access.class.intf.cant.access.reason",
+            member,
+            location,
+            package.replace('/', "."),
+            reason
+        );
+    }
+    crate::messages::diag!(raw, "compiler.err.not.def.access.class.intf.cant.access", member, location)
 }

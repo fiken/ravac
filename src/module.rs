@@ -239,7 +239,6 @@ impl Report {
 pub(crate) struct Compilation<'a> {
     pub unit: &'a ModuleUnit,
     pub emit_descriptor: bool,
-    pub multi_module_layout: bool,
     pub generation_started: Option<&'a std::cell::Cell<bool>>,
     /// `--module-version`.
     pub version: Option<&'a str>,
@@ -903,12 +902,16 @@ impl Members<'_> {
         let compiled = self
             .classes
             .iter()
-            .any(|class| class.rsplit_once('/').is_some_and(|(p, _)| p == path));
+            .any(|class| class.rsplit_once('/').is_some_and(|(p, name)| p == path && name != "package-info"));
         let holds = |root: &Path, extension: &str| {
             std::fs::read_dir(root.join(&path)).is_ok_and(|entries| {
                 entries
                     .flatten()
-                    .any(|e| e.path().extension().is_some_and(|ext| ext == extension))
+                    .any(|e| {
+                        let path = e.path();
+                        path.extension().is_some_and(|ext| ext == extension)
+                            && path.file_stem().is_some_and(|name| name != "package-info")
+                    })
             })
         };
         compiled

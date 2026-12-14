@@ -3758,14 +3758,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(Member::Missing);
                     }
                     if let Some(offset) = offset
-                        && let Some(location) = self.inaccessible_site(&ty, name)?
+                        && let Some(error) = self.inaccessible_site(&ty, name)?
                     {
-                        self.case_error(
-                            offset,
-                            BodyError::Invocation(format!(
-                                "compiler.err.not.def.access.class.intf.cant.access: {name}, {location}"
-                            )),
-                        )?;
+                        self.recover_access_error(offset, error)?;
                         self.code.op(0x57, -1);
                         return Ok(Member::Missing);
                     }
@@ -4293,16 +4288,15 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok((!self.type_accessible(class)?).then_some(class))
     }
-    /// Class declaring the field selected through an inaccessible receiver type.
-    fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<String>> {
+    fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<BodyError>> {
         let Some(class) = self.inaccessible_receiver_class(site)? else {
             return Ok(None);
         };
         if matches!(site.member_lookup_bound(), Type::Array(..)) {
-            return Ok((name == "length").then(|| "Array".into()));
+            return Ok((name == "length").then(|| BodyError::ReceiverMember(name.into(), "Array".into())));
         }
         Ok(match self.classes.search_field(class, name)? {
-            FieldSearch::Found(owner, _) => Some(self.classes.qualified_name(&owner.name)),
+            FieldSearch::Found(owner, _) => Some(BodyError::ReceiverMember(name.into(), owner.name.clone())),
             _ => None,
         })
     }
@@ -4315,13 +4309,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: CallSite,
     ) -> Result<()> {
         let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
-        let location = self.classes.qualified_name(&declaring.name);
-        self.case_error(
-            site.selector,
-            BodyError::Invocation(format!(
-                "compiler.err.not.def.access.class.intf.cant.access: {symbol}, {location}"
-            )),
-        )
+        self.recover_access_error(site.selector, BodyError::ReceiverMember(symbol, declaring.name.clone()))
     }
     fn cast_intersection_receiver(
         &mut self,

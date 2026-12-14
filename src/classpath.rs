@@ -2893,6 +2893,13 @@ impl<'a> Classes<'a> {
     /// javac's `Resolve.isAccessible` for a type viewed from `from` or an enclosing class.
     pub fn type_accessible(&self, class: &Class, from: &Class) -> Result<bool> {
         if class.flags & PUBLIC != 0 {
+            if let Some(graph) = self.modules.get()
+                && let Some((package, _)) = class.name.rsplit_once('/')
+                && graph.hides(package)
+                && self.invisible_package(package, true)?.is_some()
+            {
+                return Ok(false);
+            }
             return Ok(true);
         }
         let owner = match &class.enclosing {
