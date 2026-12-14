@@ -341,7 +341,13 @@ impl<'e> Solver<'_, '_, 'e> {
                 if !lookup.uninferred_upper && a < self.vars.len() {
                     let (mut bounds, rest): (Vec<_>, Vec<_>) = self.vars[a].upper.iter()
                         .cloned().partition(|t| ivar(t).is_some_and(|i| inputs.contains(&i)));
-                    bounds.extend(rest);
+                    // The exact reference contributes its declared parameters
+                    // after the nested arguments but before input substitution.
+                    let (reference, nested): (Vec<_>, Vec<_>) = rest.into_iter().partition(|t| {
+                        !is_object(t) && declared_inputs.as_ref().is_some_and(|d| d.contains(t))
+                    });
+                    bounds.extend(reference);
+                    bounds.extend(nested);
                     bounds.reverse();
                     lookup.vars[a].upper = bounds.into();
                     lookup.vars[a].declared_upper_count = 0;

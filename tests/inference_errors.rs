@@ -1637,6 +1637,22 @@ class B { void b() {} }
 }
 
 #[test]
+fn exact_reference_reports_the_nested_conflict_before_argument_conversion() {
+    compare_diagnostics(
+        "exact-reference-inapplicable-before-conversion",
+        &[("T.java", r#"import java.util.function.Function;
+class T {
+    static <X extends Number> X number() { return null; }
+    static <U> U first(U a, U b) { return a; }
+    static <A> Object apply(A a, Function<A, Object> f) { return null; }
+    static int length(java.io.Serializable s) { return 1; }
+    void test() { var invalid = apply(first(number(), "s"), T::length); }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
 fn exact_reference_preserves_recursive_upper_bound_failure_during_input_resolution() {
     compare_diagnostics(
         "exact-reference-lifted-upper-bound",

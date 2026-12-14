@@ -3340,6 +3340,32 @@ impl<'a> Context<'a, '_> {
                 match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
                     Ok(ty) => ty,
                     Err(error) => {
+                        // A failed exact reference may be a consequence of rejecting
+                        // the sole candidate while lifting a nested invocation.
+                        // Preserve independent errors in later functional arguments.
+                        if !self.probing_types && self.diagnostic_count() == first_error
+                            && !args[index + 1..].iter().any(|a| self.function_argument(a))
+                            && let [only] = &*methods
+                            && only.generic() && !only.fixed_parameters
+                            && let Expr::MethodReference(base, name, _, _) = arg
+                            && self.exact_reference(base, name)
+                            && let Ok((_, params, result)) = self.functional_signature(param)
+                            && self.reference_inputs(base, name, params.len()).is_some()
+                            && let Some(out) = self.exact_reference_result(base, name)
+                            && (result == Type::Void || out != Type::Void
+                                && (matches!(result, Type::Variable(..) | Type::Inference(_))
+                                    && infer::is_object(&result.erased())
+                                    || self.convertible(&out, &result, true).unwrap_or(false)))
+                            && let Some(reason) = infer::unsolvable_bounds(self, only, receiver_type, args)
+                        {
+                            let mut rejected = only.clone();
+                            rejected.driver_inapplicable = Some(reason);
+                            if self.report_inapplicable(
+                                owner, receiver, RejectedCandidates::Selected(&rejected), args, None, offset,
+                            )? {
+                                return Ok(TypedArgument::Abort);
+                            }
+                        }
                         if let Some(target) = invocation_target
                             && !self.probing_types
                             && self.diagnostics.is_some()
