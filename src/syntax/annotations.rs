@@ -101,6 +101,17 @@ impl Parser<'_> {
     /// Places the classes named in a member's signature from `start` in the Annotate queue: a
     /// class completed there queues its own annotations at that slot.
     pub(super) fn slot_signature_refs(&mut self, start: usize, part: impl Fn(usize) -> Option<u8>) {
+        for issue in self.checks.enter_issues.iter().rev() {
+            let offset = issue.offset;
+            if offset < start {
+                break;
+            }
+            if issue.phase == missing::Phase::Declaration
+                && let Some(part) = part(offset)
+            {
+                self.checks.ref_slots.entry(offset).or_insert((start, part));
+            }
+        }
         for &(_, offset, _) in self.checks.signature_refs.iter().rev() {
             if offset < start {
                 break;

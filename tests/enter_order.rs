@@ -717,3 +717,35 @@ fn missing_types_and_referenced_classes_share_header_phase_order() {
         compare_diagnostics(name, &[("X.java", &source)], &[]);
     }
 }
+
+#[test]
+fn member_signatures_complete_parameters_before_results() {
+    compare_diagnostics(
+        "member-parameter-before-return",
+        &[("X.java", r#"abstract class X {
+    abstract A m(B b, C c);
+    class A { @EA String a; }
+    class B { @EB String b; }
+    class C { @EC String c; }
+}"#)],
+        &[],
+    );
+    compare_diagnostics(
+        "member-parameter-triggers-header",
+        &[("X.java", r#"abstract class X {
+    abstract Missing m(B b);
+    @EB class B {}
+}"#)],
+        &[],
+    );
+    compare_diagnostics(
+        "member-formal-before-parameter-before-result",
+        &[("X.java", r#"abstract class X {
+    abstract <T extends C> A method(B b, Missing m);
+    @EA class A {}
+    @EB class B {}
+    @EC class C {}
+}"#)],
+        &[],
+    );
+}

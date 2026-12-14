@@ -327,6 +327,22 @@ pub enum EnterStep<'a> {
     Imports(usize),
 }
 
+// MemberEnter completes type parameters and value parameters before
+// the return type. The same order applies to missing and resolved types.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct SignaturePosition {
+    stage: HeaderStage,
+    slot: (usize, u8),
+    offset: usize,
+}
+
+impl SignaturePosition {
+    fn new(checks: &super::SourceChecks, stage: HeaderStage, offset: usize) -> Self {
+        let slot = checks.ref_slots.get(&offset).copied().unwrap_or((offset, 0));
+        Self { stage, slot, offset }
+    }
+}
+
 pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
     // Class numbers restart in each file. Give every class a unique
     // index in source order, including a slot for a file with no classes.
@@ -352,7 +368,8 @@ pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
                     continue;
                 }
                 let id = base + issue.class;
-                completion.issues.entry(id).or_default().push(issue);
+                let pos = SignaturePosition::new(checks, issue.header_stage, issue.offset);
+                completion.issues.entry(id).or_default().push((pos, issue));
                 last = last.max(id);
             }
         }
@@ -367,7 +384,8 @@ pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
             if let Some(&target) = owners.get(name.as_str())
                 && target != id && completion.bodies.contains_key(&id) && files[id] == file
             {
-                completion.refs.entry(id).or_default().push((stage, *offset, target));
+                let pos = SignaturePosition::new(checks, stage, *offset);
+                completion.refs.entry(id).or_default().push((pos, target));
             }
         }
     }
@@ -438,7 +456,7 @@ pub fn member_completion_order(checks: &super::SourceChecks) -> Option<Completio
     })
 }
 
-type CompletionRefs = (HashMap<usize, usize>, HashMap<usize, Vec<(HeaderStage, usize, usize)>>);
+type CompletionRefs = (HashMap<usize, usize>, HashMap<usize, Vec<(SignaturePosition, usize)>>);
 
 fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
     let bodies: HashMap<usize, usize> = checks
@@ -451,13 +469,14 @@ fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
         .iter()
         .map(|(i, name, _)| (name.as_str(), *i))
         .collect();
-    let mut refs: HashMap<usize, Vec<(HeaderStage, usize, usize)>> = HashMap::default();
+    let mut refs: HashMap<usize, Vec<(SignaturePosition, usize)>> = HashMap::default();
     for (class, offset, name) in &checks.signature_refs {
         if let Some(&target) = by_name.get(name.as_str())
             && target != *class
             && bodies.contains_key(class)
         {
-            refs.entry(*class).or_default().push((HeaderStage::Base, *offset, target));
+            let pos = SignaturePosition::new(checks, HeaderStage::Base, *offset);
+            refs.entry(*class).or_default().push((pos, target));
         }
     }
     if refs.is_empty() {
@@ -544,8 +563,8 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
 #[derive(Default)]
 struct Completion<'a> {
     bodies: HashMap<usize, usize>,
-    refs: HashMap<usize, Vec<(HeaderStage, usize, usize)>>,
-    issues: HashMap<usize, Vec<&'a EnterIssue>>,
+    refs: HashMap<usize, Vec<(SignaturePosition, usize)>>,
+    issues: HashMap<usize, Vec<(SignaturePosition, &'a EnterIssue)>>,
     members: std::cell::RefCell<Vec<usize>>,
     triggers: std::cell::RefCell<HashMap<usize, (usize, usize)>>,
     headers: std::cell::RefCell<HashMap<usize, usize>>,
@@ -590,20 +609,20 @@ impl<'a> Completion<'a> {
             .get(&class)
             .into_iter()
             .flatten()
-            .filter(|&&(_, offset, _)| (offset < body) == header)
+            .filter(|&&(pos, _)| (pos.offset < body) == header)
             .peekable();
-        let mut trigger = |before: (HeaderStage, usize),
+        let mut trigger = |before: Option<SignaturePosition>,
                            done: &mut HashSet<usize>,
                            out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
                            todo: &mut std::collections::VecDeque<usize>| {
-            while let Some(&(_, offset, target)) =
-                refs.next_if(|&&(stage, offset, _)| (stage, offset) < before)
+            while let Some(&(pos, target)) =
+                refs.next_if(|&&(pos, _)| before.is_none_or(|limit| pos < limit))
             {
                 if done.insert(target) {
                     let trigger = if header {
                         self.triggers.borrow().get(&class).copied()
                     } else {
-                        Some((class, offset))
+                        Some((class, pos.offset))
                     };
                     if let Some(trigger) = trigger {
                         self.triggers.borrow_mut().insert(target, trigger);
@@ -621,14 +640,14 @@ impl<'a> Completion<'a> {
                 }
             }
         };
-        for issue in self.issues.get(&class).into_iter().flatten() {
+        for &(pos, issue) in self.issues.get(&class).into_iter().flatten() {
             if (issue.offset < body) != header {
                 continue;
             }
-            trigger((issue.header_stage, issue.offset), done, out, todo);
+            trigger(Some(pos), done, out, todo);
             out.push((class, Some(issue)));
         }
-        trigger((HeaderStage::Bound, usize::MAX), done, out, todo);
+        trigger(None, done, out, todo);
     }
 
     fn header(
