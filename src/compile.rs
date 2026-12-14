@@ -2676,10 +2676,14 @@ impl<'a, 'p> Context<'a, 'p> {
             ConditionalContext::PendingArgument => true,
             _ => false,
         };
+        let true_bindings = condition.recovered_bindings(true);
+        let false_bindings = condition.recovered_bindings(false);
+        let numeric_calls = !targeted || self.pattern_call_numeric(yes, &true_bindings) != Some(false)
+            && self.pattern_call_numeric(no, &false_bindings) != Some(false);
         let mut pt = None;
         let context = match context {
             ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
-                if infer::standalone_conditional(self, yes, no) =>
+                if numeric_calls && infer::standalone_conditional(self, yes, no) =>
             {
                 pt = Some(target);
                 ConditionalContext::Standalone
@@ -2693,7 +2697,6 @@ impl<'a, 'p> Context<'a, 'p> {
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let reverse = false;
-        let false_bindings = condition.recovered_bindings(false);
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
         let alive = self.code.alive();
@@ -2924,13 +2927,12 @@ impl<'a, 'p> Context<'a, 'p> {
             .erased_read
             .as_ref()
             .is_some_and(|r| Some(r.offset) == erasure::read_site(no));
-        let true_bindings = condition.recovered_bindings(true);
         let ty = match context {
             ConditionalContext::Argument(target) if left_erased.is_some() || right_erased => {
                 target.clone()
             }
             ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
-                if (left_errors || right_errors
+                if numeric_calls && (left_errors || right_errors
                     || matches!(yes, Expr::Call(..)) && !true_bindings.is_empty()
                     || matches!(no, Expr::Call(..)) && !false_bindings.is_empty())
                     && self.recovered_standalone(

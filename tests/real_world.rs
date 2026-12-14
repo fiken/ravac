@@ -385,3 +385,28 @@ fn openjdk_task_pipeline_preserves_wildcard_array_elements() {
             }
         }"#);
 }
+
+#[test]
+fn conditional_call_classification_precedes_pattern_scope() {
+    compare_program(
+        "conditional-pattern-overload",
+        r#"package demo;
+class Main {
+    static String text;
+    static Object pick(String x) { return x; }
+    static Integer pick(Integer x) { return x; }
+    static Integer other(Integer x) { return x; }
+    static Object other(String x) { return x; }
+    static Integer box(Integer x) { return x; }
+    public static void main(String[] args) {
+        Object o = 12;
+        Object a = o instanceof Integer p ? pick(p) : 2.5;
+        Object b = o instanceof Integer p ? other(p) : 2.5;
+        Object c = !(o instanceof Integer text) ? 2.5 : other(text);
+        Object d = o instanceof Integer text ? box(text) : 2.5;
+        Object e = o instanceof Integer p ? box(p) : 2.5;
+        System.out.println(a + " " + b + " " + c + " " + d + " " + e);
+    }
+}"#,
+    );
+}
