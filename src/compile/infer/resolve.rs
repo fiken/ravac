@@ -837,6 +837,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .any(|t| ivar(t).is_some())
                 || var.has_upper_target()
                 || var.lower.iter().chain(&var.eq).filter(|t| proper(t)).any(|t| {
+                    if var.eq.is_empty()
+                        && var.lower.iter().any(|other| proper(other) && !self.assignable(other, t))
+                    {
+                        return false;
+                    }
                     let mut values = resolved.to_vec();
                     for &j in node {
                         values[j] = Some(t.clone());

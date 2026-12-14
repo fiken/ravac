@@ -4146,6 +4146,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             static <T> T last(List<? extends T> values) { return null; }
             static <T> T get(Supplier<T> s) { return s.get(); }
             static <T> T first(T t, T u) { return t; }
+            static <T> T same(T t, T u, List<T> ts) { return t; }
             static <T,R> R map(T t, Function<? super T,? extends R> f) { return null; }
             static <T,U> U with(T t, U u, Function<T,U> f) { return f.apply(t); }
             static <T,U extends T,V extends U> U link(T t, Function<T,U> f) { return f.apply(t); }
@@ -4159,6 +4160,7 @@ fn recursive_callback_results_do_not_hide_incompatible_bounds() {
             void run() { CALL; }
         }"#;
     for (bound, call) in [
+        ("Comparable<? super A>", r#"var x = same(id(1), id("s"), list(value()))"#),
         ("Comparable<A>", r#"var x = first(id(id(value())), "s")"#),
         ("Comparable<? super A>", r#"var x = first(last(list(value())), "s")"#),
         ("Number & Comparable<A>", "use(get(() -> value()))"),
@@ -4671,6 +4673,26 @@ class Main {
 }"#,
     );
     assert_eq!(output, b"object object object\ncomparable comparable object\n");
+}
+
+#[test]
+fn recursive_arguments_respect_all_concrete_lower_bounds() {
+    let output = compare_program(
+        "recursive-common-lower-bounds",
+        r#"package demo;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b, T c) { return a; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Comparable<?> o) { return "comparable"; }
+    public static void main(String[] args) {
+        var mixed = first(1, value(), "s");
+        var same = first(1, value(), 2);
+        System.out.println(pick(mixed) + " " + pick(same));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object comparable\n");
 }
 
 #[test]
