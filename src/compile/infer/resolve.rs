@@ -694,17 +694,33 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if self.vars[v].capture.is_some() || self.vars[v].upper.len() < 2 {
                 return false;
             }
-            let uppers: Vec<_> = self.vars[v]
-                .upper
-                .iter()
-                .map(|t| substitute(t, values))
-                .filter(|t| proper(t) && !is_object(t))
-                .collect();
-            uppers.iter().any(|t| *t != uppers[0])
-                && uppers
-                    .iter()
-                    .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
-                && types::glb(self.classes, uppers).non_error().is_none()
+            use std::borrow::Cow;
+            // Most bounds here are plain variables, often still unresolved.
+            // Borrow their instantiations until a glb is actually needed.
+            let mut uppers = Vec::new();
+            let mut different = false;
+            for upper in &self.vars[v].upper {
+                let u = match ivar(upper) {
+                    Some(i) => {
+                        let Some(Some(t)) = values.get(i) else { continue };
+                        Cow::Borrowed(t)
+                    }
+                    None if is_object(upper) => continue,
+                    None => Cow::Owned(substitute(upper, values)),
+                };
+                if !proper(&u) || is_object(&u) {
+                    continue;
+                }
+                if !matches!(&*u, Type::Object(_) | Type::Parameterized(..)) {
+                    return false;
+                }
+                different |= uppers.first().is_some_and(|t| t != &u);
+                uppers.push(u);
+            }
+            different
+                && types::glb(self.classes, uppers.into_iter().map(Cow::into_owned).collect())
+                    .non_error()
+                    .is_none()
         })
     }
 

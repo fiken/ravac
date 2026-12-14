@@ -1216,17 +1216,15 @@ impl<'e> Solver<'_, '_, 'e> {
         [Bound::Eq, Bound::Upper, Bound::Lower]
             .into_iter()
             .all(|k| {
-                let ours: Vec<_> = self.vars[a]
-                    .bounds(k)
-                    .iter()
-                    .filter(|t| k != kind || **t != b_type)
-                    .collect();
-                let theirs: Vec<_> = self.vars[b]
-                    .bounds(k)
-                    .iter()
-                    .filter(|t| k != complement || **t != a_type)
-                    .collect();
-                ours.iter().all(|t| theirs.contains(t)) && theirs.iter().all(|t| ours.contains(t))
+                let ours = self.vars[a].bounds(k);
+                let theirs = self.vars[b].bounds(k);
+                ours.iter().all(|t| {
+                    k == kind && *t == b_type
+                        || (k != complement || *t != a_type) && theirs.contains(t)
+                }) && theirs.iter().all(|t| {
+                    k == complement && *t == a_type
+                        || (k != kind || *t != b_type) && ours.contains(t)
+                })
             })
     }
 

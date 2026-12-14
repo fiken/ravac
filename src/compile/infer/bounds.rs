@@ -56,7 +56,7 @@ impl Bounds {
                 .variables
                 .get(i / 64)
                 .is_some_and(|w| w & (1 << (i % 64)) != 0),
-            _ => self.iter().any(|b| b == t),
+            _ => self.chunks.iter().any(|c| c.contains(t)),
         }
     }
 
