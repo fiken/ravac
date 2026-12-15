@@ -1724,6 +1724,7 @@ pub(in crate::compile) fn nested_target_error(
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
     let own = solver.vars.len();
+    let mut direct = Vec::new();
     match phase {
         InvocationPhase::BeforeDeferred => solver.lift_method_arguments(
             ctx,
@@ -1737,7 +1738,22 @@ pub(in crate::compile) fn nested_target_error(
             if expanded {
                 calls::expand_varargs(&mut params, args.len())?;
             }
-            solver.lift_arguments(ctx, args, &params)?;
+            if params.len() != args.len() {
+                return None;
+            }
+            for (arg, param) in args.iter().zip(&params) {
+                let elem = match param {
+                    Type::Array(t, _) => t,
+                    _ => param,
+                };
+                // Remember the first lower bound added directly by this
+                // argument. Incorporation can append more in the same step.
+                let before = ivar(elem).map(|a| (a, solver.vars[a].lower.len()));
+                solver.operand(ctx, arg, param)?;
+                if let Some((a, index)) = before && solver.vars[a].lower.len() > index {
+                    direct.push((a, index));
+                }
+            }
         }
     }
     solver.incorporate_declared(0..own)?;
@@ -1751,6 +1767,38 @@ pub(in crate::compile) fn nested_target_error(
         solver.reduce_deferred(ctx);
         if solver.solve().is_some() {
             return None;
+        }
+    } else if let Some((i, kind, Bound::Lower)) = solver.failure {
+        // A target constraint on A can fail while propagating it to
+        // a lifted X with X = A or X <: A. javac reports the conflicting
+        // bounds on A, including those contributed by the nested call.
+        let outer = |a: usize| a < own && result.direct_arguments().contains(&inference(a));
+        if i >= own && matches!(kind, Bound::Eq | Bound::Upper) {
+            let var = &solver.vars[i];
+            if let Some(a) = var.eq.iter().filter_map(ivar).find(|&a| outer(a))
+                && solver.vars[a].bounds(kind).iter().any(|t| proper(t) && !is_object(t))
+            {
+                solver.failure = Some((a, kind, Bound::Lower));
+            } else if kind == Bound::Upper
+                && let Some(a) = var.upper.iter().filter_map(ivar).find(|&a| outer(a))
+                && solver.vars[a].eq.iter().any(proper)
+            {
+                solver.failure = Some((a, Bound::Eq, Bound::Lower));
+            }
+        }
+        // javac adds direct arguments before incorporating the bounds
+        // of nested variables, then prints the newest bounds first.
+        if let Some((a, _, _)) = solver.failure && outer(a) {
+            let lower = &mut solver.vars[a].lower;
+            let mut ordered = lower.to_vec();
+            let mut next = 0;
+            for (x, index) in direct {
+                if x == a && index >= next && index < ordered.len() {
+                    ordered[next..=index].rotate_right(1);
+                    next += 1;
+                }
+            }
+            *lower = ordered.into();
         }
     }
     let clauses = solver.failure_clauses()?;

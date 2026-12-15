@@ -3285,3 +3285,23 @@ class Second {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn lifted_argument_conflicts_are_reported_on_the_target_variable() {
+    let errors = compare_diagnostics(
+        "lifted-target-lower-order",
+        &[("Test.java", r#"class Test {
+    static class Field<B> {}
+    static <X> Field<X> field(X x) { return null; }
+    static <Y> Field<Y>[] fields(Y[] y) { return null; }
+    static <A> Field<A> pick(Field<A> f, A a) { return null; }
+    static <A> Field<A> rev(A a, Field<A> f) { return null; }
+    static <P> Field<P> first(P p) { return pick(field(p), "s"); }
+    static <P> Field<P> last(P p) { return rev("s", field(p)); }
+    static <P> Field<P> array(P p, P[] ps) { return pick(field(p), fields(ps)); }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds: A,").count(), 3);
+    assert_eq!(errors.matches("compiler.misc.lower.bounds: P,java.lang.String").count(), 2);
+}
