@@ -744,6 +744,9 @@ struct Context<'a, 'p> {
     /// no code for them without `-g`.
     virtual_locals: HashMap<String, usize>,
     probing_types: bool,
+    // A missing call never reaches emission of its actual arguments.
+    // Its argument probes perform the final check for these warnings.
+    argument_warnings: bool,
     /// A probe for the assignments of an expression, which a cached type skips.
     probing_assignments: bool,
     /// Whether a yielded condition, by address and position, assigns in one outcome only.
@@ -919,6 +922,7 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::default(),
             virtual_locals: HashMap::default(),
             probing_types: false,
+            argument_warnings: false,
             probing_assignments: false,
             one_outcome: HashMap::default(),
             nested_argument_reason: None,
@@ -4929,6 +4933,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = false;
             probe.diagnostics = Some(errors);
+            probe.argument_warnings = self.pool.emitting && !self.probing_types;
             if !probe.report_reference_argument_errors(arg) {
                 let _ = probe.check_erroneous_initializer(arg);
             }
@@ -5739,6 +5744,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
             }
+        }
+        if self.pool.emitting || self.argument_warnings {
             crate::lint::api::method(
                 self.classes,
                 self.class,
@@ -7097,6 +7104,7 @@ impl<'a, 'p> Context<'a, 'p> {
             pool.emitting = !raw;
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = probing_types;
+            probe.argument_warnings = self.pool.emitting && !self.probing_types;
             probe.diagnostics = raw.then_some(&mut diagnostics);
             if raw {
                 if let Expr::Lambda(lambda) = arg {

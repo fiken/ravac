@@ -762,7 +762,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         diagnostics::BodyError::AnonymousConstructor { after_super, .. } => {
                             after_super
                         }
-                        diagnostics::BodyError::TargetMismatch { order, .. }
+                        diagnostics::BodyError::InvocationAfterArguments(_, order)
+                        | diagnostics::BodyError::TargetMismatch { order, .. }
                         | diagnostics::BodyError::ConstructorPlacement(_, order) => order,
                         _ => error.offset,
                     };

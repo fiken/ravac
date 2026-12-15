@@ -1547,3 +1547,30 @@ fn raw_warning_limit_preserves_member_of_generic_owner_across_files() {
         &["-Xlint:rawtypes", "-Xmaxwarns", "1", "-Werror"],
     );
 }
+
+#[test]
+fn unresolved_calls_keep_argument_warnings_and_summary_notes() {
+    for flags in [&[][..], &["-Xlint:unchecked,deprecation"]] {
+        compare_diagnostics(
+            "unresolved-bad-argument",
+            &[("Bad.java", r#"import java.util.List;
+class Bad {
+    List raw;
+    void test() {
+        absent((List<String>) raw);
+    }
+}"#)],
+            flags,
+        );
+        compare_diagnostics(
+            "unresolved-old-argument",
+            &[("Old.java", r#"class Old {
+    <T extends Missing> T create(Class<T> type) throws Exception {
+        T instance = (Missing) type.newInstance();
+        return instance;
+    }
+}"#)],
+            flags,
+        );
+    }
+}

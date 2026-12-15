@@ -393,7 +393,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("invalid cast from {actual:?} to {ty:?}"));
         };
         self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
-        if self.pool.emitting && unchecked {
+        if (self.pool.emitting || self.argument_warnings) && unchecked {
             let from = types::capture_value(self.classes, actual.clone(), value);
             self.classes
                 .warnings

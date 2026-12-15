@@ -296,6 +296,16 @@ impl Context<'_, '_> {
         known: Option<&[Type]>,
         diagnostic: usize,
     ) -> Option<Vec<Argument<'e>>> {
+        self.probe_arguments(args, known, diagnostic, false)
+    }
+
+    fn probe_arguments<'e>(
+        &self,
+        args: &'e [Expr],
+        known: Option<&[Type]>,
+        diagnostic: usize,
+        warnings: bool,
+    ) -> Option<Vec<Argument<'e>>> {
         let mut diagnostic_line = None;
         let mut position = |offset| {
             let offset = self
@@ -336,7 +346,12 @@ impl Context<'_, '_> {
                         .cloned()
                         .or_else(|| match expr {
                             Expr::Conditional(..) | Expr::Switch(_) => self.evidence(expr),
-                            _ => self.type_probe(&mut Pool::default()).expr(expr).ok(),
+                            _ => {
+                                let mut pool = Pool::default();
+                                let mut probe = self.type_probe(&mut pool);
+                                probe.argument_warnings = warnings;
+                                probe.expr(expr).ok()
+                            }
                         });
                     // javac defers a poly conditional and displays its position.
                     let display = match expr {
@@ -1770,7 +1785,8 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(false);
         }
-        let Some(actual) = self.diagnostic_arguments(args, None, site.selector) else {
+        let before = self.classes.warnings.borrow().len();
+        let Some(actual) = self.probe_arguments(args, None, site.selector, self.pool.emitting) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
         if matches!(ty, Some(Type::Variable(name, bound))
@@ -1812,11 +1828,19 @@ impl<'a> Context<'a, '_> {
             explicit,
             &actual,
         );
+        // Standalone argument warnings precede lookup of the method.
+        let warned = self.classes.warnings.borrow().len() > before
+            && !args.iter().any(deferred_argument);
         if self.diagnostics.is_some() {
-            self.case_error(site.selector, BodyError::Invocation(message))?;
+            let error = if warned {
+                BodyError::InvocationAfterArguments(message, site.end)
+            } else {
+                BodyError::Invocation(message)
+            };
+            self.case_error(site.selector, error)?;
         } else {
             self.classes.plain_attr.borrow_mut().push((
-                site.selector,
+                if warned { site.end } else { site.selector },
                 Some(site.selector),
                 crate::diagnostics::keys::Message::from(text).with_raw(&message),
             ));
