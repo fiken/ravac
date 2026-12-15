@@ -6594,3 +6594,57 @@ fn member_wildcard_bounds_follow_the_order_of_enclosing_formals() {
     let errors = compare_diagnostics("member-wildcard", &[("Member.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.").count(), 2);
 }
+
+#[test]
+fn a_linked_lambda_can_forward_a_result_independent_of_its_parameter() {
+    let output = compare_program(
+        "linked-callback-forward",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "sequence"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(String x) { return "string"; }
+    static String other(Object x) { return "object"; }
+    static String other(java.io.Serializable x) { return "serializable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(arr(), null, x -> thru(str()))));
+        System.out.println(choose(link(nums(), null, x -> fwd(null))));
+        System.out.println(other(link(nums(), null, x -> bounded(list()))));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nstring\nserializable\n");
+}
+
+#[test]
+fn a_bound_on_the_forwarding_method_can_invalidate_a_conditional_branch() {
+    let workspace = Workspace::new("linked-callback-bound");
+    let file = workspace.0.join("Reject.java");
+    std::fs::write(&file, r#"import java.util.function.Function;
+class Reject {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(Double x) {}
+    void call(boolean b) { pick(b ? link(en(), null, x -> bounded(null)) : null); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Reject.java:8:41: compiler.err."), "{errors}");
+    }
+}

@@ -3181,7 +3181,8 @@ impl<'a> Context<'a, '_> {
                         // The standalone type of the first call may be narrower
                         // than the type inferred jointly with a lambda. Keep
                         // the selected overload's target while lifting that call.
-                        infer_target(Some(target)).or_else(|| {
+                        let linked = infer::linked_callback_target(self, method, receiver_type, args, target);
+                        linked.or_else(|| infer_target(Some(target))).or_else(|| {
                             if index > 0 && matches!(args[0], Expr::Call(..))
                                 && let Expr::Lambda(l) = arg
                                 && (l.params.is_empty()

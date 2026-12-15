@@ -2770,6 +2770,73 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
+// For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
+// null supplies no lower bound on U. A lambda returning f(factory())
+// independently of its parameter can use the joint invocation target.
+// The standalone type of the first argument can be too narrow for U.
+pub(in crate::compile) fn linked_callback_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<Type> {
+    let [Expr::Call(_, _, first_args, None, _), Expr::Null, Expr::Lambda(lambda)] = args else {
+        return None;
+    };
+    let Type::Object(name) = target else { return None; };
+    let LambdaBody::Value(body) = &lambda.body else { return None; };
+    let Expr::Call(None, call, values, None, _) = &body.expr else { return None; };
+    if !first_args.is_empty() || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+        || method.flags & VARARGS != 0
+        || !(matches!(values.as_slice(), [Expr::Null])
+            || matches!(values.as_slice(), [Expr::Call(None, _, a, None, _)] if a.is_empty()))
+        || ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let [first, other, formal] = params.as_slice() else { return None; };
+    let r = ivar(&result)?;
+    let mid = solver.declared_parent(r)?;
+    let t = solver.declared_parent(mid)?;
+    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+    if ivar(first) != Some(t) || ivar(other) != Some(mid)
+        || inputs.as_slice() != std::slice::from_ref(other) || output != result
+        || !solver.vars[t].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+    {
+        return None;
+    }
+    if !is_object(target) {
+        // Parameterized bounds on X in <X> X f(X) can constrain the
+        // inner call independently, even when the enclosing target fits.
+        let (site, methods) = invoked_methods(ctx, None, call, values)?;
+        let [forward] = methods.as_slice() else { return None; };
+        let mut probe = Solver::new(ctx.classes);
+        let sig = probe.method_type(forward.owner, site.as_ref(), forward)?;
+        let x = ivar(&sig.result)?;
+        if sig.params.as_slice() != std::slice::from_ref(&sig.result)
+            || !probe.vars[x].upper.iter().all(|ty| matches!(ty, Type::Object(_)))
+        {
+            return None;
+        }
+        return driver_argument_target(ctx, method, receiver, args, target, 2);
+    }
+    // An Object target adds no constraints. Use it throughout the
+    // chain only when the inner call can forward its input unchanged.
+    // A reversed declaration can still select a more specific overload
+    // in ordinary inference, even with the same subtype constraints.
+    if !(t < mid && mid < r) || !forwarded_chain_result(ctx, &body.expr, ChainResult::Nullary) {
+        return None;
+    }
+    let mut values = vec![None; solver.vars.len()];
+    for i in [t, mid, r] { values[i] = Some(object()); }
+    let substituted = substitute(formal, &values);
+    proper(&substituted).then_some(substituted)
+}
+
 // In <T,U extends T,V extends U> V call(T,Function<U,U>), the
 // callback input and output constrain an intermediate variable. Do
 // not fix it using the standalone type of the first invocation.
