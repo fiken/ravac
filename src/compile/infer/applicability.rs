@@ -2120,6 +2120,23 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            if !ctx.probing_types
+                && let Some((i, actual)) = attempt.dependent_lower_conflict(self.vars.len())
+                && let Some(index) = params.iter().position(|p| ivar(p) == Some(i))
+            {
+                let detail = format!(
+                    "(compiler.misc.inconvertible.types: {}, {})",
+                    attempt.show(&actual), attempt.vars[i].name,
+                );
+                rejection = Rejection {
+                    reason: Some(argument_inference_error(
+                        &attempt.vars, expand && index + 1 >= method.params.len(), detail,
+                    )),
+                    plain: None,
+                    unsolvable: true,
+                };
+                continue;
+            }
             // Commit the rejection during attribution. A probe for a nested
             // argument must not silently discard the enclosing overload.
             if !ctx.probing_types

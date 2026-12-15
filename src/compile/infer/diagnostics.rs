@@ -636,7 +636,7 @@ fn variable_names<'a>(variables: impl IntoIterator<Item = &'a SharedVar>) -> Str
         .join(",")
 }
 
-fn argument_inference_error<'a>(
+pub(super) fn argument_inference_error<'a>(
     variables: impl IntoIterator<Item = &'a SharedVar>,
     varargs: bool,
     reason: String,

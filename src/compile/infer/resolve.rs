@@ -389,6 +389,37 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    /// If a sibling forces A to an incompatible class bound, javac rolls
+    /// back the whole node. B extends A then becomes a fresh variable and
+    /// a proper argument of B may no longer fit. Check the original node
+    /// before resolving individual variables loses that dependency.
+    pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type)> {
+        if own < 2 || self.vars.len() <= own || !self.deferred.is_empty()
+            || !(0..own).any(|i| {
+                let child = &self.vars[i];
+                child.lower.iter().any(proper)
+                    && child.upper.iter().take(child.declared_upper_count).any(|u| ivar(u).is_some())
+            })
+        {
+            return None;
+        }
+        let bad = self.upper_glb_violation(&self.proper_lowers(), false)?;
+        if bad < own || !self.vars[bad].lower.is_empty() {
+            return None;
+        }
+        let all = (0..self.vars.len()).collect::<Vec<_>>();
+        let node = self.merged_node(bad, &all);
+        let empty = vec![None; self.vars.len()];
+        if let Err(Uninferred::Lower(i, actual, _)) =
+            self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged)
+            && i < own
+        {
+            Some((i, actual))
+        } else {
+            None
+        }
+    }
+
     // A defaulted F extends E must not fix E before its other lower bounds
     // have contributed. Require a single such exception, whose inputs are
     // themselves inference variables bounded by RuntimeException.

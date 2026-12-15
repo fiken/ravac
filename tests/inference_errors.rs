@@ -3,6 +3,47 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn incompatible_siblings_cannot_supply_a_fresh_dependent_parameter() {
+    let errors = compare_diagnostics(
+        "incompatible-dependent-parameter",
+        &[("Siblings.java", r#"class Siblings {
+    static <X extends java.io.IOException> X io() { return null; }
+    static <X extends Number> X num() { return null; }
+    static <T> T id(T x) { return x; }
+    static <E extends Throwable, F extends E> F checked(E x, F y) throws F { return y; }
+    static <A, B extends A> B select(A a, B b) { return b; }
+    static <B extends A, A> B reverse(A a, B b) { return b; }
+    static Object test() { return checked(io(), new RuntimeException()); }
+    Object a = select(num(), "s");
+    Object b = reverse(num(), "s");
+    Object c = id(select(num(), "s"));
+}
+"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types").count(), 4);
+}
+
+#[test]
+fn dependent_parameters_with_a_common_bound_remain_applicable() {
+    let output = compare_program(
+        "compatible-dependent-parameter",
+        r#"package demo;
+public class Main {
+    static <X extends Number> X num() { return null; }
+    static <A, B extends A> B select(A a, B b) { return b; }
+    public static void main(String[] args) {
+        Integer n = select(num(), 42);
+        String s = select((Number) null, "s");
+        System.out.println(n + s);
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"42s\n");
+}
+
+#[test]
 fn nested_generic_throws_use_the_enclosing_inference() {
     let source = r#"package demo;
 public class Main {
