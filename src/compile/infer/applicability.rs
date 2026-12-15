@@ -1028,7 +1028,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             if matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
                 | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
                 || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty())
-                || !ctx.generic_overload && fixed_factory(ctx, arg, false)
+                || !ctx.generic_overload && fixed_factory(ctx, arg, FactoryUse::Forwarded)
             {
                 return true;
             }
@@ -1160,7 +1160,7 @@ fn chain_callback(
                 || forwarded_chain_result(ctx, part, ChainResult::Nullary)
                 || !ctx.generic_overload && input < mid && mid < result && solver.vars.len() == 3
                     && (params.len() == 1 || matches!(params, [_, u] if ivar(u) == Some(mid)))
-                    && fixed_factory(ctx, part, false))
+                    && fixed_factory(ctx, part, FactoryUse::Direct))
         })
 }
 
@@ -1173,7 +1173,7 @@ fn simple_branch_result(ctx: &Context<'_, '_>, part: &Expr) -> bool {
             | Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_)
             | Expr::String(_)] => return true,
         [arg @ Expr::Call(None, _, inner, None, _)]
-            if inner.is_empty() || !ctx.generic_overload && fixed_factory(ctx, arg, false) => {}
+            if inner.is_empty() || !ctx.generic_overload && fixed_factory(ctx, arg, FactoryUse::Forwarded) => {}
         _ => return false,
     }
     let Some((_, methods)) = invoked_methods(ctx, None, name, args) else { return false };
@@ -1369,7 +1369,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 simple_branch_result(ctx, part)
                     || !ctx.generic_overload && solver.vars.len() == 3
                         && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
-                        && fixed_factory(ctx, part, false)
+                        && fixed_factory(ctx, part, FactoryUse::Direct)
                     || solver.vars.len() == 3
                         && matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
                         && forwarded_chain_result(ctx, part, ChainResult::Nullary)
@@ -3020,10 +3020,17 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
+enum FactoryUse {
+    Direct,
+    Recursive,
+    Forwarded,
+}
+
 // A proper parameter cannot contribute inference bounds to a
 // factory's independent return variable. Calls with that shape
 // can be checked like a factory with no arguments.
-fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, recursive: bool) -> bool {
+fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, usage: FactoryUse) -> bool {
+    let recursive = matches!(usage, FactoryUse::Recursive);
     let Expr::Call(None, call, a, None, _) = part else { return false; };
     if !(recursive && a.is_empty())
         && !matches!(a.as_slice(), [Expr::Int(_) | Expr::String(_) | Expr::Null])
@@ -3036,12 +3043,23 @@ fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, recursive: bool) -> bool {
     if !a.is_empty() && method.flags & VARARGS != 0 { return false; }
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
-    ivar(&sig.result) == Some(0) && solver.vars.len() == 1
-        && (a.is_empty() || sig.params.iter().all(proper))
-        && (!recursive || solver.vars[0].recursive_upper(0))
-        && solver.vars[0].upper.iter().all(|ty| !recursive && is_object(ty)
-            || ty.declared_name().and_then(|n| ctx.classes.get(n).ok())
-                .is_some_and(|c| c.flags & INTERFACE != 0))
+    if ivar(&sig.result) != Some(0) || solver.vars.len() != 1
+        || !a.is_empty() && !sig.params.iter().all(proper)
+    {
+        return false;
+    }
+    let result = &solver.vars[0];
+    // With a separate output variable in the forwarding call, a
+    // proper class bound can stay local to its input.
+    if matches!(usage, FactoryUse::Forwarded) && !matches!(a.as_slice(), [Expr::Null])
+        && result.upper.iter().all(proper)
+    {
+        return true;
+    }
+    (!recursive || result.recursive_upper(0)) && result.upper.iter().all(|ty| {
+        !recursive && is_object(ty) || ty.declared_name().and_then(|n| ctx.classes.get(n).ok())
+            .is_some_and(|c| c.flags & INTERFACE != 0)
+    })
 }
 
 // For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
@@ -3073,7 +3091,7 @@ pub(in crate::compile) fn linked_callback_target(
         && specificity::lambda_results(lambda).iter().all(|expr| {
             specificity::all_results(expr, &mut |part| {
                 matches!(part, Expr::Null) || matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
-                    || fixed_factory(ctx, part, false)
+                    || fixed_factory(ctx, part, FactoryUse::Direct)
             })
         })
         && let Expr::Call(qual, input, prefix, None, _) = first_arg
@@ -3095,7 +3113,7 @@ pub(in crate::compile) fn linked_callback_target(
             specificity::all_results(expr, &mut |part| {
                 if matches!(part, Expr::Null) { return true; }
                 seen = true;
-                fixed_factory(ctx, part, true)
+                fixed_factory(ctx, part, FactoryUse::Recursive)
             })
         }) && seen {
             return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));

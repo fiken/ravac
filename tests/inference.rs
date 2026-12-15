@@ -6990,3 +6990,27 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nobject\n");
 }
+
+#[test]
+fn a_class_bound_on_an_independent_input_stays_local_to_the_factory() {
+    let output = compare_program(
+        "forwarded-class-factory",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Number> X number(int i) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V omit(T t,Function<U,V> f) { return f.apply(null); }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        for (boolean flag : new boolean[] {true, false}) {
+            System.out.println(pick(flag ? omit(val(), x -> flag ? low(number(1)) : null) : null));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\n");
+}
