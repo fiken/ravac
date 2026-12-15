@@ -1739,6 +1739,39 @@ fn isolated_returns(body: &[Statement], param: &str) -> bool {
     })
 }
 
+// An unbounded identity on the parameter or null adds no independent
+// bounds. A nested factory, even inside id(...), can introduce its own.
+fn forwards_parameter(ctx: &Context<'_, '_>, expr: &Expr, param: &str) -> bool {
+    let forwarded = |arg: &Expr| {
+        matches!(arg, Expr::Null) || matches!(arg, Expr::Name(n, _) if n == param)
+    };
+    forwarded(expr) || matches!(expr, Expr::Call(None, _, args, None, _)
+        if matches!(args.as_slice(), [arg] if forwarded(arg)) && identity_method(ctx, expr))
+}
+
+// At most one independent factory may constrain U. During attribution
+// only specialize the Object target when a forwarded result and a
+// factory meet. Returning V directly just repeats the declared V <: U.
+fn simple_parent_result(ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, attribution: bool) -> bool {
+    let param = &lambda.params[0];
+    let isolated = match &lambda.body {
+        LambdaBody::Value(_) => isolated_result(result, param),
+        LambdaBody::Block(body) => isolated_returns(body, param),
+    };
+    let mut factory = false;
+    let mut identity = false;
+    isolated && specificity::all_results(result, &mut |part| {
+        if forwards_parameter(ctx, part, param) {
+            identity |= matches!(part, Expr::Call(..));
+            return true;
+        }
+        if factory { return false; }
+        factory = true;
+        matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
+            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+    }) && (!attribution || identity && factory)
+}
+
 // The same test must drive overload resolution and argument attribution.
 // For a V -> U callback, null arms add no bound, and a factory returning
 // an interface-bounded variable can be checked against the fresh U.
@@ -1781,10 +1814,7 @@ fn independent_parent_callback(
     if isolated && results.iter().all(|expr| {
         specificity::all_results(expr, &mut |part| {
             forwarded = true;
-            let leaf = if let Expr::Call(None, _, args, None, _) = part
-                && let [arg] = args.as_slice() && identity_method(ctx, part)
-            { arg } else { part };
-            matches!(leaf, Expr::Null) || matches!(leaf, Expr::Name(n, _) if n == param)
+            forwards_parameter(ctx, part, param)
         })
     }) && forwarded {
         return true;
@@ -1879,22 +1909,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // order. An identity wrapper can still link a repeated T to
         // the target, so only propagate through it for a fresh U.
         // Multiple factories in separate arms can jointly constrain U.
-        let mut seen_factory = false;
         let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
-            && match &lambda.body {
-                LambdaBody::Value(_) => isolated_result(result, &lambda.params[0]),
-                LambdaBody::Block(body) => isolated_returns(body, &lambda.params[0]),
-            }
-            && specificity::all_results(result, &mut |part| match part {
-                Expr::Null => true,
-                Expr::Name(n, _) => n == &lambda.params[0],
-                // A receiver in the lambda can itself depend on V.
-                Expr::Call(None, _, a, None, _) if a.is_empty() && !seen_factory => {
-                    seen_factory = true;
-                    forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
-                }
-                _ => false,
-            });
+            && simple_parent_result(ctx, lambda, result, false);
         let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {
             forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
                 || !wrapped && recursive_factory(ctx, part).is_some_and(|factory| {
@@ -3929,6 +3945,15 @@ fn linked_target(
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
+        if solver.vars.len() > 3 && is_object(target)
+            && matches!(&args[1], Expr::Call(..))
+            && let [result] = specificity::lambda_results(l).as_slice()
+            && simple_parent_result(ctx, l, result, true)
+            && parent_callback_variables(ctx, &solver, &sig, args).is_some()
+            && recursive_factory(ctx, first).is_some()
+        {
+            return Some(Ok(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()])));
+        }
         if solver.vars.len() == 3 && is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
             return Some(Ok(substitute(sig.params.last()?, &[Some(object()), Some(object()), Some(object())])));
         }

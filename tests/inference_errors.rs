@@ -4219,6 +4219,34 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
 }
 
 #[test]
+fn identity_on_callback_parameter_does_not_constrain_the_overload() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Self<? extends X>> X key() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W,Z> V many(T t,U u,Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(Enum<?> x) { return "specific"; }
+    public static void main(String[] args) {
+        for (boolean flag : new boolean[] {true, false}) {
+            System.out.println(pick(many(key(), any(), x -> { return id(x); })));
+            System.out.println(pick(flag ? many(key(), any(), x -> flag ? id(x) : null) : null));
+            System.out.println(pick(many(key(), any(), x -> id(null))));
+            System.out.println(choose(flag ? null : many(up(), any(), x -> flag ? id(x) : val())));
+        }
+    }
+}"#;
+    assert_eq!(compare_program("callback-identity-parameter", source), b"object\n".repeat(8));
+}
+
+#[test]
 fn standalone_arguments_preserve_callback_bounds_in_generic_wrappers() {
     let source = r#"package demo;
 import java.util.function.Function;
