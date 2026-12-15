@@ -1191,6 +1191,16 @@ impl<'e> Solver<'_, '_, 'e> {
             root(&call.target);
             root(&call.actual);
         }
+        // When a supplier returns a call with a deferred callback, javac
+        // includes the returned call's result in the bounds it reports.
+        // Keep that variable as a root when minimizing the diagnostic.
+        if self.trace.is_some() && deferred < self.deferred.len()
+            && matches!(args.as_slice(), [Expr::Lambda(lambda)] if lambda.params.is_empty())
+            && let Some(r) = ivar(&result)
+            && (first..end).contains(&r)
+        {
+            roots.extend(self.vars[r].lower.iter().filter_map(ivar));
+        }
         roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
         self.minimize(first, roots);
         Some((result, std::ptr::from_ref(method.method) as usize, thrown))

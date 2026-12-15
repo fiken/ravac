@@ -3,6 +3,32 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn selected_argument_keeps_the_result_of_a_call_returned_by_a_lambda() {
+    let source = r#"import java.util.function.*;
+class Relay {
+    static <X extends Number> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object x) {}
+    static void pick(Iterable<?> x) {}
+    void valid() { pick(get(() -> first(map(null, x -> java.util.List.of()), null))); }
+    void test() { pick(get(() -> first(first(map(value(), x -> x), null), null))); }
+}
+"#;
+    let errors = compare_diagnostics("returned-callback-bounds", &[("Relay.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.upper.bounds: java.lang.Iterable<?>,T,T,java.lang.Object"));
+    let workspace = common::Workspace::new("returned-callback-plain");
+    std::fs::write(workspace.0.join("Relay.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Relay.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn fresh_callback_result_is_checked_against_the_selected_final_target() {
     let source = r#"import java.util.function.Function;
 class Scoped {

@@ -3998,12 +3998,18 @@ impl<'a> Context<'a, '_> {
             // when the standalone argument type happens to fit it.
             let forced_error = matches!(arg, Expr::Call(_, _, _, None, Some(site))
                 if self.forced_target_errors.contains(&site.arguments));
-            // Only retry failures from expect() against a still-generic
-            // target. Keep unrelated errors from the other conditional arm.
-            let generic_mismatch = typed.as_ref().is_err_and(|error| {
-                expected_signature(error).is_some_and(crate::signature::names_variable)
+            // Keep unrelated failures from the other conditional arm. For
+            // a direct callback argument, expect() can already name the
+            // chosen overload's parameter when a nested call fails.
+            let result_mismatch = typed.as_ref().is_err_and(|error| {
+                expected_signature(error).is_some_and(|expected| {
+                    crate::signature::names_variable(expected)
+                        || self.diagnostics.is_none()
+                            && matches!(arg, Expr::Call(_, _, _, None, _))
+                            && expected == target.signature()
+                })
             });
-            if (generic_mismatch || forced_error)
+            if (result_mismatch || forced_error)
                 && self.diagnostic_count() == before
                 && let Some(method) = selected.filter(|m| !m.generic() || m.fixed_parameters)
                 && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
