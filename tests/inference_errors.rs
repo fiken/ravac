@@ -4022,3 +4022,22 @@ class Main {
 }
 "#);
 }
+
+#[test]
+fn a_null_sibling_leaves_the_forwarded_result_unconstrained() {
+    let errors = compare_diagnostics("proper-input-null-sibling", &[("Test.java", r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X> X first(X a, X b) { return a; }
+    static <T,U extends T,V extends U> V call(T t, Function<Integer,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), x -> first(any(), null)) : null);
+        pick(call(val(), x -> first(null, any())));
+    }
+}
+"#)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+}

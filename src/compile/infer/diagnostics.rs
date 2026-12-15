@@ -1374,6 +1374,7 @@ pub(in crate::compile) fn linked_result_failure(
         match args.as_slice() {
             [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
             [arg] => leaf = arg,
+            [arg, Expr::Null] | [Expr::Null, arg] if fixed_input => leaf = arg,
             _ => return None,
         }
     }
@@ -1382,7 +1383,11 @@ pub(in crate::compile) fn linked_result_failure(
         // contribute an independent result variable. Further arguments
         // may settle the result before the lambda is checked.
         let Expr::Call(None, name, child, None, _) = body else { return None; };
-        if !matches!(child.as_slice(), [Expr::Call(_, _, inner, None, _)] if inner.is_empty()) {
+        let arg = match child.as_slice() {
+            [arg] | [arg, Expr::Null] | [Expr::Null, arg] => arg,
+            _ => return None,
+        };
+        if !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
             return None;
         }
         // A different input variable can fail its own declared bound.
@@ -1391,7 +1396,7 @@ pub(in crate::compile) fn linked_result_failure(
         let [wrapper] = methods.as_slice() else { return None; };
         let mut forwarding = Solver::new(ctx.classes);
         let sig = forwarding.method_type(wrapper.owner, site.as_ref(), wrapper)?;
-        if sig.params != [sig.result] { return None; }
+        if sig.params.len() != child.len() || !sig.params.iter().all(|p| *p == sig.result) { return None; }
     }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
