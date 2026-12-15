@@ -7404,3 +7404,27 @@ class Test {
         success(&mut compiler);
     }
 }
+
+#[test]
+fn forwarding_a_lambda_result_twice_keeps_the_switch_overload() {
+    compare_program("twice-forwarded-switch", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<? super U,? extends V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(switch (flag ? 1 : 0) {
+            case 1 -> call(sup(), null, x -> id(id(any())));
+            default -> null;
+        });
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+}

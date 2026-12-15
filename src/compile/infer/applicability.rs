@@ -985,6 +985,7 @@ enum ChainResult<'a> {
     Nullary,
     Identity(&'a str),
     Independent(&'a str),
+    Branch(&'a str),
 }
 
 // A call with signature <X> X id(X) passes the same constraint on to
@@ -999,6 +1000,9 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
         if args.is_empty() {
+            if matches!(mode, ChainResult::Branch(_)) {
+                return solver.vars.len() == 1 && solver.vars[result].upper.iter().all(is_object);
+            }
             if !matches!(mode, ChainResult::Nullary) { return false; }
             return solver.vars[result].upper.iter().all(|bound| {
                 is_object(bound) || bound.declared_name().is_some_and(|name| {
@@ -1030,7 +1034,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         {
             // low(x) can return a fresh subtype of x. An identity call
             // id(x) returns x itself and never enters this branch.
-            if let ChainResult::Independent(param) = mode
+            if let ChainResult::Independent(param) | ChainResult::Branch(param) = mode
                 && (matches!(arg, Expr::Name(n, _) if n == param)
                     || matches!(arg, Expr::New(_, args, false, _) if args.values.is_empty()))
             {
@@ -1049,6 +1053,11 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             expr = arg;
             continue;
         }
+        // A second variable bounded by X can still constrain X when
+        // the overload target reaches a nested identity invocation.
+        if matches!(mode, ChainResult::Branch(_)) && solver.vars.len() != 1 {
+            return false;
+        }
         if sig.params != [sig.result] || !solver.vars[result].upper.iter().all(is_object) {
             return false;
         }
@@ -1057,7 +1066,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
     match mode {
         ChainResult::Nullary => false,
         ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
-        ChainResult::Independent(_) => matches!(expr, Expr::Null),
+        ChainResult::Independent(_) | ChainResult::Branch(_) => matches!(expr, Expr::Null),
     }
 }
 
@@ -1405,6 +1414,10 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if !specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| {
                 simple_branch_result(ctx, part)
+                    || solver.vars.len() == 3 && !ctx.generic_overload
+                        && matches!(part, Expr::Call(_, _, args, None, _)
+                            if matches!(args.as_slice(), [Expr::New(..) | Expr::Call(..)]))
+                        && forwarded_chain_result(ctx, part, ChainResult::Branch(&lambda.params[0]))
                     || matches!(part, Expr::Call(_, _, args, None, _)
                         if matches!(args.as_slice(), [_, Expr::Null] | [Expr::Null, _]))
                         && (forwarded_chain_result(ctx, part, ChainResult::Nullary)
