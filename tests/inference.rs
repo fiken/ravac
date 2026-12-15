@@ -6003,3 +6003,44 @@ class Main {
     );
     assert_eq!(output, b"OONNNN");
 }
+
+#[test]
+fn an_independent_supplier_result_can_take_a_bounded_factory_input() {
+    let output = compare_program(
+        "bounded-factory-supplier",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends java.util.ArrayList<X>> X array() { return null; }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(feed(array(), () -> low(fixed()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\n");
+}
+
+#[test]
+fn an_overload_target_does_not_constrain_a_variable_declared_in_the_callback() {
+    let output = compare_program(
+        "overload-callback-chain",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X, Y extends X, Z extends Y> X thru(X x) { return x; }
+    static <T, U extends T, V extends U> V join(T t, U u, Supplier<V> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(join("s", null, () -> thru(str()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\n");
+}

@@ -88,10 +88,14 @@ impl Solver<'_, '_, '_> {
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
-    fn dependent_chain(&self) -> bool {
+    fn dependent_chain(&self, result: Option<usize>) -> bool {
         self.vars.iter().enumerate().any(|(i, var)| {
             if var.has_upper_target() && var.lower.is_empty()
                 && let Some(mid) = self.declared_parent(i)
+                // A chain such as Z extends Y extends X can also come from
+                // a nested callback result. Its bounds already flow into the
+                // invocation result and do not constrain the callback input.
+                && result.is_none_or(|r| !self.vars[r].lower.contains(&inference(i)))
                 // An independent, unbounded callback result may also
                 // flow into the intermediate variable. A concrete upper
                 // bound there still needs ordinary resolution.
@@ -136,8 +140,7 @@ impl Solver<'_, '_, '_> {
     }
 
     fn separate_input(&self, result: usize, input: usize, start: usize) -> bool {
-        self.vars[input].recursive_upper(input)
-            && !self.vars[result].lower.contains(&inference(input))
+        !self.vars[result].lower.contains(&inference(input))
             && self.vars[input].upper.iter().filter_map(ivar).any(|parent| {
                 parent >= start && self.vars[parent].lower.iter().filter_map(ivar).any(|output| {
                     self.declared_parent(output) == Some(parent)
@@ -157,7 +160,8 @@ impl Solver<'_, '_, '_> {
                     matches!(bound, Type::Object(name) if !is_object(bound)
                         && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
                         && !self.assignable(target, bound)
-                        && !result.is_some_and(|r| self.separate_input(r, start + i, start)))
+                        && !result.is_some_and(|r| var.recursive_upper(start + i)
+                            && self.separate_input(r, start + i, start)))
                 })
         })
     }
@@ -1171,7 +1175,7 @@ pub(super) fn arguments_applicable<'e>(
     if reduced && resolve && solver.vars.len() >= 4
         && let [arg @ Expr::Call(_, _, inner, None, _)] = args
         && matches!(inner.last(), Some(Expr::Lambda(_)))
-        && solver.dependent_chain()
+        && solver.dependent_chain(nested_result)
         && chain_argument(ctx, arg)
         && !fresh::FreshVariables::bounded(
             solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],
@@ -2499,7 +2503,8 @@ pub(in crate::compile) fn supplier_target(
                 return None;
             }
         } else if !var.upper.iter().take(var.declared_upper_count).all(is_object)
-            && !solver.separate_input(r, i, start)
+            && !(solver.separate_input(r, i, start)
+                && (var.recursive_upper(i) || var.lower.is_empty() && var.eq.is_empty()))
         {
             return None;
         }
