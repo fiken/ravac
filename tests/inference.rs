@@ -6896,3 +6896,40 @@ class Main {
     );
     assert_eq!(output, b"serializable\nrunnable\nrunnable\nrunnable\n");
 }
+
+#[test]
+fn recursive_interface_results_keep_the_object_overload_across_branches() {
+    let output = compare_program(
+        "recursive-interface-branches",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <T,U extends T,V extends U> V omit(T t, Function<U,V> f) { return f.apply(null); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    static <E extends Number> String generic(E x) { return "number"; }
+    static String generic(Object x) { return "object"; }
+    static String single(Object x) { return "single"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(sup(), null, x -> val())));
+        System.out.println(pick(link(arr(), null, x -> { return val(); })));
+        for (boolean flag : new boolean[] {true, false}) {
+            System.out.println(pick(flag ? omit(sup(), x -> val()) : null));
+            System.out.println(pick(switch (flag ? 1 : 0) {
+                case 1 -> link(arr(), null, x -> sup());
+                default -> null;
+            }));
+            System.out.println(pick(flag ? omit(sup(), x -> { if (flag) return null; return val(); }) : null));
+            System.out.println(generic(pick(flag ? omit(sup(), x -> flag ? val() : null) : null)));
+            System.out.println(single(link(arr(), null, x -> flag ? sup() : null)));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\nobject\nobject\nobject\nobject\nsingle\nobject\nobject\nobject\nobject\nsingle\n");
+}

@@ -780,6 +780,8 @@ struct Context<'a, 'p> {
     /// A generic invocation checks an argument against a fixed formal.
     /// The enclosing inference cannot supply a target variable for this argument.
     fixed_generic_argument: bool,
+    // A generic overload can supply further bounds on a nested callback.
+    generic_overload: bool,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
@@ -961,6 +963,7 @@ impl<'a, 'p> Context<'a, 'p> {
             argument_call: None,
             argument_selector: None,
             fixed_generic_argument: false,
+            generic_overload: false,
             loose_applicability: false,
             thrown: None,
             uncaught: None,
@@ -1605,7 +1608,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             ArgumentStorage::Buffers
                         };
-                        saved = self.save_call_arguments(args, &params, storage)?;
+                        saved = self.save_call_arguments(args, &params, storage, &candidates)?;
                         saved.names.as_slice()
                     } else {
                         args
@@ -2523,7 +2526,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
-        self.fixed_generic_argument.hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload).hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -4579,6 +4582,16 @@ impl<'a, 'p> Context<'a, 'p> {
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         self.target_call(receiver, name, args, None, None, CallContext::Infer)
     }
+    // Only the nearest overload set can constrain the target of
+    // this argument. A nested single call keeps the enclosing context.
+    fn has_generic_overload(&self, candidates: &[calls::Candidate<'_>]) -> bool {
+        if candidates.len() > 1 {
+            candidates.iter().any(|m| m.generic())
+        } else {
+            self.generic_overload
+        }
+    }
+
     fn branch_parameters(
         &mut self,
         owner: &'a Class,
@@ -4651,6 +4664,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     || args.iter().zip(&params.params).any(|(expr, ty)| {
                         let mut pool = Pool::default();
                         let mut ctx = self.type_probe(&mut pool);
+                        ctx.generic_overload = self.has_generic_overload(candidates);
                         ctx.captured_calls.extend(params.captured.iter().cloned());
                         ctx.checked_argument(expr, ty, None).is_err()
                     })
@@ -4865,11 +4879,15 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         parameters: &BranchParameters,
         storage: ArgumentStorage,
+        candidates: &[calls::Candidate<'_>],
     ) -> Result<SavedCallArguments> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
+        let previous = self.generic_overload;
+        self.generic_overload = self.has_generic_overload(candidates);
         let result = self.spill_call_arguments(args, parameters, storage);
+        self.generic_overload = previous;
         self.captured_calls.truncate(start);
         result
     }
@@ -5660,7 +5678,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types, storage)?;
+            saved = self.save_call_arguments(args, &parameter_types, storage, &candidates)?;
             self.code.release(self.code.held_count() - held);
             branch_selected = parameter_types.selected;
             if let Some((slot, ty)) = receiver {
@@ -6223,12 +6241,12 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let stacked = !args.iter().any(Expr::contains_switch);
             if stacked {
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers, candidates)?;
             } else {
                 let ty = Type::Object(binary.into());
                 let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals, candidates)?;
                 self.code.load(slot, &ty)?;
                 self.code
                     .mark_uninitialized_local(self.slot_at(scope), allocation);
@@ -10031,6 +10049,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         probe.fixed_generic_argument = self.fixed_generic_argument;
+        probe.generic_overload = self.generic_overload;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.
         self.probes.get_or_init(Default::default);

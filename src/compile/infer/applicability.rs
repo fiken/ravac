@@ -1252,13 +1252,23 @@ pub(super) fn linked_variables(
     solver: &Solver<'_, '_, '_>,
     sig: &MethodType,
 ) -> Option<(usize, usize, usize)> {
-    let [first, other, formal] = sig.params.as_slice() else { return None; };
+    if sig.params.len() != 3 { return None; }
+    linked_callback_variables(ctx, solver, sig)
+}
+
+// The same dependency exists if the parameter of type U is omitted.
+fn linked_callback_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+) -> Option<(usize, usize, usize)> {
+    let [first, middle @ .., formal] = sig.params.as_slice() else { return None; };
     let r = ivar(&sig.result)?;
     let mid = solver.declared_parent(r)?;
     let t = solver.declared_parent(mid)?;
     let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
-    if ivar(first) != Some(t) || ivar(other) != Some(mid)
-        || inputs.as_slice() != std::slice::from_ref(other) || output != sig.result
+    if ivar(first) != Some(t) || middle.len() > 1 || middle.first().is_some_and(|p| ivar(p) != Some(mid))
+        || !matches!(inputs.as_slice(), [input] if ivar(input) == Some(mid)) || output != sig.result
         || !solver.vars[t].upper.iter().all(is_object)
         || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
     {
@@ -1350,7 +1360,12 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 });
         }
         if !specificity::lambda_results(lambda).iter().all(|e| {
-            specificity::all_results(e, &mut |part| simple_branch_result(ctx, part))
+            specificity::all_results(e, &mut |part| {
+                simple_branch_result(ctx, part)
+                    || solver.vars.len() == 3
+                        && matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                        && forwarded_chain_result(ctx, part, ChainResult::Nullary)
+            })
         }) {
             return false;
         }
@@ -2997,6 +3012,18 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
+fn recursive_interface_call(ctx: &Context<'_, '_>, part: &Expr) -> Option<()> {
+    let Expr::Call(None, call, a, None, _) = part else { return None; };
+    if !a.is_empty() { return None; }
+    let (site, methods) = invoked_methods(ctx, None, call, a)?;
+    let [last] = methods.as_slice() else { return None };
+    let mut to = Solver::new(ctx.classes);
+    let y = ivar(&to.method_type(last.owner, site.as_ref(), last)?.result)?;
+    (to.vars.len() == 1 && to.vars[y].recursive_upper(y)
+        && to.vars[y].upper.iter().all(|ty| ty.declared_name()
+            .and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE != 0))).then_some(())
+}
+
 // For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
 // null supplies no lower bound on U. A lambda returning f(factory())
 // independently of its parameter can use the joint invocation target.
@@ -3008,7 +3035,10 @@ pub(in crate::compile) fn linked_callback_target(
     args: &[Expr],
     target: &Type,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
-    let [first_arg, Expr::Null, Expr::Lambda(lambda)] = args else { return None; };
+    let (first_arg, lambda) = match args {
+        [first, Expr::Lambda(lambda)] | [first, Expr::Null, Expr::Lambda(lambda)] => (first, lambda),
+        _ => return None,
+    };
     let numeric = matches!(first_arg, Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_));
     if !matches!(first_arg, Expr::Call(_, _, a, None, _) if a.is_empty())
         && !(numeric && !is_object(target))
@@ -3016,6 +3046,41 @@ pub(in crate::compile) fn linked_callback_target(
         return None;
     }
     let Type::Object(name) = target else { return None; };
+    // A fresh result bounded only by interfaces can coexist with
+    // the lifted input. Object adds no extra constraint on either.
+    if !ctx.generic_overload && is_object(target) && !numeric && method.flags & VARARGS == 0
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && specificity::lambda_results(lambda).iter().all(|expr| {
+            specificity::all_results(expr, &mut |part| {
+                matches!(part, Expr::Null) || matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
+            })
+        })
+        && let Expr::Call(qual, input, prefix, None, _) = first_arg
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let (t, mid, r) = linked_callback_variables(ctx, &solver, &sig)?;
+        if sig.params.len() != args.len() || solver.vars.len() != 3 || !(t < mid && mid < r) {
+            return None;
+        }
+        let formal = sig.params.last()?;
+        let (site, methods) = invoked_methods(ctx, qual.as_deref(), input, prefix)?;
+        let [first] = methods.as_slice() else { return None };
+        let mut from = Solver::new(ctx.classes);
+        let x = ivar(&from.method_type(first.owner, site.as_ref(), first)?.result)?;
+        if from.vars.len() != 1 || !from.vars[x].recursive_upper(x) { return None; }
+        let mut seen = false;
+        if specificity::lambda_results(lambda).iter().all(|expr| {
+            specificity::all_results(expr, &mut |part| {
+                if matches!(part, Expr::Null) { return true; }
+                seen = true;
+                recursive_interface_call(ctx, part).is_some()
+            })
+        }) && seen {
+            return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
+        }
+    }
+    if args.len() != 3 { return None; }
     let LambdaBody::Value(body) = &lambda.body else { return None; };
     let leaf = sole_non_null_result(&body.expr)?;
     let Expr::Call(None, call, values, None, _) = leaf else { return None; };

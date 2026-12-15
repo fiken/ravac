@@ -4366,7 +4366,10 @@ impl<'a> Context<'a, '_> {
         // mismatch in expect. Keep any earlier, more specific diagnostic.
         let before = self.diagnostic_count();
         let plain = self.classes.plain_attr.borrow().len();
+        let previous = self.generic_overload;
+        self.generic_overload = self.has_generic_overload(methods);
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
+        self.generic_overload = previous;
         if selected.as_ref().is_err_and(|error| {
             expected_signature(error).is_some_and(|ty| ty.starts_with('T') && crate::signature::names_variable(ty))
         }) && self.pool.emitting && !self.probing_types && self.diagnostic_count() == before
