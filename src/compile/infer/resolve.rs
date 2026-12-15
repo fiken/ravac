@@ -34,6 +34,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// `a` and the unresolved variables it depends on transitively.
     pub(super) fn cycle(&self, a: usize, remaining: &[usize]) -> Vec<usize> {
+        self.walk_cycle(a, remaining, |_, _| {})
+    }
+
+    fn walk_cycle(
+        &self,
+        a: usize,
+        remaining: &[usize],
+        mut edge: impl FnMut(usize, usize),
+    ) -> Vec<usize> {
         let mut available = vec![false; self.vars.len()];
         for &i in remaining {
             available[i] = true;
@@ -46,6 +55,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
                 visit(t, &mut |d| {
                     if d < available.len() && std::mem::take(&mut available[d]) {
+                        edge(b, d);
                         set.push(d);
                     }
                 });
@@ -59,14 +69,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// may pass through resolved variables, so reverse the full graph once.
     fn closed_cycle(&self, a: usize, remaining: &[usize]) -> bool {
         // A dense bound set often has a direct path back from every remaining variable.
+        let direct = |d: usize, target: &Type| {
+            let v = &self.vars[d];
+            v.upper.contains(target) || v.lower.contains(target) || v.eq.contains(target)
+        };
         let me = inference(a);
-        if remaining.iter().all(|&d| {
-            d == a || self.vars[d].upper.contains(&me) || self.vars[d].lower.contains(&me)
-                || self.vars[d].eq.contains(&me)
-        }) {
+        if remaining.iter().all(|&d| d == a || direct(d, &me)) {
             return true;
         }
-        let cycle = self.cycle(a, remaining);
+        // In a chain of plain bounds each edge has a reverse. Test the
+        // discovery edges first: they alone give every variable a path back.
+        let mut reciprocal = true;
+        let cycle = self.walk_cycle(a, remaining, |from, to| {
+            reciprocal = reciprocal && direct(to, &inference(from));
+        });
+        if reciprocal {
+            return true;
+        }
         if cycle.len() <= 3 {
             return cycle[1..].iter().all(|&d| self.depends_on(d, a));
         }
@@ -1472,6 +1491,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {
         (0..self.vars.len()).find(|&v| {
             if self.vars[v].capture.is_some() || self.vars[v].upper.len() < 2 {
+                return false;
+            }
+            // A single concrete class among resolved direct bounds cannot
+            // produce a glb conflict. Keep the general path for nested types.
+            let mut class = None;
+            if self.vars[v].upper.iter().all(|t| {
+                let bound = if let Some(i) = ivar(t) {
+                    let Some(Some(value)) = values.get(i) else { return true };
+                    value
+                } else {
+                    t
+                };
+                let Type::Object(name) = bound else { return false };
+                is_object(bound) || *class.get_or_insert(name) == name
+            }) {
                 return false;
             }
             use std::borrow::Cow;
