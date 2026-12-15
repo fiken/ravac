@@ -54,21 +54,22 @@ impl Bounds {
 
     /// Rebuild a lifted list at a different variable offset. Preserve chunk
     /// boundaries, so indexing and the next push see the same layout.
-    pub(super) fn remap(&self, map: impl Fn(&Type) -> Type) -> Self {
+    pub(super) fn remap(&self, shift: impl Fn(usize) -> usize, map: impl Fn(&Type) -> Type) -> Self {
         let mut result = Self {
             chunks: Vec::with_capacity(self.chunks.len()),
             len: self.len,
             variables: Vec::with_capacity(self.variables.len()),
         };
         for chunk in &self.chunks {
-            let mut copy = Vec::with_capacity(chunk.len());
-            for t in chunk.iter() {
-                let t = map(t);
-                if let Some(i) = ivar(&t) {
-                    result.index(i);
+            let copy: Vec<_> = chunk.iter().map(|t| {
+                if let Type::Inference(i) = t {
+                    let j = shift(*i as usize);
+                    result.index(j);
+                    inference(j)
+                } else {
+                    map(t)
                 }
-                copy.push(t);
-            }
+            }).collect();
             result.chunks.push(copy.into());
         }
         result

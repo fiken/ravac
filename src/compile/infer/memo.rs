@@ -306,6 +306,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 _ => crate::syntax::map_inference(t, &mut replace),
             }
         };
+        let renumber = |i| if own.contains(&i) { shift(i) } else { i };
         for var in &record.vars {
             if !moved {
                 self.vars.push(var.clone());
@@ -314,10 +315,10 @@ impl<'e> Solver<'_, '_, 'e> {
                     diamond_parameter: var.diamond_parameter,
                     binary: var.binary,
                     name: var.name.clone(),
-                    eq: var.eq.remap(map),
-                    upper: var.upper.remap(map),
+                    eq: var.eq.remap(renumber, map),
+                    upper: var.upper.remap(renumber, map),
                     declared_upper_count: var.declared_upper_count,
-                    lower: var.lower.remap(map),
+                    lower: var.lower.remap(renumber, map),
                     throws: var.throws,
                     capture: var.capture.clone(),
                 }.into());
