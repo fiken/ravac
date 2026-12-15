@@ -1407,7 +1407,7 @@ pub(in crate::compile) fn identity_overloads(
     arg: &Expr,
 ) -> bool {
     let Expr::Call(_, _, args, None, _) = arg else { return false };
-    let [Expr::Call(_, _, inner, None, _)] = args.as_slice() else { return false };
+    let Some(Expr::Call(_, _, inner, None, _)) = identity_operand(args) else { return false };
     if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
     let mut fallback = false;
     for m in methods {
@@ -1422,14 +1422,20 @@ pub(in crate::compile) fn identity_overloads(
             }
         }
     }
-    fallback
+    // A two-argument call can also convert the nested result. Only
+    // treat it as transparent when both parameters use the result variable.
+    fallback && (args.len() == 1 || identity_signature(ctx, arg))
 }
 
 // A non-overloaded <X> X id(X) lifts the inner result into the lower
 // bounds of X without adding any constraints on the callback.
 pub(super) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    matches!(arg, Expr::Call(_, _, args, None, _) if args.len() == 1)
+        && identity_signature(ctx, arg)
+}
+
+fn identity_signature(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
-    let [_] = args.as_slice() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
     let [method] = methods.as_slice() else { return false };
@@ -1439,12 +1445,23 @@ pub(super) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
-        && sig.params == [sig.result] && solver.vars[0].upper.iter().all(is_object)
+        && sig.params.len() == args.len() && sig.params.iter().all(|p| *p == sig.result)
+        && solver.vars[0].upper.iter().all(is_object)
+}
+
+fn identity_operand(args: &[Expr]) -> Option<&Expr> {
+    // A second parameter of the same variable contributes no lower
+    // bound when its argument is the null literal.
+    match args {
+        [inner] | [inner, Expr::Null] | [Expr::Null, inner] => Some(inner),
+        _ => None,
+    }
 }
 
 fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    identity_method(ctx, arg) && matches!(arg, Expr::Call(_, _, args, _, _)
-        if chain_argument(ctx, &args[0], ChainSite::Identity))
+    let Expr::Call(_, _, args, None, _) = arg else { return false };
+    let Some(inner) = identity_operand(args) else { return false };
+    identity_signature(ctx, arg) && chain_argument(ctx, inner, ChainSite::Identity)
 }
 
 pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {

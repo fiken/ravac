@@ -4219,6 +4219,29 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
 }
 
 #[test]
+fn null_in_either_position_keeps_the_identity_wrapper_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X> X any() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <X,Y> Y second(X x, Y y) { return y; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(first(call(num(), any(), x -> flag ? sup() : null), null)));
+        System.out.println(pick(first(null, call(num(), any(), x -> flag ? sup() : null))));
+        System.out.println(pick(second(call(num(), any(), x -> flag ? sup() : null), null)));
+    }
+}"#;
+    assert_eq!(compare_program("identity-null-argument", source), b"object\nobject\nspecific\n");
+}
+
+#[test]
 fn recursive_input_keeps_the_callback_parameter_and_result_fresh() {
     let source = r#"import java.util.function.Function;
 class Test {
@@ -4238,7 +4261,7 @@ class Test {
 "#;
     let errors = compare_diagnostics("bounded-callback-input", &[("Test.java", source)], &[]);
     assert!(errors.contains("5 errors"), "{errors}");
-    compare_plain_callback_error(source);
+    compare_plain_callback_error("bounded-callback-plain", source);
 }
 
 #[test]
@@ -4265,12 +4288,12 @@ class Test {
     let errors = compare_diagnostics("proper-input-direct", &[("Test.java", &direct)], &[]);
     assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
     for source in [source, identity.as_str(), direct.as_str()] {
-        compare_plain_callback_error(source);
+        compare_plain_callback_error("proper-input-branch-plain", source);
     }
 }
 
-fn compare_plain_callback_error(source: &str) {
-    let workspace = common::Workspace::new("proper-input-branch-plain");
+fn compare_plain_callback_error(name: &str, source: &str) {
+    let workspace = common::Workspace::new(name);
     std::fs::write(workspace.0.join("Test.java"), source).unwrap();
     let run = |mut compiler: std::process::Command| {
         let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
@@ -4334,7 +4357,7 @@ class Test {
 "#;
     let errors = compare_diagnostics("proper-input-subtype", &[("Test.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object,U"));
-    compare_plain_callback_error(source);
+    compare_plain_callback_error("proper-input-subtype-plain", source);
 }
 
 #[test]
