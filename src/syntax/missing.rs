@@ -354,6 +354,9 @@ pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
     for (file, checks) in checks.iter().enumerate() {
         let base = files.len();
         bases.push(base);
+        for &(inner, outer) in &checks.enclosing_classes {
+            completion.enclosing.insert(base + inner, base + outer);
+        }
         let mut last = base;
         for (i, name, body) in &checks.class_bodies {
             let id = base + *i;
@@ -397,7 +400,11 @@ pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
     let mut done = HashSet::default();
     let mut events = vec![];
     let mut started = vec![];
-    for first in 0..files.len() {
+    // A unit with no class (including package-info.java) cannot trigger
+    // TypeEnter. Its imports wait until class completion has finished.
+    let units = 0..files.len();
+    let empty = |&i: &usize| checks[files[i]].class_bodies.is_empty();
+    for first in units.clone().filter(|i| !empty(i)).chain(units.filter(empty)) {
         if !done.insert(first) {
             continue;
         }
@@ -435,6 +442,7 @@ pub fn member_completion_order(checks: &super::SourceChecks) -> Option<Completio
     let completion = Completion {
         bodies,
         refs,
+        enclosing: HashMap::default(),
         issues: HashMap::default(),
         members: Default::default(),
         triggers: Default::default(),
@@ -562,6 +570,7 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
 
 #[derive(Default)]
 struct Completion<'a> {
+    enclosing: HashMap<usize, usize>,
     bodies: HashMap<usize, usize>,
     refs: HashMap<usize, Vec<(SignaturePosition, usize)>>,
     issues: HashMap<usize, Vec<(SignaturePosition, &'a EnterIssue)>>,
@@ -657,6 +666,15 @@ impl<'a> Completion<'a> {
         out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
+        // A reference to Outer.Inner completes the enclosing header
+        // first. Its members wait until the nested type has completed.
+        let mut enclosing = std::collections::VecDeque::new();
+        if let Some(&outer) = self.enclosing.get(&class)
+            && done.insert(outer)
+        {
+            self.header(outer, done, out, &mut enclosing);
+            enclosing.push_front(outer);
+        }
         // Mark header entry even when it has no issues of its own.
         out.push((class, None));
         let mut headers = self.headers.borrow_mut();
@@ -664,6 +682,7 @@ impl<'a> Completion<'a> {
         headers.entry(class).or_insert(next);
         drop(headers);
         self.walk(class, true, done, out, todo);
+        todo.extend(enclosing);
     }
 
     fn members(

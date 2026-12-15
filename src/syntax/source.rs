@@ -49,6 +49,8 @@ pub struct SourceChecks {
     pub erroneous_declarations: bool,
     /// Classes in entering order with the start of their body.
     pub class_bodies: Vec<(usize, String, usize)>,
+    /// Enclosing declaration for each nested class, by entering index.
+    pub(crate) enclosing_classes: Vec<(usize, usize)>,
     /// Types named outside bodies, by entering index of the class, offset and binary name.
     pub signature_refs: Vec<(usize, usize, String)>,
     /// Indices of signature references completed after the direct bases.

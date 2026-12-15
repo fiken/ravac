@@ -749,3 +749,47 @@ fn member_signatures_complete_parameters_before_results() {
         &[],
     );
 }
+
+#[test]
+fn package_info_imports_wait_for_class_headers() {
+    compare_diagnostics(
+        "package-info-imports-after-classes",
+        &[
+            ("p/A.java", "package p; class A {}"),
+            ("p/package-info.java", "@Missing package p; import absent.PackageAnnotation;"),
+            ("p/B.java", "package p; import absent.Base; class B extends Base {}"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn nested_signature_reference_completes_enclosing_headers_first() {
+    compare_diagnostics(
+        "qualified-inner-header-order",
+        &[
+            ("A.java", "@BadA class A { X.N.D d; MissingA a; }"),
+            ("X.java", r#"@BadX class X {
+    MissingX x;
+    @BadN class N extends MissingBase {
+        MissingN n;
+        @BadD class D { MissingD d; }
+    }
+}"#),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn nested_signature_supertypes_finish_before_enclosing_members() {
+    compare_diagnostics(
+        "qualified-inner-supertype-members",
+        &[
+            ("A.java", "class A { X.N n; BadA a; X.N.D d; }"),
+            ("X.java", "class X { BadX x; static class N extends Y { BadN n; static class D { BadD d; } } }"),
+            ("Y.java", "class Y extends BadBase { BadY y; }"),
+        ],
+        &[],
+    );
+}

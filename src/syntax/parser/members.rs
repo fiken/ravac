@@ -5,6 +5,9 @@ use super::*;
 impl<'a> Parser<'a> {
     pub(super) fn members(&mut self, class: Class, simple: &str) -> Result<Class> {
         if let Some(&index) = self.class_order.last() {
+            if let [.., parent, _] = self.class_order.as_slice() {
+                self.checks.enclosing_classes.push((index, *parent));
+            }
             self.checks
                 .class_bodies
                 .push((index, class.name.clone(), self.words[self.pos].0));
