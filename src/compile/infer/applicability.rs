@@ -1071,6 +1071,9 @@ enum ChainResult<'a> {
     Unbounded,
     Identity(&'a str),
     Independent(&'a str),
+    /// The result has a separate upper-bounded variable and no input
+    /// depends on the lambda parameter.
+    Detached,
     Branch(&'a str),
 }
 
@@ -1164,7 +1167,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         expr = arg;
     }
     match mode {
-        ChainResult::Nullary | ChainResult::FixedNullary => false,
+        ChainResult::Nullary | ChainResult::FixedNullary | ChainResult::Detached => false,
         ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
         ChainResult::Independent(_) | ChainResult::Branch(_) | ChainResult::Unbounded => matches!(expr, Expr::Null),
     }
@@ -3968,16 +3971,20 @@ fn linked_target(
         return Some(Ok(substitute(sig.params.last()?, &values)));
     }
     let Type::Object(name) = target else { return None; };
-    // A fresh result bounded only by interfaces can coexist with
-    // the lifted input. Object adds no extra constraint on either.
+    // The Object target adds no bound. A recursive factory result
+    // can coexist with the lifted input, as can a fresh Y from
+    // <X,Y extends X> Y low(X) when X is independent of the lambda.
+    let mut seen = false;
     if !ctx.generic_overload && is_object(target) && !numeric && method.flags & VARARGS == 0
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
         && specificity::lambda_results(lambda).iter().all(|expr| {
             specificity::all_results(expr, &mut |part| {
-                matches!(part, Expr::Null) || matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
-                    || fixed_factory(ctx, part, FactoryUse::Direct)
+                if matches!(part, Expr::Null) { return true; }
+                seen = true;
+                fixed_factory(ctx, part, FactoryUse::Recursive)
+                    || forwarded_chain_result(ctx, part, ChainResult::Detached)
             })
-        })
+        }) && seen
         && let Expr::Call(qual, input, prefix, None, _) = first_arg
     {
         let mut solver = Solver::new(ctx.classes);
@@ -3992,16 +3999,7 @@ fn linked_target(
         let mut from = Solver::new(ctx.classes);
         let x = ivar(&from.method_type(first.owner, site.as_ref(), first)?.result)?;
         if from.vars.len() != 1 || !from.vars[x].recursive_upper(x) { return None; }
-        let mut seen = false;
-        if specificity::lambda_results(lambda).iter().all(|expr| {
-            specificity::all_results(expr, &mut |part| {
-                if matches!(part, Expr::Null) { return true; }
-                seen = true;
-                fixed_factory(ctx, part, FactoryUse::Recursive)
-            })
-        }) && seen {
-            return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
-        }
+        return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
     }
     // In <T,U extends T,V extends U> V call(T, Function<T,V>),
     // the independent result f(factory()) can share the interface

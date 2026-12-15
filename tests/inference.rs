@@ -3,6 +3,24 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn a_fresh_forwarded_subtype_in_a_callback_uses_the_joint_object_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static String pick(Object value) { return "object"; }
+    static String pick(String value) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(link(str(), null, x -> flag ? low("s") : null)));
+    }
+}"#;
+    assert_eq!(compare_program("callback-forwarded-subtype", source), b"object\n");
+}
+
+#[test]
 fn identity_preserves_fresh_sibling_bounds_with_an_unused_variable() {
     let source = r#"package demo;
 import java.util.function.Function;
