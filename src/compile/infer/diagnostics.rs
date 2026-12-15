@@ -1494,7 +1494,7 @@ fn fixed_target_conflict(
     branch: Option<&str>,
 ) -> (String, String) {
     let upper = [target.clone(), solver.named(&inference(t)), object(), solver.named(&inference(mid))];
-    let order = forwarding_order(variables, root);
+    let order = if variables.is_empty() { Vec::new() } else { forwarding_order(variables, root) };
     let mut lower = vec![ty.clone()];
     lower.extend(order.iter().map(|&i| Type::Variable(variables[i].0.clone().into(), object().into())));
     let v = &solver.vars[r].name;
@@ -1669,30 +1669,9 @@ pub(in crate::compile) fn linked_result_failure(
             Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null) => ctx.evidence(arg),
             _ => None,
         };
-        if direct_operand {
-            let actual = operand(body)?;
-            let factory = applicability::recursive_factory(ctx, input)?;
-            let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
-            if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
-                return None;
-            }
-            solver.argument(ctx, input, &sig.params[0])?;
-            if ctx.diagnostics.is_none() {
-                let mismatch = LambdaMismatch::Direct(&actual, r, mid);
-                let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(mismatch))?;
-                return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
-            }
-            let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
-            let to = &solver.vars[r].name;
-            let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
-            let reason = argument_inference_error(&solver.vars, false,
-                format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"));
-            return Some(LinkedFailure::Argument(reason.clone(), reason, false));
-        }
-        if let Some((arg, root, names, scope)) = fixed_argument {
-            let name = names[root].0.clone();
+        let incompatible_operand = |arg: &Expr| {
             let actual = operand(arg)?;
-            // For id(x) the lower bound on the forwarded result has to meet
+            // A direct or forwarded result has to meet
             // the input bounds. An unchecked conversion still admits a
             // solution. Diagnose the original operand before boxing.
             let factory = applicability::single_variable_factory(ctx, input)?;
@@ -1707,12 +1686,43 @@ pub(in crate::compile) fn linked_result_failure(
                 let class = |t: &Type| t.declared_name().and_then(|n| ctx.classes.get(n).ok())
                     .is_some_and(|c| c.flags & INTERFACE == 0);
                 let upper = factory.vars[0].upper.first()?;
-                if !class(&ty) || !class(upper) || factory.vars[0].declared_upper_count != 1
+                if !class(&ty) || !class(upper) || factory.assignable(&ty, upper)
                     || factory.assignable(upper, &ty)
                 {
                     return None;
                 }
             }
+            Some((actual, ty, recursive))
+        };
+        if direct_operand {
+            let (actual, ty, recursive) = incompatible_operand(body)?;
+            let specific = alternate.filter(|t| !recursive && t.reference() && proper(t));
+            let owner = Declaration(method.owner, Some(method.method));
+            let conflict = specific.filter(|target| !solver.assignable(&ty, target)).map(|target| {
+                fixed_target_conflict(ctx, &solver, [t, mid, r], owner, (&[], 0, owner), &ty, target, branch)
+            });
+            solver.argument(ctx, input, &sig.params[0])?;
+            if ctx.diagnostics.is_none() {
+                let mismatch = LambdaMismatch::Direct(&actual, r, mid);
+                let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(mismatch))?;
+                if specific.is_some() {
+                    return Some(LinkedFailure::Specific { reason, suffix, conflict });
+                }
+                return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
+            }
+            let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
+            let to = &solver.vars[r].name;
+            let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
+            let reason = argument_inference_error(&solver.vars, false,
+                format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"));
+            if specific.is_some() {
+                return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict });
+            }
+            return Some(LinkedFailure::Argument(reason.clone(), reason, false));
+        }
+        if let Some((arg, root, names, scope)) = fixed_argument {
+            let name = names[root].0.clone();
+            let (actual, ty, recursive) = incompatible_operand(arg)?;
             let specific = alternate.filter(|t| !recursive && t.reference() && proper(t));
             let owner = Declaration(method.owner, Some(method.method));
             let conflict = specific.filter(|target| !solver.assignable(&ty, target)).map(|target| {

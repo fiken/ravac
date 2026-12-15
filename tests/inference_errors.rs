@@ -4380,3 +4380,23 @@ class DirectOperand {
     assert!(errors.contains("compiler.misc.inconvertible.types: int, V"));
     assert!(errors.contains("4 errors"), "{errors}");
 }
+
+#[test]
+fn direct_and_forwarded_results_cannot_combine_unrelated_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class FixedOperand {
+    static <X extends java.util.ArrayList<String>> X value() { return null; }
+    static <X extends String & java.io.Serializable> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String a) {}
+    void bad() { pick(apply(value(), x -> x)); }
+    void constant() { pick(apply(value(), x -> 1)); }
+    void forwarded() { pick(apply(text(), x -> id(1))); }
+}
+"#;
+    let errors = compare_diagnostics("fixed-operand", &[("FixedOperand.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.Integer)"));
+    assert!(errors.contains("6 errors"), "{errors}");
+}
