@@ -3,6 +3,30 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn a_failed_lambda_result_does_not_reopen_overload_selection() {
+    let errors = compare_diagnostics(
+        "failed-selected-callback",
+        &[("Regression.java", r#"import java.util.function.Function;
+class Regression {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U map(T t, Function<T,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    static <T,U extends T,V extends U> V other(T t, V v, Function<V,U> f) { return null; }
+    void valid(boolean flag) { pick(other(low(1), null, x -> flag ? x : id(1))); }
+    void test() {
+        pick(map(low(1), x -> id(x)));
+        pick(map(low(1), x -> x));
+    }
+}
+"#)],
+        &[],
+    );
+    assert!(errors.contains("2 errors"), "{errors}");
+}
+
+#[test]
 fn fresh_dependent_parameter_reports_the_argument_or_the_call() {
     let source = r#"class Pending {
     static <X extends Number> X n() { return null; }

@@ -5600,6 +5600,28 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        // A direct lambda in a generic argument may become incompatible only
+        // during invocation typing. When this has already been reported on
+        // the chosen overload, typing standalone arguments would discard it.
+        if matches!(selected, Ok(None))
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && target.reference()
+            && let [arg @ Expr::Call(_, _, inner, None, _)] = args
+            && inner.iter().any(|arg| matches!(arg, Expr::Lambda(_)))
+            && let Some([error]) = self.diagnostics.as_deref().and_then(|d| d.get(reported..))
+            && matches!(error.kind, BodyError::Invocation(_))
+            && self.call_parens.last() == Some(&Some(error.offset))
+        {
+            if let Some(failure) = infer::selected_callback_mismatch(self, arg, target) {
+                self.report_nested_argument_error(
+                    owner, receiver, &methods[index], args, 0, target, reported, Some(failure),
+                )?;
+            }
+            return Ok(ControlFlow::Break(None));
+        }
         // A nested callback may fail once the enclosing invocation
         // receives the selected overload's target. Retrying with standalone
         // argument types would silently select a less specific overload.

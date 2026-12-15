@@ -1266,6 +1266,48 @@ pub(in crate::compile) fn nested_callback_bounds(
     Some((actual, solver.format_failure(false, true)?, suffix))
 }
 
+/// Report the standalone argument type, but explain a failed result
+/// expression using the functional type imposed by the chosen overload.
+pub(in crate::compile) fn selected_callback_mismatch(
+    ctx: &Context<'_, '_>,
+    arg: &Expr,
+    target: &Type,
+) -> Option<(Type, String)> {
+    let mut solver = Solver::new(ctx.classes);
+    let result = solver.lift_call(ctx, arg)?;
+    let [deferred] = solver.deferred.as_slice() else { return None };
+    let Expr::Lambda(lambda) = deferred.expr else { return None };
+    let Expr::Call(_, _, args, _, _) = arg else { return None };
+    if !args.iter().any(|a| std::ptr::eq(a, deferred.expr)) {
+        return None;
+    }
+    let mut standalone = solver.clone();
+    standalone.reduce_deferred(ctx)?;
+    let actual = Solver::apply(&result, &standalone.solve()?);
+    let node = solver.deferred.pop()?;
+    solver.return_compatible(&result, target).ok()?;
+    let formal = Solver::apply(&node.formal, &solver.solve()?);
+    if let LambdaBody::Value(body) = &lambda.body
+        && let Expr::Call(receiver, name, args, None, _) = &body.expr
+    {
+        let (_, inputs, output) = ctx.functional_signature(&formal).ok()?;
+        let mut pool = Pool::default();
+        let mut probe = ctx.type_probe(&mut pool);
+        for (name, input) in lambda.params.iter().zip(inputs) {
+            probe.declare(name, &input).ok()?;
+        }
+        let (site, methods) = invoked_methods(&probe, receiver.as_deref(), name, args)?;
+        if let [method] = methods.as_slice()
+            && let Some(InvocationFailure::Target(reason)) =
+                invocation_failure(&probe, method, site.as_ref(), args, &output, false)
+        {
+            return Some((actual, reason));
+        }
+    }
+    let reason = ctx.inferred_lambda_mismatch(node.expr, &formal)?;
+    Some((actual, argument_inference_error(&solver.vars, node.varargs, reason)))
+}
+
 pub(in crate::compile) fn callback_result_mismatch(
     ctx: &Context<'_, '_>,
     call: &Expr,
