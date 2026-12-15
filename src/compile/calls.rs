@@ -5805,8 +5805,20 @@ impl<'a> Context<'a, '_> {
         use infer::Phase;
         // A generic sibling can still change the target of a branch.
         // Check its fresh bounds here only for a fixed overload set.
-        let branch = matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
-            && methods.iter().all(|m| !m.generic());
+        let branch = match args {
+            [Expr::Conditional(..) | Expr::Switch(_)] => methods.iter().all(|m| !m.generic()),
+            // For id(call(..., lambda)), only a fixed Object fallback
+            // adds no target constraints of its own.
+            [Expr::Call(_, _, inner, None, _)]
+                if matches!(inner.as_slice(), [Expr::Call(_, _, a, None, _)]
+                    if matches!(a.last(), Some(Expr::Lambda(_)))) =>
+            {
+                methods.len() == 2
+                    && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0)
+                    && methods.iter().any(|m| matches!(m.params.as_slice(), [t] if infer::is_object(t)))
+            }
+            _ => false,
+        };
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {

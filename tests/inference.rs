@@ -3,6 +3,58 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn identity_call_preserves_fresh_callback_constraints() {
+    let output = compare_program("identity-callback-bounds", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<U, V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String array(Object x) { return "object"; }
+    static String array(String[] x) { return "array"; }
+    static String text(Object x) { return "object"; }
+    static String text(CharSequence x) { return "text"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(link(number(), null, x -> low(new Object())))));
+        System.out.println(pick(id(link(number(), null, x -> value()))));
+        System.out.println(array(id(link(value(), null, x -> low("s")))));
+        System.out.println(text(id(link(value(), null, x -> low(null)))));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\nobject\ntext\n");
+}
+
+#[test]
+fn nested_callback_bounds_can_constrain_the_identity_result() {
+    let w = Workspace::new("identity-callback-conflicts");
+    let source = w.0.join("Bad.java");
+    let template = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X, Z extends Y, W extends Z> X four(X x) { return x; }
+    static <X, Y extends X, Z extends Y> X three(X x) { return x; }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<U, V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String bad() { return pick(id(link(value(), null, x -> RESULT))); }
+}"#;
+    for result in ["four(value())", "id(three(value()))"] {
+        std::fs::write(&source, template.replace("RESULT", result)).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let output = compiler.arg(&source).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{result}: {output:?}");
+        }
+    }
+}
+
+#[test]
 fn large_method_tables_preserve_interleaved_overloads() {
     let mut source = String::from(r#"package demo;
 import static demo.Api.*;
