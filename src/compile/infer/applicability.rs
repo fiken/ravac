@@ -3596,7 +3596,6 @@ pub(in crate::compile) fn linked_callback_target(
         || method.flags & VARARGS != 0
         || !(matches!(values.as_slice(), [Expr::Null])
             || matches!(values.as_slice(), [Expr::Call(None, _, a, None, _)] if a.is_empty()))
-        || ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'))
     {
         return None;
     }
@@ -3625,6 +3624,15 @@ pub(in crate::compile) fn linked_callback_target(
         let x = ivar(&sig.result)?;
         if sig.params.as_slice() != std::slice::from_ref(&sig.result)
             || !probe.vars[x].upper.iter().all(|ty| matches!(ty, Type::Object(_)))
+        {
+            return None;
+        }
+        // A raw target can constrain a forwarded result once a parent
+        // is resolved. If V is resolved first, or the forwarding method
+        // has additional proper bounds, retain ordinary inference.
+        if ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+            && (r < t && r < mid
+                || !probe.vars.iter().all(|v| v.upper.iter().all(|t| is_object(t) || ivar(t).is_some())))
         {
             return None;
         }

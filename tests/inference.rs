@@ -8039,3 +8039,62 @@ class Bad {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn raw_target_can_constrain_a_forwarded_lambda_result() {
+    let output = compare_program("raw-link-forward", r#"package demo;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Function;
+
+public class Main {
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X, Y extends X, Z extends Y, W> X forward(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+    static Comparable asComparable() { return call(fixed(), null, x -> forward(text())); }
+    static ArrayList asList() { return call(fixed(), null, x -> forward(list())); }
+    static String pick(Comparable c) { return "specific"; }
+    static String pick(Object o) { return "fallback"; }
+
+    public static void main(String[] args) {
+        System.out.println(asComparable() == null);
+        System.out.println(asList() == null);
+        System.out.println(pick(call(fixed(), null, x -> forward(text()))));
+    }
+}"#);
+    assert_eq!(output, b"true\ntrue\nspecific\n");
+}
+
+#[test]
+fn raw_callback_target_respects_result_order_and_independent_bounds() {
+    let w = Workspace::new("raw-link-bounds");
+    let source = w.0.join("Bad.java");
+    let declarations = r#"import java.util.*;
+import java.util.function.Function;
+class Bad {
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends List<String>> X strings() { return null; }
+    static <X, Y extends X, Z extends Y, W> X forward(X x) { return x; }
+    static <X, Y extends X, Z extends Y, W extends Number> X bounded(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+    static <V extends U, T, U extends T> V first(T t, U u, Function<U,V> fn) { return null; }
+    static void pick(Comparable c) {}
+    static void pick(Double d) {}
+"#;
+    for body in [
+        "void test() { pick(first(fixed(), null, x -> forward(text()))); }",
+        "Iterable test() { return call(strings(), null, x -> bounded(list())); }",
+    ] {
+        std::fs::write(&source, format!("{declarations}{body}\n}}")).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let output = compiler.arg(&source).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        }
+    }
+}
