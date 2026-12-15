@@ -850,3 +850,79 @@ class Main {
 }"#;
     check_main_annotations("finally-local-ranges", source, 10);
 }
+
+#[test]
+fn catch_targets_match_the_compressed_exception_table() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void work() {}
+    static void split(boolean early) {
+        try {
+            if (early) return;
+            work();
+        } catch (@A RuntimeException | @A Error ex) {
+            work();
+        } finally {
+            work();
+        }
+    }
+    static void compressed(boolean early) {
+        try {
+            try { if (early) return; work(); }
+            finally { work(); }
+            work();
+        } catch (@A RuntimeException ex) { work(); }
+    }
+    static void nested() {
+        try {
+            try { work(); } catch (RuntimeException inner) { work(); }
+        } catch (@A RuntimeException outer) { work(); }
+    }
+}"#;
+    check_main_annotations("catch-table-annotations", source, 4);
+}
+
+#[test]
+fn annotated_catch_does_not_leave_an_empty_handler_after_return() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+public class Main {
+    static int calls;
+    static void work() { calls++; }
+    static void call(boolean early) {
+        try {
+            work();
+            if (early) return;
+        } catch (@A RuntimeException ex) { work(); }
+        finally { work(); }
+    }
+    public static void main(String[] args) {
+        call(true);
+        call(false);
+        System.out.println(calls);
+    }
+}"#;
+    assert_eq!(compare_program("annotated-catch-empty-range", source), b"4\n");
+}
+
+#[test]
+fn annotated_catch_with_no_protected_instructions_has_no_target() {
+    // javac 21 and 25 assert in fillExceptionParameterPositions on this source.
+    let ws = Workspace::new("empty-annotated-handler");
+    let file = ws.0.join("Main.java");
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+public class Main {
+    public static void main(String[] args) {
+        try { return; }
+        catch (@A Error ex) { throw ex; }
+        finally { System.out.println("done"); }
+    }
+}"#;
+    std::fs::write(&file, source).unwrap();
+    success(ravac().arg("-d").arg(&ws.0).arg(&file));
+    assert_eq!(common::execute(&ws.0).stdout, b"done\n");
+}

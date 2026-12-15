@@ -1279,6 +1279,42 @@ impl Code {
             self.op(0x5f, 0);
         }
     }
+    /// javac's Code.compressCatchTable and fillExceptionParameterPositions.
+    fn compress_catch_table(&mut self) -> Result<()> {
+        let entries: Vec<usize> = self.handlers.iter().map(|h| h.entry).collect();
+        let keep = |h: &Handler| {
+            h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
+        };
+        if self.type_annotations.iter().flatten().any(|a| a.bytes[0] == 0x42) {
+            let mut first = HashMap::default();
+            let mut last = HashMap::default();
+            for (i, h) in self.handlers.iter().filter(|h| keep(h)).enumerate() {
+                if h.exception.is_empty() { continue; }
+                // Nested catches can protect the same start and type. javac
+                // finds the first such entry after compressing the table.
+                let i = u16::try_from(i).map_err(|_| "too many exception handlers")?;
+                let index = *first.entry((h.start, &h.exception)).or_insert(i);
+                // Inlined finally blocks split a protected region. Gen.genCatch
+                // sets the position on each range, leaving the last one.
+                last.insert((h.entry, &h.exception), index);
+            }
+            for group in &mut self.type_annotations {
+                group.retain_mut(|a| {
+                    let bytes = &mut a.bytes;
+                    if bytes[0] != 0x42 { return true; }
+                    let i = usize::from(u16::from_be_bytes([bytes[1], bytes[2]]));
+                    let Some(h) = self.handlers.get(i) else { return false };
+                    // A completely empty protected region leaves no target.
+                    let Some(index) = last.get(&(h.entry, &h.exception)) else { return false };
+                    bytes[1..3].copy_from_slice(&index.to_be_bytes());
+                    true
+                });
+            }
+        }
+        self.handlers.retain(keep);
+        Ok(())
+    }
+
     fn attribute(
         mut self,
         pool: &mut ConstantPool,
@@ -1286,17 +1322,7 @@ impl Code {
         coverage: bool,
     ) -> Result<Vec<u8>> {
         self.compact()?;
-        // javac's `Code.compressCatchTable`.
-        let entries: Vec<usize> = self.handlers.iter().map(|h| h.entry).collect();
-        if self
-            .type_annotations
-            .iter()
-            .all(|batch| batch.iter().all(|a| a.bytes[0] != 0x42))
-        {
-            self.handlers.retain(|h| {
-                h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
-            });
-        }
+        self.compress_catch_table()?;
         if self.far || !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
         }
