@@ -280,6 +280,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }))
     }
 
+    // javac lists the proper lower bounds before the declared children,
+    // followed by variables lifted from a nested invocation.
+    pub(super) fn lifted_lower_error(&mut self, i: usize, own: usize) -> String {
+        let mut ordered = self.vars[i].lower.to_vec();
+        ordered.sort_by_key(|b| match ivar(b) {
+            Some(j) if j < own => 1,
+            Some(_) => 2,
+            None => 0,
+        });
+        self.vars[i].lower = ordered.into();
+        let child = &self.vars[i];
+        let bounds = child.lower.iter().map(|b| self.show(b))
+            .collect::<Vec<_>>().join(",");
+        format!("(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {bounds})", child.name)
+    }
+
     pub(super) fn plain_reference_bounds(
         &self,
         variable: usize,
@@ -3040,14 +3056,15 @@ pub(in crate::compile) fn supplier_failure(
     // The supplier returns U in a chain U extends T or V in a chain
     // V extends U extends T. The invocation may return that variable
     // or its direct neighbour in the declaration.
-    if t >= mid || !solver.vars[t].upper.iter().all(is_object) {
+    if !solver.vars[t].upper.iter().all(is_object) {
         return None;
     }
     let separate_result = parent == t && mid < r && solver.declared_parent(r) == Some(mid);
     let same_result = parent == t && r == mid;
     let deeper_result = t < parent && parent < mid && solver.declared_parent(parent) == Some(t)
         && (r == mid || r == parent);
-    if !deeper_result && (ctx.argument_selector.is_none() || !(separate_result || same_result)) {
+    let selected = t < mid && ctx.argument_selector.is_some();
+    if !same_result && !deeper_result && !(selected && separate_result) {
         return None;
     }
     let own = solver.vars.len();
@@ -3060,6 +3077,28 @@ pub(in crate::compile) fn supplier_failure(
     }
     solver.argument(ctx, args.last()?, supplier)?;
     solver.incorporate_declared(0..own)?;
+    // A proper result for U (including one lifted through id) constrains
+    // T too. If a sibling cannot satisfy that bound, javac rolls back the
+    // whole node and checks the supplier result against a fresh U.
+    let lower = if same_result && solver.deferred.is_empty() {
+        solver.dependent_lower_conflict(own).filter(|(i, _, _)| *i == mid)
+    } else {
+        None
+    };
+    if let Some((_, _, fresh)) = &lower
+        && solver.vars[mid].lower.iter().filter_map(ivar).any(|i| i >= start)
+    {
+        let reason = solver.lifted_lower_error(mid, own);
+        let plain = if ctx.diagnostics.is_none() {
+            let ty = ctx.diagnostic_standalone_type(input).or_else(|| ctx.evidence(input));
+            let mut bounds = solver.plain_reference_bounds(mid, Some(fresh), &params, ty.map(|t| (0, t)))?;
+            bounds.reason = bounds.reason.replace('\n', "\n  ");
+            Some(*bounds)
+        } else {
+            None
+        };
+        return Some((reason, plain));
+    }
     // With X extends F<X> flowing to T and a fresh supplier result
     // flowing to V extends U extends T, javac cannot instantiate both
     // chains together. A concrete input or result can break the cycle.
@@ -3076,12 +3115,13 @@ pub(in crate::compile) fn supplier_failure(
         && lowers.iter().filter_map(ivar).any(|i| i >= start)
         && !lowers.iter().any(proper)
         && (recursive_input || solver.recursive_callback_input(mid, start));
-    if !recursive_chain && (ctx.argument_selector.is_none() || deeper_result && start == own) {
+    let rollback = recursive_chain || lower.is_some();
+    if !rollback && (!selected || deeper_result && start == own) {
         return None;
     }
     // A call such as <X,Y extends X> Y low(X x) can satisfy the
     // supplier target independently of x. Only its result flows to U.
-    if !recursive_chain && lowers.iter().filter_map(ivar).any(|output| {
+    if !rollback && lowers.iter().filter_map(ivar).any(|output| {
         output >= start && solver.declared_parent(output).is_some_and(|parent| {
             parent >= start && !lowers.contains(&inference(parent))
                 && solver.vars[parent].lower.iter().any(|b| ivar(b) != Some(output))
@@ -3096,7 +3136,7 @@ pub(in crate::compile) fn supplier_failure(
         i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
     }).max().or_else(|| lowers.iter().filter_map(ivar).filter(|&i| i >= start).max())
         .unwrap_or(mid);
-    if !solver.deferred.is_empty() || !recursive_chain && (solver.clone().solve().is_some()
+    if !solver.deferred.is_empty() || !rollback && (solver.clone().solve().is_some()
         || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()]))
     {
         return None;
@@ -3163,7 +3203,17 @@ pub(in crate::compile) fn supplier_failure(
     if let (Some(bounds), Some(ty)) = (&mut plain, mismatch) {
         use crate::messages::message;
         let found = crate::diagnostics::TypePrinter::new(ctx.classes).plain().print(&ty);
-        let why = message("compiler.misc.inconvertible.types", &[&found, &solver.vars[mid].name]);
+        let mut why = message("compiler.misc.inconvertible.types", &[&found, &solver.vars[mid].name]);
+        if let Some((_, _, fresh)) = &lower && ctx.classes.compact_method_diagnostics {
+            let mut clauses = WhereClauses::default();
+            clauses.simple_names = true;
+            clauses.plain_fresh(ctx.classes, fresh, 0, solver.origins.as_ref()?.first()?.1);
+            bounds.suffix = clauses.render_plain(ctx.classes);
+            bounds.compact_at = Some(args.len() - 1);
+            if matches!(&l.body, LambdaBody::Value(v) if matches!(v.expr, Expr::Conditional(..))) {
+                why = message("compiler.misc.incompatible.type.in.conditional", &[&why]);
+            }
+        }
         bounds.reason = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
     }
     Some((reason, plain))

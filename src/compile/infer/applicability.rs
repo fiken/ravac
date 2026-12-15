@@ -2554,16 +2554,8 @@ impl<'e> Solver<'_, '_, 'e> {
                     // all lower bounds on the fresh parameter, including
                     // those from the declaration and the nested call.
                     let _ = attempt.incorporate_declared(0..own);
-                    let mut ordered = attempt.vars[i].lower.to_vec();
-                    ordered.sort_by_key(|b| match ivar(b) {
-                        Some(j) if j < own => 1,
-                        Some(_) => 2,
-                        None => 0,
-                    });
-                    attempt.vars[i].lower = ordered.into();
+                    let reason = attempt.lifted_lower_error(i, own);
                     let child = &attempt.vars[i];
-                    let bounds = child.lower.iter().map(|b| attempt.show(b))
-                        .collect::<Vec<_>>().join(",");
                     let source = attempt.origins.as_ref().and_then(|_| {
                         args.iter().zip(declared).enumerate().find_map(|(index, (arg, param))| {
                             if !child.upper.contains(param) {
@@ -2573,10 +2565,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         })
                     });
                     rejection = Rejection {
-                        reason: Some(format!(
-                            "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {bounds})",
-                            child.name,
-                        )),
+                        reason: Some(reason),
                         plain: attempt.plain_reference_bounds(i, Some(&fresh), declared, source),
                         unsolvable: true,
                     };

@@ -3,6 +3,35 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn supplier_results_must_fit_the_fresh_bound_after_rollback() {
+    let source = r#"import java.util.function.Supplier;
+class Fresh {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <T,U extends T> U feed(T first, Supplier<U> supplier) { return null; }
+    static <U extends T,T> U rev(T first, Supplier<? extends U> supplier) { return null; }
+    static <X> X id(X value) { return value; }
+    static void pick(Object value) {}
+    static void pick(Integer value) {}
+    void direct() { pick(feed(value(), () -> 1)); }
+    Object lifted() { return feed(value(), () -> id(1)); }
+    Object nullable(boolean b) { return rev(value(), () -> b ? 1 : null); }
+    Object valid() { return rev(value(), () -> id("s")); }
+}
+"#;
+    let errors = compare_diagnostics("fresh-supplier-bounds", &[("Fresh.java", source)], &[]);
+    assert!(errors.contains("3 errors"), "{errors}");
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: U"));
+    let workspace = common::Workspace::new("fresh-supplier-plain");
+    std::fs::write(workspace.0.join("Fresh.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Fresh.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn selected_argument_keeps_the_result_of_a_call_returned_by_a_lambda() {
     let source = r#"import java.util.function.*;
 class Relay {
