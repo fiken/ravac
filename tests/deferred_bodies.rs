@@ -565,7 +565,7 @@ fn this_escape_with_werror_replays_ordered_outputs_only_on_failure() {
 }
 
 #[test]
-fn failed_header_keeps_preceding_classes_in_generation_order() {
+fn failed_class_or_header_keeps_preceding_outputs_in_generation_order() {
     let workspace = Workspace::new("partial_headers");
     let files = ["First.java", "Outer.java", "Last.java"];
     for name in ["First", "Outer", "Last"] {
@@ -586,6 +586,21 @@ fn failed_header_keeps_preceding_classes_in_generation_order() {
         assert_eq!(failed.classes.keys().collect::<Vec<_>>(), ["First.class", "Outer$Inner.class"]);
         assert!(dir.join("First.h").is_file());
         assert!(dir.join("Outer_Inner.h").is_file());
+        assert!(!dir.join("Last.h").exists());
+
+        let mut compiler = ravac_with(&[("RAVAC_JOBS", jobs)]);
+        let headers = format!("partial-{jobs}");
+        let dir = workspace.0.join(&headers);
+        let out = format!("obstructed-{jobs}");
+        fs::create_dir_all(workspace.0.join(&out).join("Outer$Inner.class")).unwrap();
+        compiler.args(["-h", &headers, "-Werror", "-Xlint:-this-escape"]);
+        let failed = build(&workspace, compiler, &out, &files);
+        assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+        assert!(failed.stderr.contains("Outer$Inner.class"), "{}", failed.stderr);
+        assert_eq!(failed.classes.keys().collect::<Vec<_>>(), ["First.class"]);
+        assert!(dir.join("First.h").is_file());
+        assert!(dir.join("Outer_Inner.h").is_file());
+        assert!(!dir.join("Outer.h").exists());
         assert!(!dir.join("Last.h").exists());
     }
 }

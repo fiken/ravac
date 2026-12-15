@@ -354,12 +354,12 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 dest,
                 module_errors,
                 source_output.as_ref(),
-                |file, class| {
+                session.header_dir.map(|_| |file, class: &Class| {
                     Ok(headers.write(session, file, class, classes)?.map(|message| {
                         let offset = class.hierarchy_sites.as_ref().map_or(0, |site| site.declaration);
                         located(file, offset, message)
                     }))
-                },
+                }),
             )?;
             lint.error_count = errors_seen;
             lint.warning_count += warnings_seen - reserved;

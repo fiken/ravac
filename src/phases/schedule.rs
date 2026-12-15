@@ -468,7 +468,7 @@ impl<'a> Schedule<'a> {
         dest: &Path,
         reported_errors: usize,
         source: Option<&crate::output::source::Output<'_>>,
-        mut write_header: impl FnMut(usize, &Class) -> Result<Option<Located>>,
+        mut write_header: Option<impl FnMut(usize, &Class) -> Result<Option<Located>>>,
     ) -> Result<(usize, usize)> {
         self.errors += reported_errors;
         let mut source_roots = Vec::new();
@@ -514,18 +514,16 @@ impl<'a> Schedule<'a> {
                     }
                     let mut files = Vec::with_capacity(unit.lowered.len());
                     for (class, bytes) in std::mem::take(&mut unit.lowered) {
-                        match write_header(unit.file, class) {
-                            Ok(None) => {}
-                            Ok(Some(error)) => {
+                        if let Some(write_header) = &mut write_header {
+                            // javac generates each header immediately before its class.
+                            // A failed nested class must stop the enclosing header too.
+                            if !files.is_empty() {
                                 crate::output::write_files(&files)?;
+                                files.clear();
+                            }
+                            if let Some(error) = write_header(unit.file, class)? {
                                 self.entered(vec![error]);
                                 continue 'generate;
-                            }
-                            Err(error) => {
-                                // Earlier nested classes precede a failed
-                                // header write on the enclosing class.
-                                crate::output::write_files(&files)?;
-                                return Err(error);
                             }
                         }
                         if self.policy.verbose {
