@@ -2285,24 +2285,10 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
     ) -> Result<bool> {
         let Some(at) = offset else { return Ok(false); };
-        let Some((reason, plain)) = infer::supplier_failure(self, method, receiver.ty(), args)
+        let Some((reason, plain, offset)) = infer::supplier_failure(self, method, receiver.ty(), args)
             else { return Ok(false); };
         if let Some(failure) = plain {
-            if let Some(index) = failure.compact_at && let Expr::Lambda(l) = &args[index] {
-                let pos = match &l.body {
-                    LambdaBody::Value(v) => match &v.expr {
-                        Expr::Conditional(_, yes, no, site) => {
-                            let (arm, i) = if matches!(**yes, Expr::Null) { (no, 1) } else { (yes, 0) };
-                            if self.evidence(arm).is_some_and(|ty| !ty.reference()) {
-                                site.question
-                            } else {
-                                site.arms[i].value
-                            }
-                        }
-                        _ => v.offset.unwrap_or(l.body_offset),
-                    },
-                    LambdaBody::Block(_) => l.body_offset,
-                };
+            if let Some(pos) = offset {
                 let mut text = msg!("compiler.err.prob.found.req", failure.reason);
                 text.push_str(&failure.suffix);
                 self.plain_call_error(pos, text, "compiler.err.prob.found.req")?;

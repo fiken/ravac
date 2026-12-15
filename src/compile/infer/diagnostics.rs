@@ -3067,6 +3067,31 @@ pub(in crate::compile) fn callback_failure(
     Some((raw, plain))
 }
 
+// Diagnose the first value returned to the fresh type variable before
+// boxing or computing a common supertype for the entire lambda body.
+fn supplier_result_site<'e>(
+    lambda: &'e crate::syntax::Lambda,
+) -> Option<(&'e Expr, &'e crate::syntax::LocatedExpr)> {
+    let mut first = None;
+    match &lambda.body {
+        LambdaBody::Value(value) => first = Some(&**value),
+        LambdaBody::Block(body) => specificity::exit_expressions(body, &mut |value| {
+            if !matches!(value.expr, Expr::Null) { first.get_or_insert(value); }
+        }, false),
+    }
+    let root = &first?.expr;
+    if let Expr::Switch(switch) = root {
+        let mut result = None;
+        for group in &switch.groups {
+            specificity::exit_expressions(&group.body, &mut |value| {
+                if !matches!(value.expr, Expr::Null) { result.get_or_insert(value); }
+            }, true);
+        }
+        first = result.or(first);
+    }
+    Some((root, first?))
+}
+
 // A nullary lambda can introduce a second chain of bounds during
 // applicability. Reproduce the conflict when the selected parameter
 // cannot be checked using the standalone types alone.
@@ -3075,7 +3100,7 @@ pub(in crate::compile) fn supplier_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-) -> Option<(String, Option<PlainBounds>)> {
+) -> Option<(String, Option<PlainBounds>, Option<usize>)> {
     let [input, rest @ .., Expr::Lambda(l)] = args else { return None; };
     if !l.params.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || !matches!(rest, [] | [Expr::Null])
@@ -3091,7 +3116,8 @@ pub(in crate::compile) fn supplier_failure(
     let supplier = params.last()?;
     let r = ivar(&result)?;
     let t = ivar(first)?;
-    let mid = ivar(&ctx.functional_signature(supplier).ok()?.2)?;
+    let (sam, inputs, output) = ctx.functional_signature(supplier).ok()?;
+    let mid = ivar(&output)?;
     let parent = solver.declared_parent(mid)?;
     // The supplier returns U in a chain U extends T or V in a chain
     // V extends U extends T. The invocation may return that variable
@@ -3162,7 +3188,7 @@ pub(in crate::compile) fn supplier_failure(
         } else {
             None
         };
-        return Some((reason, plain));
+        return Some((reason, plain, None));
     }
     // A callback like () -> low(recursive()) can introduce the same
     // cycle through the parent of its result even when T is fixed.
@@ -3199,12 +3225,32 @@ pub(in crate::compile) fn supplier_failure(
     solver.failure = Some((conflict, Bound::Upper, Bound::Upper));
     // A proper lambda result can conflict with the fresh parameter
     // directly, without contributing another inference variable.
+    let mut conditional = false;
+    let mut offset = None;
     let mismatch = if conflict == mid {
-        let source = if let LambdaBody::Value(value) = &l.body {
-            ctx.evidence(&value.expr)
-        } else {
-            None
-        };
+        let source = supplier_result_site(l).and_then(|(root, value)| {
+            let returns = match &l.body {
+                LambdaBody::Value(_) => BranchScopes::default(),
+                LambdaBody::Block(body) => ctx.return_scopes(body, &inputs, l, sam)?,
+            };
+            returns.with_scope(ctx, root, |ctx| {
+                let branches = BranchScopes::collect(ctx, root)?;
+                branches.with_scope(ctx, &value.expr, |ctx| {
+                    offset = value.offset;
+                    if let Expr::Conditional(_, yes, no, site) = &value.expr {
+                        conditional = true;
+                        if standalone_conditional(ctx, yes, no) {
+                            offset = Some(site.question);
+                        } else {
+                            let (arm, i) = if matches!(**yes, Expr::Null) { (no, 1) } else { (yes, 0) };
+                            offset = Some(site.arms[i].value);
+                            return branches.with_scope(ctx, arm, |ctx| ctx.evidence(arm));
+                        }
+                    }
+                    ctx.evidence(&value.expr)
+                })
+            })
+        });
         source.or_else(|| lowers.iter().find(|t| proper(t)).cloned())
     } else {
         None
@@ -3227,7 +3273,7 @@ pub(in crate::compile) fn supplier_failure(
     let reason = if let Some(ty) = &mismatch {
         let types = format!("(compiler.misc.inconvertible.types: {}, {})",
             solver.show(ty), solver.vars[mid].name);
-        let detail = if matches!(&l.body, LambdaBody::Value(v) if matches!(v.expr, Expr::Conditional(..))) {
+        let detail = if conditional {
             format!("(compiler.misc.incompatible.type.in.conditional: {types})")
         } else {
             types
@@ -3255,6 +3301,7 @@ pub(in crate::compile) fn supplier_failure(
         None
     };
     let mut plain = plain;
+    let mut compact = None;
     if let (Some(bounds), Some(ty)) = (&mut plain, mismatch) {
         use crate::messages::message;
         let found = crate::diagnostics::TypePrinter::new(ctx.classes).plain().print(&ty);
@@ -3264,14 +3311,14 @@ pub(in crate::compile) fn supplier_failure(
             clauses.simple_names = true;
             clauses.plain_fresh(ctx.classes, fresh, 0, solver.origins.as_ref()?.first()?.1);
             bounds.suffix = clauses.render_plain(ctx.classes);
-            bounds.compact_at = Some(args.len() - 1);
-            if matches!(&l.body, LambdaBody::Value(v) if matches!(v.expr, Expr::Conditional(..))) {
+            compact = Some(offset.unwrap_or(l.body_offset));
+            if conditional {
                 why = message("compiler.misc.incompatible.type.in.conditional", &[&why]);
             }
         }
         bounds.reason = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
     }
-    Some((reason, plain))
+    Some((reason, plain, compact))
 }
 
 pub(in crate::compile) fn plain_reference_failure(

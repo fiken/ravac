@@ -3524,3 +3524,30 @@ class Check {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn a_fresh_supplier_failure_points_to_the_returned_value_before_boxing() {
+    let source = r#"import java.util.function.Supplier;
+class Scope {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <T,U extends T> U feed(T x, Supplier<U> s) { return null; }
+    static String k = "outer";
+    Object local() { return feed(value(), () -> { int k = 1; return k; }); }
+    Object pattern(Object o) { return feed(value(), () -> o instanceof Integer k ? k : null); }
+    Object block(boolean f) { return feed(value(), () -> { if (f) return 1; return 2; }); }
+    Object numeric(boolean f) { return feed(value(), () -> { return f ? 1 : 2L; }); }
+    Object mixed(boolean f) { return feed(value(), () -> f ? 1 : "s"); }
+    Object arm(int i) { return feed(value(), () -> switch (i) { case 1 -> null; default -> 1; }); }
+}
+"#;
+    let errors = compare_diagnostics("fresh-supplier-site", &[("Scope.java", source)], &[]);
+    assert!(errors.contains("6 errors"), "{errors}");
+    let workspace = common::Workspace::new("fresh-supplier-site-plain");
+    std::fs::write(workspace.0.join("Scope.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Scope.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
