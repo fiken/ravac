@@ -3929,6 +3929,23 @@ impl<'a> Context<'a, '_> {
         let reporting = selected.or_else(|| {
             methods.iter().all(|m| m.generic() && !m.fixed_parameters).then(|| &methods[0])
         });
+        if expected.is_none() && self.pool.emitting && !self.probing_types && !erroneous_prefix
+            && matches!(arg, Expr::Call(_, _, inner, None, _) if inner.len() > 1)
+            && let Some(method) = selected.filter(|m| {
+                m.generic() && !m.fixed_parameters && m.inferred_parameter(index)
+            })
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && let Some((reason, plain)) =
+                infer::eager_argument_failure(self, method, receiver_type, args, index)
+        {
+            let raw = || format!("compiler.err.prob.found.req: {reason}");
+            if let Some(plain) = plain {
+                self.classes.plain_attr_error(paren, plain, raw);
+            } else {
+                self.case_error(paren, BodyError::Invocation(raw()))?;
+            }
+            return Ok(None);
+        }
         Ok(Some(if let Some((target, calls)) = captured_target {
             *inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
             let first = self.captured_calls.len();

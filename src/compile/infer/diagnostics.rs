@@ -1135,7 +1135,7 @@ pub(in crate::compile) fn nested_callback_bounds(
     let actual = Solver::apply(&result, &standalone.solve()?);
     if ctx.diagnostics.is_some()
         && let Expr::Call(_, _, args, None, _) = call
-        && let Some((reason, _)) = eager_callback_error(ctx, solver.clone(), &result, target, args)
+        && let Some((reason, _)) = eager_callback_error(ctx, solver.clone(), &result, target, args, None)
     {
         return Some((actual, reason, String::new()));
     }
@@ -1200,7 +1200,38 @@ pub(in crate::compile) fn eager_callback_failure(
     let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
     ivar(&result)?;
     let (solver, _, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
-    eager_callback_error(ctx, solver, &result, target, args)
+    eager_callback_error(ctx, solver, &result, target, args, None)
+}
+
+// A generic argument with distinct lower bounds may have no single
+// target for attribution. Its sibling constraints must still be resolved
+// before typing a deferred lambda. Object adds no further constraint.
+pub(in crate::compile) fn eager_argument_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    outer_args: &[Expr],
+    index: usize,
+) -> Option<CallbackFailure> {
+    let arg = outer_args.get(index)?;
+    let Expr::Call(_, _, args, None, _) = arg else { return None };
+    if !args.iter().any(|a| ctx.has_nested_callback(a)) {
+        return None;
+    }
+    // A deferred lambda is checked only after the enclosing method's own
+    // bounds. Keep the phase that made the chosen method applicable.
+    let varargs = if applicable(ctx, method, receiver, outer_args, Phase::Loose) == Some(true) {
+        false
+    } else if method.flags & VARARGS != 0
+        && applicable(ctx, method, receiver, outer_args, Phase::Varargs) == Some(true)
+    {
+        index + 1 >= method.params.len()
+    } else {
+        return None;
+    };
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
+    let result = solver.lift_call(ctx, arg)?;
+    eager_callback_error(ctx, solver, &result, &object(), args, Some((method, varargs)))
 }
 
 fn eager_callback_error(
@@ -1209,6 +1240,7 @@ fn eager_callback_error(
     result: &Type,
     target: &Type,
     args: &[Expr],
+    outer: Option<(&calls::Candidate<'_>, bool)>,
 ) -> Option<CallbackFailure> {
     let r = ivar(result)?;
     if solver.unchecked
@@ -1242,13 +1274,25 @@ fn eager_callback_error(
                 Some(arg)
             }
             Expr::Call(_, _, inner, None, _) => owner(inner, lambda),
+            // The result of a nullary lambda can be lifted into the
+            // same inference context as an ordinary invocation argument.
+            Expr::Lambda(l) if l.params.is_empty() => specificity::lambda_results(l)
+                .into_iter().find_map(|r| owner(std::slice::from_ref(r), lambda)),
             _ => None,
         })
     }
     let mut nested = Solver::new(ctx.classes);
     nested.origins = Some(vec![]);
+    let varargs = outer.is_some_and(|(_, expanded)| expanded);
+    if let Some((m, _)) = outer {
+        nested.method_type(m.owner, None, m)?;
+    }
+    let own = nested.vars.len();
     nested.lift_call(ctx, owner(args, node.expr)?)?;
-    let raw = argument_inference_error(&nested.vars, node.varargs, reason);
+    let mut raw = argument_inference_error(nested.vars.iter_from(own), node.varargs, reason);
+    if own != 0 {
+        raw = argument_inference_error(nested.vars.iter().take(own), varargs, raw);
+    }
     if ctx.diagnostics.is_some() {
         return Some((raw, None));
     }
@@ -1268,14 +1312,22 @@ fn eager_callback_error(
         (!probe.convertible(&ty, &target, true).ok()?).then_some(ty)
     })?;
     let mut clauses = WhereClauses::default();
-    for (_, scope) in &nested.origins? {
+    let origins = nested.origins?;
+    for (_, scope) in &origins {
         clauses.formals(ctx.classes, *scope);
+    }
+    for (range, scope) in origins {
+        for i in range {
+            if let Some(name) = clauses.plain_name(&nested.vars[i].name, scope) {
+                nested.vars[i].name = name;
+            }
+        }
     }
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
     let from = printer.print(&from);
     let to = printer.print(&target);
     use crate::messages::message;
-    let names = variable_names(&nested.vars);
+    let names = variable_names(nested.vars.iter_from(own));
     let why = message("compiler.misc.inconvertible.types", &[&from, &to]);
     let why = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
     let key = if node.varargs {
@@ -1283,7 +1335,16 @@ fn eager_callback_error(
     } else {
         "compiler.misc.infer.no.conforming.assignment.exists"
     };
-    let why = message(key, &[&names, &why]);
+    let mut why = message(key, &[&names, &why]);
+    if own != 0 {
+        let names = variable_names(nested.vars.iter().take(own));
+        let key = if varargs {
+            "compiler.misc.infer.varargs.argument.mismatch"
+        } else {
+            "compiler.misc.infer.no.conforming.assignment.exists"
+        };
+        why = message(key, &[&names, &why]);
+    }
     let mut text = message("compiler.err.prob.found.req", &[&why]);
     text.push_str(&clauses.render_plain(ctx.classes));
     Some((raw, Some(text)))

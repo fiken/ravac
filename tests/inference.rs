@@ -5446,3 +5446,30 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nspecific\n");
 }
+
+#[test]
+fn nested_callbacks_are_checked_before_falling_back_to_standalone_arguments() {
+    let source = r#"
+import java.util.function.*;
+class Nested {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static <T extends Number> T num(T n) { return n; }
+    @SafeVarargs static <A> A gather(A... xs) {return xs[0];}
+    void test() {
+        var ok = first(first(map(value(), x -> x), 1), "s");
+        var outer = map(first(first(map(value(), x -> x), 1), "s"), x -> x);
+        Object inner = first(first(get(() -> map(value(), x -> x)), 1), "s");
+        Object block = first(first(get(() -> {return map(value(), x -> x);}), 1), "s");
+        var bounded = num(first(first(map(value(), x -> "a"), 1), "s"));
+        var many = gather("s", first(first(get(() -> { return map(value(), x -> x); }), 1), 2L));
+    }
+}
+"#;
+    let errors = compare_diagnostics("eager-callback-argument", &[("Nested.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.ret.type.in.lambda").count(), 4);
+    assert_eq!(errors.matches("compiler.misc.infer.varargs.argument.mismatch").count(), 1);
+    assert_eq!(errors.matches("compiler.err.cant.apply.symbol").count(), 1);
+}
