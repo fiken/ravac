@@ -84,7 +84,7 @@ impl Solver<'_, '_, '_> {
     // For () -> low(recursive()), the output Y extends X shares X
     // with the recursive argument. An additional concrete constraint on
     // X or its input fixes that variable before fresh bounds are needed.
-    fn recursive_callback_input(&self, result: usize, start: usize) -> bool {
+    pub(super) fn recursive_callback_input(&self, result: usize, start: usize) -> bool {
         self.vars[result].lower.iter().filter_map(ivar).any(|output| {
             if output < start || !self.vars[output].lower.is_empty() {
                 return false;

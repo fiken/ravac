@@ -2885,7 +2885,7 @@ pub(in crate::compile) fn supplier_failure(
     let start = solver.vars.len();
     // A standalone argument can fix T before the supplier is checked.
     // Keep ordinary applicability diagnostics for that case.
-    if !separate_result && start == own {
+    if same_result && start == own {
         return None;
     }
     solver.argument(ctx, args.last()?, supplier)?;
@@ -2895,15 +2895,18 @@ pub(in crate::compile) fn supplier_failure(
     // chains together. A concrete input or result can break the cycle.
     // Check this during applicability even for a standalone call.
     let lowers = &solver.vars[mid].lower;
-    let recursive_chain = deeper_result
-        && solver.vars[t].eq.is_empty() && !solver.vars[t].lower.iter().any(proper)
+    let recursive_input = solver.vars[t].eq.is_empty() && !solver.vars[t].lower.iter().any(proper)
         && solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
             i >= own && i < start && solver.vars[i].recursive_upper(i)
                 && solver.vars[i].lower.is_empty() && solver.vars[i].eq.is_empty()
-        })
+        });
+    // A callback like () -> low(recursive()) can introduce the same
+    // cycle through the parent of its result even when T is fixed.
+    let recursive_chain = deeper_result
         && lowers.iter().filter_map(ivar).any(|i| i >= start)
-        && !lowers.iter().any(proper);
-    if !recursive_chain && ctx.argument_selector.is_none() {
+        && !lowers.iter().any(proper)
+        && (recursive_input || solver.recursive_callback_input(mid, start));
+    if !recursive_chain && (ctx.argument_selector.is_none() || deeper_result && start == own) {
         return None;
     }
     // A call such as <X,Y extends X> Y low(X x) can satisfy the
@@ -2970,7 +2973,7 @@ pub(in crate::compile) fn supplier_failure(
         solver.format_failure(false, false)?
     };
     let plain = if ctx.diagnostics.is_none() {
-        let ty = ctx.diagnostic_standalone_type(input);
+        let ty = ctx.diagnostic_standalone_type(input).or_else(|| ctx.evidence(input));
         let plain = solver.plain_reference_bounds(conflict, None, &params, ty.map(|t| (0, t)));
         Some(match plain {
             Some(bounds) => *bounds,

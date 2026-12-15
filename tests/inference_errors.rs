@@ -3260,3 +3260,28 @@ class Chain {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn a_recursive_supplier_input_can_constrain_a_separate_result() {
+    let source = r#"import java.util.function.Supplier;
+class Second {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V chain(T t, Supplier<V> f) { return null; }
+    void test() {
+        chain(1, () -> low(rec()));
+        chain(1, () -> consume(rec()));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-supplier-input", &[("Second.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 1);
+    let workspace = common::Workspace::new("recursive-supplier-input-plain");
+    std::fs::write(workspace.0.join("Second.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Second.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
