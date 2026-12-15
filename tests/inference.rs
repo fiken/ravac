@@ -6933,3 +6933,34 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nobject\nobject\nobject\nobject\nsingle\nobject\nobject\nobject\nobject\nsingle\n");
 }
+
+#[test]
+fn fixed_factory_parameters_do_not_bind_the_recursive_result_of_a_callback() {
+    let output = compare_program(
+        "fixed-factory-callback",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X input() { return null; }
+    static <X extends Comparable<X>> X from(int i) { return null; }
+    static <X extends java.util.List<X>> X factory(Integer i) { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V omit(T t, Function<U,V> f) { return f.apply(null); }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(omit(input(), x -> {return from(1);})));
+        for (boolean flag : new boolean[]{true, false}) {
+            System.out.println(pick(flag ? link(input(), null, x -> factory(any())) : null));
+            System.out.println(pick(switch (1) {
+                case 1 -> omit(input(), x -> flag ? from(1) : null);
+                default -> null;
+            }));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\nobject\nobject\nobject\n");
+}

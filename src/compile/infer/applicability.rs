@@ -1156,7 +1156,10 @@ fn chain_callback(
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
                 || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
-                || forwarded_chain_result(ctx, part, ChainResult::Nullary))
+                || forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                || !ctx.generic_overload && input < mid && mid < result && solver.vars.len() == 3
+                    && (params.len() == 1 || matches!(params, [_, u] if ivar(u) == Some(mid)))
+                    && fixed_factory(ctx, part, false))
         })
 }
 
@@ -1362,6 +1365,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if !specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| {
                 simple_branch_result(ctx, part)
+                    || !ctx.generic_overload && solver.vars.len() == 3
+                        && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+                        && fixed_factory(ctx, part, false)
                     || solver.vars.len() == 3
                         && matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
                         && forwarded_chain_result(ctx, part, ChainResult::Nullary)
@@ -3012,16 +3018,28 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
-fn recursive_interface_call(ctx: &Context<'_, '_>, part: &Expr) -> Option<()> {
-    let Expr::Call(None, call, a, None, _) = part else { return None; };
-    if !a.is_empty() { return None; }
-    let (site, methods) = invoked_methods(ctx, None, call, a)?;
-    let [last] = methods.as_slice() else { return None };
-    let mut to = Solver::new(ctx.classes);
-    let y = ivar(&to.method_type(last.owner, site.as_ref(), last)?.result)?;
-    (to.vars.len() == 1 && to.vars[y].recursive_upper(y)
-        && to.vars[y].upper.iter().all(|ty| ty.declared_name()
-            .and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE != 0))).then_some(())
+// A proper parameter cannot contribute inference bounds to a
+// factory's independent return variable. Calls with that shape
+// can be checked like a factory with no arguments.
+fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, recursive: bool) -> bool {
+    let Expr::Call(None, call, a, None, _) = part else { return false; };
+    if !(recursive && a.is_empty())
+        && !matches!(a.as_slice(), [Expr::Int(_) | Expr::String(_) | Expr::Null])
+        && !matches!(a.as_slice(), [Expr::Call(None, _, args, None, _)] if args.is_empty())
+    {
+        return false;
+    }
+    let Some((site, methods)) = invoked_methods(ctx, None, call, a) else { return false; };
+    let [method] = methods.as_slice() else { return false };
+    if !a.is_empty() && method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    ivar(&sig.result) == Some(0) && solver.vars.len() == 1
+        && (a.is_empty() || sig.params.iter().all(proper))
+        && (!recursive || solver.vars[0].recursive_upper(0))
+        && solver.vars[0].upper.iter().all(|ty| !recursive && is_object(ty)
+            || ty.declared_name().and_then(|n| ctx.classes.get(n).ok())
+                .is_some_and(|c| c.flags & INTERFACE != 0))
 }
 
 // For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
@@ -3053,6 +3071,7 @@ pub(in crate::compile) fn linked_callback_target(
         && specificity::lambda_results(lambda).iter().all(|expr| {
             specificity::all_results(expr, &mut |part| {
                 matches!(part, Expr::Null) || matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
+                    || fixed_factory(ctx, part, false)
             })
         })
         && let Expr::Call(qual, input, prefix, None, _) = first_arg
@@ -3074,7 +3093,7 @@ pub(in crate::compile) fn linked_callback_target(
             specificity::all_results(expr, &mut |part| {
                 if matches!(part, Expr::Null) { return true; }
                 seen = true;
-                recursive_interface_call(ctx, part).is_some()
+                fixed_factory(ctx, part, true)
             })
         }) && seen {
             return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
