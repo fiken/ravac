@@ -6462,8 +6462,7 @@ impl<'a> Context<'a, '_> {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);
-            let allocated = if actual.is_empty()
-                && let Some(site) = self.fresh_array_site
+            let allocated = if let Some(site) = self.fresh_array_site
                 && self.call_parens.last() == Some(&Some(site.get()))
                 && let Some((_, declared @ Type::Array(..))) = method.method.params.last()
             {

@@ -1434,18 +1434,37 @@ pub(super) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
 }
 
 fn identity_signature(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
-    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
-        else { return false };
-    let [method] = methods.as_slice() else { return false };
-    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 {
-        return false;
+    forwarding_method(ctx, arg, false).is_some()
+}
+
+enum Forwarding { Fixed, Varargs }
+
+fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> Option<Forwarding> {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return None };
+    let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+    let [method] = methods.as_slice() else { return None };
+    let varargs = method.flags & VARARGS != 0;
+    if method.raw_receiver || method.fixed_parameters || varargs && !allow_varargs {
+        return None;
     }
     let mut solver = Solver::new(ctx.classes);
-    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
-    solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
-        && sig.params.len() == args.len() && sig.params.iter().all(|p| *p == sig.result)
-        && solver.vars[0].upper.iter().all(is_object)
+    let sig = solver.method_type(method.owner, site.as_ref(), method)?;
+    if solver.vars.len() != 1 || ivar(&sig.result) != Some(0) || !solver.vars[0].upper.iter().all(is_object) {
+        return None;
+    }
+    if varargs {
+        return matches!(sig.params.as_slice(), [Type::Array(component, _)] if **component == sig.result)
+            .then_some(Forwarding::Varargs);
+    }
+    (sig.params.len() == args.len() && sig.params.iter().all(|p| *p == sig.result))
+        .then_some(Forwarding::Fixed)
+}
+
+// A recursive interface bound prevents the factory call from matching
+// the fixed array parameter. The single argument is a varargs element.
+fn fresh_element(ctx: &Context<'_, '_>, child: &Expr) -> bool {
+    matches!(child, Expr::Call(None, _, _, None, _))
+        && factory_variable(ctx, child, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
 }
 
 fn identity_operand(args: &[Expr]) -> Option<&Expr> {
@@ -1707,18 +1726,24 @@ pub(in crate::compile) fn fresh_array_site(
     Some(site)
 }
 
-// A single unqualified <X> X f(X... args) with an empty tail, optionally
-// forwarded through id. A class bound such as X extends Number requires
-// Number[] at the call site, so only Object and interface bounds qualify.
+// A nullary factory (possibly forwarded through id) or an expanded
+// call with one fresh element. Class bounds need their own
+// erasure, so only Object and interface bounds qualify.
 fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::NonZeroUsize> {
     let mut results = specificity::lambda_results(lambda).into_iter().filter(|e| !matches!(e, Expr::Null));
     let mut leaf = sole_non_null_result(results.next()?)?;
     if results.next().is_some() { return None; }
-    if let Expr::Call(None, _, args, None, _) = leaf
+    if let Expr::Call(None, _, args, None, site) = leaf
         && let [child @ Expr::Call(_, _, tail, None, _)] = args.as_slice()
-        && tail.is_empty() && identity_method(ctx, leaf)
+        && tail.is_empty()
     {
-        leaf = child;
+        match forwarding_method(ctx, leaf, true)? {
+            Forwarding::Fixed => leaf = child,
+            Forwarding::Varargs if fresh_element(ctx, child) => {
+                return std::num::NonZeroUsize::new(site.as_ref()?.arguments);
+            }
+            _ => return None,
+        }
     }
     let Expr::Call(None, name, items, None, Some(site)) = leaf else { return None; };
     if !items.is_empty() { return None; }
@@ -1798,13 +1823,15 @@ fn simple_parent_result(
         factory = true;
         if let Expr::Call(None, _, args, None, _) = part
             && let [arg @ Expr::Call(None, _, inner, None, _)] = args.as_slice()
-            && inner.is_empty() && identity_method(ctx, part)
+            && inner.is_empty() && let Some(mode) = forwarding_method(ctx, part, true)
         {
             // Do not lift a second chain of dependent variables.
             identity = true;
             wrapped_factory = true;
-            return sole_non_null_result(result).is_some()
-                && factory_variable(ctx, arg, FactoryPosition::Result).is_some();
+            return sole_non_null_result(result).is_some() && match mode {
+                Forwarding::Fixed => factory_variable(ctx, arg, FactoryPosition::Result).is_some(),
+                Forwarding::Varargs => fresh_element(ctx, arg),
+            };
         }
         matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
             && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)

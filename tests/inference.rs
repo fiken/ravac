@@ -351,6 +351,32 @@ public class Main {
 }
 
 #[test]
+fn a_single_recursive_argument_keeps_the_fresh_callback_varargs_array() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X any() { return null; }
+    static <X> X first(X... xs) {
+        System.out.println(xs.getClass().getName()); return xs[0];
+    }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) {
+        f.apply(null); return null;
+    }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable r) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? call(value(), any(), x -> flag ? first(value()) : null) : null));
+        Main.<String,String,String,Void>call(value(), null, x -> first(value()));
+        first(Main.<String>value());
+    }
+}"#;
+    assert_eq!(compare_program("recursive-varargs-element", source),
+        b"[Ljava.lang.Object;\nobject\n[Ljava.lang.String;\n[Ljava.lang.String;\n");
+}
+
+#[test]
 fn lifted_varargs_result_in_callback_uses_the_joint_target() {
     let source = r#"package demo;
 import java.util.function.Function;
