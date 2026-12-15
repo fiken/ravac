@@ -155,6 +155,7 @@ pub(crate) struct WhereClauses<'a> {
     captures: Vec<CapturedType>,
     /// Print class names in the plain format as javac's rich formatter does.
     pub(crate) simple_names: bool,
+    pub(crate) names: Option<Box<super::names::SimpleNames>>,
 }
 
 impl<'a> WhereClauses<'a> {
@@ -476,9 +477,11 @@ impl<'a> WhereClauses<'a> {
         })
     }
 
-    fn plain_printer<'c>(&self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
+    fn plain_printer<'c>(&'c self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
         let printer = TypePrinter::new(classes);
-        if self.simple_names {
+        if let Some(names) = &self.names {
+            printer.plain().names(names)
+        } else if self.simple_names {
             printer.simple()
         } else {
             printer.plain()

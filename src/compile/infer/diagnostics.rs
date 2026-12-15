@@ -538,10 +538,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && let Some((_, scope)) = self.origins.iter().flatten().find(|(r, _)| r.contains(&a))
             {
                 let mut clauses = WhereClauses::default();
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                if let Some(method) = scope.1 {
+                    names.add_method(self.classes, scope.0, method);
+                }
+                for bound in &first_bounds {
+                    names.add(self.classes, bound);
+                }
                 clauses.variable(self.classes, &var.name, *scope);
                 let bounds = clauses.plain_inference_bounds(self.classes, first_bounds, *scope);
                 let label = clauses.plain_name(&var.name, *scope).unwrap_or_else(|| var.name.clone());
-                let types = printer.plain().print_types(&bounds);
+                let types = printer.plain().names(&names).print_types(&bounds);
+                clauses.names = Some(Box::new(names));
                 *suffix = clauses.render_plain(self.classes);
                 return Some(text("compiler.misc.incompatible.upper.bounds", &[&label, &types]));
             }
@@ -1955,8 +1963,8 @@ pub(in crate::compile) fn chain_target_failure(
 ) -> Option<(Type, String)> {
     // An argument of the input call, including a deferred lambda, may
     // supply a lower bound through another lifted variable.
-    if !matches!(args, [Expr::Call(_, _, inner, None, _), lambda]
-        if inner.is_empty() && implicit_lambda(lambda))
+    let [Expr::Call(_, _, inner, None, _), rest @ .., lambda @ Expr::Lambda(l)] = args else { return None; };
+    if !matches!(rest, [] | [Expr::Null]) || !inner.is_empty() || !implicit_lambda(lambda)
         || !method.generic() || method.fixed_parameters || is_object(target)
         || !proper(target) || target.contains_variable(&|_| true)
     {
@@ -1966,7 +1974,7 @@ pub(in crate::compile) fn chain_target_failure(
     let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
     let r = ivar(&result)?;
     let own = solver.vars.len();
-    let [first, last] = params.as_slice() else { return None; };
+    let [first, siblings @ .., last] = params.as_slice() else { return None; };
     let mid = solver.declared_parent(r)?;
     let input = solver.declared_parent(mid)?;
     if ivar(first) != Some(input) || !(input < mid && mid < r)
@@ -1976,8 +1984,14 @@ pub(in crate::compile) fn chain_target_failure(
         return None;
     }
     let (_, inputs, output) = ctx.functional_signature(last).ok()?;
-    if ivar(&output) != Some(mid)
-        || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r))
+    // A null result supplies no lower bound on V, even when the
+    // callback input is proper. A null sibling leaves the same cycle.
+    let null_result = ivar(&output) == Some(r) && own == 3 && method.flags & VARARGS == 0
+        && matches!(inputs.as_slice(), [p] if proper(p)) && l.params.len() == 1
+        && matches!(specificity::lambda_results(l).as_slice(), [Expr::Null])
+        && siblings.len() == rest.len() && siblings.iter().all(|p| ivar(p).is_some());
+    if !null_result && (!rest.is_empty() || !siblings.is_empty() || ivar(&output) != Some(mid)
+        || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r)))
     {
         return None;
     }

@@ -4400,3 +4400,31 @@ class FixedOperand {
     assert!(errors.contains("compiler.misc.lower.bounds: java.lang.Integer)"));
     assert!(errors.contains("6 errors"), "{errors}");
 }
+
+#[test]
+fn null_lambda_result_leaves_recursive_upper_bounds_unresolved() {
+    let source = r#"import java.util.function.Function;
+class Bounds {
+    static class A { interface H<X> {} }
+    static class B { interface H<X> {} }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<B.H<?>,V> fn) { return null; }
+    static <T,U extends T,V extends U> V other(T t, U u, Function<Integer,V> fn) { return null; }
+    void test() {
+        A.H<?> collision = call(value(), x -> null);
+        A.H<?> simple = other(value(), null, x -> { return null; });
+        Object valid = call(value(), x -> null);
+    }
+}"#;
+    let errors = compare_diagnostics("null-callback", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, Bounds.A.H<?>,T,java.lang.Object,U"));
+    assert!(errors.contains("2 errors"), "{errors}");
+    let w = common::Workspace::new("null-callback-plain");
+    std::fs::write(w.0.join("Bounds.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).args(["-Xdiags:verbose", "Bounds.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
