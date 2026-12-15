@@ -1535,3 +1535,15 @@ fn plain_warnings_follow_the_formatter_options() {
         assert!(diagnostics.contains(&format!("] {date} has")), "{option}\n{diagnostics}");
     }
 }
+
+#[test]
+fn raw_warning_limit_preserves_member_of_generic_owner_across_files() {
+    compare_diagnostics(
+        "raw-member-limit",
+        &[
+            ("Use.java", "class Use { Plain p; Outer.Inner i; Outer o; }"),
+            ("Outer.java", "class Plain {} class Outer<T> { class Inner {} }"),
+        ],
+        &["-Xlint:rawtypes", "-Xmaxwarns", "1", "-Werror"],
+    );
+}

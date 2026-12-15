@@ -1333,8 +1333,18 @@ impl Lint {
             .enumerate()
             .flat_map(|(file, s)| s.events.iter().map(move |e| (file, e)))
             .collect();
+        let multiple = events.len() > 1;
+        // Parsing records possible raw uses before all source declarations
+        // are available. Discard known non-generic uses before sorting.
+        events.retain(|(_, event)| {
+            let WarningKind::RawType(name, annotations) = &event.kind else { return true; };
+            !annotations.is_empty() || classes.source_class(name).is_none_or(|c| {
+                c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+                    || c.member_name.is_some() && c.outer_instance().is_some()
+            })
+        });
         let attribution = attribution.unwrap_or_else(|| {
-            if events.len() > 1 {
+            if multiple && !events.is_empty() {
                 attribution::Order::new(sources, classes)
             } else {
                 Default::default()
