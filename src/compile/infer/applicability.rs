@@ -948,7 +948,7 @@ pub(in crate::compile) fn invoked_methods<'a>(
 /// a nested call that constrains its lambda result?
 pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
-        return chain_argument(ctx, arg, false);
+        return chain_argument(ctx, arg, ChainSite::Ordinary);
     }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
@@ -1232,18 +1232,59 @@ fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
         && sig.params == [sig.result] && solver.vars[0].upper.iter().all(is_object)
-        && chain_argument(ctx, inner, true)
+        && chain_argument(ctx, inner, ChainSite::Identity)
 }
 
-fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, wrapped: bool) -> bool {
-    // Null arms add no bounds to the one invocation being targeted.
-    let mut call = None;
-    if !specificity::all_results(arg, &mut |part| {
-        matches!(part, Expr::Null) || call.replace(part).is_none()
+fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
+    let mut result = None;
+    if !specificity::all_results(expr, &mut |part| {
+        matches!(part, Expr::Null) || result.replace(part).is_none()
     }) {
-        return false;
+        return None;
     }
-    let Some(Expr::Call(receiver, name, args, None, _)) = call else { return false };
+    result
+}
+
+// V extends U extends T with a single U -> V callback. Both target
+// typing and overload selection need the declaration order of T, U, V.
+fn linked_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+) -> Option<(usize, usize, usize)> {
+    let [first, other, formal] = sig.params.as_slice() else { return None; };
+    let r = ivar(&sig.result)?;
+    let mid = solver.declared_parent(r)?;
+    let t = solver.declared_parent(mid)?;
+    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+    if ivar(first) != Some(t) || ivar(other) != Some(mid)
+        || inputs.as_slice() != std::slice::from_ref(other) || output != sig.result
+        || !solver.vars[t].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+    {
+        return None;
+    }
+    Some((t, mid, r))
+}
+
+// A superinterface may contribute another instantiation of an
+// existing recursive bound (for example Comparable<String>).
+fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
+    ctx.classes.get(name).is_ok_and(|c| {
+        c.flags & INTERFACE != 0 && c.interfaces.is_empty()
+            && !c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+    })
+}
+
+enum ChainSite<'a> {
+    Ordinary,
+    Identity,
+    Argument(&'a Type),
+}
+
+fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
+    // Null arms add no bounds to the one invocation being targeted.
+    let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
     let Some(Expr::Lambda(lambda)) = args.last() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
@@ -1251,6 +1292,24 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, wrapped: bool) -> bool {
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
+    // If V is resolved first, a simple interface target need not
+    // constrain T. Defer the result check to invocation typing.
+    if let ChainSite::Argument(Type::Object(name)) = mode
+        && solver.vars.len() == 3 && matches!(args.as_slice(), [Expr::Call(_, _, a, None, _), Expr::Null, _] if a.is_empty())
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && solver.declared_parent(r).is_some_and(|mid| r < mid)
+        && let Some((t, mid, _)) = linked_variables(ctx, &solver, &sig)
+        && mid < t && plain_interface_target(ctx, name)
+        && specificity::lambda_results(lambda).iter().all(|e| {
+            specificity::all_results(e, &mut |part| {
+                matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                    || simple_branch_result(ctx, part)
+            })
+        })
+    {
+        return false;
+    }
+    let wrapped = matches!(mode, ChainSite::Identity);
     if wrapped || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
         let Some(mid) = solver.declared_parent(r) else { return false };
         let Some(input) = solver.declared_parent(mid) else { return false };
@@ -1563,11 +1622,14 @@ pub(super) fn arguments_applicable<'e>(
         && let [arg] = args
         && match arg {
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
-                solver.dependent_chain(nested_result) && chain_argument(ctx, arg, false),
+                solver.dependent_chain(nested_result) && chain_argument(ctx, arg, match resolution {
+                    Resolution::FixedBranch => ChainSite::Argument(&params[0]),
+                    _ => ChainSite::Ordinary,
+                }),
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             _ => matches!(resolution, Resolution::FixedBranch)
-                && solver.dependent_chain(nested_result) && chain_argument(ctx, arg, false),
+                && solver.dependent_chain(nested_result) && chain_argument(ctx, arg, ChainSite::Ordinary),
         }
         && !fresh::FreshVariables::bounded(
             solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],
@@ -2955,7 +3017,8 @@ pub(in crate::compile) fn linked_callback_target(
     }
     let Type::Object(name) = target else { return None; };
     let LambdaBody::Value(body) = &lambda.body else { return None; };
-    let Expr::Call(None, call, values, None, _) = &body.expr else { return None; };
+    let leaf = sole_non_null_result(&body.expr)?;
+    let Expr::Call(None, call, values, None, _) = leaf else { return None; };
     if lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
         || method.flags & VARARGS != 0
         || !(matches!(values.as_slice(), [Expr::Null])
@@ -2965,19 +3028,11 @@ pub(in crate::compile) fn linked_callback_target(
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
-    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
-    let [first, other, formal] = params.as_slice() else { return None; };
-    let r = ivar(&result)?;
-    let mid = solver.declared_parent(r)?;
-    let t = solver.declared_parent(mid)?;
-    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
-    if ivar(first) != Some(t) || ivar(other) != Some(mid)
-        || inputs.as_slice() != std::slice::from_ref(other) || output != result
-        || !solver.vars[t].upper.iter().all(is_object)
-        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
-    {
-        return None;
-    }
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let (t, mid, r) = linked_variables(ctx, &solver, &sig)?;
+    let formal = sig.params.last()?;
+    let reversed = solver.vars.len() == 3 && r < mid && mid < t && plain_interface_target(ctx, name);
+    if !reversed && !std::ptr::eq(leaf, &body.expr) { return None; }
     // A concrete or array result already constrains T. Only a lifted
     // result variable can be solved jointly with the callback here.
     if let Expr::Call(receiver, name, args, None, _) = first_arg {
@@ -3034,6 +3089,16 @@ pub(in crate::compile) fn linked_callback_target(
                 }
             }
         }
+        if reversed && !numeric && simple_branch_result(ctx, leaf)
+            && forwarded_chain_result(ctx, leaf, ChainResult::Nullary)
+        {
+            let mut values = vec![None; solver.vars.len()];
+            values[t] = Some(object());
+            values[mid] = Some(object());
+            values[r] = Some(target.clone());
+            return Some(substitute(formal, &values));
+        }
+        if !std::ptr::eq(leaf, &body.expr) { return None; }
         return driver_argument_target(ctx, method, receiver, args, target, 2);
     }
     // An Object target adds no constraints. Use it throughout the

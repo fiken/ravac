@@ -6864,3 +6864,35 @@ class Test {
         }
     }
 }
+
+#[test]
+fn reversed_callback_variables_can_accept_an_interface_target() {
+    let output = compare_program(
+        "reversed-callback-interface",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    static String other(Object x) { return "object"; }
+    static String other(java.io.Serializable x) { return "serializable"; }
+    public static void main(String[] args) {
+        System.out.println(other(rev(num(), null, x -> fwd(sup()))));
+        System.out.println(pick(rev(var(), null, x -> thru(str()))));
+        for (boolean flag : new boolean[]{true, false}) {
+            System.out.println(pick(rev(en(), null, x -> flag ? thru(str()) : null)));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"serializable\nrunnable\nrunnable\nrunnable\n");
+}
