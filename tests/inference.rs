@@ -5881,3 +5881,30 @@ class Main {
     );
     assert_eq!(output, b"[[Ljava.lang.String;\n");
 }
+
+#[test]
+fn independent_lambda_results_keep_the_parent_and_child_constraints_separate() {
+    let output = compare_program(
+        "callback-subtype-overload",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V one(T t, Function<U,V> f) { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static <T extends java.io.Serializable,U extends T,V extends U> V bounded(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Number x) { return "number"; }
+    static String pick(Object x) { return "object"; }
+    static String check(java.io.Serializable x) { return "specific"; }
+    static String check(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(num(), null, x -> low(str()))));
+        System.out.println(pick(one(num(), x -> low(str()))));
+        System.out.println(check(bounded(str(), null, x -> low(str()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\nspecific\n");
+}

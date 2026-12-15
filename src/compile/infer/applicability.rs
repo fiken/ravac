@@ -735,10 +735,16 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
         })
 }
 
+enum ChainResult<'a> {
+    Nullary,
+    Identity(&'a str),
+    Independent,
+}
+
 // A call with signature <X> X id(X) passes the same constraint on to
 // its argument. Follow that chain to the nullary result, unless a class
 // bound requires a separate compatibility check against the input.
-fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Option<&str>) -> bool {
+fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainResult<'_>) -> bool {
     while let Expr::Call(receiver, name, args, None, _) = expr {
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
             else { return false };
@@ -747,7 +753,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
         if args.is_empty() {
-            if identity.is_some() { return false; }
+            if !matches!(mode, ChainResult::Nullary) { return false; }
             return solver.vars[result].upper.iter().all(|bound| {
                 is_object(bound) || bound.declared_name().is_some_and(|name| {
                     solver.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
@@ -755,7 +761,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
             });
         }
         let [arg] = args.as_slice() else { return false };
-        if identity.is_some() && !method.raw_receiver && !method.fixed_parameters
+        if !matches!(mode, ChainResult::Nullary) && !method.raw_receiver && !method.fixed_parameters
             && method.flags & VARARGS == 0 && solver.vars.len() == 2
             && let [param] = sig.params.as_slice()
             && let Some(input) = ivar(param)
@@ -779,7 +785,11 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
         }
         expr = arg;
     }
-    matches!(expr, Expr::Name(n, _) if Some(n.as_str()) == identity)
+    match mode {
+        ChainResult::Nullary => false,
+        ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
+        ChainResult::Independent => matches!(expr, Expr::Null),
+    }
 }
 
 // A nullary <X> X factory supplies no proper lower bound to the middle
@@ -833,10 +843,29 @@ fn chain_callback(
             && specificity::lambda_results(lambda).iter().all(|e| {
                 specificity::all_results(e, &mut |part| {
                     matches!(part, Expr::Null)
-                        || forwarded_chain_result(ctx, part, Some(&lambda.params[0]))
+                        || forwarded_chain_result(ctx, part, ChainResult::Identity(&lambda.params[0]))
                 })
             })
     });
+    // For U -> V with V extends U extends T, a result independent
+    // of the lambda input imposes no constraint on U before invocation
+    // typing. An additional declared bound can still constrain it.
+    if nullary && matches!(prefix, [_] | [_, Expr::Null])
+        && input < mid && mid < result
+        && solver.vars[input].upper.iter().all(is_object)
+        && solver.vars[mid].declared_upper_count == 1
+        && solver.vars[result].declared_upper_count == 1
+        && ivar(&output) == Some(result)
+        && inputs.len() == 1 && ivar(&inputs[0]) == Some(mid)
+        && lambda.explicit_types.is_empty() && lambda.params.len() == 1
+        && specificity::lambda_results(lambda).iter().all(|e| {
+            specificity::all_results(e, &mut |part| {
+                forwarded_chain_result(ctx, part, ChainResult::Independent)
+            })
+        })
+    {
+        return true;
+    }
     let relaxed = prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null));
     if relaxed {
         // For <T,U extends T,V extends U> V call(T,U,Function<P,U>),
@@ -873,7 +902,7 @@ fn chain_callback(
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
                 || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
-                || forwarded_chain_result(ctx, part, None))
+                || forwarded_chain_result(ctx, part, ChainResult::Nullary))
         })
 }
 
