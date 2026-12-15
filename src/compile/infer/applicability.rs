@@ -2399,6 +2399,75 @@ pub(in crate::compile) fn dependent_callback_input(
         })
 }
 
+// For <T,U extends T> U feed(T, Supplier<U>), the first argument can
+// leave T dependent on a fresh X extends F<X>. If joint inference did
+// not instantiate the supplier, try the selected overload's target for
+// U before using the standalone type of the first argument.
+pub(in crate::compile) fn supplier_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<Type> {
+    let [Expr::Call(_, _, first, None, _), Expr::Lambda(l)] = args else { return None };
+    if !first.is_empty() || !l.params.is_empty() || method.flags & VARARGS != 0
+        || !matches!(target, Type::Object(_)) || is_object(target)
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [input, formal] = sig.params.as_slice() else { return None };
+    let r = ivar(&sig.result)?;
+    let parent = solver.declared_parent(r)?;
+    if parent >= r || ivar(input) != Some(parent) || !solver.vars[parent].upper.iter().all(is_object)
+        || solver.vars[r].declared_upper_count != 1
+        || ivar(&ctx.functional_signature(formal).ok()?.2) != Some(r)
+    {
+        return None;
+    }
+    let first_result = solver.lifted_argument(ctx, &args[0], input)??;
+    let x = ivar(&first_result)?;
+    if !solver.vars[x].recursive_upper(x) {
+        return None;
+    }
+    let start = solver.vars.len();
+    for e in specificity::lambda_results(l) {
+        solver.branch_operands(ctx, e, &sig.result)?;
+    }
+    // An unbounded factory or a separate subtype Y in <X,Y extends X>
+    // Y low(X) can take that target. An extra lower bound from a nested
+    // call such as low(id(x)) still requires joint resolution.
+    if solver.vars[r].lower.iter().any(proper) {
+        return None;
+    }
+    let mut constrained = (start..solver.vars.len()).filter(|&i| !solver.vars[i].lower.is_empty());
+    let input = constrained.next();
+    if constrained.next().is_some() || input.is_some_and(|i| {
+        let lower = &solver.vars[i].lower;
+        lower.len() > 1 && !lower.iter().filter_map(ivar).any(|j| solver.declared_parent(j) == Some(i))
+    }) {
+        return None;
+    }
+    for i in start..solver.vars.len() {
+        let var = &solver.vars[i];
+        if let Some(p) = solver.declared_parent(i) {
+            if !solver.separate_output(r, i) || solver.vars[p].upper.contains(&sig.result)
+                || input != Some(p)
+            {
+                return None;
+            }
+        } else if !var.upper.iter().take(var.declared_upper_count).all(is_object)
+            && !solver.separate_input(r, i, start)
+        {
+            return None;
+        }
+    }
+    let formal = crate::syntax::map_inference(formal, &mut |i| (i as usize == r).then(|| target.clone()));
+    if proper(&formal) && ctx.accepts_target(&args[1], &formal) { Some(formal) } else { None }
+}
+
 /// The formal of `args[index]` instantiated by the driver (JLS 18.5.2), or by the equality
 /// bounds it reached when invocation type inference fails.
 pub(in crate::compile) fn driver_argument_target(

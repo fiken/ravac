@@ -3184,14 +3184,15 @@ impl<'a> Context<'a, '_> {
                         infer_target(Some(target)).or_else(|| {
                             if index > 0 && matches!(args[0], Expr::Call(..))
                                 && let Expr::Lambda(l) = arg
-                                && (index == 1 && l.params.is_empty()
+                                && (l.params.is_empty()
+                                        && (index == 1 || index == 2 && args.len() == 3 && matches!(args[1], Expr::Null))
                                     || index + 1 == args.len() && !l.params.is_empty()
                                         && method.flags & VARARGS == 0
                                         && infer::dependent_callback_input(self, method, receiver_type, &args[..index]))
                             {
                                 return infer::driver_argument_target(
                                     self, method, receiver_type, args, target, index,
-                                );
+                                ).or_else(|| infer::supplier_target(self, method, receiver_type, args, target));
                             }
                             None
                         }).or_else(|| infer_target(None))

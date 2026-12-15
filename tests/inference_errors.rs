@@ -3186,3 +3186,44 @@ class S {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn recursive_supplier_result_must_fit_the_input_bounds() {
+    let dir = common::Workspace::new("recursive-supplier-conflict");
+    std::fs::write(dir.0.join("Bad.java"), r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static void pick(Object x) {}
+    static void pick(CharSequence x) {}
+    void test() { pick(id(feed(list(), () -> text()))); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let result = compiler.current_dir(&dir.0)
+            .args(["-XDrawDiagnostics", "Bad.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(errors.contains("compiler.err.cant.apply.symbol: kindname.method, feed,"), "{errors}");
+        assert!(errors.contains("compiler.misc.incompatible.upper.bounds"), "{errors}");
+    }
+}
+
+#[test]
+fn a_nested_identity_call_preserves_the_supplier_input_constraint() {
+    let dir = common::Workspace::new("nested-supplier-input");
+    std::fs::write(dir.0.join("Nested.java"), r#"import java.util.function.Supplier;
+class Nested {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    Integer test() { return feed(num(), () -> low(id(list()))); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let result = compiler.current_dir(&dir.0).arg("Nested.java").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+    }
+}

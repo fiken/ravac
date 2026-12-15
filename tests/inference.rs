@@ -5930,3 +5930,48 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\n");
 }
+
+#[test]
+fn recursive_input_keeps_the_selected_target_of_a_supplier() {
+    let output = compare_program(
+        "recursive-supplier-target",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(feed(num(), () -> low(any()))));
+        System.out.println(pick(feed(num(), () -> id(id(any())))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\nspecific\n");
+}
+
+#[test]
+fn null_middle_argument_does_not_fix_the_supplier_result() {
+    let output = compare_program(
+        "null-middle-supplier",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V join(T t, U u, Supplier<V> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(join(fixed(), null, () -> low(null))));
+        System.out.println(pick(join(fixed(), null, () -> low(any()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\nspecific\n");
+}
