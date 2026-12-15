@@ -1240,6 +1240,12 @@ fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         && chain_argument(ctx, inner, ChainSite::Identity)
 }
 
+pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
+    let result = sole_non_null_result(expr)?;
+    // The caller will look up the method in the enclosing scope.
+    (matches!(result, Expr::Call(..)) && !scoped_branch(expr)).then_some(result)
+}
+
 pub(super) fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
     let mut result = None;
     if !specificity::all_results(expr, &mut |part| {
@@ -1262,7 +1268,7 @@ pub(super) fn linked_variables(
 }
 
 // The same dependency exists if the parameter of type U is omitted.
-fn linked_callback_variables(
+pub(super) fn linked_callback_variables(
     ctx: &Context<'_, '_>,
     solver: &Solver<'_, '_, '_>,
     sig: &MethodType,

@@ -3844,3 +3844,53 @@ class Reject {
     );
     assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 3);
 }
+
+#[test]
+fn incompatible_callback_bounds_in_a_conditional_or_switch_argument() {
+    let source = r#"import java.util.function.Function;
+class Reject {
+    static <X extends Enum<X>> X first() { return null; }
+    static <X extends Enum<X>> X second(String s) { return null; }
+    static <T,U extends T,V extends U> V map(T t, Function<U,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(java.util.List<?> l) {}
+    void run(boolean flag) {
+        pick(flag ? map(first(), x -> flag ? second(null) : null) : null);
+        pick(switch (flag ? 1 : 0) { case 1 -> map(first(), x -> second(null)); default -> null; });
+    }
+}
+"#;
+    let errors = compare_diagnostics("callback-branch", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("4 errors"), "{errors}");
+    let workspace = common::Workspace::new("callback-branch-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Reject.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_failed_conditional_without_a_standalone_type_has_an_argument_position() {
+    let workspace = common::Workspace::new("failed-conditional-position");
+    std::fs::write(workspace.0.join("Reject.java"), r#"import java.util.function.Function;
+class Reject {
+    static <X extends Enum<X>> X en() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static <X extends Number> X f(Object x) { return null; }
+    static void pick(Object o) {}
+    void run(boolean flag) { pick(flag ? link(en(), null, x -> f(1)) : null); }
+}
+"#).unwrap();
+    let diagnostic = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "Reject.java"]).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        errors.lines().find(|line| line.contains("kindname.method, pick,"))
+            .unwrap_or_else(|| panic!("{errors}")).to_owned()
+    };
+    assert_eq!(diagnostic(common::ravac()), diagnostic(common::jdk("javac")));
+}

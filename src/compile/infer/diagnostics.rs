@@ -1355,8 +1355,10 @@ pub(in crate::compile) fn linked_result_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
+    branch: Option<&str>,
 ) -> Option<(String, String, bool)> {
-    let [input @ Expr::Call(_, _, inner, None, _), Expr::Null, Expr::Lambda(l)] = args else { return None; };
+    let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
+    if !matches!(rest, [] | [Expr::Null]) { return None; }
     if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || l.params.len() != 1 || !l.explicit_types.is_empty()
     {
@@ -1369,14 +1371,14 @@ pub(in crate::compile) fn linked_result_failure(
     loop {
         let Expr::Call(None, _, args, None, _) = leaf else { return None };
         match args.as_slice() {
-            [] | [Expr::Null] => break,
+            [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
             [arg] => leaf = arg,
             _ => return None,
         }
     }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    let (t, mid, r) = applicability::linked_variables(ctx, &solver, &sig)?;
+    let (t, mid, r) = applicability::linked_callback_variables(ctx, &solver, &sig)?;
     let reversed = solver.vars.len() == 3 && r < mid && mid < t;
     if !(reversed || t < mid && mid < r) { return None; }
     let first = &sig.params[0];
@@ -1429,7 +1431,7 @@ pub(in crate::compile) fn linked_result_failure(
         argument_inference_error(&solver.vars, false,
             "(compiler.misc.incompatible.arg.types.in.lambda)".into())
     } else {
-        incompatible_lambda(&mut solver)?
+        incompatible_lambda_in(&mut solver, branch)?
     };
     Some((reason, lambda, reversed))
 }
@@ -1563,6 +1565,10 @@ pub(in crate::compile) fn fresh_callback_error(
 }
 
 fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
+    incompatible_lambda_in(solver, None)
+}
+
+fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>) -> Option<String> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
     for (range, decl) in &origins {
@@ -1587,6 +1593,9 @@ fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
     let names = variable_names(&solver.vars);
     let why = message("compiler.misc.incompatible.arg.types.in.lambda", &[]);
     let why = message("compiler.misc.infer.no.conforming.assignment.exists", &[&names, &why]);
+    let why = if let Some(key) = branch {
+        message(key, &[&why])
+    } else { why };
     let mut text = message("compiler.err.prob.found.req", &[&why]);
     text.push_str(&clauses.render_plain(solver.classes));
     Some(text)

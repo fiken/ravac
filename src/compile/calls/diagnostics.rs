@@ -304,15 +304,9 @@ impl Context<'_, '_> {
         self.probe_arguments(args, known, diagnostic, false)
     }
 
-    fn probe_arguments<'e>(
-        &self,
-        args: &'e [Expr],
-        known: Option<&[Type]>,
-        diagnostic: usize,
-        warnings: bool,
-    ) -> Option<Vec<Argument<'e>>> {
+    fn argument_display_position(&self, diagnostic: usize) -> impl FnMut(usize) -> Option<String> + '_ {
         let mut diagnostic_line = None;
-        let mut position = |offset| {
+        move |offset| {
             let offset = self
                 .class
                 .source
@@ -332,7 +326,17 @@ impl Context<'_, '_> {
             } else {
                 format!("@{expr_line}:{column}")
             })
-        };
+        }
+    }
+
+    fn probe_arguments<'e>(
+        &self,
+        args: &'e [Expr],
+        known: Option<&[Type]>,
+        diagnostic: usize,
+        warnings: bool,
+    ) -> Option<Vec<Argument<'e>>> {
+        let mut position = self.argument_display_position(diagnostic);
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
@@ -2378,9 +2382,24 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         check: LinkedCheck,
     ) -> Result<bool> {
-        let [arg @ Expr::Call(site, name, inner, None, Some(call))] = args else { return Ok(false) };
-        if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Null, Expr::Lambda(_)]) {
-            return Ok(false);
+        let [arg] = args else { return Ok(false) };
+        let branch = match arg {
+            Expr::Call(..) => None,
+            Expr::Conditional(..) => Some("compiler.misc.incompatible.type.in.conditional"),
+            Expr::Switch(_) => Some("compiler.misc.incompatible.type.in.switch.expression"),
+            _ => return Ok(false),
+        };
+        let call_expr = if branch.is_some() {
+            if !matches!(check, LinkedCheck::Input) { return Ok(false); }
+            let Some(expr) = infer::unscoped_callback_argument(arg) else { return Ok(false); };
+            expr
+        } else { arg };
+        let Expr::Call(site, name, inner, None, Some(call)) = call_expr else { return Ok(false); };
+        match inner.as_slice() {
+            [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
+                if input.is_empty() && matches!(check, LinkedCheck::Input) => {}
+            [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => {}
+            _ => return Ok(false),
         }
         let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
         // A generic selector may still contribute its own bounds.
@@ -2398,7 +2417,7 @@ impl<'a> Context<'a, '_> {
         let [callee] = inner_methods.as_slice() else { return Ok(false) };
         let (reason, lambda, reversed) = match check {
             LinkedCheck::Input => {
-                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
+                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch)
                     else { return Ok(false); };
                 errors
             }
@@ -2439,9 +2458,22 @@ impl<'a> Context<'a, '_> {
         if self.diagnostics.is_none() {
             self.plain_call_error(call.arguments, lambda, "compiler.err.prob.found.req")?;
         } else {
+            let (lambda, reason) = if let Some(key) = branch {
+                (format!("({key}: {lambda})"), format!("({key}: {reason})"))
+            } else {
+                (lambda, reason)
+            };
+            // A failed poly argument may have no standalone type. Its
+            // diagnostic display depends only on the expression site.
+            let display = match arg {
+                Expr::Conditional(_, _, _, site) => self.argument_display_position(at)(site.question)
+                    .unwrap_or_else(|| "<any>".into()),
+                Expr::Switch(_) => "compiler.misc.type.none".into(),
+                _ => "<any>".into(),
+            };
             let argument = Argument {
                 expr: Some(arg),
-                display: Some(ArgumentDisplay::Text("<any>".into())),
+                display: Some(ArgumentDisplay::Text(display)),
                 nested_error: Some(Inapplicable::deferred_argument(reason, false)),
                 ..Default::default()
             };

@@ -7087,3 +7087,31 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\n");
 }
+
+#[test]
+fn callback_receiver_in_a_branch_can_shadow_a_field() {
+    let output = compare_program("callback-branch-scope", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static class Bad {
+        <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    }
+    static class Good {
+        Object link(Object t, Object u, Function<Object,Object> f) { return "ok"; }
+    }
+    static Bad alias;
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "specific"; }
+    public static void main(String[] args) {
+        Object obj = new Good();
+        System.out.println(pick(obj instanceof Good alias ? alias.link(num(), null, x -> num()) : null));
+        System.out.println(pick(switch (obj) {
+            case Good alias -> alias.link(num(), null, x -> num());
+            default -> null;
+        }));
+    }
+}
+"#);
+    assert_eq!(output, b"object\nobject\n");
+}
