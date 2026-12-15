@@ -7175,3 +7175,38 @@ class Main {
 "#);
     assert_eq!(output, b"objectbox\nobjectbox\nobject\n");
 }
+
+#[test]
+fn inherited_capture_bounds_follow_the_declaring_interface() {
+    let output = compare_program("inherited-capture-path", r#"package demo;
+class Main {
+    interface Box<T> {}
+    interface I<T> {}
+    interface Free<X> extends I<X> {}
+    interface Bounded<X extends Number> extends I<X> {}
+    interface Left<X extends Number> extends Bounded<X>, Free<X> {}
+    interface Right<X extends Number> extends Free<X>, Bounded<X> {}
+    interface Both<X extends Number> extends Free<X>, I<X> {}
+    static class Parent<X> implements Free<X> {}
+    static class Child<X extends Number> extends Parent<X> implements I<X> {}
+    interface Pair<X,Y> {}
+    interface Sub<X extends Number,Y> extends Pair<X,Y> {}
+    static <T extends Pair<Number,? extends CharSequence>> void accept(Box<? super T> a) {}
+    static <T extends I<? extends Number>> String pick(Box<? super T> a) { return "box"; }
+    static String pick(Object a) { return "object"; }
+    public static void main(String[] args) {
+        Box<? extends Left<? super Integer>> left = null;
+        Box<? extends Right<? super Integer>> right = null;
+        Box<? extends Both<?>> both = null;
+        Box<? extends Bounded<? extends Object>> explicit = null;
+        Box<? extends Child<? super Integer>> child = null;
+        Box<? extends Sub<? super Number,? extends String>> mixed = null;
+        accept(mixed);
+        System.out.println(pick(child));
+        System.out.println(pick(left) + pick(right));
+        System.out.println(pick(both) + pick(explicit));
+    }
+}
+"#);
+    assert_eq!(output, b"box\nobjectbox\nobjectobject\n");
+}

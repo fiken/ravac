@@ -374,6 +374,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    // javac substitutes the wildcard through all inherited declarations.
+    // Prefer the last interface path, including over a redundant direct
+    // edge to the same parent. Visit each declaration at most once.
+    fn wildcard_owner<'a>(&'a self, source: &'a str, parent: &str) -> Option<&'a str> {
+        let mut pending = vec![(source, false)];
+        let mut visited = HashSet::default();
+        while let Some((name, direct)) = pending.pop() {
+            if direct { return Some(name); }
+            if name == "java/lang/Object" || !visited.insert(name) { continue; }
+            let class = self.classes.get(name).ok()?;
+            if let Some(base) = class.parent.as_deref().filter(|b| *b != parent) {
+                pending.push((base, false));
+            }
+            if class.parent.as_deref() == Some(parent) || class.interfaces.iter().any(|n| n == parent) {
+                pending.push((name, true));
+            }
+            pending.extend(class.interfaces.iter().filter(|n| *n != parent).map(|n| (n.as_str(), false)));
+        }
+        None
+    }
+
     fn wildcard_upper_pair<'v>(&self, i: usize, v: &'v Var) -> Option<(&'v Type, &'v Type)> {
         // A declared child X extends T is not itself a concrete
         // argument of T. Wait for any actual arguments of X.
@@ -391,21 +412,40 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
             _ => return None,
         };
-        if !matches!(upper, Type::Parameterized(..))
-            || !self.classes.is_subtype(upper.declared_name()?, parent).ok()?
-            || self.assignable(upper, declared)
-            || !matches!(inferred, Type::Capture(_)) && self.assignable(declared, upper)
-        {
-            return None;
+        let Type::Parameterized(name, args) = upper else { return None; };
+        let projected;
+        let mut upper = upper;
+        if matches!(inferred, Type::Capture(_)) && wildcarded(upper) && name != parent {
+            // Preserve the original arguments until the final substitution.
+            let last = self.wildcard_owner(name, parent)?;
+            if last != name.as_str() {
+                let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
+                projected = Self::apply(&self.supertype(&template, last)?, args);
+                upper = &projected;
+            }
         }
-        if matches!(inferred, Type::Capture(_)) && types::same_type(&self.supertype(upper, parent)?, declared) {
+        if !self.classes.is_subtype(upper.declared_name()?, parent).ok()? { return None; }
+        if matches!(inferred, Type::Capture(_)) {
+            if types::cast_assignable(self.classes, upper, declared).ok()?
+                || types::same_type(&self.supertype(upper, parent)?, declared)
+            {
+                return None;
+            }
+            if upper.direct_arguments().iter().any(|a| matches!(a, Type::Wildcard | Type::Super(_))) {
+                // Preserve explicit extends bounds. Only the other
+                // wildcards need the upper bound of their formal.
+                let mut captured = types::capture_at(self.classes, upper.clone(), CaptureSite::of(upper));
+                if let Type::Parameterized(_, args) = &mut captured {
+                    for (arg, original) in args.iter_mut().zip(upper.direct_arguments()) {
+                        if matches!(original, Type::Extends(_)) {
+                            *arg = original.clone();
+                        }
+                    }
+                }
+                if types::cast_assignable(self.classes, &captured, declared).ok()? { return None; }
+            }
+        } else if self.assignable(upper, declared) || self.assignable(declared, upper) {
             return None;
-        }
-        if matches!(inferred, Type::Capture(_)) && wildcarded(upper) {
-            // A wildcard whose bounds coincide (e.g. ? super Object)
-            // becomes its bound on capture conversion.
-            let captured = types::capture_at(self.classes, upper.clone(), CaptureSite::of(upper));
-            if self.assignable(&captured, declared) { return None; }
         }
         Some((inferred, declared))
     }
