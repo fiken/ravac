@@ -5208,3 +5208,66 @@ class T {
     let result = ravac().arg(file).output().unwrap();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
 }
+
+#[test]
+fn nested_callback_inference_propagates_the_selected_return_target() {
+    let output = compare_program(
+        "lifted-callback-lower-bound",
+        r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V chain(T t, Supplier<V> f) { return f.get(); }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(chain(fixed(), () -> fwd(any()))));
+        System.out.println(pick(chain(fixed(), () -> bounded(any()))));
+        System.out.println(pick(link(1, null, x -> fwd(list()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"number\nnumber\nnumber\n");
+}
+
+#[test]
+fn lifted_dependencies_do_not_relax_unrelated_parameters_or_nested_wrappers() {
+    let workspace = Workspace::new("lifted-callback-dependencies");
+    for (name, source) in [
+        ("Unrelated.java", r#"import java.util.function.Supplier;
+class Unrelated {
+    static <X> X any() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X,Y> X first(X x, Y y) { return x; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    static void test() { pick(feed("s", () -> first(nums(), any()))); }
+}"#),
+        ("Forward.java", r#"import java.util.function.Function;
+class Forward {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X> X id(X x) { return x; }
+    static <A,B extends A,C extends B> A thru(A x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(java.io.Serializable x) {}
+    static void test() { pick(link(null, null, x -> thru(id(en())))); }
+}"#),
+    ] {
+        let file = workspace.0.join(name);
+        std::fs::write(&file, source).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let output = compiler.arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        }
+    }
+}

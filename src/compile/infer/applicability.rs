@@ -1761,7 +1761,26 @@ pub(super) fn argument_target_uncached(
     let recursive_result = matches!(arg, Expr::Call(..))
         && solver.vars.iter_from(original_vars).enumerate()
             .any(|(n, var)| var.recursive_upper(original_vars + n));
-    let Some(values) = solver.solution() else {
+    // Resolve a lifted, unbounded lower variable against the target
+    // before fixing the enclosing input at its first lower bound. A
+    // nullary callback has no input constraints of its own. Only a
+    // variable that actually flows to its result can influence the call.
+    let values = if nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+        && target.is_some_and(|t| !is_object(t))
+        && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
+        && prefix.iter().all(|t| !t.contains_variable(&|_| true))
+        && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
+        && ivar(&result_type).is_some_and(|r| solver.vars[r].lower.iter().filter_map(ivar).any(|i| {
+            let v = &solver.vars[i];
+            i >= original_vars && v.lower.is_empty() && v.declared_upper_count > 0
+                && v.upper.iter().take(v.declared_upper_count).all(is_object)
+        }))
+    {
+        solver.solve_all(true)
+    } else {
+        solver.solution()
+    };
+    let Some(values) = values else {
         // A lifted recursive lambda result can conflict with the enclosing
         // invocation even though the callback already has a proper target.
         // Verify the whole lambda against that target before giving up.
@@ -1772,7 +1791,18 @@ pub(super) fn argument_target_uncached(
                 .any(|(n, v)| v.recursive_upper(original_vars + n))
             && solver.vars.iter_from(original_vars).enumerate().all(|(n, v)| {
                 v.recursive_upper(original_vars + n)
-                    || v.upper.iter().take(v.declared_upper_count).all(is_object)
+                    || v.upper.iter().take(v.declared_upper_count).all(|b| {
+                        // A dependent parameter of a forwarding method may
+                        // follow its returned variable. A second wrapper
+                        // can impose independent constraints on that result.
+                        is_object(b) || ivar(b).is_some_and(|i| {
+                            i >= original_vars
+                                && ivar(&result_type).is_some_and(|r| solver.vars[r].lower.contains(b))
+                                && solver.vars[i].lower.iter().filter_map(ivar).all(|j| {
+                                    solver.vars[j].recursive_upper(j) || solver.declared_parent(j).is_some()
+                                })
+                        })
+                    })
             })
             && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
             && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
