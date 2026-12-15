@@ -96,6 +96,26 @@ class Main {
 }
 
 #[test]
+fn conditional_callbacks_check_boxed_results_against_recursive_bounds() {
+    let output = compare_program("recursive-boxed-callback", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V link(T t, Function<Integer, V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Integer i) { return "integer"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? link(sup(), x -> 1) : null));
+        System.out.println(pick(flag ? link(sup(), x -> id(x)) : null));
+        System.out.println(pick(flag ? link(1, x -> id(x)) : null));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\ninteger\n");
+}
+
+#[test]
 fn unconstrained_middle_argument_preserves_inverse_callback_selection() {
     let output = compare_program("inverse-middle-argument", r#"package demo;
 import java.util.function.Function;

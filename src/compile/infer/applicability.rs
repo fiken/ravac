@@ -1394,6 +1394,54 @@ enum ChainSite<'a> {
     Argument(&'a Type),
 }
 
+// Attribute the single result in the lambda's own scope. A call such
+// as id(x) forwards that type, whereas low(x) can have a fresh subtype
+// that still depends on its target.
+fn fits_recursive_input(
+    ctx: &Context<'_, '_>,
+    first: &Expr,
+    lambda: &Lambda,
+    inputs: &[Type],
+    sam: &Method,
+) -> Option<bool> {
+    let Expr::Call(receiver, name, inner, None, _) = first else { return None };
+    if !inner.is_empty() { return None; }
+    let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
+    let [factory] = methods.as_slice() else { return None };
+    let mut input = Solver::new(ctx.classes);
+    let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
+    if input.vars.len() != 1 || ivar(&method.result) != Some(0) || !input.vars[0].recursive_upper(0) {
+        return None;
+    }
+    let results = specificity::lambda_results(lambda);
+    let [expr] = results.as_slice() else { return None };
+    let mut part = sole_non_null_result(expr)?;
+    if let Expr::Call(None, name, args, None, _) = part {
+        let (site, methods) = invoked_methods(ctx, None, name, args)?;
+        let [wrapper] = methods.as_slice() else { return None };
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(wrapper.owner, site.as_ref(), wrapper)?;
+        if sig.params.len() != args.len() || !sig.params.iter().all(|p| *p == sig.result) {
+            return None;
+        }
+        part = match args.as_slice() {
+            [p] | [p, Expr::Null] | [Expr::Null, p] => p,
+            _ => return None,
+        };
+    }
+    if !matches!(part, Expr::Name(n, _) if lambda.params.contains(n))
+        && !matches!(part, Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Boolean(_)
+            | Expr::Char(_) | Expr::Float(_) | Expr::Double(_))
+    {
+        return None;
+    }
+    let returns = ctx.lambda_returns(lambda, inputs, sam, probes::ReturnMode::Inference)?;
+    Some(!returns.types.is_empty() && returns.diamonds.is_empty() && returns.types.iter().all(|ty| {
+        let ty = boxed(ty).unwrap_or_else(|| ty.clone());
+        matches!(&ty, Type::Object(_)) && !input.declared_conflict(0, &ty, &mut [None], false)
+    }))
+}
+
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
     // Null arms add no bounds to the one invocation being targeted.
     let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
@@ -1442,7 +1490,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             return false;
         }
         let Some(formal) = sig.params.last() else { return false };
-        let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
+        let Ok((sam, inputs, output)) = ctx.functional_signature(formal) else { return false };
         let [param] = inputs.as_slice() else { return false };
         if !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
             && !(ivar(param) == Some(r) && ivar(&output) == Some(mid)
@@ -1450,15 +1498,15 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         {
             return false;
         }
-        // A proper parameter type cannot constrain the invocation
-        // result through an implicit lambda that only returns null.
+        // A lambda with a proper parameter can return null or a value
+        // that already satisfies the recursive input's declared bounds.
         if !reverse && !wrapped && proper(param) && output == sig.result
             && lambda.explicit_types.is_empty() && solver.vars.len() == 3
             && sig.params.first().and_then(ivar) == Some(input)
             && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
-            && specificity::lambda_results(lambda).iter().all(|e| {
+            && (specificity::lambda_results(lambda).iter().all(|e| {
                 specificity::all_results(e, &mut |part| matches!(part, Expr::Null))
-            })
+            }) || fits_recursive_input(ctx, &args[0], lambda, &inputs, sam) == Some(true))
         {
             return chain_callback(ctx, args, &solver, &sig, r);
         }
