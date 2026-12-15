@@ -3,6 +3,97 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn lifted_return_types_keep_the_applicable_interface_overload() {
+    let source = r#"package demo;
+public class Main {
+    interface F<X> {}
+    static <X extends F<Y>, Y extends X> Y value() { return null; }
+    static <T, U extends T> U m(T x) { return null; }
+    static <A> A id(A x) { return x; }
+    static <A> A first(A x, A y) { return x; }
+    static <T> String pick(T x) { return "generic"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(first(m(value()), null))));
+    }
+}"#;
+    assert_eq!(compare_program("pending-uppers-interface", source), b"specific\n");
+}
+
+#[test]
+fn lifted_interface_targets_preserve_cross_recursive_constraints() {
+    let source = r#"import java.util.function.Function;
+class Cross {
+    interface F<X> {}
+    interface C extends Comparable<Integer> {}
+    static <X extends F<Y>, Y extends X> Y child() { return null; }
+    static <X extends F<Y>, Y extends X> X parent() { return null; }
+    static <X extends Comparable<X>> X self() { return null; }
+    static <T, U extends T> U m(T x) { return null; }
+    static <T, U extends T> U mf(T x, Function<T,U> f) { return null; }
+    static <A> A id(A x) { return x; }
+    static void check(C c) {}
+    static void text(CharSequence s) {}
+    void test() {
+        check(id(mf(child(), x -> self())));
+        text(id(id(m(parent()))));
+    }
+}"#;
+    let w = common::Workspace::new("cross-recursive-interface");
+    std::fs::write(w.0.join("Cross.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Cross.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Cross.java:14:") && errors.contains("Cross.java:15:"), "{errors}");
+        assert!(errors.contains("2 errors"), "{errors}");
+    }
+}
+
+#[test]
+fn inherited_upper_bounds_do_not_create_a_second_forwarded_target() {
+    let source = r#"import java.util.function.Function;
+class Bounds {
+    static <X extends Enum<X>> X value() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U,W extends V> V call(T x, U y, Function<V,U> f) { return null; }
+    static void pick(Runnable[] a) {}
+    static void pick(java.io.Serializable x) {}
+    void test(boolean flag) { pick(flag ? call(value(), null, x -> low(null)) : null); }
+}"#;
+    let w = common::Workspace::new("inherited-upper-target");
+    std::fs::write(w.0.join("Bounds.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Bounds.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Bounds.java:8:") && errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
+fn nested_targets_with_two_pending_upper_bounds_have_no_glb() {
+    let source = r#"class Mini {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <A> A id1(A x) { return x; }
+    static <B> B id2(B x) { return x; }
+    static <C> C id3(C x) { return x; }
+    static <T,U extends T> U m(T a) { return null; }
+    Object good() { return id2(id1(m(value()))); }
+    Object bad() { return id3(id2(id1(m(value())))); }
+}"#;
+    let w = common::Workspace::new("nested-pending-uppers");
+    std::fs::write(w.0.join("Mini.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Mini.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Mini.java:8:") && errors.contains("compiler.misc.incompatible.upper.bounds: U,"), "{errors}");
+        assert!(errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
 fn forwarding_lower_bounds_follow_incorporation_order() {
     let source = r#"import java.util.function.Function;
 class ClassInput {

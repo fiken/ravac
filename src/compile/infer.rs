@@ -167,6 +167,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
     deferred: Vec<Deferred<'e>>,
+    /// Remains true after reduction takes the deferred nodes from the queue.
+    had_deferred: bool,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
@@ -230,6 +232,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             lifted_from: None,
             captured_calls: None,
             deferred: vec![],
+            had_deferred: false,
             failure: None,
             fresh_prefix: None,
             uninferred_nodes: false,

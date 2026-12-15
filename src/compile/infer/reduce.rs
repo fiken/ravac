@@ -640,6 +640,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
+        self.had_deferred = true;
         self.deferred.push(Deferred::outer(expr, formal));
     }
 

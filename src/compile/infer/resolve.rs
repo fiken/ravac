@@ -1178,14 +1178,25 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && let set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
                 && self.dependent_callback_result(&set)
-                && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
             {
-                *self = solver;
-                values = saved;
-                remaining.retain(|&r| values[r].is_none());
-                self.substitute_resolved(&values, &remaining)?;
-                started.retain(|(first, _)| !set.contains(first));
-                continue;
+                if self.open_upper_chain(&set)
+                    && let Err(Uninferred::Upper(failed @ (_, None))) =
+                        self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::Merged)
+                    && self.forwarded_upper_bound(failed.0)
+                {
+                    self.uninferred_bounds(failed);
+                    return None;
+                }
+                if let Ok((solver, saved)) =
+                    self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
+                {
+                    *self = solver;
+                    values = saved;
+                    remaining.retain(|&r| values[r].is_none());
+                    self.substitute_resolved(&values, &remaining)?;
+                    started.retain(|(first, _)| !set.contains(first));
+                    continue;
+                }
             }
             let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
@@ -1503,6 +1514,40 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.failure = Some((a, Bound::Upper, Bound::Upper));
     }
 
+    // When a result flows into several still-open targets, their order
+    // matters. Before taking the bounds-only shortcut, check the glb in
+    // reverse discovery order: two pending targets may not both bound the result.
+    fn open_upper_chain(&self, set: &[usize]) -> bool {
+        for &a in set {
+            let var = &self.vars[a];
+            for (index, bound) in var.upper.iter().enumerate() {
+                if is_object(bound) || ivar(bound).is_some() { continue; }
+                if proper(bound) { return false; }
+                // A deferred callback may still constrain another variable
+                // mentioned in a declared bound such as X extends F<Y>.
+                if self.had_deferred && index < var.declared_upper_count {
+                    let mut cross = false;
+                    visit(bound, &mut |i| cross |= i != a);
+                    if cross { return false; }
+                }
+            }
+        }
+        let open = |&p: &usize| set.contains(&p) && self.vars[p].upper.iter().any(|t| ivar(t).is_some());
+        set.iter().any(|&a| self.vars[a].upper.iter().filter_map(ivar).filter(open).nth(1).is_some())
+    }
+
+    // Leave conflicts already present in a call's declared bounds to its
+    // own applicability check. A forwarded target adds a bound not inherited
+    // from the declared parent.
+    fn forwarded_upper_bound(&self, a: usize) -> bool {
+        let var = &self.vars[a];
+        let parent = self.declared_parent(a);
+        var.upper.iter().all(|t| is_object(t) || ivar(t).is_some())
+            && var.upper.iter().any(|t| ivar(t).is_some_and(|i| {
+                parent.is_none_or(|p| i != p && !self.vars[p].upper.contains(t))
+            }))
+    }
+
     // U extends T and another argument X extends F<X> constrains T.
     // Instantiating T to Object before checking X would lose the fresh
     // U that the deferred callback must return.
@@ -1520,7 +1565,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             || matches!(bound, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard));
         for &u in set {
             let var = &self.vars[u];
-            if array.map_or_else(|| !var.upper.iter().all(open), |a| a != u) {
+            if array.is_some_and(|a| a != u) { continue; }
+            // An interface target can join a lifted result's fresh glb
+            // unless a deferred operand can still contribute constraints.
+            let interface = array.is_none() && !var.upper.iter().all(open);
+            if interface && (self.had_deferred || var.upper.iter().filter_map(ivar).nth(1).is_none()
+                || !var.upper.iter().all(|t| open(t) || matches!(t, Type::Object(n)
+                    if self.classes.get(n).is_ok_and(|c| c.flags & crate::syntax::INTERFACE != 0))))
+            {
                 continue;
             }
             for t in var.upper.iter().take(var.declared_upper_count).filter_map(ivar) {
@@ -1544,6 +1596,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     let mut recursive = false;
                     for bound in bounds {
                         visit(bound, &mut |i| recursive |= i == x);
+                    }
+                    // If both X and its declared parent flow into T, the
+                    // parent cannot be ignored when checking the target.
+                    if interface && self.declared_parent(x).is_some_and(|p| input.lower.iter().any(|t| ivar(t) == Some(p)))
+                    {
+                        continue;
                     }
                     if recursive && set.contains(&x) {
                         return true;
