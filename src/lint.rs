@@ -11,6 +11,7 @@ pub(crate) use rawtypes::RawAnnotation;
 pub(crate) mod serial;
 
 use crate::annotation::{Annotation, Value};
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::classpath::Classes;
 use crate::diagnostics::TypePrinter;
 use crate::hash::HashSet;
@@ -301,7 +302,7 @@ pub(crate) enum WarningKind {
     RawType(String, Vec<RawAnnotation>),
     Cast(Type, Type, usize),
     RedundantCast(Type, usize),
-    Assignment(Type, Type, usize, Option<WarningMethod>),
+    Assignment(Type, Type, usize, Option<std::rc::Rc<WarningScopes>>),
     /// Element type and the offset whose lint scope applies (javac checks the method's).
     Varargs(Type, usize),
     Array(Type, usize),
@@ -326,7 +327,7 @@ pub(crate) enum WarningKind {
     },
     UncheckedCall {
         end: usize,
-        declaration: Option<WarningMethod>,
+        declaration: Option<std::rc::Rc<WarningScopes>>,
         name: String,
         formals: Vec<Type>,
         actuals: Vec<Type>,
@@ -668,32 +669,68 @@ impl Category {
     }
 }
 
-/// The called declaration, shared with unchecked conversions of its arguments.
-#[derive(Clone)]
-pub(crate) struct WarningMethod(std::rc::Rc<(String, usize)>);
+struct MethodIndex(String, usize);
 
-impl WarningMethod {
-    pub(crate) fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
+impl MethodIndex {
+    fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
         let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
-        Some(Self(std::rc::Rc::new((owner.name.clone(), index))))
+        Some(Self(owner.name.clone(), index))
+    }
+
+    fn lookup<'a>(&self, classes: &'a Classes<'_>) -> Option<Declaration<'a>> {
+        let owner = classes.find(&self.0).ok().flatten()?;
+        Some(Declaration(owner, Some(owner.methods.get(self.1)?)))
+    }
+}
+
+/// Formal parameters belong to the callee, actual arguments to the caller.
+/// The invocation warning and the conversions of individual arguments share both.
+pub(crate) struct WarningScopes {
+    callee: MethodIndex,
+    caller: Option<MethodIndex>,
+}
+
+struct WarningTypes<'a> {
+    clauses: WhereClauses<'a>,
+    callee: Declaration<'a>,
+    caller: Option<Declaration<'a>>,
+}
+
+impl WarningScopes {
+    pub(crate) fn shared(
+        owner: &crate::syntax::Class,
+        method: &crate::syntax::Method,
+        caller: &crate::syntax::Class,
+        current: &crate::syntax::Method,
+        actual: &[Type],
+    ) -> Option<std::rc::Rc<Self>> {
+        let callee = MethodIndex::new(owner, method)?;
+        let caller = if actual.iter().any(|ty| ty.contains_variable(&|_| true)) {
+            MethodIndex::new(caller, current)
+        } else {
+            None
+        };
+        Some(std::rc::Rc::new(Self { callee, caller }))
     }
 
     fn clauses<'a>(
         &self,
         classes: &'a Classes<'_>,
-        types: impl Iterator<Item = &'a Type>,
+        formals: &[Type],
+        actuals: &[Type],
         simplify: bool,
-    ) -> String {
-        use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
-        let (name, index) = &*self.0;
-        let Some(owner) = classes.find(name).ok().flatten() else { return String::new() };
-        let Some(method) = owner.methods.get(*index) else { return String::new() };
+    ) -> Option<WarningTypes<'a>> {
+        let callee = self.callee.lookup(classes)?;
+        let caller = self.caller.as_ref().and_then(|m| m.lookup(classes));
         let mut clauses = WhereClauses::default();
         clauses.simple_names = simplify;
-        for ty in types {
-            clauses.visit(classes, ty, Declaration(owner, Some(method)));
+        for ty in formals {
+            clauses.visit(classes, ty, callee);
         }
-        clauses.render_plain(classes)
+        for ty in actuals {
+            clauses.visit(classes, ty, caller.unwrap_or(callee));
+        }
+        Some(WarningTypes { clauses, callee, caller })
     }
 }
 
@@ -1102,10 +1139,21 @@ impl WarningKind {
                 ..
             } => {
                 let mut suffix = String::new();
+                let mut formals = formals.as_slice();
+                let mut actuals = actuals.as_slice();
+                let (left, right);
                 if !raw {
                     printer = printer.plain();
-                    if let Some(method) = declaration {
-                        suffix = method.clauses(classes, formals.iter().chain(actuals), simplify);
+                    if let Some(WarningTypes { clauses, callee, caller }) = declaration.as_ref()
+                        .and_then(|d| d.clauses(classes, formals, actuals, simplify))
+                    {
+                        suffix = clauses.render_plain_in(classes, caller);
+                        if let Some(caller) = caller {
+                            left = formals.iter().map(|t| clauses.caller_type(classes, t, callee)).collect::<Vec<_>>();
+                            right = actuals.iter().map(|t| clauses.caller_type(classes, t, caller)).collect::<Vec<_>>();
+                            formals = &left;
+                            actuals = &right;
+                        }
                     }
                 }
                 let [formals, actuals] = [formals, actuals].map(|types| {
@@ -1170,8 +1218,12 @@ impl WarningKind {
             "compiler.warn.prob.found.req",
             &[&reason, &from, &to],
         );
-        if !raw && let Self::Assignment(_, _, _, Some(method)) = self {
-            message.push_str(&method.clauses(classes, [target, source].into_iter(), simplify));
+        if !raw && let Self::Assignment(_, _, _, Some(method)) = self
+            && let Some(WarningTypes { clauses, caller, .. }) = method.clauses(
+                classes, std::slice::from_ref(target), std::slice::from_ref(source), simplify,
+            )
+        {
+            message.push_str(&clauses.render_plain_in(classes, caller));
         }
         Some(message)
     }

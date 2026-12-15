@@ -1970,7 +1970,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.pool.emitting {
             candidate.warn_unchecked_arguments(
-                self.classes,
+                self,
                 &actual,
                 args.offset,
                 args.end,

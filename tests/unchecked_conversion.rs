@@ -13,6 +13,11 @@ class Test {
     static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
     static <X,Y extends X> void use(List<Y> values, X x) {}
     static <T> void copy(List<T> list, List<T> other) {}
+    static <T extends CharSequence> void pass(List<T> list, T value) {}
+    static <T extends String> void caller(List raw, T value) {
+        pass(raw, value);
+        Runnable r = () -> pass(raw, value);
+    }
     static Comparable test(List raw, List<?> unknown) {
         use(raw, null);
         copy(raw, unknown);

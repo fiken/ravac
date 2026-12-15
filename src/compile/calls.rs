@@ -438,12 +438,13 @@ impl SelectedCall<'_, '_> {
 
     pub(super) fn report_warnings(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         positions: &[usize],
         lifted: bool,
     ) {
+        let classes = ctx.classes;
         self.method.report_raw_call_at(
             classes,
             offset,
@@ -457,9 +458,9 @@ impl SelectedCall<'_, '_> {
         if !lifted && self.unchecked.is_none()
             && let Some(actual) = &self.method.unchecked_target
         {
-            self.method.warn_unchecked_arguments(classes, actual, offset, end, positions, |_| None);
+            self.method.warn_unchecked_arguments(ctx, actual, offset, end, positions, |_| None);
         } else {
-            self.report_unchecked(classes, offset, end, positions);
+            self.report_unchecked(ctx, offset, end, positions);
         }
         self.warn_varargs_creation(classes, offset, end);
     }
@@ -529,7 +530,7 @@ impl SelectedCall<'_, '_> {
     /// javac's `unchecked.meth.invocation.applied` and the unchecked argument conversions.
     pub(super) fn report_unchecked(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         positions: &[usize],
@@ -537,7 +538,7 @@ impl SelectedCall<'_, '_> {
         let method = self.method;
         if self.unchecked.is_some() {
             method.warn_unchecked_arguments(
-                classes,
+                ctx,
                 self.recovered_actual.as_deref().unwrap_or(&self.actual),
                 offset,
                 end,
@@ -809,13 +810,14 @@ impl<'a> Candidate<'a> {
 
     pub(super) fn warn_unchecked_arguments<'p>(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         actual: &[Type],
         offset: usize,
         end: usize,
         positions: &[usize],
         parameter: impl Fn(usize) -> Option<(&'p Type, bool)>,
     ) {
+        let classes = ctx.classes;
         use crate::lint::{Warning, WarningKind};
         let method = self;
         // Without the name and ordinal of an enum constructor.
@@ -845,7 +847,9 @@ impl<'a> Candidate<'a> {
                     .map(|(_, t)| t.clone())
                     .collect()
             });
-        let declaration = crate::lint::WarningMethod::new(method.owner, method.method);
+        let declaration = crate::lint::WarningScopes::shared(
+            method.owner, method.method, ctx.class, ctx.lexical_method, actual,
+        );
         let mut warnings = classes.warnings.borrow_mut();
         warnings.push(Warning {
             offset,
