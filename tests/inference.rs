@@ -5651,3 +5651,27 @@ class Main {
     assert_eq!(output, b"object\ninteger\ninteger\nserial\n");
     compare_diagnostics("supplier-recursive-input-raw", &[("Main.java", source)], &[]);
 }
+
+#[test]
+fn recursive_lower_bounds_do_not_overflow_when_combining_supplier_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X extends Number & Comparable<X>> X numbers(X... xs) { return null; }
+    static <X> X all(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Supplier<? extends U> f) { return null; }
+    static Integer pick(Integer x) { return x; }
+    Integer test() { return pick(call(all(arr()), () -> numbers(1))); }
+}"#;
+    let workspace = Workspace::new("recursive-lower-supplier");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(message.contains("call") && message.contains("upper"), "{message}");
+        }
+    }
+}
