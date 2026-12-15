@@ -1377,3 +1377,18 @@ fn plain_missing_receiver_keeps_the_argument_diagnostics() {
     };
     assert_eq!(check(ravac()), check(jdk("javac")));
 }
+
+#[test]
+fn a_chain_on_a_missing_parameter_type_does_not_make_the_outer_call_ambiguous() {
+    compare_diagnostics(
+        "missing-parameter-receiver",
+        &[("Test.java", r#"import some.nonexistent.Foo;
+class Test {
+    void test(Foo f) {
+        System.out.print(f.get(null).toUpperCase());
+    }
+}
+"#)],
+        &[],
+    );
+}

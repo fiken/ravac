@@ -2555,10 +2555,13 @@ impl<'a> Context<'a, '_> {
         methods.push(selected);
         Ok(())
     }
-    /// An erroneous `var` local, or a member of one, which has javac's error type.
+    /// A local or a member of one with javac's error type.
     pub(super) fn erroneous_argument(&self, arg: &Expr) -> bool {
         match arg {
-            Expr::Name(name, _) => self.erroneous_local(name),
+            Expr::Name(name, _) => self.local_index(name).is_some_and(|i| {
+                let ty = &self.locals[i].1;
+                ty.is_error() || self.classes.missing_type(ty)
+            }),
             Expr::Erroneous(..) => true,
             // A field of a missing type.
             Expr::Field(base, ..) => {
