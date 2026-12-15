@@ -3112,7 +3112,26 @@ impl<'e> Solver<'_, '_, 'e> {
                 return Some(Ok((attempt, params, expand)));
             }
             let mut solved = attempt.clone();
-            let values = solved.solve();
+            let values = solved.solve().or_else(|| {
+                // A diagnostic trace delays incorporating X extends T. If an
+                // unbounded nested result acquired conflicting upper bounds,
+                // retry with the capture constraining T propagated to X.
+                let own = self.vars.len();
+                if attempt.trace.is_some()
+                    && let Some((i, Bound::Upper, Bound::Upper)) = solved.failure
+                    && i >= own
+                    && let child = &attempt.vars[i]
+                    && child.upper.iter().take(child.declared_upper_count).all(is_object)
+                    && !expand
+                    && child.upper.iter().any(|u| matches!(u, Type::Capture(_))
+                        && child.upper.iter().all(|v| ivar(v).is_some() || proper(v) && attempt.assignable(u, v)))
+                {
+                    let mut retry = attempt.clone();
+                    retry.incorporate_declared(0..own)?;
+                    return retry.solve();
+                }
+                None
+            });
             if attempt.trace.is_some() && attempt.vars.len() > self.vars.len()
                 && values.as_ref().is_none_or(|values| values.iter().skip(self.vars.len())
                     .any(|t| matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))))

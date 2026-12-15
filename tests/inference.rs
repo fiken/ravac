@@ -7652,3 +7652,20 @@ class Main {
 }"#);
     assert_eq!(output, b"first\nlast\nfirst\n");
 }
+
+#[test]
+fn delayed_parent_bound_still_constrains_nested_identity() {
+    let output = compare_program("captured-parent-identity", r#"package demo;
+class Main {
+    interface A<T> {}
+    interface I<T> {}
+    static <V> V id(V v) { return v; }
+    static <X extends T, T extends I<?>> String pick(A<? super T> a, X x) { return "specific"; }
+    static String pick(Object a, Object x) { return "object"; }
+    public static void main(String[] args) {
+        A<? extends I<Integer>> a = null;
+        System.out.println(pick(args.length == 0 ? a : null, id(null)));
+    }
+}"#);
+    assert_eq!(output, b"specific\n");
+}
