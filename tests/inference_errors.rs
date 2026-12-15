@@ -3894,3 +3894,32 @@ class Reject {
     };
     assert_eq!(diagnostic(common::ravac()), diagnostic(common::jdk("javac")));
 }
+
+#[test]
+fn wildcard_upper_bounds_are_checked_after_applicability() {
+    let source = r#"class Reject {
+    interface Box<T> {}
+    interface I<T> {}
+    interface J<T> extends I<T> {}
+    interface K<T> extends I<java.util.List<T>> {}
+    static <T extends I<Integer>> void exact(Box<? super T> x) {}
+    static <T extends I<? super String>> void lower(Box<? super T> x) {}
+    static <T extends K<? super String>> void nested(Box<? super T> x) {}
+    void test(Box<J<?>> j, Box<I<? super Integer>> i, Box<K<? super Number>> k) {
+        exact(j);
+        lower(i);
+        nested(k);
+    }
+}
+"#;
+    let errors = compare_diagnostics("wildcard-upper", &[("Reject.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
+    let workspace = common::Workspace::new("wildcard-upper-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Reject.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

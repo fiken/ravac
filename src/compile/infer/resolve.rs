@@ -360,6 +360,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // Two wildcarded parameterizations need not produce an equality
+    // constraint during incorporation. Their inferred instantiation can
+    // still violate the other upper bound at the end of applicability.
+    pub(super) fn wildcard_upper_conflict(&self) -> Option<(&Type, &Type)> {
+        if self.vars.len() != 1 { return None; }
+        let v = &self.vars[0];
+        if !v.lower.is_empty() || !v.eq.is_empty() || v.declared_upper_count != 1
+            || v.upper.len() != 2 || !v.upper.iter().all(proper) || !v.upper.iter().any(wildcarded)
+        {
+            return None;
+        }
+        let (declared, inferred) = (&v.upper[0], &v.upper[1]);
+        if !matches!(inferred, Type::Parameterized(..)) || !matches!(declared, Type::Parameterized(..))
+            || !self.classes.is_subtype(inferred.declared_name()?, declared.declared_name()?).ok()?
+            || self.assignable(inferred, declared) || self.assignable(declared, inferred)
+        {
+            return None;
+        }
+        Some((inferred, declared))
+    }
+
     pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
         if let Some(t) = self.common_lower() {
@@ -439,6 +460,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Type>> {
+        if self.wildcard_upper_conflict().is_some() { return None; }
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =

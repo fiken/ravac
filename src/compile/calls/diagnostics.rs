@@ -3057,6 +3057,14 @@ impl<'a> Context<'a, '_> {
                 self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
                 return Ok(true);
             }
+            if self.pool.emitting
+                && let RejectedCandidates::Overloads([method]) | RejectedCandidates::Selected(method) = candidates
+                && let Some(known) = known
+                && let Some(text) = infer::plain_wildcard_failure(self, method, receiver.ty(), known)
+            {
+                self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                return Ok(true);
+            }
             let uninferred = |methods: &[Candidate<'a>]| {
                 known.is_some_and(|known| {
                     let args: Vec<_> = args.iter().zip(known).map(|(e, t)| (e, Some(t))).collect();

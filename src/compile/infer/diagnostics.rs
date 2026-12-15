@@ -2571,12 +2571,21 @@ pub(in crate::compile) fn applicability_error(
             .captured_bound_error()
             .or_else(|| solver.failure_message())
             .map(ApplicabilityError::Reason)
+    } else if matches!(site, InferenceSite::Method(_)) {
+        solver.wildcard_upper_error().map(ApplicabilityError::Reason)
     } else {
         None
     }
 }
 
 impl Solver<'_, '_, '_> {
+    fn wildcard_upper_error(&self) -> Option<String> {
+        let (inferred, declared) = self.wildcard_upper_conflict()?;
+        let actual = self.show(inferred);
+        Some(format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {actual}, {actual},{})",
+            self.show(declared)))
+    }
+
     // For S extends U, javac checks the proper lower bound from S's
     // equality before propagating U's equality back to S. It then adds
     // the declared lower bound S, which retains its name in the error.
@@ -3705,6 +3714,52 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     let reference = msg!("compiler.misc.invalid.mref", kind, detail);
     let mut text = msg!("compiler.err.prob.found.req", reference);
     text.push_str(&clauses.render_plain_in(classes, Some(caller)));
+    Some(text)
+}
+
+pub(in crate::compile) fn plain_wildcard_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    known: &[Type],
+) -> Option<String> {
+    use crate::messages::{self, msg};
+    if !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
+        || method.name == "<init>" || known.len() != method.params.len()
+    {
+        return None;
+    }
+    let classes = ctx.classes;
+    let mut solver = Solver::new(classes);
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    if known.len() != params.len() { return None; }
+    for (actual, formal) in known.iter().zip(&params) {
+        solver.argument_compatible(actual, formal).ok()?;
+    }
+    let (inferred, declared) = solver.wildcard_upper_conflict()?;
+    let caller = Declaration(ctx.class, Some(ctx.lexical_method));
+    let owner = Declaration(method.owner, Some(method.method));
+    let mut clauses = WhereClauses::default();
+    clauses.simple_names = true;
+    clauses.formals(classes, owner);
+    for ty in known {
+        clauses.visit(classes, ty, caller);
+    }
+    let owner_type = types::instance_type(classes, method.owner).ok()?;
+    let class = Declaration(method.owner, None);
+    clauses.visit(classes, &owner_type, class);
+    let required = params.iter().map(|p| clauses.plain_print(classes, &solver.named(p), owner))
+        .collect::<Vec<_>>().join(",");
+    let found = known.iter().map(|a| clauses.plain_print(classes, a, caller)).collect::<Vec<_>>().join(",");
+    let actual = clauses.plain_print(classes, inferred, caller);
+    let bounds = format!("{actual},{}", clauses.plain_print(classes, declared, owner));
+    let reason = msg!("compiler.misc.inferred.do.not.conform.to.upper.bounds", actual, bounds);
+    let mut text = msg!(
+        "compiler.err.cant.apply.symbol", messages::kind(false, "method"), method.name, required, found,
+        messages::kind(false, method.owner.diagnostic_kind()), clauses.plain_print(classes, &owner_type, class),
+        reason
+    );
+    text.push_str(&clauses.render_plain(classes));
     Some(text)
 }
 

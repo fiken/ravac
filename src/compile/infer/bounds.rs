@@ -636,6 +636,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     continue;
                 };
                 for u in &others {
+                    // K<?> and K<String> share K as their most specific
+                    // supertype. Projecting K<X> to I<List<X>> here would
+                    // turn the wildcard into a spurious equality constraint.
+                    if t.declared_name() == u.declared_name()
+                        && t.declared_name() != Some(name.as_str())
+                        && (wildcarded(&t) || wildcarded(u))
+                    {
+                        continue;
+                    }
                     if let Some(Type::Parameterized(_, other)) = self.supertype(u, &name)
                         && other.len() == args.len()
                     {

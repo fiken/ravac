@@ -7115,3 +7115,27 @@ class Main {
 "#);
     assert_eq!(output, b"object\nobject\n");
 }
+
+#[test]
+fn wildcard_upper_bounds_select_the_applicable_overload() {
+    let output = compare_program("wildcard-upper-overload", r#"package demo;
+class Main {
+    interface Box<T> {}
+    interface I<T> {}
+    interface J<T> extends I<T> {}
+    interface K<T> extends I<java.util.List<T>> {}
+    static <T extends I<Integer>> String pick(Box<? super T> x) { return "box"; }
+    static String pick(Object x) { return "object"; }
+    static <T extends K<?>> void nested(Box<? super T> x) {}
+    public static void main(String[] args) {
+        Box<J<?>> unknown = null;
+        Box<J<Integer>> exact = null;
+        Box<K<Integer>> valid = null;
+        nested(valid);
+        System.out.println(pick(unknown));
+        System.out.println(pick(exact));
+    }
+}
+"#);
+    assert_eq!(output, b"object\nbox\n");
+}
