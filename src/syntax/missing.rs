@@ -1131,6 +1131,18 @@ impl EnterIssue {
         classes: &Classes,
         raw: bool,
     ) -> Result<String> {
+        // Include the owner's type arguments when disambiguating short names.
+        let rich = !raw && classes.simple_names.is_none();
+        let print = |ty: &Type| {
+            let mut printer = TypePrinter::new(classes);
+            if rich {
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                names.add(classes, ty);
+                printer.plain().names(&names).print(ty)
+            } else {
+                printer.print(ty)
+            }
+        };
         let (kind, owner) = match location {
             Location::BinaryName {
                 binary,
@@ -1162,9 +1174,7 @@ impl EnterIssue {
             }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
-                    TypePrinter::new(classes)
-                        .qualified(raw)
-                        .print(&class.declaration_type())
+                    print(&class.declaration_type())
                 } else {
                     classes.display_name(name, raw)
                 };
@@ -1195,8 +1205,11 @@ impl EnterIssue {
                         Some(local.name.clone())
                     } else {
                         Some(ty.map_or_else(
-                            || classes.display_name(&binary, raw),
-                            |t| TypePrinter::new(classes).qualified(raw).print(t),
+                            || {
+                                let printer = TypePrinter::new(classes);
+                                if rich { printer.simple() } else { printer }.class_name(&binary)
+                            },
+                            print,
                         ))
                     };
                 (kind, owner)

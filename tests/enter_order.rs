@@ -851,3 +851,28 @@ fn nested_import_uses_the_declared_member_name() {
         &[],
     );
 }
+
+#[test]
+fn plain_locations_distinguish_static_and_inner_types() {
+    let workspace = Workspace::new("plain-nested-missing-type");
+    std::fs::write(workspace.0.join("T.java"), r#"package p;
+class T {
+    interface Nested { <U extends Missing> U get(); }
+    class Inner { Missing value; }
+    static class A { static class N {} }
+    static class B { static class N {} }
+    static class W<X,Y> {}
+    W<A.N,B.N>.Missing m;
+    W<java.util.Date,java.sql.Date>.Absent n;
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "T.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(common::jdk("javac")));
+}
