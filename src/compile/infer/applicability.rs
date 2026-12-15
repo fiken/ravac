@@ -1173,15 +1173,22 @@ fn chain_callback(
         && solver.vars[mid].declared_upper_count == 1
         && solver.vars[result].declared_upper_count == 1
         && ivar(&output) == Some(result)
-        && inputs.len() == 1 && ivar(&inputs[0]) == Some(mid)
+        && inputs.len() == 1
         && lambda.explicit_types.is_empty() && lambda.params.len() == 1
-        && specificity::lambda_results(lambda).iter().all(|e| {
-            specificity::all_results(e, &mut |part| {
-                forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
-            })
-        })
     {
-        return true;
+        let results = specificity::lambda_results(lambda);
+        // A single result with a proper input type adds no bound
+        // through the parameter. Separate returns can constrain V
+        // independently, even when one of them returns null.
+        if proper(&inputs[0]) && results.len() == 1
+            || ivar(&inputs[0]) == Some(mid) && results.iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                })
+            })
+        {
+            return true;
+        }
     }
     let relaxed = prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null));
     if relaxed {
@@ -2937,7 +2944,11 @@ pub(super) fn argument_target_uncached(
             return Some(target);
         }
     }
+    // A fresh result can hide the array shape required when checking
+    // a conditional or a call against its inferred component type.
     let mut targets = own
+        .filter(|t| !(matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+            && matches!(&formal, Type::Array(..))))
         .into_iter()
         .chain([formal])
         .map(|t| uncapture(&t, arg))

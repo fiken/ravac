@@ -59,6 +59,43 @@ class Bad {
 }
 
 #[test]
+fn proper_callback_inputs_preserve_the_object_overload() {
+    let output = compare_program("proper-callback-input", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<? super String,? extends V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(CharSequence s) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), null, x -> "s")));
+        System.out.println(pick(call(value(), null, x -> { return x; })));
+        System.out.println(pick(call("s", null, x -> "s")));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\nspecific\n");
+}
+
+#[test]
+fn lifted_conditional_array_uses_the_formal_array_target() {
+    let output = compare_program("conditional-array-target", r#"package demo;
+class Main {
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> String pick(T[] a, U[] b, U[] c) { return "specific"; }
+    static String pick(Object a, Object b, Object c) { return "fallback"; }
+    static String test(boolean flag) {
+        return pick(flag ? low(new String[0]) : null, low(new Integer[0]), new String[0]);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+        System.out.println(test(false));
+        System.out.println(pick(low(new String[0]), low(new Integer[0]), new int[0]));
+    }
+}"#);
+    assert_eq!(output, b"specific\nspecific\nfallback\n");
+}
+
+#[test]
 fn identity_call_preserves_fresh_callback_constraints() {
     let output = compare_program("identity-callback-bounds", r#"package demo;
 import java.util.function.Function;
