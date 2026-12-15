@@ -11,6 +11,7 @@ pub type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
 pub struct ClassLookups<'a> {
     /// Method lookup classes in a hierarchy, keyed by class address.
     pub(super) owners: HashMap<usize, std::rc::Rc<[&'a Class]>>,
+    method_ranges: HashMap<usize, MethodRanges<'a>>,
     /// Type names looked up by the class at address `scope`.
     pub(super) scope: usize,
     /// Type names in qualifiers.
@@ -27,11 +28,20 @@ pub struct ClassLookups<'a> {
     pub(super) fields: HashMap<(usize, usize, String), crate::classpath::FieldSearch<'a>>,
 }
 
+/// For large classes, index the span from the first to the last declaration
+/// of each name once repeated lookups justify the cost.
+#[derive(Default)]
+struct MethodRanges<'a> {
+    scans: u8,
+    by_name: HashMap<&'a str, std::ops::Range<usize>>,
+}
+
 impl ClassLookups<'_> {
     /// Removes all entries, keeping the tables' capacity.
     pub fn clear(&mut self) {
         let Self {
             owners,
+            method_ranges,
             scope,
             qualifiers,
             constructed,
@@ -41,6 +51,7 @@ impl ClassLookups<'_> {
             fields,
         } = self;
         owners.clear();
+        method_ranges.clear();
         *scope = 0;
         qualifiers.clear();
         constructed.clear();
@@ -1208,9 +1219,8 @@ impl<'a> Context<'a, '_> {
                 found_name |= std::iter::once(owner)
                     .chain(supers.iter().copied())
                     .any(|c| {
-                        c.methods.iter().any(|m| {
-                            m.name == name
-                                && statically_importable(m.flags, &c.name, package)
+                        self.named_methods(c, name).any(|m| {
+                            statically_importable(m.flags, &c.name, package)
                                 && hierarchy::method_in_scope(m, c, owner, &supers)
                         })
                     });
@@ -1475,6 +1485,28 @@ impl<'a> Context<'a, '_> {
         Ok(owners)
     }
 
+    fn named_methods(&self, class: &'a Class, name: &str) -> impl Iterator<Item = &'a Method> {
+        let mut methods = class.methods.as_slice();
+        if methods.len() >= 128 && self.lasting && lasting_class(class)
+            && let Ok(mut cache) = self.method_owners.try_borrow_mut()
+        {
+            let key = std::ptr::from_ref(class) as usize;
+            let index = cache.method_ranges.entry(key).or_default();
+            if index.scans < 16 {
+                index.scans += 1;
+            } else {
+                if index.by_name.is_empty() {
+                    for (i, method) in methods.iter().enumerate() {
+                        index.by_name.entry(method.name.as_str()).or_insert(i..i + 1).end = i + 1;
+                    }
+                }
+                methods = index.by_name.get(name).map_or(&[], |span| &methods[span.clone()]);
+            }
+        }
+        // Overloads can be interleaved with unrelated methods.
+        methods.iter().filter(move |m| m.name == name)
+    }
+
     fn class_method_groups(
         &self,
         super_host: Option<&'a Class>,
@@ -1549,7 +1581,7 @@ impl<'a> Context<'a, '_> {
         // Methods of the wrong arity still override the varargs methods they hide.
         let mut other_arity: Vec<(&Class, &Method)> = vec![];
         for declaring in owners.iter().copied() {
-            for method in declaring.methods.iter().filter(|m| m.name == name) {
+            for method in self.named_methods(declaring, name) {
                 if !lookup_method(declaring, method)
                     || self.classes.duplicate_method(declaring, method)
                         == Some(crate::classpath::DuplicateMethod::Hidden)

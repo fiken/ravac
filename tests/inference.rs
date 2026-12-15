@@ -3,6 +3,36 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn large_method_tables_preserve_interleaved_overloads() {
+    let mut source = String::from(r#"package demo;
+import static demo.Api.*;
+class Api {
+    static String pick(Object x) { return "O"; }
+    static String pick(String x) { return "S"; }
+    static String unrelated(Integer x) { return "X"; }
+"#);
+    for i in 0..160 {
+        source.push_str(&format!("    static int f{i}(int x) {{ return x + 1; }}\n"));
+    }
+    source.push_str(r#"    static String pick(Integer x) { return "I"; }
+    static String pick(String... xs) { return "V"; }
+}
+class Child extends Api {}
+class Main {
+    public static void main(String[] args) {
+        int n = 0;
+"#);
+    for i in 0..32 {
+        source.push_str(&format!("        n = f{i}(n);\n"));
+    }
+    source.push_str(r#"        java.util.function.Function<Integer,String> ref = Api::pick;
+        System.out.print(Api.pick(new Object()) + pick("s") + Child.pick(n) + pick("a", "b") + ref.apply(n) + n);
+    }
+}"#);
+    assert_eq!(compare_program("large-method-table", &source), b"OSIVI32");
+}
+
+#[test]
 fn wildcard_lambda_conversion_uses_the_instantiated_function_type() {
     compare_diagnostics(
         "inference-wildcard-lambda-conversion",
