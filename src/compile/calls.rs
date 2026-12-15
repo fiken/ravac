@@ -6033,6 +6033,10 @@ impl<'a> Context<'a, '_> {
         let resolution = if branch {
             infer::Resolution::FixedBranch(self.branch_pair(methods, args))
         } else { infer::Resolution::Method };
+        // The generic sibling and its bound are the same in every phase.
+        let object_bound = std::cell::LazyCell::new(|| {
+            self.generic_branch_target(methods, args).map(|(_, bound)| infer::is_object(&bound))
+        });
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
@@ -6042,10 +6046,10 @@ impl<'a> Context<'a, '_> {
                 let resolution = if !branch && (array
                     || methods.len() == 2 && !method.generic()
                         && matches!(method.params.as_slice(), [Type::Object(_) | Type::Parameterized(..)]))
-                    && let Some((_, bound)) = self.generic_branch_target(methods, args)
-                    && (array || infer::is_object(&bound))
+                    && let Some(object) = *object_bound
+                    && (array || object)
                 {
-                    infer::Resolution::FixedBranch(if infer::is_object(&bound) {
+                    infer::Resolution::FixedBranch(if object {
                         infer::BranchPair::Other
                     } else { infer::BranchPair::None })
                 } else { resolution };

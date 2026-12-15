@@ -897,11 +897,11 @@ pub(in crate::compile) fn poly_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bo
         Expr::New(_, _, true, _) | Expr::Switch(_) => true,
         Expr::Call(receiver, name, args, None, _) => {
             invoked_methods(ctx, receiver.as_deref(), name, args).is_some_and(|(receiver, methods)| {
-                if methods.iter().all(|m| generic_result(m)) {
-                    return true;
-                }
-                if !methods.iter().any(|m| generic_result(m)) {
-                    return false;
+                // Parse each signature once while testing for agreement.
+                let Some((first, rest)) = methods.split_first() else { return true };
+                let generic = generic_result(first);
+                if rest.iter().all(|m| generic_result(m) == generic) {
+                    return generic;
                 }
                 // The invoked method decides (JLS 15.12), when overload resolution settles it
                 // without a target.
@@ -1545,13 +1545,30 @@ pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Opti
 }
 
 pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    factory_variable(ctx, first, false)
+}
+
+// For a factory wrapped by an identity call we also need its invocation
+// mode and upper bounds. Check them on the same solver as the result.
+fn factory_variable<'a>(
+    ctx: &Context<'a, '_>, first: &Expr, fixed_interface: bool,
+) -> Option<Solver<'a, 'a, 'a>> {
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
     if !inner.is_empty() { return None; }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
     let [factory] = methods.as_slice() else { return None };
+    if fixed_interface && factory.flags & VARARGS != 0 { return None; }
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
     if input.vars.len() != 1 || ivar(&method.result) != Some(0) {
+        return None;
+    }
+    if fixed_interface && !input.vars[0].upper.iter().all(|bound| {
+        is_object(bound) || bound.declared_name().is_some_and(|name| {
+            ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+        })
+    })
+    {
         return None;
     }
     Some(input)
@@ -1762,6 +1779,7 @@ fn simple_parent_result(
     };
     let mut factory = false;
     let mut identity = false;
+    let mut wrapped_factory = false;
     isolated && specificity::all_results(result, &mut |part| {
         if forwards_parameter(ctx, part, param) {
             identity |= matches!(part, Expr::Call(..));
@@ -1769,25 +1787,20 @@ fn simple_parent_result(
         }
         if factory { return false; }
         factory = true;
-        let leaf = if let Expr::Call(None, _, args, None, _) = part
+        if let Expr::Call(None, _, args, None, _) = part
             && let [arg @ Expr::Call(None, _, inner, None, _)] = args.as_slice()
             && inner.is_empty() && identity_method(ctx, part)
         {
-            // An identity on a factory result can introduce a separate
-            // chain of bounds. Only lift a single independent variable
-            // when neither factory supplies a concrete class bound.
-            if sole_non_null_result(result).is_none()
-                || single_variable_factory(ctx, arg).is_none()
-                || !forwarded_chain_result(ctx, first, ChainResult::FixedNullary)
-            {
-                return false;
-            }
+            // Do not lift a second chain of dependent variables.
             identity = true;
-            arg
-        } else { part };
-        matches!(leaf, Expr::Call(None, _, a, None, _) if a.is_empty())
-            && forwarded_chain_result(ctx, leaf, ChainResult::FixedNullary)
+            wrapped_factory = true;
+            return sole_non_null_result(result).is_some()
+                && factory_variable(ctx, arg, true).is_some();
+        }
+        matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
+            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
     }) && (!attribution || identity && factory)
+        && factory_variable(ctx, first, wrapped_factory).is_some_and(|s| s.vars[0].recursive_upper(0))
 }
 
 // The same test must drive overload resolution and argument attribution.
@@ -1938,7 +1951,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                             && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
                 })
         });
-        if (simple || forwarded()) && recursive_factory(ctx, &args[0]).is_some() {
+        if simple || forwarded() && recursive_factory(ctx, &args[0]).is_some() {
             return true;
         }
     }
@@ -3966,9 +3979,8 @@ fn linked_target(
         if solver.vars.len() > 3 && is_object(target)
             && matches!(&args[1], Expr::Call(..))
             && let [result] = specificity::lambda_results(l).as_slice()
-            && simple_parent_result(ctx, l, result, first, true)
             && parent_callback_variables(ctx, &solver, &sig, args).is_some()
-            && recursive_factory(ctx, first).is_some()
+            && simple_parent_result(ctx, l, result, first, true)
         {
             return Some(Ok(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()])));
         }
