@@ -2619,7 +2619,7 @@ impl<'a> Context<'a, '_> {
             && !args.is_empty() && explicit.is_none()
             && let [method] = candidates.as_slice()
             && let Some(message) = infer::plain_descriptor_failure(
-                self, method, receiver, raw_qualifier, args, shown,
+                self, method, receiver, raw_qualifier, args, shown, None,
             )
         {
             return ReferenceError::Plain(message);
@@ -2688,6 +2688,72 @@ impl<'a> Context<'a, '_> {
             },
             _ => fallback(),
         }
+    }
+
+    // An implicit lambda is checked after applicability. A failed
+    // reference in its result is an argument error of that inference.
+    pub(super) fn report_returned_reference(
+        &mut self,
+        outer: &calls::Candidate<'a>,
+        lambda: &Lambda,
+        target: &Type,
+        first_error: usize,
+        paren: usize,
+    ) -> bool {
+        let result = match &lambda.body {
+            LambdaBody::Value(value) => value,
+            LambdaBody::Block(body) => {
+                let [stmt] = body.as_slice() else { return false };
+                let Stmt::Return { value: Some(value), .. } = &stmt.kind else { return false };
+                value
+            }
+        };
+        let Expr::MethodReference(base, name, offset, None) = &result.expr else { return false };
+        let Some((vars, _)) = outer.binary_signature.as_deref().and_then(crate::signature::formals)
+            else { return false };
+        let variables = vars.into_iter().map(|(n, _)| n).collect::<Vec<_>>().join(",");
+        if let Some(errors) = self.diagnostics.as_deref_mut() {
+            let [error] = &mut errors[first_error..] else { return false };
+            let BodyError::TargetMismatch { site, reason, .. } = &error.kind else { return false };
+            if *site != lambda.offset || error.offset != *offset
+                || !reason.starts_with(concat!(
+                    "(compiler.misc.incompatible.ret.type.in.lambda: ",
+                    "(compiler.misc.invalid.mref: kindname.method,",
+                ))
+            {
+                return false;
+            }
+            error.offset = paren;
+            error.kind = BodyError::Inference(format!(
+                "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, {reason})"
+            ), String::new());
+            return true;
+        }
+        if !self.pool.emitting || self.classes.plain_failure.borrow().is_some() {
+            return false;
+        }
+        let Ok((_, inputs, result)) = self.functional_signature(target) else { return false };
+        let Ok((_, args, _)) = self.functional_signature(&result) else { return false };
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        for (n, ty) in lambda.params.iter().zip(&inputs) {
+            if probe.declare(n, ty).is_err() {
+                return false;
+            }
+        }
+        let Some(found) = probe.reference_candidates(base, name) else { return false };
+        let [method] = found.methods.as_slice() else { return false };
+        if !found.accessible || method.generic() || method.flags & VARARGS != 0
+            || found.qualified != (method.flags & STATIC != 0) || args.len() != method.params.len()
+        {
+            return false;
+        }
+        let caller = crate::diagnostics::where_clauses::Declaration(outer.owner, Some(outer.method));
+        let Some(message) = infer::plain_descriptor_failure(
+            self, method, &found.receiver, false, &args, &args, Some((caller, &variables)),
+        ) else { return false };
+        self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+        true
     }
 
     /// Methods reachable by a reference regardless of arity, with the receiver type and whether the

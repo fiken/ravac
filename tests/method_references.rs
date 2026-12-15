@@ -1451,7 +1451,33 @@ class Plain {
         Consumer<Join<? extends T>> bounds = Join::lower;
     }
 }"#;
-    let workspace = Workspace::new("mref-descriptor-captures");
+    compare_plain_reference_errors("mref-descriptor-captures", source);
+}
+
+#[test]
+fn implicit_lambda_reference_failure_is_reported_at_the_generic_call() {
+    let source = r#"import java.util.function.*;
+class Holder<T> {
+    <U> void apply(Function<T, Consumer<U>> fn) {}
+}
+class Item {
+    void set(String value) {}
+    static void label(String value) {}
+    void all(Object value) {}
+    void test() {
+        new Holder<Item>().apply(item -> item::set);
+        new Holder<Item>().apply(item -> { return item::set; });
+        new Holder<Item>().apply(item -> Item::label);
+        new Holder<Item>().apply(item -> item::all);
+        new Holder<Item>().apply((Item item) -> item::set);
+    }
+}"#;
+    compare_diagnostics("mref-lambda-inference", &[("Plain.java", source)], &[]);
+    compare_plain_reference_errors("mref-lambda-inference", source);
+}
+
+fn compare_plain_reference_errors(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
     fs::write(workspace.0.join("Plain.java"), source).unwrap();
     for flags in [&[][..], &["-Xdiags:verbose"]] {
         let run = |mut compiler: std::process::Command| {

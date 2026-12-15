@@ -3393,7 +3393,25 @@ impl<'a> Context<'a, '_> {
                 }
                 param.clone()
             } else {
-                match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
+                let attempt = self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument);
+                if (attempt.is_err() || self.diagnostic_count() > first_error)
+                    // Multiple arguments or an enclosing call can contribute
+                    // an independent error. Keep their normal recovery.
+                    && !self.probing_types && args.len() == 1
+                    && let [method] = &*methods
+                    && method.generic() && !method.fixed_parameters && method.flags & VARARGS == 0
+                    // An incompatible invocation target can force an earlier
+                    // failure while resolving the method's result bounds.
+                    && (invocation_target.is_none_or(|t| infer::is_object(t) || *t == Type::Void)
+                        || !infer::generic_result_signature(method.binary_signature.as_deref()))
+                    && let Expr::Lambda(lambda) = arg
+                    && !lambda.params.is_empty() && lambda.explicit_types.is_empty()
+                    && let [Some(paren)] = self.call_parens.as_slice()
+                    && self.report_returned_reference(method, lambda, param, first_error, *paren)
+                {
+                    return Ok(TypedArgument::Abort);
+                }
+                match attempt {
                     Ok(ty) => ty,
                     Err(error) => {
                         // A failed exact reference may be a consequence of rejecting

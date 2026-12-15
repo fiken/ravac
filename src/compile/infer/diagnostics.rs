@@ -3666,6 +3666,7 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     raw_qualifier: bool,
     args: &[Type],
     shown: &[Type],
+    outer: Option<(Declaration<'a>, &str)>,
 ) -> Option<String> {
     if args.len() != method.params.len() || method.flags & VARARGS != 0 {
         return None;
@@ -3678,6 +3679,9 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     let owner_type = types::instance_type(classes, method.owner).ok()?;
     let mut clauses = WhereClauses::default();
     clauses.simple_names = true;
+    if let Some((scope, _)) = outer {
+        clauses.formals(classes, scope);
+    }
     let captured: Vec<_> = args.iter()
         .map(|ty| types::capture_at(classes, ty.clone(), CaptureSite::of(ty)))
         .collect();
@@ -3686,7 +3690,7 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     solver.proper_first = true;
     let formals = if generic && shown.len() == args.len() {
         solver.method_type(method.owner, Some(receiver), method)?.params
-    } else if !generic && shown.len() > args.len() {
+    } else if !generic && (outer.is_some() || shown.len() > args.len()) {
         method.params.clone()
     } else {
         return None;
@@ -3759,7 +3763,13 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
             printer.print(&clauses.plain_type(&owner_type, owner)), why)
     };
     let reference = msg!("compiler.misc.invalid.mref", kind, detail);
-    let mut text = msg!("compiler.err.prob.found.req", reference);
+    let reason = if let Some((_, variables)) = outer {
+        let why = msg!("compiler.misc.incompatible.ret.type.in.lambda", reference);
+        msg!("compiler.misc.infer.no.conforming.assignment.exists", variables, why)
+    } else {
+        reference
+    };
+    let mut text = msg!("compiler.err.prob.found.req", reason);
     text.push_str(&clauses.render_plain_in(classes, Some(caller)));
     Some(text)
 }
