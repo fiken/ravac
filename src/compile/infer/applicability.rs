@@ -1503,6 +1503,7 @@ pub(in crate::compile) fn plain_interface_target(ctx: &Context<'_, '_>, name: &s
 
 enum ChainSite<'a> {
     Ordinary,
+    Unbounded,
     Identity,
     // None denotes the implicit Object target during argument typing.
     Branch(Option<&'a Type>),
@@ -1577,8 +1578,18 @@ pub(super) fn parent_callback_variables(
     sig: &MethodType,
     args: &[Expr],
 ) -> Option<(usize, usize, usize)> {
-    let [first, next, formal] = sig.params.as_slice() else { return None };
-    let [_, sibling, _] = args else { return None };
+    if args.len() != 3 { return None; }
+    parent_callback_chain(ctx, solver, sig, args)
+}
+
+fn parent_callback_chain(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+) -> Option<(usize, usize, usize)> {
+    let [first, middle @ .., formal] = sig.params.as_slice() else { return None };
+    let [_, siblings @ .., _] = args else { return None };
     let r = ivar(&sig.result)?;
     let mid = solver.declared_parent(r)?;
     let input = solver.declared_parent(mid)?;
@@ -1587,8 +1598,9 @@ pub(super) fn parent_callback_variables(
         || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
         || !simple_callback_vars(solver, solver.vars.len(), r, &sig.params)
         || ivar(first) != Some(input)
-        || !matches!(ivar(next), Some(n) if n == mid || n == input)
-        || !matches!(sibling, Expr::Null) && !unconstrained_chain_input(ctx, sibling)
+        || middle.len() > 1 || middle.len() != siblings.len()
+        || middle.first().is_some_and(|next| !matches!(ivar(next), Some(n) if n == mid || n == input))
+        || siblings.first().is_some_and(|sibling| !matches!(sibling, Expr::Null) && !unconstrained_chain_input(ctx, sibling))
     {
         return None;
     }
@@ -1598,7 +1610,7 @@ pub(super) fn parent_callback_variables(
 }
 
 // With V <: U <: T and a recursive input, the return target of a V -> U
-// callback is still a fresh variable during incorporation. Its erasure is
+// callback (or U -> V with a missing or null sibling) is fresh. Its erasure is
 // visible at runtime if the callback returns a generic varargs invocation.
 pub(in crate::compile) fn fresh_array_site(
     ctx: &Context<'_, '_>,
@@ -1606,10 +1618,10 @@ pub(in crate::compile) fn fresh_array_site(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<std::num::NonZeroUsize> {
-    let [first @ Expr::Call(_, _, inner, None, _), sibling, Expr::Lambda(l)] = args else { return None };
+    let [first @ Expr::Call(_, _, inner, None, _), siblings @ .., Expr::Lambda(l)] = args else { return None };
     if !inner.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
         || !method.generic() || method.flags & VARARGS != 0
-        || !(matches!(sibling, Expr::Null) || matches!(sibling, Expr::Call(_, _, a, None, _) if a.is_empty()))
+        || !matches!(siblings, [] | [Expr::Null]) && !matches!(siblings, [Expr::Call(_, _, a, None, _)] if a.is_empty())
     {
         return None;
     }
@@ -1617,7 +1629,10 @@ pub(in crate::compile) fn fresh_array_site(
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     if solver.vars.len() != 3 { return None; }
-    parent_callback_variables(ctx, &solver, &sig, args)?;
+    parent_callback_chain(ctx, &solver, &sig, args).or_else(|| {
+        if !matches!(siblings, [] | [Expr::Null]) { return None; }
+        linked_callback_variables(ctx, &solver, &sig).filter(|&(t, u, v)| t < u && u < v)
+    })?;
     recursive_factory(ctx, first)?;
     Some(site)
 }
@@ -1729,6 +1744,10 @@ fn independent_parent_callback(
     }) && seen
 }
 
+pub(in crate::compile) fn unbounded_callback_branch(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    chain_argument(ctx, arg, ChainSite::Unbounded)
+}
+
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
     // Null arms add no bounds to the one invocation being targeted.
     let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
@@ -1739,6 +1758,14 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
+    // A free fourth variable changes the inference order for a generic
+    // fallback. Other statements in a block can constrain the input.
+    let mode = if matches!(mode, ChainSite::Unbounded) {
+        if solver.vars.len() != 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+            || matches!(&lambda.body, LambdaBody::Block(body) if !isolated_returns(body, &lambda.params[0]))
+        { return false; }
+        ChainSite::Branch(None)
+    } else { mode };
     // If V is resolved first, a simple interface target need not
     // constrain T. Defer the result check to invocation typing.
     if let ChainSite::Argument(Type::Object(name)) = mode

@@ -3,6 +3,76 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn nested_array_overload_keeps_an_unbounded_generic_fallback() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X> X arr(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> fn) { fn.apply(null); return null; }
+    static <A> String pick(A o) { return "base"; }
+    static String pick(String[] t) { return "array"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? call(num(), any(), x -> arr()) : null));
+        System.out.println(pick(switch (args.length) { case 0 -> call(num(), null, x -> id(x)); default -> null; }));
+    }
+}"#;
+    assert_eq!(compare_program("generic-array-branch", source), b"base\nbase\n");
+    let invalid = r#"import java.util.function.Function;
+class Invalid {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,W,V extends U> V extra(T t, U u, Function<U,V> f) { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<V,U> f) { return null; }
+    static <A> String pick(A x) { return "generic"; }
+    static String pick(String[] x) { return "array"; }
+    static void only(Number n) {}
+    void test(boolean flag) {
+        pick(flag ? extra(val(), null, x -> null) : null);
+        pick(switch (flag ? 0 : 1) {
+            case 0 -> call(num(), any(), x -> { if (flag) only(x); return any(); });
+            default -> null;
+        });
+    }
+}"#;
+    let w = Workspace::new("generic-array-extra-bounds");
+    std::fs::write(w.0.join("Invalid.java"), invalid).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Invalid.java:12:") && errors.contains("2 errors"), "{errors}");
+    }
+}
+
+#[test]
+fn linked_callback_returns_use_the_erasure_of_the_fresh_result() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X array(X... xs) { System.out.println(xs.getClass().getName()); return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T a, U b, Function<U,V> fn) { fn.apply(null); return null; }
+    static <T,U extends T,V extends U> V direct(T a, Function<U,V> fn) { return fn.apply(null); }
+    static <T,U extends T,V extends U> V reverse(T a, Function<V,U> fn) { fn.apply(null); return null; }
+    public static void main(String[] args) {
+        Object result = call(value(), null, x -> array());
+        call(value(), null, x -> id(array()));
+        direct(value(), x -> array());
+        reverse(value(), x -> array());
+        boolean flag = args.length == 0;
+        call(value(), null, x -> flag ? array() : null);
+    }
+}"#;
+    assert_eq!(compare_program("fresh-linked-result", source), "[Ljava.lang.Object;\n".repeat(5).as_bytes());
+}
+
+#[test]
 fn conditional_callback_results_keep_the_object_overload_beside_an_array() {
     let source = r#"package demo;
 import java.util.function.Function;
