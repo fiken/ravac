@@ -24,14 +24,16 @@ class Parent {
     let errors = compare_diagnostics("branch-parent", &[("Parent.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,java.lang.Enum<X>"));
     assert!(errors.contains("6 errors"));
-    let w = common::Workspace::new("branch-parent-compact");
+    let w = common::Workspace::new("branch-parent-plain");
     std::fs::write(w.0.join("Parent.java"), source).unwrap();
-    let run = |mut compiler: std::process::Command| {
-        let output = compiler.current_dir(&w.0).args(["-Xdiags:compact", "Parent.java"]).output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        String::from_utf8(output.stderr).unwrap()
-    };
-    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&w.0).args([mode, "Parent.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
 }
 
 #[test]

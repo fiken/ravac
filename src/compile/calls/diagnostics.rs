@@ -2563,8 +2563,8 @@ impl<'a> Context<'a, '_> {
                         }
                         (conflict.map_or_else(|| reason.clone(), |(outer, _)| outer), reason, false)
                     }
-                    infer::LinkedFailure::PlainFixed { reason, suffix } => {
-                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, None)?;
+                    infer::LinkedFailure::PlainFixed { reason, suffix, conflict } => {
+                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, conflict)?;
                         return Ok(true);
                     }
                 }

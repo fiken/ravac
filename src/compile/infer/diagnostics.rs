@@ -437,6 +437,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         plain: bool,
         context: Option<(&WhereClauses<'c>, Declaration<'c>)>,
     ) -> Option<String> {
+        let mut suffix = String::new();
+        let mut message = self.format_failure_detail(declared_first, plain, context, &mut suffix)?;
+        message.push_str(&suffix);
+        Some(message)
+    }
+
+    fn format_failure_detail(
+        &self,
+        declared_first: bool,
+        plain: bool,
+        context: Option<(&WhereClauses<'c>, Declaration<'c>)>,
+        suffix: &mut String,
+    ) -> Option<String> {
         if let Some(conflict) = &self.uninferred_failure
             && !plain
         {
@@ -529,9 +542,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let bounds = clauses.plain_inference_bounds(self.classes, first_bounds, *scope);
                 let label = clauses.plain_name(&var.name, *scope).unwrap_or_else(|| var.name.clone());
                 let types = printer.plain().print_types(&bounds);
-                let mut message = text("compiler.misc.incompatible.upper.bounds", &[&label, &types]);
-                message.push_str(&clauses.render_plain(self.classes));
-                return Some(message);
+                *suffix = clauses.render_plain(self.classes);
+                return Some(text("compiler.misc.incompatible.upper.bounds", &[&label, &types]));
             }
             let mut printer = printer.plain();
             let mut names;
@@ -1395,7 +1407,7 @@ impl ForwardConflict {
 pub(in crate::compile) enum LinkedFailure {
     Argument(String, String, bool),
     // Compact and verbose forms share the reason and the where-clause.
-    PlainFixed { reason: String, suffix: String },
+    PlainFixed { reason: String, suffix: String, conflict: Option<(String, String)> },
     Specific { reason: String, suffix: String, conflict: Option<(String, String)> },
 }
 
@@ -1628,7 +1640,7 @@ pub(in crate::compile) fn linked_result_failure(
                     Some((reason.clone(), extra.render_plain(ctx.classes)))
                 });
                 return Some(if specific.is_some() { LinkedFailure::Specific { reason, suffix, conflict } }
-                    else { LinkedFailure::PlainFixed { reason, suffix } });
+                    else { LinkedFailure::PlainFixed { reason, suffix, conflict: None } });
             }
             let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
             let labels = names.join(",");
@@ -1739,7 +1751,7 @@ pub(in crate::compile) fn linked_result_failure(
                 if let Some(key) = branch {
                     reason = message(key, &[&reason]);
                 }
-                return Some(LinkedFailure::PlainFixed { reason, suffix: clauses.render_plain(ctx.classes) });
+                return Some(LinkedFailure::PlainFixed { reason, suffix: clauses.render_plain(ctx.classes), conflict: None });
             };
             return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
@@ -1760,7 +1772,7 @@ pub(in crate::compile) fn linked_result_failure(
         } else {
             let conditional = matches!(expr, Expr::Conditional(..));
             let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some((first, r, conditional)))?;
-            return Some(LinkedFailure::PlainFixed { reason, suffix });
+            return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
         };
         return Some(LinkedFailure::Argument(reason.clone(), reason, false));
     }
@@ -1783,10 +1795,19 @@ pub(in crate::compile) fn linked_result_failure(
     let mut upper = solver.vars[failed].upper.iter()
         .filter(|u| !ivar(u).is_some_and(|i| i < start) && (keep_object || !is_object(u)))
         .cloned().collect::<Vec<_>>();
-    upper.push(inference(r));
+    // The parent of V is fresh on the V -> U path. Other callbacks
+    // can retain additional bounds on V from the enclosing overload.
+    let plain_branch = branch.filter(|_| parent.is_some() && ctx.diagnostics.is_none());
+    if plain_branch.is_some() {
+        let fresh = format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, r, solver.vars[r].name);
+        upper.push(Type::Variable(fresh.into(), object().into()));
+    } else {
+        upper.push(inference(r));
+    }
     solver.vars[failed].upper = upper.into();
     solver.failure = Some((failed, Bound::Upper, Bound::Upper));
-    let reason = solver.format_failure(false, ctx.diagnostics.is_none())?;
+    let mut extra = String::new();
+    let reason = solver.format_failure_detail(false, ctx.diagnostics.is_none(), None, &mut extra)?;
     // Only the variables that actually reached the callback result
     // occur in the lambda diagnostic. For <X extends Number,Y extends X>
     // Y nums(), X may already have been resolved to Number.
@@ -1799,6 +1820,11 @@ pub(in crate::compile) fn linked_result_failure(
         argument_inference_error(&solver.vars, false,
             "(compiler.misc.incompatible.arg.types.in.lambda)".into())
     } else {
+        if let Some(key) = plain_branch {
+            let conflict = Some((crate::messages::message(key, &[&reason]), extra));
+            let (reason, suffix) = plain_lambda_failure(&mut solver, branch, None)?;
+            return Some(LinkedFailure::PlainFixed { reason, suffix, conflict });
+        }
         incompatible_lambda_in(&mut solver, branch)?
     };
     Some(LinkedFailure::Argument(reason, lambda, reversed))
