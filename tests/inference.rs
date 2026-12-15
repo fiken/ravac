@@ -3,6 +3,37 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn recursive_interface_callback_independent_of_the_consumer_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <T, U extends T, V extends U> V call(T x, T y, Function<V,U> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(flag ? call(val(), any(), x -> val()) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+    }
+}"#;
+    assert_eq!(compare_program("independent-recursive-interface", source), b"object\n");
+
+    // A recursive class bound can make the callback incompatible with
+    // the chosen overload. The diagnostics differ between compilers.
+    let bad = source.replace("Comparable<X>", "Enum<X>").replace("pick(Runnable", "pick(Integer");
+    let w = Workspace::new("recursive-class-callback");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn identity_wrapped_callback_keeps_the_fresh_overload_constraint() {
     let source = r#"package demo;
 import java.util.function.Function;

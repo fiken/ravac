@@ -1611,7 +1611,13 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let results = specificity::lambda_results(lambda)
         && let [result] = results.as_slice()
         && let Some(part) = sole_non_null_result(result)
-        && forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+        && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+            || !matches!(mode, ChainSite::Identity) && recursive_factory(ctx, part).is_some_and(|factory| {
+                let upper = &factory.vars[0].upper;
+                upper.len() == 1 && upper.iter().all(|t| matches!(t, Type::Parameterized(n, a)
+                    if a.iter().all(|ty| ivar(ty) == Some(0))
+                        && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
+            }))
         && recursive_factory(ctx, prefix).is_some()
     {
         return true;
