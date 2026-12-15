@@ -3,6 +3,48 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn a_free_fourth_variable_preserves_the_direct_callback_overload() {
+    let source = r#"package demo;
+import java.util.List;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static String pick(Object value) { return "object"; }
+    static String pick(Runnable value) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(num(), any(), x -> fwd(list()))));
+    }
+}"#;
+    assert_eq!(compare_program("direct-free-fourth-variable", source), b"object\n");
+
+    let bad = r#"import java.util.function.Function;
+class Guard {
+    static <T,U extends T,V extends U,W> V many(T t, U u, Function<V,U> fn) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static boolean onlyN(Number x) { return true; }
+    static String pick(Throwable a) { return "specific"; }
+    static String pick(Object a) { return "object"; }
+    static String test() {
+        return pick(many(num(), any(), x -> { if (onlyN(x)) return id(null); return null; }));
+    }
+}"#;
+    let w = Workspace::new("extra-parameter-guard");
+    std::fs::write(w.0.join("Guard.java"), bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Guard.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("kindname.method, onlyN") && errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
 fn unbounded_fallback_competes_with_fixed_reference_types_in_a_branch() {
     let source = r#"package demo;
 import java.util.function.Function;

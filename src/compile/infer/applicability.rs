@@ -1053,7 +1053,7 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
     if chain_callback(ctx, args, &solver, &sig, r) {
         return true;
     }
-    if !method.fixed_parameters && independent_parent_callback(ctx, &solver, &sig, args) {
+    if solver.vars.len() == 3 && !method.fixed_parameters && independent_parent_callback(ctx, &solver, &sig, args) {
         return true;
     }
     solver.vars.iter().all(|v| v.upper.iter().all(proper))
@@ -1701,7 +1701,7 @@ fn independent_parent_callback(
     ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, args: &[Expr],
 ) -> bool {
     let [first, _, Expr::Lambda(lambda)] = args else { return false };
-    if ctx.generic_overload || solver.vars.len() != 3 || lambda.params.len() != 1
+    if ctx.generic_overload || lambda.params.len() != 1
         || !lambda.explicit_types.is_empty() || parent_callback_variables(ctx, solver, sig, args).is_none()
         || recursive_factory(ctx, first).is_none()
     {
@@ -1714,6 +1714,17 @@ fn independent_parent_callback(
         LambdaBody::Value(_) => true,
         LambdaBody::Block(body) => isolated_returns(body, param),
     };
+    if solver.vars.len() != 3 {
+        // With extra variables, resolution order can affect a nested
+        // identity or varargs result. Only follow a single fixed-arity
+        // forwarding call whose inputs are independent of the parameter.
+        if !isolated { return false; }
+        let results = specificity::lambda_results(lambda);
+        let [expr] = results.as_slice() else { return false; };
+        let Some(call @ Expr::Call(None, _, items, None, _)) = sole_non_null_result(expr) else { return false; };
+        return !items.is_empty() && !identity_method(ctx, call)
+            && forwarded_chain_result(ctx, call, ChainResult::FixedNullary);
+    }
     if isolated && returned_varargs(ctx, lambda).is_some() {
         return true;
     }
@@ -1801,6 +1812,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // A null or unconstrained second argument cannot fix the recursive first
     // argument, so check the candidate against the fresh chain before solving.
     if matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_) | ChainSite::Branch(None) | ChainSite::Identity)
+        && (solver.vars.len() == 3 || matches!(mode, ChainSite::Argument(_)))
         && independent_parent_callback(ctx, &solver, &sig, args)
     {
         return true;
@@ -3838,7 +3850,7 @@ fn linked_target(
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
-        if is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
+        if solver.vars.len() == 3 && is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
             return Some(Ok(substitute(sig.params.last()?, &[Some(object()), Some(object()), Some(object())])));
         }
         if solver.vars.len() == 3
