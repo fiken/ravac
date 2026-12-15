@@ -1756,6 +1756,14 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
+    // A later retry on standalone argument types can lose X <: T <: U
+    // and select a descriptor whose class bound the argument cannot meet.
+    if reduced && resolve && own >= 2 && solver.vars.len() > own
+        && let Some((_, t)) = solver.recursive_input_conflict(own)
+        && params.iter().any(|p| ivar(p) == Some(t))
+    {
+        return Some(false);
+    }
     // Exclude an overload with an incompatible array component before
     // selecting it. A later retry on typed arguments can lose the
     // constraints from a conditional or nested poly expression.
@@ -2523,6 +2531,7 @@ pub(super) fn argument_target_uncached(
             }
         }
     }
+    let lifted_start = solver.vars.len();
     let mut lifted = None;
     if !poly(arg) && !branch_lambda && !bare_branch {
         if ctx.pertinent_reference_branch(arg) {
@@ -2531,6 +2540,7 @@ pub(super) fn argument_target_uncached(
             lifted = solver.lifted_argument(ctx, arg, &f)?;
         }
     }
+    let lifted_end = solver.vars.len();
     // An exact method reference is pertinent to applicability: it is reduced before the
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
@@ -2828,19 +2838,17 @@ pub(super) fn argument_target_uncached(
     // it, rather than the parameter type, which may be a proper supertype. An
     // intersection is no target to type against. Only commit to a target the
     // argument can actually be typed against.
-    let own = lifted.as_ref()
-        .map(|t| Solver::apply(t, &values))
+    let own = lifted
+        .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
     let mut values = values;
     restore_array_wildcards(arg, &mut values);
     let formal = Solver::apply(&f, &values);
-    // A declared T extends U in the lifted method contributes one
-    // edge itself. Recheck its applicability even with just one call
-    // below it, for instance id(map(value())) with X extends Comparable<X>.
-    let linked = recursive_result && lifted.as_ref().and_then(ivar).is_some_and(|result| {
-        result >= original_vars && (original_vars..solver.vars.len()).any(|i| {
-            solver.declared_parent(i) == Some(result)
-        })
+    // A declared T extends U anywhere in the lifted argument contributes
+    // one edge. Limit the search to its own variables so a sibling cannot
+    // trigger rechecking an unrelated call such as id(value()).
+    let linked = recursive_result && (lifted_start..lifted_end).any(|i| {
+        solver.declared_parent(i).is_some_and(|j| j >= lifted_start)
     });
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
@@ -2964,7 +2972,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
                     && u < own
                     && open(u)
-                    && self.vars[u].upper.iter().all(is_object)
+                    && self.vars[u].upper.iter().all(|ty| is_object(ty)
+                        || matches!(ty, Type::Object(name)
+                            if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                            && self.declared_conflict(x, ty, &mut vec![None; self.vars.len()], true)))
                     && var.upper.contains(&inference(u))
                 {
                     return Some((x, t));

@@ -4067,3 +4067,24 @@ class Test {
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object,U"));
     compare_plain_callback_error(source);
 }
+
+#[test]
+fn recursive_inputs_must_fit_the_erased_parameter_before_an_overload_is_selected() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <R> R first(R a, R b) { return a; }
+    static <T extends U,U extends Number> String map(U y, T x) { return "chosen"; }
+    static Object map(Object a, Object b) { return "fallback"; }
+    static Object run() { return first(map(value(), list()), 1); }
+    public static void main(String[] args) { System.out.println(run()); }
+}
+"#;
+    let output = compare_program("recursive-input-descriptor", source);
+    assert_eq!(output, b"fallback\n");
+    let only = source.replace("    static Object map(Object a, Object b) { return \"fallback\"; }\n", "");
+    let errors = compare_diagnostics("recursive-input-no-overload", &[("Main.java", &only)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+}
