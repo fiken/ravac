@@ -948,7 +948,7 @@ pub(in crate::compile) fn invoked_methods<'a>(
 /// a nested call that constrains its lambda result?
 pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
-        return chain_argument(ctx, arg, ChainSite::Branch);
+        return chain_argument(ctx, arg, ChainSite::Branch(None));
     }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
@@ -983,6 +983,7 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
 
 enum ChainResult<'a> {
     Nullary,
+    Unbounded,
     Identity(&'a str),
     Independent(&'a str),
     Branch(&'a str),
@@ -1000,7 +1001,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
         if args.is_empty() {
-            if matches!(mode, ChainResult::Branch(_)) {
+            if matches!(mode, ChainResult::Branch(_) | ChainResult::Unbounded) {
                 return solver.vars.len() == 1 && solver.vars[result].upper.iter().all(is_object);
             }
             if !matches!(mode, ChainResult::Nullary) { return false; }
@@ -1025,6 +1026,9 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             }
             _ => return false,
         };
+        if matches!(mode, ChainResult::Unbounded) && solver.vars.len() != 1 {
+            return false;
+        }
         if !matches!(mode, ChainResult::Nullary) && !method.raw_receiver && !method.fixed_parameters
             && method.flags & VARARGS == 0 && solver.vars.len() == 2
             && let [param] = sig.params.as_slice()
@@ -1067,7 +1071,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
     match mode {
         ChainResult::Nullary => false,
         ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
-        ChainResult::Independent(_) | ChainResult::Branch(_) => matches!(expr, Expr::Null),
+        ChainResult::Independent(_) | ChainResult::Branch(_) | ChainResult::Unbounded => matches!(expr, Expr::Null),
     }
 }
 
@@ -1324,7 +1328,8 @@ fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
 enum ChainSite<'a> {
     Ordinary,
     Identity,
-    Branch,
+    // None denotes the implicit Object target during argument typing.
+    Branch(Option<&'a Type>),
     Argument(&'a Type),
 }
 
@@ -1359,10 +1364,16 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     if wrapped || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
         let Some(mid) = solver.declared_parent(r) else { return false };
         let Some(input) = solver.declared_parent(mid) else { return false };
-        // The callback must supply the invocation result itself.
-        // Intermediate outputs and reversed declaration order can
-        // change when the bounds on the branch are resolved.
-        if !(input < mid && mid < r) || lambda.params.len() != 1
+        // When V is declared first, the target of the branch can
+        // still impose a class bound on V. Interface targets may
+        // instead form a valid intersection with the input.
+        let reverse = r < mid && mid < input && solver.vars.len() == 3
+            && match mode {
+                ChainSite::Branch(Some(Type::Object(name))) if name != "java/lang/Object" =>
+                    ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0),
+                _ => false,
+            };
+        if !(input < mid && mid < r || reverse) || lambda.params.len() != 1
             || !solver.vars[input].upper.iter().all(is_object)
             || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
             || !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
@@ -1374,7 +1385,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let [param] = inputs.as_slice() else { return false };
         // With a V -> U callback the input is the invocation result.
         // Resolve its dependency cycle before accepting a non-array target.
-        if matches!(mode, ChainSite::Branch) && solver.vars.len() == 3 && ivar(param) == Some(r)
+        if !reverse && matches!(mode, ChainSite::Branch(_)) && solver.vars.len() == 3
+            && ivar(param) == Some(r)
             && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
             && sig.params.first().and_then(ivar) == Some(input)
             && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
@@ -1392,7 +1404,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if output != sig.result || !ivar(param).is_some_and(|i| i == input || i == mid) {
             return false;
         }
-        if wrapped {
+        if wrapped || reverse {
             // U -> V, V extends U extends T. No sibling or additional
             // variable may constrain the result before invocation typing.
             return solver.vars.len() == 3 && ivar(param) == Some(mid)
@@ -1402,6 +1414,17 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
                 && specificity::lambda_results(lambda).iter().all(|e| {
                     specificity::all_results(e, &mut |part| {
+                        if reverse {
+                            // A forwarding call with its own lower bounds
+                            // can constrain V independently of the input.
+                            return matches!(part, Expr::Null)
+                                || matches!(part, Expr::Call(_, _, a, None, _)
+                                    if !a.is_empty() && a.iter().all(|arg| {
+                                        matches!(arg, Expr::Null)
+                                            || matches!(arg, Expr::Call(_, _, p, None, _) if p.is_empty())
+                                    }))
+                                    && forwarded_chain_result(ctx, part, ChainResult::Unbounded);
+                        }
                         if matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()) {
                             return forwarded_chain_result(ctx, part, ChainResult::Nullary);
                         }
@@ -1710,7 +1733,7 @@ pub(super) fn arguments_applicable<'e>(
             _ => matches!(resolution, Resolution::FixedBranch)
                 && solver.dependent_chain(nested_result) && chain_argument(ctx, arg,
                     if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) {
-                        ChainSite::Branch
+                        ChainSite::Branch(Some(&params[0]))
                     } else { ChainSite::Ordinary }),
         }
         && !fresh::FreshVariables::bounded(

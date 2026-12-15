@@ -6783,6 +6783,31 @@ class Main {
 }
 
 #[test]
+fn a_null_sibling_does_not_remove_nested_callback_bounds() {
+    let workspace = Workspace::new("null-sibling-callback-bounds");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X,Y extends X> X forward(X x) { return x; }
+    static <X> X first(X x, X y) { return x; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(Long n) {}
+    void test(boolean flag) {
+        pick(flag ? rev(value(), null, x -> first(null, forward(value()))) : null);
+    }
+}
+"#).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn a_nested_callback_result_can_still_conflict_with_a_conditional_target() {
     let workspace = Workspace::new("nested-conditional-callback");
     let file = workspace.0.join("Test.java");
@@ -7470,6 +7495,55 @@ class Main {
     static String pick(CharSequence x) { return "specific"; }
     static String test(boolean flag) {
         return pick(flag ? link(text(), null, x -> flag ? consume((Number)null) : null) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+}
+
+#[test]
+fn a_reversed_chain_in_a_branch_can_rule_out_a_class_overload() {
+    compare_program("reverse-class-branch", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X> X first(X a, X b) { return a; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String other(Object x) { return "object"; }
+    static String other(java.io.Serializable x) { return "serializable"; }
+    static void test(boolean flag) {
+        System.out.println(pick(flag ? rev(var(), null, x -> flag ? first(any(), null) : null) : null));
+        System.out.println(pick(flag ? rev(var(), null, x -> first(null, null)) : null));
+        System.out.println(other(flag ? null : rev(num(), null, x -> flag ? any() : null)));
+    }
+    public static void main(String[] args) {
+        test(true);
+        test(false);
+    }
+}
+"#);
+}
+
+#[test]
+fn a_null_arm_inside_an_identity_wrapped_callback_adds_no_bounds() {
+    compare_program("null-arm-wrapped-callback", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static String test(boolean flag) {
+        return pick(id(link(var(), null, x -> flag ? fwd(any()) : null)));
     }
     public static void main(String[] args) {
         System.out.println(test(true) + test(false));
