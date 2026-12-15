@@ -490,10 +490,48 @@ impl Solver<'_, '_, '_> {
     }
 }
 
+impl Solver<'_, '_, '_> {
+    // In <T, U extends T> U m(T, U[]) the second argument can be a
+    // fresh variable bounded by U[]. Its array bound does not itself
+    // supply a concrete component type. Keep the link to the first
+    // argument for the target check, before lifting any nested calls.
+    pub(super) fn linked_array_parent(
+        &self,
+        ctx: &Context<'_, '_>,
+        method: &Method,
+        result: &Type,
+        params: &[Type],
+        target: &Type,
+        args: &[Expr],
+    ) -> Option<usize> {
+        if !matches!(target, Type::Object(_)) || is_object(target)
+            || method.flags & VARARGS != 0 || self.vars.len() != 2
+        {
+            return None;
+        }
+        let [first, Type::Array(component, _)] = params else { return None };
+        let r = ivar(result)?;
+        let parent = self.declared_parent(r)?;
+        if ivar(first) != Some(parent) || ivar(component) != Some(r)
+            || self.vars[r].declared_upper_count != 1
+            || !self.vars[parent].upper.iter().all(is_object)
+            || !matches!(args, [a, Expr::Call(..)] if !a.branches())
+            || args.iter().any(|arg| nested_calls(arg, 1))
+            // A non-identity invocation can pin the sibling through
+            // equality (Class<X>) or combine several lower bounds.
+            || matches!(&args[0], Expr::Call(..)) && !identity_method(ctx, &args[0])
+        {
+            return None;
+        }
+        Some(parent)
+    }
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
 fn invocation(
+    sources: Option<(&Context<'_, '_>, &[Expr])>,
     classes: &Classes<'_>,
     owner: &Class,
     receiver: Option<&Type>,
@@ -550,12 +588,20 @@ fn invocation(
             if let Type::Variable(name, bound) = a
                 && name.starts_with(crate::syntax::FRESH_VARIABLE)
                 && matches!(array_variable(p), Some((_, 1..)))
-                && (proper(&result_type)
+                // Do not project away a parameterized sibling: its
+                // type arguments can still conflict with the target.
+                && let dependent = ((matches!(actual[0], Type::Object(_) | Type::Array(..) | Type::Null)
+                    || !actual[0].reference()) && target.is_some_and(|t| {
+                        sources.is_some_and(|(ctx, args)| {
+                            solver.linked_array_parent(ctx, method, &result_type, &params, t, args).is_some()
+                        })
+                    }))
+                && (dependent || proper(&result_type)
                     || !matches!(context, CallContext::Infer)
                         && target.is_none_or(|t| *t == Type::Void || is_object(t)))
                 && let upper = bound.resolved()
                 && matches!(&*upper, Type::Array(..))
-                && !upper.contains_variable(&fresh)
+                && (dependent || !upper.contains_variable(&fresh))
                 && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
                 && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
             {
@@ -1312,9 +1358,9 @@ pub(in crate::compile) fn identity_overloads(
 
 // A non-overloaded <X> X id(X) lifts the inner result into the lower
 // bounds of X without adding any constraints on the callback.
-fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
-    let [inner] = args.as_slice() else { return false };
+    let [_] = args.as_slice() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
     let [method] = methods.as_slice() else { return false };
@@ -1325,7 +1371,11 @@ fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
         && sig.params == [sig.result] && solver.vars[0].upper.iter().all(is_object)
-        && chain_argument(ctx, inner, ChainSite::Identity)
+}
+
+fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    identity_method(ctx, arg) && matches!(arg, Expr::Call(_, _, args, _, _)
+        if chain_argument(ctx, &args[0], ChainSite::Identity))
 }
 
 pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
@@ -2073,12 +2123,13 @@ pub(in crate::compile) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
-    invocation(classes, owner, receiver, method, actual, context, false)
+    invocation(None, classes, owner, receiver, method, actual, context, false)
 }
 
 /// `from_arguments` for a call that is an argument of an enclosing invocation.
 pub(in crate::compile) fn from_arguments_in(
-    classes: &Classes<'_>,
+    ctx: &Context<'_, '_>,
+    sources: &[Expr],
     owner: &Class,
     receiver: Option<&Type>,
     method: &Method,
@@ -2086,7 +2137,7 @@ pub(in crate::compile) fn from_arguments_in(
     context: CallContext,
     argument: bool,
 ) -> Option<generics::InferredCall> {
-    invocation(classes, owner, receiver, method, actual, context, argument)
+    invocation(Some((ctx, sources)), ctx.classes, owner, receiver, method, actual, context, argument)
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,

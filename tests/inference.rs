@@ -187,6 +187,66 @@ class Main {
 }
 
 #[test]
+fn fresh_array_bounds_keep_the_parent_argument_link() {
+    let output = compare_program("fresh-array-parent", r#"package demo;
+public class Main {
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <X> X first(X a, X b) { return a; }
+    static <X, Y extends X> Y fixed(X x, Class<Y> y) { return null; }
+    static <T, U extends T> U direct(T t, U[] u) { return null; }
+    static <U extends T, T> U reverse(T t, U[] u) { return null; }
+    static String pick(Cloneable n) { return "specific"; }
+    static String pick(Object n) { return "fallback"; }
+    public static void main(String[] args) {
+        Number n = direct("s", low(new String[0]));
+        CharSequence pinned = direct(id(new String[0]), fixed(new String[0], String[].class));
+        Thread combined = direct(first(1, new Object()), low(new Object[0]));
+        System.out.println(combined);
+        System.out.println(n);
+        System.out.println(pinned);
+        System.out.println(pick(reverse(id("s"), low(new Integer[0]))));
+    }
+}"#);
+    assert_eq!(output, b"null\nnull\nnull\nspecific\n");
+
+    let source = r#"class Bad {
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> U m(T t, U[] u) { return null; }
+    Number bad() { return m(id("s"), low(new Number[0])); }
+    String boxed() { return m(id(1), low(new Integer[0])); }
+}"#;
+    let errors = compare_diagnostics("fresh-array-conflict", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.infer.no.conforming.assignment.exists").count(), 2);
+}
+
+#[test]
+fn array_argument_does_not_erase_parameterized_sibling() {
+    let dir = Workspace::new("fresh-array-parameterized");
+    let file = dir.0.join("Test.java");
+    let source = r#"import java.util.List;
+class Test {
+    interface Ints extends List<Integer> {}
+    static <X> X erased(Class<X> type) { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> U m(T t, U[] u) { return null; }
+    METHOD
+}"#;
+    for method in [
+        "Ints bad(List<String> strings) { return m(id(strings), low(new Integer[0])); }",
+        "Float bad() { return m(erased(String.class), low(new String[0])); }",
+    ] {
+        std::fs::write(&file, source.replace("METHOD", method)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let result = compiler.arg(&file).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+        }
+    }
+}
+
+#[test]
 fn identity_call_preserves_fresh_callback_constraints() {
     let output = compare_program("identity-callback-bounds", r#"package demo;
 import java.util.function.Function;

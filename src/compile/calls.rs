@@ -5221,7 +5221,11 @@ impl<'a> Context<'a, '_> {
                 None
             } else {
                 infer::from_arguments_in(
-                    self.classes,
+                    self,
+                    match check {
+                        ArgumentCheck::Invocation { originals: Some(originals), .. } => originals,
+                        _ => args,
+                    },
                     method.owner,
                     receiver_type,
                     method,

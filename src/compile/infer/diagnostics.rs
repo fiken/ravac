@@ -172,14 +172,50 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // An explicit equality can fix U independently.
     fn array_target_failure(
         &self,
+        ctx: &Context<'_, '_>,
+        parent: Option<usize>,
         result: &Type,
         target: &Type,
         params: &[Type],
         args: &[Expr],
         plain: bool,
     ) -> Option<String> {
-        if !matches!(target, Type::Array(..)) { return None; }
         let r = ivar(result)?;
+        // A lifted argument such as id("s") can add a proper lower
+        // bound to the parent. On a conflicting target javac retries
+        // with fresh variables and reports the input of that call.
+        if let Some(parent) = parent
+            && let [_, array] = params
+            && let [Expr::Call(_, _, input, None, _), Expr::Call(..)] = args
+            && self.vars.iter_from(2).any(|v| v.upper.contains(array) && v.lower.is_empty() && v.eq.is_empty()
+                && v.upper.iter().take(v.declared_upper_count).any(|u| ivar(u).is_some()))
+            && let Some(i) = self.vars[parent].lower.iter().filter_map(ivar).find(|&i| i >= 2)
+            && let Some(actual) = self.vars[i].lower.iter().find(|t| proper(t))
+            && types::glb(self.classes, vec![actual.clone(), target.clone()]).non_error().is_none()
+        {
+            let name = &self.vars[i].name;
+            let actual = types::wrapper_primitive(actual).filter(|prim| {
+                input.first().is_some_and(|arg| ctx.type_probe(&mut Pool::default()).expr(arg).ok().as_ref() == Some(prim))
+            }).unwrap_or_else(|| actual.clone());
+            if plain {
+                use crate::messages::msg;
+                let owner = self.origins.as_ref()?.iter().find(|(range, _)| range.contains(&i))?.1;
+                let mut clauses = WhereClauses::default();
+                clauses.simple_names = true;
+                clauses.formals(self.classes, owner);
+                let fresh = Type::Variable(format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, name).into(), object().into());
+                let formal = clauses.plain_fresh(self.classes, &fresh, 0, owner);
+                let from = clauses.plain_name(name, owner).unwrap_or_else(|| name.clone());
+                let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain().simple();
+                let detail = msg!("compiler.misc.inconvertible.types", printer.print(&actual), printer.print(&formal));
+                let why = msg!("compiler.misc.infer.no.conforming.assignment.exists", from, detail);
+                let mut text = msg!("compiler.err.prob.found.req", why);
+                text.push_str(&clauses.render_plain(self.classes));
+                return Some(text);
+            }
+            return Some(format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {}, {name}))", self.show(&actual)));
+        }
+        if !matches!(target, Type::Array(..)) { return None; }
         if !self.vars[r].lower.is_empty() || !self.vars[r].eq.is_empty() { return None; }
         let mut u = self.declared_parent(r)?;
         // A deeper return chain may have unbound intermediates between
@@ -2239,6 +2275,7 @@ pub(in crate::compile) fn nested_target_error(
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
     let own = solver.vars.len();
+    let array_parent = solver.linked_array_parent(ctx, method, &result, &params, target, args);
     let mut direct = Vec::new();
     match phase {
         InvocationPhase::BeforeDeferred => solver.lift_method_arguments(
@@ -2276,7 +2313,7 @@ pub(in crate::compile) fn nested_target_error(
         return None;
     }
     if ctx.diagnostics.is_some()
-        && let Some(reason) = solver.array_target_failure(&result, target, &params, args, false)
+        && let Some(reason) = solver.array_target_failure(ctx, array_parent, &result, target, &params, args, false)
     {
         return Some((reason, String::new()));
     }
@@ -4149,6 +4186,7 @@ fn invocation_failure_reason(
         return Ok(None);
     }
     let own = solver.vars.len();
+    let array_parent = solver.linked_array_parent(ctx, method, &result, &params, target, args);
     if !ctx.probing_types && wildcarded(target) && ivar(&result).is_some()
         && args.len() == params.len()
         && args.iter().any(|arg| nested_calls(arg, 0))
@@ -4195,7 +4233,7 @@ fn invocation_failure_reason(
             .clone()
             .or_else(|| solver.failure_message()));
     }
-    if let Some(reason) = solver.array_target_failure(&result, target, &expanded_params, args, false) {
+    if let Some(reason) = solver.array_target_failure(ctx, array_parent, &result, target, &expanded_params, args, false) {
         return Ok(Some(reason));
     }
     let retry = solver.clone();
@@ -4222,17 +4260,22 @@ pub(in crate::compile) fn plain_target_failure(
     args: &[Expr],
     target: &Type,
 ) -> Option<(String, bool)> {
-    if matches!(target, Type::Array(..)) {
+    if matches!(target, Type::Array(..))
+        || matches!(target, Type::Object(_)) && !is_object(target)
+            && matches!(method.method.params.as_slice(), [_, (_, Type::Array(..))])
+            && matches!(args, [Expr::Call(..), Expr::Call(..)])
+    {
         let mut solver = Solver::new(ctx.classes);
         solver.jls = true;
         solver.infer_captures = true;
         solver.origins = Some(vec![]);
         let MethodType { result, params, .. } = solver.method_type(method.owner, receiver, method)?;
         let own = solver.vars.len();
+        let array_parent = solver.linked_array_parent(ctx, method, &result, &params, target, args);
         let (mut solver, formals, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
         solver.incorporate_declared(0..own)?;
         solver.return_compatible(&result, target).ok()?;
-        let message = solver.array_target_failure(&result, target, &formals, args, true)?;
+        let message = solver.array_target_failure(ctx, array_parent, &result, target, &formals, args, true)?;
         return Some((message, false));
     }
     if !wildcarded(target) {
