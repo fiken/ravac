@@ -1392,6 +1392,12 @@ impl ForwardConflict {
     }
 }
 
+pub(in crate::compile) enum LinkedFailure {
+    Argument(String, String, bool),
+    // Compact and verbose forms share the reason and the where-clause.
+    PlainFixed { reason: String, suffix: String },
+}
+
 // A recursive input to T can leave U and V fresh in
 // <T, U extends T, V extends U> V link(T, U, Function<U,V>).
 // Check a callback independent of U before substituting its bound.
@@ -1402,7 +1408,7 @@ pub(in crate::compile) fn linked_result_failure(
     args: &[Expr],
     branch: Option<&str>,
     fixed_input: bool,
-) -> Option<(String, String, bool)> {
+) -> Option<LinkedFailure> {
     let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
     if !matches!(rest, [] | [Expr::Null]) { return None; }
     if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
@@ -1519,13 +1525,11 @@ pub(in crate::compile) fn linked_result_failure(
                 if let Some(key) = branch {
                     reason = message(key, &[&reason]);
                 }
-                let mut text = message("compiler.err.prob.found.req", &[&reason]);
-                text.push_str(&clauses.render_plain(ctx.classes));
-                return Some((text.clone(), text, false));
+                return Some(LinkedFailure::PlainFixed { reason, suffix: clauses.render_plain(ctx.classes) });
             }
             let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
             let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {from}, {name}))");
-            return Some((reason.clone(), reason, false));
+            return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
         (t, mid, r)
     } else {
@@ -1621,11 +1625,9 @@ pub(in crate::compile) fn linked_result_failure(
                 if let Some(key) = branch {
                     reason = message(key, &[&reason]);
                 }
-                let mut text = message("compiler.err.prob.found.req", &[&reason]);
-                text.push_str(&clauses.render_plain(ctx.classes));
-                text
+                return Some(LinkedFailure::PlainFixed { reason, suffix: clauses.render_plain(ctx.classes) });
             };
-            return Some((reason.clone(), reason, false));
+            return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
         for i in start..solver.vars.len() {
             if !solver.vars[r].lower.contains(&inference(i)) {
@@ -1642,9 +1644,11 @@ pub(in crate::compile) fn linked_result_failure(
             argument_inference_error(&solver.vars, false,
                 format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"))
         } else {
-            plain_fixed_input_failure(&mut solver, first, r, branch, matches!(expr, Expr::Conditional(..)))?
+            let conditional = matches!(expr, Expr::Conditional(..));
+            let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some((first, r, conditional)))?;
+            return Some(LinkedFailure::PlainFixed { reason, suffix });
         };
-        return Some((reason.clone(), reason, false));
+        return Some(LinkedFailure::Argument(reason.clone(), reason, false));
     }
     let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
     if bad < start { return None; }
@@ -1683,7 +1687,7 @@ pub(in crate::compile) fn linked_result_failure(
     } else {
         incompatible_lambda_in(&mut solver, branch)?
     };
-    Some((reason, lambda, reversed))
+    Some(LinkedFailure::Argument(reason, lambda, reversed))
 }
 
 // For <T, U extends T, V extends U>, resolving an implicit callback
@@ -1819,20 +1823,17 @@ fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
 }
 
 fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>) -> Option<String> {
-    plain_lambda_failure(solver, branch, None)
-}
-
-fn plain_fixed_input_failure(
-    solver: &mut Solver<'_, '_, '_>, first: usize, result: usize, branch: Option<&str>, conditional: bool,
-) -> Option<String> {
-    plain_lambda_failure(solver, branch, Some((first, result, conditional)))
+    let (reason, suffix) = plain_lambda_failure(solver, branch, None)?;
+    let mut text = crate::messages::message("compiler.err.prob.found.req", &[&reason]);
+    text.push_str(&suffix);
+    Some(text)
 }
 
 fn plain_lambda_failure(
     solver: &mut Solver<'_, '_, '_>,
     branch: Option<&str>,
     mismatch: Option<(usize, usize, bool)>,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
     for (range, decl) in &origins {
@@ -1874,9 +1875,7 @@ fn plain_lambda_failure(
     let why = if let Some(key) = branch {
         message(key, &[&why])
     } else { why };
-    let mut text = message("compiler.err.prob.found.req", &[&why]);
-    text.push_str(&clauses.render_plain(solver.classes));
-    Some(text)
+    Some((why, clauses.render_plain(solver.classes)))
 }
 
 // A deferred lambda can fail only after the selected parameter has

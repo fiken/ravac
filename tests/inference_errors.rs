@@ -4213,10 +4213,12 @@ class Proof {
     assert!(errors.contains("8 errors"), "{errors}");
     let w = common::Workspace::new("callback-fixed-argument-plain");
     std::fs::write(w.0.join("Proof.java"), source).unwrap();
-    let run = |mut compiler: std::process::Command| {
-        let output = compiler.current_dir(&w.0).arg("Proof.java").output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        output.stderr
-    };
-    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&w.0).args(options).arg("Proof.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            output.stderr
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
 }

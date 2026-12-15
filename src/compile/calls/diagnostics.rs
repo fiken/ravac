@@ -2364,6 +2364,38 @@ impl<'a> Context<'a, '_> {
         Self::short_expression(text)
     }
 
+    // A linked invocation contains a nullary factory and a lambda, so
+    // even the shortest such conditional is abbreviated by javac. Only
+    // render the visible ends; in particular a block on the left need
+    // not be printable to show the trailing null.
+    fn linked_conditional_text(condition: &Expr, yes: &Expr, no: &Expr) -> Option<String> {
+        let condition = match condition {
+            Expr::Name(name, _) => name.clone(),
+            Expr::Boolean(value) => value.to_string(),
+            _ => return None,
+        };
+        let (head, tail) = match (yes, no) {
+            (Expr::Call(None, name, args, None, _), Expr::Null) => {
+                let Expr::Call(None, first, inner, None, _) = args.first()? else { return None };
+                if !inner.is_empty() { return None; }
+                (format!("{condition} ? {name}({first}(), "), " null".to_owned())
+            }
+            (Expr::Null, Expr::Call(_, _, args, _, _)) => {
+                let Expr::Lambda(l) = args.last()? else { return None };
+                let lambda = Self::lambda_text(l, format!("({})->", l.params.join(", ")))?;
+                (format!("{condition} ? null : "), format!("{lambda})"))
+            }
+            _ => return None,
+        };
+        Self::abbreviate_expression(&Self::short_expression(head)?, &tail)
+    }
+
+    fn abbreviate_expression(head: &str, tail: &str) -> Option<String> {
+        let end = head.char_indices().nth(10)?.0;
+        let start = tail.char_indices().nth_back(4)?.0;
+        Some(format!("{}[...]{}", &head[..end], &tail[start..]))
+    }
+
     fn short_expression(mut text: String) -> Option<String> {
         // Pretty escapes characters outside Latin-1 before shortening
         // expressions of 20 or more characters.
@@ -2380,10 +2412,7 @@ impl<'a> Context<'a, '_> {
             text = escaped;
         }
         if text.len() >= 20 && text.chars().count() >= 20 {
-            let mut chars = text.char_indices();
-            let head = chars.nth(10)?.0;
-            let tail = chars.nth_back(4)?.0;
-            text.replace_range(head..tail, "[...]");
+            return Self::abbreviate_expression(&text, &text);
         }
         Some(text)
     }
@@ -2503,7 +2532,7 @@ impl<'a> Context<'a, '_> {
                 // checking a callback whose input is an inference variable.
                 let failure = |fixed| infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, fixed);
                 let fixed = matches!(check, LinkedCheck::Fixed);
-                if let Some(errors) = failure(fixed) {
+                let failure = if let Some(errors) = failure(fixed) {
                     errors
                 } else if fixed && branch.is_some() && methods.len() > 1 {
                     let Some(errors) = failure(false) else { return Ok(false); };
@@ -2519,6 +2548,13 @@ impl<'a> Context<'a, '_> {
                     errors
                 } else {
                     return Ok(false);
+                };
+                match failure {
+                    infer::LinkedFailure::Argument(reason, lambda, reversed) => (reason, lambda, reversed),
+                    infer::LinkedFailure::PlainFixed { reason, suffix } => {
+                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix)?;
+                        return Ok(true);
+                    }
                 }
             }
             LinkedCheck::Result { reported } => {
@@ -2688,6 +2724,46 @@ impl<'a> Context<'a, '_> {
         self.report_nested_argument_error(
             owner, receiver, method, args, index, target, first, Some((actual, reason)),
         )
+    }
+
+    fn report_plain_linked(
+        &mut self,
+        method: &Candidate<'_>,
+        arg: &Expr,
+        at: usize,
+        inner: usize,
+        reason: &str,
+        suffix: &str,
+    ) -> Result<()> {
+        let mut primary = msg!("compiler.err.prob.found.req", reason);
+        primary.push_str(suffix);
+        if self.classes.compact_method_diagnostics || !self.pool.emitting
+            || self.probing_types || self.branch_call_errors.is_some()
+        {
+            return self.plain_call_error(inner, primary, "compiler.err.prob.found.req");
+        }
+        let mut printer = TypePrinter::new(self.classes).plain();
+        let found = match arg {
+            Expr::Switch(_) => "<none>".into(),
+            Expr::Conditional(c, y, n, _) => Self::linked_conditional_text(c, y, n)
+                .unwrap_or_else(|| "<any>".into()),
+            _ => "<any>".into(),
+        };
+        // Order by the outer call but point to the inner call first.
+        let message = self.classes.diagnostic_message(primary, || "compiler.err.prob.found.req".into());
+        self.classes.plain_attr.borrow_mut().push((at, Some(inner), message));
+        let mut text = msg!(
+            "compiler.err.cant.apply.symbol",
+            messages::kind(false, "method"),
+            method.name,
+            printer.print_types(&method.params),
+            found,
+            messages::kind(false, method.owner.diagnostic_kind()),
+            printer.class_name(&method.owner.name),
+            msg!("compiler.misc.no.conforming.assignment.exists", reason)
+        );
+        text.push_str(suffix);
+        self.plain_call_error(at, text, "compiler.err.cant.apply.symbol")
     }
 
     pub(super) fn report_plain_callback_result(
