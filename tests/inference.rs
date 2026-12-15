@@ -7256,3 +7256,55 @@ class Main {
 }
 "#);
 }
+
+#[test]
+fn captured_parent_arguments_constrain_the_declared_subinterface() {
+    let output = compare_program("capture-parent-conflict", r#"package demo;
+import java.util.List;
+class Main {
+    interface I<X> {}
+    interface J<X> extends I<X> {}
+    static <T extends J<Number>> String pick(List<? super T> x) { return "list"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        List<? extends I<Integer>> conflict = null;
+        List<? extends I<Number>> exact = null;
+        List<? extends I<?>> wildcard = null;
+        System.out.println(pick(conflict) + pick(exact) + pick(wildcard));
+    }
+}
+"#);
+    assert_eq!(output, b"objectlistlist\n");
+}
+
+#[test]
+fn captured_parent_retains_the_formal_bound_inside_nested_wildcards_and_arrays() {
+    compare_program("nested-capture-parent", r#"package demo;
+import java.util.List;
+class Main {
+    interface Box<T> {}
+    interface I<X> {}
+    interface Above<X extends Number> extends I<List<? extends X>> {}
+    interface Below<X> extends I<List<? super X>> {}
+    interface Nested<X extends Integer> extends I<List<? super List<X>>> {}
+    interface Array<X extends Number> extends I<X[]> {}
+    interface Dependent<X extends Number, Y extends X> extends I<List<Y>> {}
+    static <T extends Above<? super Integer>> void above(Box<? super T> a) {}
+    static <T extends Below<? super Integer>> void below(Box<? super T> a) {}
+    static <T extends Nested<?>> void nested(Box<? super T> a) {}
+    static <T extends Array<? super Number>> void array(Box<? super T> a) {}
+    static <T extends Dependent<?,?>> void dependent(Box<? super T> a) {}
+    public static void main(String[] args) {
+        Box<? extends I<List<? extends Number>>> a = null;
+        Box<? extends I<List<? super Integer>>> b = null;
+        Box<? extends I<List<? super List<? extends Number>>>> c = null;
+        Box<? extends I<Number[]>> d = null;
+        above(a);
+        below(b);
+        nested(c);
+        array(d);
+        dependent(a);
+    }
+}
+"#);
+}

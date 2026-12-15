@@ -471,6 +471,74 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Some(preserved)
     }
 
+    pub(super) fn reverse_capture_conflict(&self, declared: &Type, upper: &Type) -> bool {
+        let (Type::Parameterized(child, _), Type::Parameterized(parent, args)) = (declared, upper)
+            else { return false; };
+        if child == parent || !self.classes.is_subtype(child, parent).unwrap_or(false) { return false; }
+        let Some(source) = self.capture_source(declared, parent) else { return false; };
+        let Type::Parameterized(name, actual) = source.as_ref() else { return false; };
+        let template = Type::Parameterized(name.clone(), (0..actual.len()).map(inference).collect());
+        let Some(mut projected) = self.supertype(&template, parent) else { return false; };
+        self.align_capture_template(&mut projected, upper, name, actual);
+        let projected = Self::apply(&projected, actual);
+        projected.direct_arguments().iter().zip(args)
+            .any(|(a, b)| !wildcard(a) && !wildcard(b) && !types::same_argument(self.classes, a, b).unwrap_or(true))
+    }
+
+    // Preserve the source formal's bound while substituting through
+    // another declaration. List<X> and List<? extends X> treat a
+    // wildcard X differently, even when both have the same upper bound.
+    fn align_capture_template(&self, ty: &mut Type, target: &Type, owner: &str, args: &[Type]) {
+        let formal_bound = |i: usize| {
+            let class = self.classes.get(owner).ok()?;
+            let instance = types::instance_type(self.classes, class).ok()?;
+            Some((*instance.direct_arguments().get(i)?.variable_bound()?.resolved()).clone())
+        };
+        let upper = |i| formal_bound(i).unwrap_or_else(object);
+        let nested = |a: &mut Type, b| self.align_capture_template(a, b, owner, args);
+        match ty {
+            Type::Parameterized(_, xs) => {
+                for (x, y) in xs.iter_mut().zip(target.direct_arguments()) { nested(x, y); }
+            }
+            Type::Array(x, _) => {
+                if let Type::Array(y, _) = target { nested(x, y); }
+            }
+            Type::Extends(x) => {
+                if let Some(i) = ivar(x) && let Some(arg) = args.get(i) {
+                    **x = match arg {
+                        Type::Wildcard | Type::Super(_) => upper(i),
+                        Type::Extends(b) => (**b).clone(),
+                        b => b.clone(),
+                    };
+                } else if let Type::Extends(y) = target { nested(x, y); }
+            }
+            Type::Super(x) => {
+                if let Some(i) = ivar(x) && let Some(arg) = args.get(i) {
+                    *ty = match arg {
+                        Type::Wildcard | Type::Extends(_) => Type::Wildcard,
+                        Type::Super(_) => arg.clone(),
+                        _ => Type::Super(arg.clone().into()),
+                    };
+                } else if let Type::Super(y) = target { nested(x, y); }
+            }
+            Type::Inference(index) => {
+                let i = *index as usize;
+                match (args.get(i), target) {
+                    (Some(Type::Wildcard), Type::Extends(y))
+                        if types::cast_assignable(self.classes, &upper(i), y).unwrap_or(false) =>
+                    {
+                        *ty = target.clone();
+                    }
+                    (Some(Type::Super(x)), y) if types::same_type(x, y) && types::same_type(x, &upper(i)) => {
+                        *ty = y.clone();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn wildcard_upper_pair<'v>(&self, i: usize, v: &'v Var) -> Option<(&'v Type, &'v Type)> {
         // A declared child X extends T is not itself a concrete
         // argument of T. Wait for any actual arguments of X.
@@ -488,9 +556,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
             _ => return None,
         };
-        if !matches!(upper, Type::Parameterized(..))
-            || !self.classes.is_subtype(upper.declared_name()?, parent).ok()?
-        {
+        let Type::Parameterized(name, _) = upper else { return None; };
+        if !self.classes.is_subtype(name, parent).ok()? {
+            // A captured superinterface can also constrain the declared
+            // subtype. Only invariant arguments force equality here.
+            if matches!(inferred, Type::Capture(_))
+                && self.reverse_capture_conflict(declared, upper)
+            {
+                return Some((inferred, declared));
+            }
             return None;
         }
         if matches!(inferred, Type::Capture(_)) {

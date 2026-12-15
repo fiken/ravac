@@ -3955,3 +3955,17 @@ fn a_declared_subinterface_can_leave_a_wildcard_intersection_in_the_formal() {
         assert_eq!(run(common::ravac()), run(common::jdk("javac")));
     }
 }
+
+#[test]
+fn captured_parent_conflicts_report_incompatible_upper_bounds() {
+    let source = r#"class Reject {
+    interface Box<X> {}
+    interface I<X> {}
+    interface J<X> extends I<java.util.List<X>> {}
+    static <T extends J<Integer>> void pick(Box<? super T> a) {}
+    void run(Box<? extends I<Integer>> a) { pick(a); }
+}
+"#;
+    let errors = compare_diagnostics("capture-parent-conflict", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: T"));
+}
