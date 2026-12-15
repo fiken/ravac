@@ -3361,3 +3361,30 @@ fn a_fresh_array_projection_must_not_drop_the_target_of_the_sibling() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn array_targets_retry_the_dependent_input_unless_an_equality_fixes_it() {
+    let source = r#"class Bounds {
+    static <X extends Cloneable> X get() { return null; }
+    static <T,U extends T,V extends U> V pick(T t, U u) { return null; }
+    static <T,U extends T,V extends U> V element(T t, U[] u) { return null; }
+    static <T,U extends T,V extends U> V fixed(T t, U u, Class<U> type) { return null; }
+    Object[] first() { return pick(get(), new int[0]); }
+    Integer[] second() { return element(null, new String[0][]); }
+    String[][] valid() { return fixed(null, new String[0], Object.class); }
+}"#;
+    let errors = compare_diagnostics("array-chain-target", &[("Bounds.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 2);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int[], U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[]"));
+    let workspace = common::Workspace::new("array-chain-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    for options in [vec![], vec!["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(&options).arg("Bounds.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}

@@ -166,9 +166,55 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // For V extends U extends T, a single proper lower bound can fix U
+    // before the target of V is checked. If their glb does not exist,
+    // javac retries with fresh variables and reports the argument of U.
+    // An equality or a second lower bound can fix U independently.
+    fn array_target_failure(
+        &self,
+        result: &Type,
+        target: &Type,
+        params: &[Type],
+        args: &[Expr],
+        plain: bool,
+    ) -> Option<String> {
+        if !matches!(target, Type::Array(..)) { return None; }
+        let r = ivar(result)?;
+        if !self.vars[r].lower.is_empty() || !self.vars[r].eq.is_empty() { return None; }
+        let u = self.declared_parent(r)?;
+        let t = self.declared_parent(u)?;
+        if !self.vars[u].eq.is_empty() { return None; }
+        let mut lowers = self.vars[u].lower.iter().filter(|b| proper(b));
+        let actual = lowers.next()?;
+        if lowers.next().is_some() || !actual.reference() || *actual == Type::Null { return None; }
+        let (param, rank) = params.iter().zip(args).find_map(|(p, arg)| {
+            let (i, rank) = super::applicability::array_variable(p)?;
+            (i == u && !matches!(arg, Expr::Null)).then_some((p, rank))
+        })?;
+        if types::glb(self.classes, vec![actual.clone(), target.clone()]).non_error().is_some() {
+            return None;
+        }
+        let actual = actual.clone().array_of(rank);
+        if plain {
+            // The fresh U is bounded by Object and its declared parent.
+            let upper = Type::Intersection(vec![object(), self.named(&inference(t))]);
+            let fresh = Type::Variable(
+                format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, u, self.vars[u].name).into(),
+                upper.into(),
+            ).array_of(rank);
+            let bounds = self.plain_dependent_mismatch(None, params, &actual, &fresh, false)?;
+            let reason = bounds.reason.replace('\n', "\n    ");
+            let message = crate::messages::text("compiler.err.prob.found.req", &[&reason]);
+            return Some(format!("{message}{}", bounds.suffix));
+        }
+        let detail = format!("(compiler.misc.inconvertible.types: {}, {})",
+            self.show(&actual), self.show(param));
+        Some(argument_inference_error(&self.vars, false, detail))
+    }
+
     pub(super) fn plain_dependent_mismatch(
         &self,
-        index: usize,
+        argument: Option<usize>,
         params: &[Type],
         actual: &Type,
         fresh: &Type,
@@ -176,8 +222,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     ) -> Option<Box<PlainBounds>> {
         let origins = self.origins.as_ref()?;
         let owner = origins.first()?.1;
-        let compact = !vararg && self.classes.compact_method_diagnostics;
+        let target = argument.is_none();
+        let compact = !vararg && !target && self.classes.compact_method_diagnostics;
         let mut clauses = WhereClauses::default();
+        clauses.simple_names = target;
         if !compact {
             for (_, declaration) in origins {
                 clauses.formals(self.classes, *declaration);
@@ -185,6 +233,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let formal = clauses.plain_fresh(self.classes, fresh, 0, owner);
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+        if target { printer = printer.simple(); }
         let detail = crate::messages::text("compiler.misc.inconvertible.types",
             &[&printer.print(actual), &printer.print(&formal)]);
         let reason = if compact {
@@ -204,7 +253,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let required = params.iter().map(|t| clauses.plain_print(self.classes, &self.named(t), owner))
             .collect::<Vec<_>>().join(",");
         Some(Box::new(PlainBounds {
-            compact_at: compact.then_some(index),
+            compact_at: argument.filter(|_| compact),
             standalone: None,
             required,
             reason,
@@ -1793,6 +1842,11 @@ pub(in crate::compile) fn nested_target_error(
     if solver.vars.len() == own && solver.deferred.is_empty() || solver.unchecked {
         return None;
     }
+    if ctx.diagnostics.is_some()
+        && let Some(reason) = solver.array_target_failure(&result, target, &params, args, false)
+    {
+        return Some((reason, String::new()));
+    }
     if solver.return_compatible(&result, target).is_ok() {
         if matches!(phase, InvocationPhase::BeforeDeferred) {
             return None;
@@ -3211,6 +3265,9 @@ fn invocation_failure_reason(
             .clone()
             .or_else(|| solver.failure_message()));
     }
+    if let Some(reason) = solver.array_target_failure(&result, target, &expanded_params, args, false) {
+        return Ok(Some(reason));
+    }
     let retry = solver.clone();
     if solver.solve().is_some() || retry.clone().solve_all(true).is_some() {
         return Ok(None);
@@ -3225,13 +3282,26 @@ fn invocation_failure_reason(
         .or_else(|| solver.failure_message()))
 }
 
-pub(in crate::compile) fn plain_intersection_failure(
+pub(in crate::compile) fn plain_target_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
 ) -> Option<(String, bool)> {
+    if matches!(target, Type::Array(..)) {
+        let mut solver = Solver::new(ctx.classes);
+        solver.jls = true;
+        solver.infer_captures = true;
+        solver.origins = Some(vec![]);
+        let MethodType { result, params, .. } = solver.method_type(method.owner, receiver, method)?;
+        let own = solver.vars.len();
+        let (mut solver, formals, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+        solver.incorporate_declared(0..own)?;
+        solver.return_compatible(&result, target).ok()?;
+        let message = solver.array_target_failure(&result, target, &formals, args, true)?;
+        return Some((message, false));
+    }
     if !wildcarded(target) {
         return None;
     }

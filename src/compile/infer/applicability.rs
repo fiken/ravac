@@ -1122,7 +1122,7 @@ fn applicable_uncached(
 
 // Array constraints reduce to constraints on the innermost component.
 // Keep the rank so diagnostics can reconstruct the original argument.
-fn array_variable(mut ty: &Type) -> Option<(usize, usize)> {
+pub(super) fn array_variable(mut ty: &Type) -> Option<(usize, usize)> {
     let mut rank = 0;
     while let Type::Array(component, _) = ty {
         ty = component;
@@ -2473,7 +2473,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     reason: Some(argument_inference_error(
                         &attempt.vars, vararg, detail,
                     )),
-                    plain: attempt.plain_dependent_mismatch(index, declared, &actual, &fresh, vararg),
+                    plain: attempt.plain_dependent_mismatch(Some(index), declared, &actual, &fresh, vararg),
                     unsolvable: true,
                 };
                 continue;
