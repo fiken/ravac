@@ -3994,15 +3994,19 @@ class Test {
     let errors = compare_diagnostics("proper-input-direct", &[("Test.java", &direct)], &[]);
     assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
     for source in [source, identity.as_str(), direct.as_str()] {
-        let workspace = common::Workspace::new("proper-input-branch-plain");
-        std::fs::write(workspace.0.join("Test.java"), source).unwrap();
-        let run = |mut compiler: std::process::Command| {
-            let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
-            assert_eq!(output.status.code(), Some(1));
-            String::from_utf8(output.stderr).unwrap()
-        };
-        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+        compare_plain_callback_error(source);
     }
+}
+
+fn compare_plain_callback_error(source: &str) {
+    let workspace = common::Workspace::new("proper-input-branch-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
 
 #[test]
@@ -4040,4 +4044,24 @@ class Test {
 }
 "#)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+}
+
+#[test]
+fn a_forwarded_subtype_can_fail_before_the_overload_target_is_known() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <U,V extends U> V low(U x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<Integer,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), x -> low(1)) : null);
+        pick(call(val(), x -> low(null)));
+    }
+}
+"#;
+    let errors = compare_diagnostics("proper-input-subtype", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object,U"));
+    compare_plain_callback_error(source);
 }

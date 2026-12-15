@@ -1378,26 +1378,38 @@ pub(in crate::compile) fn linked_result_failure(
             _ => return None,
         }
     }
-    if fixed_input {
-        // A nullary invocation forwarded through a single method can
-        // contribute an independent result variable. Further arguments
-        // may settle the result before the lambda is checked.
+    let subtype_result = if fixed_input {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
             [arg] | [arg, Expr::Null] | [Expr::Null, arg] => arg,
             _ => return None,
         };
-        if !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
-            return None;
-        }
-        // A different input variable can fail its own declared bound.
-        // Leave the error at the inner call in that case.
         let (site, methods) = applicability::invoked_methods(ctx, None, name, child)?;
         let [wrapper] = methods.as_slice() else { return None; };
         let mut forwarding = Solver::new(ctx.classes);
         let sig = forwarding.method_type(wrapper.owner, site.as_ref(), wrapper)?;
-        if sig.params.len() != child.len() || !sig.params.iter().all(|p| *p == sig.result) { return None; }
-    }
+        if sig.params.len() != child.len() { return None; }
+        if sig.params.iter().all(|p| *p == sig.result) {
+            // A null sibling adds no lower bound to a forwarded invocation.
+            if !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
+                return None;
+            }
+            None
+        } else {
+            // In <X,Y extends X> Y low(X), the argument constrains X
+            // but leaves the returned subtype Y without a lower bound.
+            let [param] = sig.params.as_slice() else { return None; };
+            let x = ivar(param)?;
+            let y = ivar(&sig.result)?;
+            if forwarding.vars.len() != 2 || forwarding.declared_parent(y) != Some(x)
+                || !forwarding.vars[x].upper.iter().all(is_object)
+                || forwarding.vars[y].declared_upper_count != 1
+            {
+                return None;
+            }
+            Some(y)
+        }
+    } else { None };
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let (t, mid, r) = if fixed_input {
@@ -1441,9 +1453,16 @@ pub(in crate::compile) fn linked_result_failure(
     if fixed_input {
         // The outermost returned invocation is diagnosed before its
         // input. A child declared before its parent is not the result.
+        // A null argument can discharge the parent bound during
+        // incorporation. Identify the subtype by its declaration instead.
         let first = solver.vars[r].lower.iter().filter_map(ivar)
-            .find(|&i| i >= start && solver.declared_parent(i).is_none())?;
-        if first + 1 >= solver.vars.len() || solver.vars[first].declared_upper_count != 1
+            .find(|&i| match subtype_result {
+                Some(y) => i == start + y,
+                None => i >= start && solver.declared_parent(i).is_none(),
+            })?;
+        if subtype_result.is_some() {
+            if !solver.vars[first].lower.is_empty() { return None; }
+        } else if first + 1 >= solver.vars.len() || solver.vars[first].declared_upper_count != 1
             || !solver.vars[first].upper.first().is_some_and(is_object)
         {
             return None;
@@ -1465,7 +1484,12 @@ pub(in crate::compile) fn linked_result_failure(
                 clauses.variable(ctx.classes, &solver.vars[r].name, owner);
                 let label = clauses.plain_name(&var.name, scope).unwrap_or_else(|| var.name.clone());
                 let bounds = var.diagnostic_bounds(Bound::Upper, false)
-                    .map(|ty| clauses.plain_print(ctx.classes, &solver.named(ty), owner))
+                    .map(|ty| {
+                        let origin = ivar(ty)
+                            .and_then(|i| origins.iter().find(|(range, _)| range.contains(&i)))
+                            .map_or(owner, |(_, origin)| *origin);
+                        clauses.plain_print(ctx.classes, &solver.named(ty), origin)
+                    })
                     .collect::<Vec<_>>().join(",");
                 let mut reason = message("compiler.misc.incompatible.upper.bounds", &[&label, &bounds]);
                 if let Some(key) = branch {
