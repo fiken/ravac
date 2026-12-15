@@ -822,6 +822,24 @@ record R() { R(int i) { this(i); } }
 }
 
 #[test]
+fn recursive_constructor_invocations_keep_all_plain_positions() {
+    let w = Workspace::new("plain-recursive-constructors");
+    fs::write(w.0.join("X.java"), r#"class X {
+    X() { super(); }
+    X(int i) { this("s"); }
+    X(boolean b) { this(b); }
+    X(String s) { this(1); }
+    void f() { missing(); }
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let result = compiler.current_dir(&w.0).arg("X.java").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        String::from_utf8(result.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(jdk("javac")));
+}
+
+#[test]
 fn enum_methods_clash_with_the_generated_values_and_value_of() {
     compare_diagnostics(
         "enum-generated-methods",
