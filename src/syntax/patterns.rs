@@ -1,7 +1,7 @@
 use super::*;
 
-/// Modifiers javac reads before a pattern, in flag bit order.
-const MODIFIERS: [(&str, u16); 11] = [
+/// Modifiers javac reads before a pattern or local declaration, in flag bit order.
+pub(super) const MODIFIERS: [(&str, u16); 11] = [
     ("public", PUBLIC),
     ("private", PRIVATE),
     ("protected", PROTECTED),

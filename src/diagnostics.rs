@@ -434,6 +434,7 @@ impl DeclarationError {
                 | Self::MissingMemberArguments
                 | Self::IllegalModifier(_)
                 | Self::ConflictingModifiers(..)
+                | Self::LocalAnnotation
                 | Self::VoidParameter(_)
                 | Self::StaticReceiver
                 | Self::StaticMemberOfParameterizedType
