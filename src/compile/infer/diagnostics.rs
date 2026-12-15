@@ -221,7 +221,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, u, self.vars[u].name).into(),
                 upper.into(),
             ).array_of(rank);
-            let bounds = self.plain_dependent_mismatch(None, params, &actual, &fresh, false)?;
+            let bounds = self.plain_dependent_mismatch(None, params, &actual, &fresh, false, None)?;
             let reason = bounds.reason.replace('\n', "\n    ");
             let message = crate::messages::text("compiler.err.prob.found.req", &[&reason]);
             return Some(format!("{message}{}", bounds.suffix));
@@ -238,6 +238,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         actual: &Type,
         fresh: &Type,
         vararg: bool,
+        first: Option<Type>,
     ) -> Option<Box<PlainBounds>> {
         let origins = self.origins.as_ref()?;
         let owner = origins.first()?.1;
@@ -246,11 +247,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let mut clauses = WhereClauses::default();
         clauses.simple_names = target;
         if !compact {
-            for (_, declaration) in origins {
+            clauses.formals(self.classes, owner);
+            if let Some(ty) = &first {
+                clauses.plain_fresh(self.classes, ty, 0, owner);
+            }
+            for (_, declaration) in &origins[1..] {
                 clauses.formals(self.classes, *declaration);
             }
         }
         let formal = clauses.plain_fresh(self.classes, fresh, 0, owner);
+        // Labels depend on every variable, including those of the supplier.
+        let standalone = first.and_then(|ty| {
+            clauses.plain_inference_bounds(self.classes, vec![ty], owner).pop().map(|ty| (0, ty))
+        });
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
         if target { printer = printer.simple(); }
         let detail = crate::messages::text("compiler.misc.inconvertible.types",
@@ -273,7 +282,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .collect::<Vec<_>>().join(",");
         Some(Box::new(PlainBounds {
             compact_at: argument.filter(|_| compact),
-            standalone: None,
+            standalone,
             required,
             reason,
             suffix: clauses.render_plain(self.classes),
@@ -3103,7 +3112,7 @@ pub(in crate::compile) fn supplier_failure(
 ) -> Option<(String, Option<PlainBounds>, Option<usize>)> {
     let [input, rest @ .., Expr::Lambda(l)] = args else { return None; };
     if !l.params.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
-        || !matches!(rest, [] | [Expr::Null])
+        || rest.len() > 1
     {
         return None;
     }
@@ -3141,9 +3150,60 @@ pub(in crate::compile) fn supplier_failure(
     if same_result && start == own {
         return None;
     }
+    let sibling = match rest {
+        [arg] if !matches!(arg, Expr::Null) => {
+            let i = ivar(&params[1])?;
+            // A nested invocation can fail independently, before the
+            // supplier's target is checked.
+            if !deeper_result || (i != parent && i != mid)
+                || matches!(arg, Expr::Call(..)) || nested_calls(args.last()?, 2)
+            {
+                return None;
+            }
+            solver.argument(ctx, arg, &params[1])?;
+            Some(i)
+        }
+        _ => None,
+    };
     let open_input = !solver.vars[t].lower.iter().any(proper) && solver.vars[t].eq.is_empty();
     solver.argument(ctx, args.last()?, supplier)?;
     solver.incorporate_declared(0..own)?;
+    if let Some(i) = sibling {
+        if !solver.deferred.is_empty() || solver.vars.iter_from(start).any(|v| v.lower.iter().any(proper)) {
+            return None;
+        }
+        let resolve::Uninferred::Lower(failed, actual, _) =
+            solver.dependent_argument_conflict(own, Some(i))? else { return None; };
+        if failed != i {
+            return None;
+        }
+        let actual = types::wrapper_primitive(&actual).and_then(|prim| {
+            (ctx.evidence(&args[1])? == prim).then_some(prim)
+        }).unwrap_or(actual);
+        let detail = format!("(compiler.misc.inconvertible.types: {}, {})",
+            solver.show(&actual), solver.vars[i].name);
+        let reason = argument_inference_error(&solver.vars, false, detail);
+        let plain = if ctx.diagnostics.is_none() {
+            let upper = Type::Intersection(solver.vars[i].upper.iter().rev().map(|t| solver.named(t)).collect());
+            let fresh = Type::Variable(
+                format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, solver.vars[i].name).into(), upper.into(),
+            );
+            let found = if ctx.classes.compact_method_diagnostics {
+                None
+            } else {
+                ctx.diagnostic_standalone_type(input).or_else(|| ctx.evidence(input))
+            };
+            let mut bounds = solver.plain_dependent_mismatch(Some(1), &params, &actual, &fresh, false, found)?;
+            if bounds.compact_at.is_none() {
+                bounds.reason = bounds.reason.replace('\n', "\n  ");
+            }
+            Some(*bounds)
+        } else {
+            None
+        };
+        let offset = plain.as_ref().and_then(|b| b.compact_at).and_then(|i| ctx.argument_position(i));
+        return Some((reason, plain, offset));
+    }
     // With X extends F<X> flowing to T and a fresh supplier result
     // flowing to V extends U extends T, javac cannot instantiate both
     // chains together. A concrete input or result can break the cycle.

@@ -479,6 +479,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn dependent_conflict(&self, own: usize) -> Option<Uninferred> {
+        self.dependent_argument_conflict(own, None)
+    }
+
+    pub(super) fn dependent_argument_conflict(&self, own: usize, middle: Option<usize>) -> Option<Uninferred> {
         if own < 2 || self.vars.len() <= own
             || !(0..own).any(|i| {
                 let child = &self.vars[i];
@@ -516,6 +520,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     return true;
                 }
                 var.upper.iter().filter_map(ivar).filter(|&p| p < own).any(|p| {
+                    // For X <: V <: U <: T a concrete argument of U can fix X
+                    // more precisely than the common supertype of T's inputs.
+                    if middle.is_some_and(|i| p != i && var.upper.contains(&inference(i))) {
+                        return false;
+                    }
                     let Some(t) = values[p].clone() else { return false };
                     let old = values[i].replace(t.clone());
                     let conflict = var.upper.iter().take(var.declared_upper_count).any(|b| {
@@ -529,6 +538,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })?;
         if bad < own || !self.vars[bad].lower.is_empty() {
             return None;
+        }
+        // A concrete argument preceding the supplier is checked against
+        // its fresh declaration before the supplier's own bounds fail.
+        if middle.is_some() {
+            let node = (0..own).collect::<Vec<_>>();
+            let empty = vec![None; self.vars.len()];
+            return self.clone().uninferred_cycle(&node, empty, true, CycleCheck::BoundsOnly).err();
         }
         let all = (0..self.vars.len()).collect::<Vec<_>>();
         let mut node = self.merged_node(bad, &all);

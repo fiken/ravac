@@ -2674,7 +2674,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     reason: Some(argument_inference_error(
                         &attempt.vars, vararg, detail,
                     )),
-                    plain: attempt.plain_dependent_mismatch(Some(index), declared, &actual, &fresh, vararg),
+                    plain: attempt.plain_dependent_mismatch(Some(index), declared, &actual, &fresh, vararg, None),
                     unsolvable: true,
                 };
                 continue;

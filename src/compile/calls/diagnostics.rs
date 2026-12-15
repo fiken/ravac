@@ -2310,7 +2310,15 @@ impl<'a> Context<'a, '_> {
                 messages::kind(false, "method"),
                 method.name,
                 failure.required,
-                if args.len() == 3 { format!("{found},<null>,{supplier}") } else { format!("{found},{supplier}") },
+                if args.len() == 3 {
+                    let middle = match &args[1] {
+                        Expr::Null => "<null>".into(),
+                        arg => self.evidence(arg).map(|ty| TypePrinter::new(self.classes).plain().print(&ty)).unwrap_or_else(|| "<any>".into()),
+                    };
+                    format!("{found},{middle},{supplier}")
+                } else {
+                    format!("{found},{supplier}")
+                },
                 messages::kind(false, method.owner.diagnostic_kind()),
                 printer.class_name(&method.owner.name),
                 failure.reason

@@ -3,6 +3,41 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn concrete_supplier_siblings_are_checked_before_lifted_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Adopt {
+    static <T,U extends T,V extends U> V join(T t, U u, Supplier<V> f) { return null; }
+    static <T,U extends T,V extends U> V tied(T t, V v, Supplier<V> f) { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static void pick(Object o) {}
+    static void pick(Integer x) {}
+    void bad() { pick(join(1, 1, () -> thru(list()))); }
+    Object other() { return tied(list(), 1, () -> bounded(null)); }
+    Object valid() { return tied("s", 1, () -> id(num())); }
+    void alsoValid() { pick(join("s", 1, () -> thru(num()))); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-sibling", &[("Adopt.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, V"));
+    assert!(errors.contains("2 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-sibling-plain");
+    std::fs::write(workspace.0.join("Adopt.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Adopt.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
 fn supplier_results_must_fit_the_fresh_bound_after_rollback() {
     let source = r#"import java.util.function.Supplier;
 class Fresh {
