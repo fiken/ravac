@@ -3,6 +3,38 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn recursive_lambda_result_constrains_parent_inside_a_branch() {
+    let source = r#"import java.util.function.Function;
+class Parent {
+    static <X extends Enum<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V call(T t, T u, Function<V,U> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "specific"; }
+    static void consume(String x) {}
+    static void test(boolean flag) {
+        consume(pick(flag ? call(val(), any(), x -> val()) : null));
+        consume(pick(flag ? call(val(), null, x -> val()) : null));
+        consume(pick(switch (flag ? 1 : 0) {
+            case 1 -> call(val(), any(), x -> val());
+            default -> null;
+        }));
+    }
+}"#;
+    let errors = compare_diagnostics("branch-parent", &[("Parent.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,java.lang.Enum<X>"));
+    assert!(errors.contains("6 errors"));
+    let w = common::Workspace::new("branch-parent-compact");
+    std::fs::write(w.0.join("Parent.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).args(["-Xdiags:compact", "Parent.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn forwarded_recursive_result_reports_the_inferred_upper_bounds() {
     let source = r#"import java.util.function.Function;
 import java.util.List;

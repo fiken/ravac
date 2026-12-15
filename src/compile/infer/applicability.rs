@@ -1566,6 +1566,34 @@ fn fits_recursive_input(
     }))
 }
 
+// For V <: U <: T, return the chain when the callback consumes V but
+// returns U. Its result constrains the parent, not the invocation result.
+pub(super) fn parent_callback_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+) -> Option<(usize, usize, usize)> {
+    let [first, next, formal] = sig.params.as_slice() else { return None };
+    let [_, sibling, _] = args else { return None };
+    let r = ivar(&sig.result)?;
+    let mid = solver.declared_parent(r)?;
+    let input = solver.declared_parent(mid)?;
+    if !(input < mid && mid < r)
+        || !solver.vars[input].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+        || !simple_callback_vars(solver, solver.vars.len(), r, &sig.params)
+        || ivar(first) != Some(input)
+        || !matches!(ivar(next), Some(n) if n == mid || n == input)
+        || !matches!(sibling, Expr::Null) && !unconstrained_chain_input(ctx, sibling)
+    {
+        return None;
+    }
+    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+    (matches!(inputs.as_slice(), [p] if ivar(p) == Some(r)) && ivar(&output) == Some(mid))
+        .then_some((input, mid, r))
+}
+
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
     // Null arms add no bounds to the one invocation being targeted.
     let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
@@ -1600,20 +1628,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && (matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
             || matches!(mode, ChainSite::Identity) && solver.vars.len() == 3)
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
-        && let Some(mid) = solver.declared_parent(r)
-        && let Some(input) = solver.declared_parent(mid)
-        && input < mid && mid < r
-        && solver.vars[input].upper.iter().all(is_object)
-        && solver.vars[mid].declared_upper_count == 1 && solver.vars[r].declared_upper_count == 1
-        && simple_callback_vars(&solver, solver.vars.len(), r, &sig.params)
-        && let [first, next, formal] = sig.params.as_slice()
-        && ivar(first) == Some(input)
-        && matches!(ivar(next), Some(n) if n == mid || n == input)
-        && let [prefix, sibling, _] = args.as_slice()
-        && (matches!(sibling, Expr::Null) || unconstrained_chain_input(ctx, sibling))
-        && let Ok((_, inputs, output)) = ctx.functional_signature(formal)
-        && matches!(inputs.as_slice(), [p] if ivar(p) == Some(r))
-        && ivar(&output) == Some(mid)
+        && parent_callback_variables(ctx, &solver, &sig, args).is_some()
         && let results = specificity::lambda_results(lambda)
         && let [result] = results.as_slice()
         && let Some(part) = sole_non_null_result(result)
@@ -1624,7 +1639,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                     if a.iter().all(|ty| ivar(ty) == Some(0))
                         && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
             }))
-        && recursive_factory(ctx, prefix).is_some()
+        && recursive_factory(ctx, &args[0]).is_some()
     {
         return true;
     }

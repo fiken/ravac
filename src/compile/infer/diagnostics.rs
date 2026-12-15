@@ -1454,7 +1454,8 @@ pub(in crate::compile) fn linked_result_failure(
     alternate: Option<&Type>,
 ) -> Option<LinkedFailure> {
     let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
-    if !matches!(rest, [] | [Expr::Null]) { return None; }
+    let sibling = !matches!(rest, [] | [Expr::Null]);
+    if sibling && (fixed_input || branch.is_none()) { return None; }
     if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || l.params.len() != 1 || !l.explicit_types.is_empty()
     {
@@ -1548,7 +1549,15 @@ pub(in crate::compile) fn linked_result_failure(
     } else { None };
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    let (t, mid, r) = if fixed_input {
+    let parent = if !fixed_input && branch.is_some()
+        && matches!(body, Expr::Call(None, _, inner, None, _) if inner.is_empty())
+    {
+        applicability::parent_callback_variables(ctx, &solver, &sig, args)
+    } else { None };
+    if sibling && parent.is_none() { return None; }
+    let (t, mid, r) = if let Some(chain) = parent {
+        chain
+    } else if fixed_input {
         // A proper lambda input allows constraints on the result to
         // be incorporated before a target is chosen for the branch.
         let r = ivar(&sig.result)?;
@@ -1636,9 +1645,13 @@ pub(in crate::compile) fn linked_result_failure(
     let reversed = solver.vars.len() == 3 && r < mid && mid < t;
     if !(reversed || t < mid && mid < r) { return None; }
     let first = &sig.params[0];
-    let result = sig.result;
+    // The lower bound contributed by a V -> U callback reaches U,
+    // even when an unconstrained second argument also mentions T.
+    let r = if parent.is_some() { mid } else { r };
+    let result = inference(r);
     let own = solver.vars.len();
     solver.argument(ctx, input, first)?;
+    if sibling { solver.argument(ctx, &args[1], &sig.params[1])?; }
     let start = solver.vars.len();
     if !solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
         i >= own && solver.vars[i].recursive_upper(i) && solver.vars[i].lower.is_empty()
@@ -1650,6 +1663,9 @@ pub(in crate::compile) fn linked_result_failure(
     } else {
         solver.argument(ctx, body, &result)?;
     }
+    // A factory with multiple variables can already be inapplicable
+    // on its own. Keep the primary error on that invocation.
+    if parent.is_some() && solver.vars.len() != start + 1 { return None; }
     solver.incorporate_declared(0..own)?;
     if !solver.deferred.is_empty() || solver.vars[r].lower.iter().any(proper) {
         return None;
