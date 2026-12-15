@@ -5675,3 +5675,27 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn supplier_upper_bound_conflict_is_checked_before_overload_fallback() {
+    let source = r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, Supplier<U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void test() { pick(call(1, () -> thru(list()))); }
+}"#;
+    let workspace = Workspace::new("supplier-overload-fallback");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(message.contains("call") && message.contains("upper"), "{message}");
+        }
+    }
+}

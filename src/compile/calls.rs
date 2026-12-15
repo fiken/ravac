@@ -4331,7 +4331,8 @@ impl<'a> Context<'a, '_> {
         }
         if self.pool.emitting && !self.probing_types
             && let [method] = &*methods
-            && self.report_chain_target_failure(owner, receiver, method, original, context, offset)?
+            && (self.report_chain_target_failure(owner, receiver, method, original, context, offset)?
+                || self.report_supplier_failure(owner, receiver, method, original, offset)?)
         {
             return Ok(None);
         }

@@ -2713,10 +2713,9 @@ pub(in crate::compile) fn supplier_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-    actual: &[Type],
 ) -> Option<(String, Option<PlainBounds>)> {
-    let [input @ Expr::Call(..), Expr::Lambda(l)] = args else { return None; };
-    if !l.params.is_empty() || !method.generic() || method.fixed_parameters {
+    let [input, Expr::Lambda(l)] = args else { return None; };
+    if !l.params.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0 {
         return None;
     }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
@@ -2732,28 +2731,60 @@ pub(in crate::compile) fn supplier_failure(
     }
     let own = solver.vars.len();
     solver.argument(ctx, input, first)?;
-    if !solver.vars[t].lower.iter().filter_map(ivar)
-        .any(|i| i >= own && solver.vars[i].recursive_upper(i)) {
-        return None;
-    }
     let start = solver.vars.len();
     solver.argument(ctx, &args[1], second)?;
     solver.incorporate_declared(0..own)?;
+    // A call such as <X,Y extends X> Y low(X x) can satisfy the
+    // supplier target independently of x. Only its result flows to U.
+    let lowers = &solver.vars[mid].lower;
+    if lowers.iter().filter_map(ivar).any(|output| {
+        output >= start && solver.declared_parent(output).is_some_and(|parent| {
+            parent >= start && !lowers.contains(&inference(parent))
+                && solver.vars[parent].lower.iter().any(|b| ivar(b) != Some(output))
+        })
+    }) {
+        return None;
+    }
     // The argument that supplied the bound need not be the outermost
     // call. Follow the lifted variables back to the innermost result
     // with a proper upper bound flowing to the supplier's return type.
     let conflict = solver.vars[mid].lower.iter().filter_map(ivar).filter(|&i| {
         i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
-    }).max()?;
+    }).max().or_else(|| lowers.iter().filter_map(ivar).filter(|&i| i >= start).max())
+        .unwrap_or(mid);
     if !solver.deferred.is_empty() || solver.clone().solve().is_some()
         || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()])
     {
         return None;
     }
     solver.failure = Some((conflict, Bound::Upper, Bound::Upper));
-    let reason = solver.format_failure(false, false)?;
+    // A proper lambda result can conflict with the fresh parameter
+    // directly, without contributing another inference variable.
+    let mismatch = if conflict == mid {
+        let source = if let LambdaBody::Value(value) = &l.body {
+            ctx.evidence(&value.expr)
+        } else {
+            None
+        };
+        source.or_else(|| lowers.iter().find(|t| proper(t)).cloned())
+    } else {
+        None
+    };
+    let reason = if let Some(ty) = &mismatch {
+        let types = format!("(compiler.misc.inconvertible.types: {}, {})",
+            solver.show(ty), solver.vars[mid].name);
+        let detail = if matches!(&l.body, LambdaBody::Value(v) if matches!(v.expr, Expr::Conditional(..))) {
+            format!("(compiler.misc.incompatible.type.in.conditional: {types})")
+        } else {
+            types
+        };
+        argument_inference_error(&solver.vars, false,
+            format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"))
+    } else {
+        solver.format_failure(false, false)?
+    };
     let plain = if ctx.diagnostics.is_none() {
-        let ty = ctx.diagnostic_standalone_type(input).or_else(|| actual.first().cloned());
+        let ty = ctx.diagnostic_standalone_type(input);
         let plain = solver.plain_reference_bounds(conflict, None, &params, ty.map(|t| (0, t)));
         Some(match plain {
             Some(bounds) => *bounds,
@@ -2768,6 +2799,13 @@ pub(in crate::compile) fn supplier_failure(
     } else {
         None
     };
+    let mut plain = plain;
+    if let (Some(bounds), Some(ty)) = (&mut plain, mismatch) {
+        use crate::messages::message;
+        let found = crate::diagnostics::TypePrinter::new(ctx.classes).plain().print(&ty);
+        let why = message("compiler.misc.inconvertible.types", &[&found, &solver.vars[mid].name]);
+        bounds.reason = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
+    }
     Some((reason, plain))
 }
 

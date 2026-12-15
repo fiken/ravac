@@ -2226,6 +2226,80 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    fn supplier_text(lambda: &Lambda) -> Option<String> {
+        let LambdaBody::Value(value) = &lambda.body else { return None; };
+        let mut expr = &value.expr;
+        let mut text = String::from("()->");
+        let mut depth = 0;
+        loop {
+            match expr {
+                Expr::Call(None, name, args, None, _) if args.len() <= 1 => {
+                    text.push_str(name);
+                    text.push('(');
+                    depth += 1;
+                    let Some(arg) = args.first() else { break; };
+                    expr = arg;
+                    continue;
+                }
+                Expr::Null => text.push_str("null"),
+                Expr::Int(i) => text.push_str(&i.to_string()),
+                Expr::Name(n, _) => text.push_str(n),
+                _ => return None,
+            }
+            break;
+        }
+        text.extend(std::iter::repeat_n(')', depth));
+        Some(text)
+    }
+
+    pub(super) fn report_supplier_failure(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        offset: Option<usize>,
+    ) -> Result<bool> {
+        let Some(at) = offset else { return Ok(false); };
+        if self.argument_selector.is_none() {
+            return Ok(false);
+        }
+        let Some((reason, plain)) = infer::supplier_failure(self, method, receiver.ty(), args)
+            else { return Ok(false); };
+        if let Some(failure) = plain {
+            let mut printer = TypePrinter::new(self.classes).plain();
+            let found = failure.standalone.as_ref()
+                .map(|(_, ty)| printer.print(ty)).unwrap_or_else(|| "<any>".into());
+            // Show the source form of a simple supplier chain. For a block
+            // or a more complex body, show the functional interface instead.
+            let supplier = match args.last() {
+                Some(Expr::Lambda(l)) => Self::supplier_text(l),
+                _ => None,
+            }.unwrap_or_else(|| TypePrinter::new(self.classes).plain().print(&method.params[1].erased()));
+            let mut text = msg!(
+                "compiler.err.cant.apply.symbol",
+                messages::kind(false, "method"),
+                method.name,
+                failure.required,
+                format!("{found},{supplier}"),
+                messages::kind(false, method.owner.diagnostic_kind()),
+                printer.class_name(&method.owner.name),
+                failure.reason
+            );
+            text.push_str(&failure.suffix);
+            self.plain_call_error(at, text, "compiler.err.cant.apply.symbol")?;
+        } else {
+            let mut rejected = method.clone();
+            rejected.driver_inapplicable = Some(reason);
+            let Some(arguments) = self.diagnostic_arguments(args, None, at) else { return Ok(false) };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Overloads(&[rejected]), &arguments, false, None, true,
+            )? else { return Ok(false); };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn report_chain_target_failure(
         &mut self,
         owner: &'a Class,
@@ -2740,36 +2814,13 @@ impl<'a> Context<'a, '_> {
                 return Ok(true);
             }
         }
-        // A failed nested supplier must reject the enclosing call in both
-        // diagnostic modes, even if another overload accepts its erasure.
-        let (supplier, plain_supplier) = if self.pool.emitting && self.argument_selector.is_some()
-            && let Some(actual) = known
-            && let RejectedCandidates::Overloads([method]) = &candidates
-            && let Some((reason, plain)) = infer::supplier_failure(self, method, receiver.ty(), args, actual)
-        {
-            let mut rejected = method.clone();
-            rejected.driver_inapplicable = Some(reason);
-            (Some(rejected), plain)
-        } else {
-            (None, None)
-        };
-        let candidates = match &supplier {
-            Some(method) => RejectedCandidates::Overloads(std::slice::from_ref(method)),
-            None => candidates,
-        };
         if self.diagnostics.is_none() {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
+                && method.driver_inapplicable.is_some()
+                && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
                 && let Some(known) = known
-                && let Some(failure) = if plain_supplier.is_some() {
-                    plain_supplier
-                } else if method.driver_inapplicable.is_some()
-                    && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
-                {
-                    infer::plain_reference_failure(self, method, receiver.ty(), args)
-                } else {
-                    None
-                }
+                && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
                 let mut printer = TypePrinter::new(self.classes).plain();
                 let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {
