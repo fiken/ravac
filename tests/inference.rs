@@ -3,6 +3,50 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn linked_result_is_constrained_before_the_first_argument_during_overload_selection() {
+    let source = r#"package demo;
+import java.util.ArrayList;
+import java.util.function.Function;
+public class Main {
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X, Y extends X> X forward(X x) { return x; }
+    static <V extends U, T, U extends T> V call(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Comparable x) { return "fallback"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(fixed(), null, x -> forward(num()))));
+    }
+}"#;
+    let out = compare_program("linked-result-overload", source);
+    assert_eq!(out, b"specific\n");
+
+    // The implicitly typed lambda is checked against the selected overload.
+    // A conflict in its result must not cause a retry with Comparable.
+    let bad = source.replace("pick(Double", "pick(String");
+    let diagnostics = compare_diagnostics(
+        "linked-result-overload-error",
+        &[("demo/Main.java", &bad)],
+        &[],
+    );
+    assert!(diagnostics.contains("compiler.misc.incompatible.bounds"));
+
+    // A further class bound in the forwarding method can prevent joint
+    // resolution. Both compilers reject this, with different diagnostics.
+    let bounded = source
+        .replace("X, Y extends X", "X, Y extends X, Z extends Y, W extends Number")
+        .replace("pick(Comparable", "pick(Object")
+        .replace("pick(Double", "pick(Number");
+    let w = Workspace::new("linked-result-independent-bound");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, bounded).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn explicit_lambda_inputs_keep_lifted_callback_bounds() {
     let source = r#"import java.util.function.*;
 class Bad {

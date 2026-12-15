@@ -2093,6 +2093,26 @@ pub(super) fn arguments_applicable<'e>(
             }
         }
     }
+    // When V is declared before both U and T, the proper target for V
+    // may still widen T. Keep that order for a linked callback before
+    // rejecting the more specific overload on the first argument alone.
+    if reduced && resolve && own == 0 && solver.vars.len() == 4
+        && let Some(r) = nested_result
+        && let Some(mid) = solver.declared_parent(r)
+        && let Some(t) = solver.declared_parent(mid)
+        && r < mid && r < t
+        && let [Expr::Call(receiver, name, inner, None, _)] = args
+        && matches!(inner.as_slice(), [Expr::Call(_, _, a, None, _), Expr::Null, Expr::Lambda(_)] if a.is_empty())
+        && let [formal @ Type::Object(_)] = params
+        && !is_object(formal)
+    {
+        if solver.clone().solution().is_some() { return Some(true); }
+        return Some(solver.solve_all(true).is_some()
+            && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(site, methods)| {
+                matches!(methods.as_slice(), [m]
+                    if matches!(linked_target(ctx, m, site.as_ref(), inner, formal, true), Some(Ok(_))))
+            }));
+    }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
 
@@ -3549,6 +3569,17 @@ pub(in crate::compile) fn linked_callback_target(
     args: &[Expr],
     target: &Type,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
+    linked_target(ctx, method, receiver, args, target, false)
+}
+
+fn linked_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    overload: bool,
+) -> Option<std::result::Result<Type, ForwardConflict>> {
     let (first_arg, lambda) = match args {
         [first, Expr::Lambda(lambda)] | [first, Expr::Null, Expr::Lambda(lambda)] => (first, lambda),
         _ => return None,
@@ -3703,9 +3734,10 @@ pub(in crate::compile) fn linked_callback_target(
         // A raw target can constrain a forwarded result once a parent
         // is resolved. If V is resolved first, or the forwarding method
         // has additional proper bounds, retain ordinary inference.
-        if ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'))
-            && (r < t && r < mid
-                || !probe.vars.iter().all(|v| v.upper.iter().all(|t| is_object(t) || ivar(t).is_some())))
+        let raw = ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'));
+        if raw && r < t && r < mid
+            || (raw || overload)
+                && !probe.vars.iter().all(|v| v.upper.iter().all(|t| is_object(t) || ivar(t).is_some()))
         {
             return None;
         }
