@@ -3,6 +3,26 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn forwarding_lower_bounds_follow_incorporation_order() {
+    let source = r#"import java.util.function.Function;
+class ClassInput {
+    static <X extends Number> X value() { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Integer x) {}
+    static void pick(Object o) {}
+    static <Z extends X,C extends Z,A extends Z,B extends Y,W extends Y,X,Y extends X> X branch(X x) { return x; }
+    static <Y extends X,A extends W,W extends Z,X,Z extends Y,B extends A> X chain(X x) { return x; }
+    void test() {
+        pick(apply(value(), x -> branch("str")));
+        pick(apply(value(), x -> chain("str")));
+    }
+}"#;
+    let errors = compare_diagnostics("forward-order", &[("Order.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.String,Z,Y,B,W,C,A,X"));
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.String,Y,W,Z,B,A,X"));
+}
+
+#[test]
 fn recursive_lambda_result_constrains_parent_inside_a_branch() {
     let source = r#"import java.util.function.Function;
 class Parent {

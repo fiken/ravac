@@ -1411,6 +1411,75 @@ pub(in crate::compile) enum LinkedFailure {
     Specific { reason: String, suffix: String, conflict: Option<(String, String)> },
 }
 
+// Reproduce the insertion order of the forwarding variable's lower bounds.
+// javac checks one action per variable per round in declaration order. A new
+// upper bound has one extra action for checking other upper bounds. A simple
+// topological order misses e.g. a grandchild declared before its parent.
+fn forwarding_order(vars: &[(String, Option<usize>)], root: usize) -> Vec<usize> {
+    let n = vars.len();
+    // Direct children always come first. Avoid computing transitive bounds
+    // for a large signature; keep other descendants in declaration order.
+    if n > 32 || vars.iter().all(|(_, p)| p.is_none_or(|i| i == root)) {
+        let direct = (0..n).filter(|&i| vars[i].1 == Some(root));
+        let other = (0..n).filter(|&i| i != root && vars[i].1 != Some(root));
+        return direct.chain(other).chain([root]).collect();
+    }
+    enum Action { Check, UpperPair, Propagate }
+    use Action::*;
+    #[derive(Default)]
+    struct Var {
+        upper: Vec<usize>,
+        lower: Vec<usize>,
+        queue: std::collections::VecDeque<(Action, bool, usize)>,
+    }
+    impl Var {
+        fn bounds(&self, upper: bool) -> &[usize] {
+            if upper { &self.upper } else { &self.lower }
+        }
+        fn add(&mut self, upper: bool, t: usize) {
+            let bounds = if upper { &mut self.upper } else { &mut self.lower };
+            if bounds.contains(&t) { return; }
+            bounds.push(t);
+            self.queue.push_back((Check, upper, t));
+            if upper { self.queue.push_back((UpperPair, upper, t)); }
+            self.queue.push_back((Propagate, upper, t));
+        }
+    }
+    let mut state = (0..n).map(|_| Var::default()).collect::<Vec<_>>();
+    for (i, (_, parent)) in vars.iter().enumerate() {
+        state[i].add(true, parent.unwrap_or(n)); // Object
+    }
+    state[root].add(false, n + 1); // concrete argument
+    while state[root].lower.len() < n && state.iter().any(|v| !v.queue.is_empty()) {
+        for i in 0..n {
+            let Some((action, upper, t)) = state[i].queue.pop_front() else { continue; };
+            if matches!(action, UpperPair) { continue; }
+            if matches!(action, Propagate) && t < n {
+                state[t].add(!upper, i);
+                for j in (0..state[t].bounds(upper).len()).rev() {
+                    let b = state[t].bounds(upper)[j];
+                    state[i].add(upper, b);
+                }
+            }
+            // javac prepends new bounds, so the newest one is visited first.
+            for j in (0..state[i].bounds(!upper).len()).rev() {
+                let other = state[i].bounds(!upper)[j];
+                if matches!(action, Check) {
+                    let (lo, hi) = if upper { (other, t) } else { (t, other) };
+                    if hi < n { state[hi].add(false, lo); }
+                    else if lo < n { state[lo].add(true, hi); }
+                } else if other < n {
+                    state[other].add(upper, t);
+                }
+            }
+        }
+    }
+    let mut order = std::mem::take(&mut state[root].lower);
+    order.remove(0); // caller reports the argument separately
+    order.push(root);
+    order
+}
+
 // A proper class bound leaves the non-Object overload in play.
 // Its target can conflict with the boxed operand before the
 // wrapper is checked against the fresh callback result.
@@ -1419,13 +1488,15 @@ fn fixed_target_conflict(
     solver: &Solver<'_, '_, '_>,
     [t, mid, r]: [usize; 3],
     owner: Declaration<'_>,
-    (name, scope): (&str, Declaration<'_>),
+    (variables, root, scope): (&[(String, Option<usize>)], usize, Declaration<'_>),
     ty: &Type,
     target: &Type,
     branch: Option<&str>,
 ) -> (String, String) {
     let upper = [target.clone(), solver.named(&inference(t)), object(), solver.named(&inference(mid))];
-    let lower = [ty.clone(), Type::Variable(name.to_owned().into(), object().into())];
+    let order = forwarding_order(variables, root);
+    let mut lower = vec![ty.clone()];
+    lower.extend(order.iter().map(|&i| Type::Variable(variables[i].0.clone().into(), object().into())));
     let v = &solver.vars[r].name;
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
     if ctx.diagnostics.is_some() {
@@ -1441,11 +1512,15 @@ fn fixed_target_conflict(
     clauses.variable(ctx.classes, v, owner);
     clauses.variable(ctx.classes, &solver.vars[t].name, owner);
     clauses.variable(ctx.classes, &solver.vars[mid].name, owner);
-    clauses.variable(ctx.classes, name, scope);
+    for &i in &order {
+        clauses.variable(ctx.classes, &variables[i].0, scope);
+    }
     let mut printer = printer.plain();
     let label = clauses.plain_name(v, owner).unwrap_or_else(|| v.clone());
     let upper = upper.map(|bound| clauses.plain_type(&bound, owner));
-    let lower = [ty.clone(), clauses.plain_type(&lower[1], scope)];
+    for var in &mut lower[1..] {
+        *var = clauses.plain_type(var, scope);
+    }
     let upper = message("compiler.misc.upper.bounds", &[&printer.print_types(&upper)]);
     let lower = message("compiler.misc.lower.bounds", &[&printer.print_types(&lower)]);
     let mut reason = message("compiler.misc.incompatible.bounds", &[&label, &upper, &lower]);
@@ -1541,7 +1616,8 @@ pub(in crate::compile) fn linked_result_failure(
                     forwarded_subtype = true;
                 } else {
                     let scope = Declaration(wrapper.owner, Some(wrapper.method));
-                    let names = forwarding.vars.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+                    let names = forwarding.vars.iter().enumerate()
+                        .map(|(i, v)| (v.name.clone(), forwarding.declared_parent(i))).collect::<Vec<_>>();
                     fixed_argument = Some((arg, root, names, scope));
                 }
             }
@@ -1614,7 +1690,7 @@ pub(in crate::compile) fn linked_result_failure(
             return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
         if let Some((arg, root, names, scope)) = fixed_argument {
-            let name = names[root].clone();
+            let name = names[root].0.clone();
             let actual = operand(arg)?;
             // For id(x) the lower bound on the forwarded result has to meet
             // the input bounds. An unchecked conversion still admits a
@@ -1640,7 +1716,7 @@ pub(in crate::compile) fn linked_result_failure(
             let specific = alternate.filter(|t| !recursive && t.reference() && proper(t));
             let owner = Declaration(method.owner, Some(method.method));
             let conflict = specific.filter(|target| !solver.assignable(&ty, target)).map(|target| {
-                fixed_target_conflict(ctx, &solver, [t, mid, r], owner, (&name, scope), &ty, target, branch)
+                fixed_target_conflict(ctx, &solver, [t, mid, r], owner, (&names, root, scope), &ty, target, branch)
             });
             if ctx.diagnostics.is_none() {
                 use crate::messages::message;
@@ -1648,7 +1724,7 @@ pub(in crate::compile) fn linked_result_failure(
                 clauses.formals(ctx.classes, scope);
                 let bounds = [solver.named(&inference(t)), object(), solver.named(&inference(mid))];
                 let to = clauses.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, bounds);
-                let label = names.iter().map(|n| clauses.plain_name(n, scope).unwrap_or_else(|| n.clone()))
+                let label = names.iter().map(|(n, _)| clauses.plain_name(n, scope).unwrap_or_else(|| n.clone()))
                     .collect::<Vec<_>>().join(",");
                 let from = clauses.plain_print(ctx.classes, &actual, owner);
                 let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
@@ -1669,7 +1745,7 @@ pub(in crate::compile) fn linked_result_failure(
                     else { LinkedFailure::PlainFixed { reason, suffix, conflict: None } });
             }
             let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
-            let labels = names.join(",");
+            let labels = names.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(",");
             let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {labels}, (compiler.misc.inconvertible.types: {from}, {name}))");
             if specific.is_some() {
                 return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict });
