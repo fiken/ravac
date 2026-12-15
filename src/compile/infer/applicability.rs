@@ -3383,6 +3383,15 @@ pub(in crate::compile) fn proper_callback_target(
     prefix: &[Type],
 ) -> Option<Type> {
     let index = prefix.len();
+    if method.flags & VARARGS == 0 && index + 1 == args.len()
+        && matches!(&args[..index], [Expr::Call(..)] | [Expr::Call(..), Expr::Null])
+        && implicit_lambda(&args[index])
+    {
+        // The standalone type of the first call may not fit the type
+        // inferred jointly with the callback. Only replace the fallback
+        // if the whole invocation solves, including deferred arguments.
+        return joint_argument_target(ctx, method, receiver, args, target, index, false);
+    }
     let first = prefix.first()?;
     if method.flags & VARARGS != 0 || index + 1 != args.len()
         || !matches!(&args[..index], [_] | [_, Expr::Null])
@@ -3453,6 +3462,18 @@ pub(in crate::compile) fn driver_argument_target(
     target: &Type,
     index: usize,
 ) -> Option<Type> {
+    joint_argument_target(ctx, method, receiver, args, target, index, true)
+}
+
+fn joint_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    index: usize,
+    recover: bool,
+) -> Option<Type> {
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.infer_captures = true;
@@ -3465,7 +3486,7 @@ pub(in crate::compile) fn driver_argument_target(
     }
     solver.incorporate_declared(0..own)?;
     let formal = params.get(index)?;
-    let partial = |solver: &Solver| Some(solver.instantiate(formal)).filter(proper);
+    let partial = |solver: &Solver| recover.then(|| solver.instantiate(formal)).filter(proper);
     if solver.return_compatible(&result, target).is_err() {
         return partial(&solver);
     }
@@ -3481,13 +3502,13 @@ pub(in crate::compile) fn driver_argument_target(
     {
         return partial(&solver);
     }
-    let reached = solver.clone();
+    let reached = recover.then(|| solver.clone());
     match solver.solve() {
         Some(values) => {
             let formal = substitute(formal, &values.into_iter().map(Some).collect::<Vec<_>>());
             proper(&formal).then_some(formal)
         }
-        None => partial(&reached),
+        None => partial(&reached?),
     }
 }
 

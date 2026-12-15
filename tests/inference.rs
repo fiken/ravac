@@ -7355,3 +7355,52 @@ class Main {
 "#);
     assert_eq!(output, b"objectobject\n");
 }
+
+#[test]
+fn lifted_input_and_block_lambda_can_select_a_more_specific_overload() {
+    compare_program("joint-block-target", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <Z extends X,X> X forward(X x) { return x; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(flag ? null : link(nums(), null, x -> { return forward(val()); }));
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+}
+
+#[test]
+fn a_failed_joint_solution_must_not_hide_a_conflicting_lambda_bound() {
+    let workspace = Workspace::new("joint-callback-conflict");
+    let file = workspace.0.join("Test.java");
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Number> X narrow(X x) { return x; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(List<?> x) {}
+    void test(boolean flag) {
+        pick(flag ? link(nums(), null, x -> flag ? narrow(list()) : null) : null);
+    }
+}
+"#;
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        compiler.arg("-XDrawDiagnostics").arg(&file);
+        std::fs::write(&file, source).unwrap();
+        let output = compiler.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        std::fs::write(&file, source.replace("narrow(list())", "narrow(nums())")).unwrap();
+        success(&mut compiler);
+    }
+}
