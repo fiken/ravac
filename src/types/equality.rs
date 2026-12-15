@@ -19,24 +19,42 @@ pub(crate) fn same_type_reference(a: &Type, b: &Type) -> bool {
 }
 
 pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    same_instantiation_in(classes, false, left, right)
+}
+
+/// Compare invariant arguments, including arrays. A raw upper bound
+/// cannot be converted to a parameterization for this comparison.
+/// Keep member types exact: the inner class alone does not supply
+/// the wildcard bounds of its enclosing instance.
+pub(crate) fn same_argument(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    same_instantiation_in(classes, true, left, right)
+}
+
+fn same_instantiation_in(
+    classes: &Classes<'_>,
+    argument: bool,
+    left: &Type,
+    right: &Type,
+) -> Result<bool> {
     if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
         return Ok(same_type_variable((a, x), (b, y)));
     }
     if left == right {
         return Ok(true);
     }
+    let same = |a: &Type, b: &Type| same_instantiation_in(classes, argument, a, b);
     match (left, right) {
         (Type::Array(a, _), Type::Array(b, _))
         | (Type::Super(a), Type::Super(b))
-        | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
-        (Type::Member(a, inner), Type::Member(b, other)) => {
-            Ok(same_instantiation(classes, a, b)? && same_instantiation(classes, inner, other)?)
+        | (Type::Extends(a), Type::Extends(b)) => same(a, b),
+        (Type::Member(a, inner), Type::Member(b, other)) if !argument => {
+            Ok(same(a, b)? && same(inner, other)?)
         }
         (Type::Parameterized(name, a), Type::Parameterized(other, b))
             if name == other && a.len() == b.len() =>
         {
             for (index, (left, right)) in a.iter().zip(b).enumerate() {
-                if same_instantiation(classes, left, right)? {
+                if same(left, right)? {
                     continue;
                 }
                 let (wildcard, args, other) = if matches!(left, Type::Wildcard | Type::Super(_)) {
@@ -49,7 +67,9 @@ pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Typ
                     (Type::Wildcard, Type::Extends(limit)) => {
                         matches!(limit.as_ref(), Type::Object(n) if n == "java/lang/Object")
                             || match upper() {
-                                Some(bound) => assignable(classes, &bound, limit)?,
+                                Some(bound) => {
+                                    subtype_check(classes, &bound, limit, None, !argument, true)?
+                                }
                                 None => false,
                             }
                     }
@@ -59,9 +79,9 @@ pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Typ
                             Type::Extends(_) | Type::Super(_) | Type::Wildcard
                         ) =>
                     {
-                        same_instantiation(classes, lower, concrete)?
+                        same(lower, concrete)?
                             && match upper() {
-                                Some(bound) => same_instantiation(classes, &bound, concrete)?,
+                                Some(bound) => same(&bound, concrete)?,
                                 None => false,
                             }
                     }

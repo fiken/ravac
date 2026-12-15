@@ -6499,3 +6499,45 @@ class Main {
     );
     assert_eq!(output, b"number\n");
 }
+
+#[test]
+fn equivalent_wildcards_satisfy_inference_equalities_and_nested_array_arguments() {
+    let result = compare_program(
+        "equivalent-wildcards",
+        r#"package demo;
+import java.util.List;
+class Main {
+    static class Box<T> {}
+    static class N<T extends Number> {}
+    static <T> Box<T> same(Box<T> a, Box<T> b) { return a; }
+    public static void main(String[] args) {
+        Box<List<?>> a = new Box<>();
+        Box<List<? extends Object>> b = new Box<>();
+        Box<List<?>> c = same(a, b);
+        Box<N<? extends Number>[]> d = new Box<>();
+        Box<N<?>[]> e = d;
+        Box<N<?>[]> f = same(d, e);
+        System.out.println(c == a && f == e);
+    }
+}
+"#,
+    );
+    assert_eq!(result, b"true\n");
+}
+
+#[test]
+fn wildcard_equality_does_not_convert_raw_bounds_or_change_member_types() {
+    let source = r#"import java.util.*;
+class Clash {
+    static class Outer<X> { class Inner<T extends Number> {} }
+    static class Raw<T extends Collection> {}
+    static <T> void same(List<T> a, List<T> b) {}
+    List<Outer<Number>.Inner<? extends Number>> member(List<Outer<Number>.Inner<?>> x) {
+        return x;
+    }
+    void raw(List<Raw<? extends Collection<?>>> x, List<Raw<?>> y) { same(x, y); }
+}
+"#;
+    let errors = compare_diagnostics("wildcard-equality", &[("Clash.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 2);
+}

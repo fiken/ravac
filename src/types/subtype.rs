@@ -212,7 +212,7 @@ pub(crate) fn subtype_check(
                                 || subtype(arg, bound)? && subtype(bound, arg)?
                         }
                         t => {
-                            same_type_reference(arg, t)
+                            same_argument(classes, arg, t)?
                                 || classes.recover_missing && equal_with_missing(classes, arg, t)
                         }
                     };
