@@ -3405,3 +3405,34 @@ fn multiple_lower_bounds_use_the_common_type_for_an_array_target() {
     assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 1);
     assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.Number[], U"));
 }
+
+#[test]
+fn recursive_argument_through_a_dependent_result_retries_the_outer_call() {
+    let workspace = common::Workspace::new("indirect-recursive-bound");
+    let file = workspace.0.join("Indirect.java");
+    std::fs::write(&file, r#"class Indirect {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X,Z extends Y> Z deep(X x) { return null; }
+    static <X,Y extends X> X upper(X x) { return x; }
+    static <X,Y extends X> Y two(X x, X y) { return null; }
+    static <T,U extends T> U pick(T t, U[] u) { return null; }
+    Integer bad() { return pick(low(rec()), new Integer[0]); }
+    Integer deeper() { return pick(deep(rec()), new Integer[0]); }
+    Integer good() { return pick(upper(rec()), new Integer[0]); }
+    Integer alsoGood() { return pick(two(rec(), 1), new Integer[0]); }
+    static <X,Y extends X> Y eq(X x, Class<X> c) { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    Integer pinned() { return pick(eq(sup(), Integer.class), new Integer[0]); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
+        for line in [8, 9] {
+            assert!(errors.contains(&format!("Indirect.java:{line}:")), "{errors}");
+        }
+        assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.Integer[], U[]").count(), 2);
+    }
+}

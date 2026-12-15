@@ -458,6 +458,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !var.lower.is_empty() || !var.eq.is_empty() || !var.recursive_upper(i) {
                     return false;
                 }
+                // In pick(low(recursive()), array), low's result Y extends X
+                // links X to the outer parameter without imposing an upper
+                // bound on X itself. A proper lower or equality on X lets it resolve
+                // independently, as does returning X instead of Y.
+                let mut parents = var.upper.iter().filter_map(ivar);
+                if let Some(p) = parents.next()
+                    && p >= own && parents.next().is_none()
+                    && self.vars[p].eq.is_empty() && self.vars[p].upper.iter().all(is_object)
+                    && !self.vars[p].lower.iter().any(proper)
+                    && self.vars[p].lower.iter().filter_map(ivar).any(|q| {
+                        self.declared_parent(q).is_some() && self.vars[q].upper.contains(&inference(p))
+                            && self.vars[q].upper.iter().filter_map(ivar)
+                                .any(|j| j < own && values[j].is_some())
+                    })
+                {
+                    return true;
+                }
                 var.upper.iter().filter_map(ivar).filter(|&p| p < own).any(|p| {
                     let Some(t) = values[p].clone() else { return false };
                     let old = values[i].replace(t.clone());
