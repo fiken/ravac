@@ -2299,13 +2299,15 @@ impl<'a> Context<'a, '_> {
             let supplier = match args.last() {
                 Some(Expr::Lambda(l)) => Self::supplier_text(l),
                 _ => None,
-            }.unwrap_or_else(|| TypePrinter::new(self.classes).plain().print(&method.params[1].erased()));
+            }.unwrap_or_else(|| {
+                TypePrinter::new(self.classes).plain().print(&method.params[args.len() - 1].erased())
+            });
             let mut text = msg!(
                 "compiler.err.cant.apply.symbol",
                 messages::kind(false, "method"),
                 method.name,
                 failure.required,
-                format!("{found},{supplier}"),
+                if args.len() == 3 { format!("{found},<null>,{supplier}") } else { format!("{found},{supplier}") },
                 messages::kind(false, method.owner.diagnostic_kind()),
                 printer.class_name(&method.owner.name),
                 failure.reason

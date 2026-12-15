@@ -3156,3 +3156,33 @@ fn dependent_array_lower_bound_must_satisfy_its_siblings_upper_bound() {
     );
     assert_eq!(errors.matches("compiler.misc.inconvertible.types").count(), 3);
 }
+
+#[test]
+fn lifted_supplier_bounds_apply_to_the_result_and_its_subtype() {
+    let source = r#"import java.util.function.Supplier;
+class S {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> X forward(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X through(X x) { return x; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return null; }
+    static <T,U extends T,V extends U> V tied(T t, V v, Supplier<V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() {
+        pick(feed(val(), () -> forward(any())));
+        pick(tied(en(), null, () -> through(null)));
+    }
+}"#;
+    let errors = compare_diagnostics("supplier-result-subtype", &[("S.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+    let workspace = common::Workspace::new("supplier-result-subtype-plain");
+    std::fs::write(workspace.0.join("S.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("S.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

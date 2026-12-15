@@ -2850,25 +2850,45 @@ pub(in crate::compile) fn supplier_failure(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<(String, Option<PlainBounds>)> {
-    let [input, Expr::Lambda(l)] = args else { return None; };
-    if !l.params.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0 {
+    let [input, rest @ .., Expr::Lambda(l)] = args else { return None; };
+    if !l.params.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
+        || !matches!(rest, [] | [Expr::Null])
+    {
         return None;
     }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
-    let [first, second] = params.as_slice() else { return None; };
+    if params.len() != args.len() || !rest.is_empty() && !params[1].reference() {
+        return None;
+    }
+    let first = params.first()?;
+    let supplier = params.last()?;
     let r = ivar(&result)?;
-    let mid = solver.declared_parent(r)?;
-    let t = solver.declared_parent(mid)?;
-    if !solver.vars[t].upper.iter().all(is_object) || !(t < mid && mid < r)
-        || ivar(first) != Some(t) || ivar(&ctx.functional_signature(second).ok()?.2) != Some(mid)
-    {
+    let t = ivar(first)?;
+    let mid = ivar(&ctx.functional_signature(supplier).ok()?.2)?;
+    let parent = solver.declared_parent(mid)?;
+    // The supplier returns U in a chain U extends T or V in a chain
+    // V extends U extends T. The invocation may return that variable
+    // or its direct neighbour in the declaration.
+    if t >= mid || !solver.vars[t].upper.iter().all(is_object) {
+        return None;
+    }
+    let separate_result = parent == t && mid < r && solver.declared_parent(r) == Some(mid);
+    let same_result = parent == t && r == mid;
+    let deeper_result = t < parent && parent < mid && solver.declared_parent(parent) == Some(t)
+        && (r == mid || r == parent);
+    if !(separate_result || same_result || deeper_result) {
         return None;
     }
     let own = solver.vars.len();
     solver.argument(ctx, input, first)?;
     let start = solver.vars.len();
-    solver.argument(ctx, &args[1], second)?;
+    // A standalone argument can fix T before the supplier is checked.
+    // Keep ordinary applicability diagnostics for that case.
+    if !separate_result && start == own {
+        return None;
+    }
+    solver.argument(ctx, args.last()?, supplier)?;
     solver.incorporate_declared(0..own)?;
     // A call such as <X,Y extends X> Y low(X x) can satisfy the
     // supplier target independently of x. Only its result flows to U.
@@ -2906,6 +2926,21 @@ pub(in crate::compile) fn supplier_failure(
     } else {
         None
     };
+    if conflict >= start && (!separate_result || !rest.is_empty()) {
+        // For a result constrained by the deepest parameter, javac
+        // lists the enclosing bounds first, then those from the
+        // supplier expression. Bounds from a further nested invocation
+        // retain discovery order in the diagnostic.
+        let var = &mut solver.vars[conflict];
+        let (mut local, outer): (Vec<_>, Vec<_>) = var.upper.iter().cloned()
+            .partition(|u| !ivar(u).is_some_and(|i| i < own));
+        if local.iter().filter_map(ivar).any(|i| i >= start) {
+            local.reverse();
+        }
+        local.extend(outer);
+        var.upper = local.into();
+        var.declared_upper_count = 0;
+    }
     let reason = if let Some(ty) = &mismatch {
         let types = format!("(compiler.misc.inconvertible.types: {}, {})",
             solver.show(ty), solver.vars[mid].name);
