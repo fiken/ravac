@@ -1305,3 +1305,33 @@ class Test {
     assert!(diagnostics.contains("2 warnings"));
     assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
 }
+
+#[test]
+fn deferred_callback_can_make_a_recursive_input_unchecked() {
+    let source = r#"import java.util.function.Function;
+class RawBound {
+    interface H<S> {}
+    static class Raw implements H {}
+    static class Typed implements H<Typed> {}
+    static <X extends H<? super X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Raw,V> f) { return null; }
+    static <T,U extends T,V extends U> V checked(T t, Function<Typed,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void use() {
+        Object a = apply(value(), x -> id(x));
+        pick(apply(value(), x -> id(x)));
+        H<?> wildcard = apply(value(), x -> id(x));
+        pick(checked(value(), x -> id(x)));
+    }
+}
+"#;
+    let diagnostics = compare_diagnostics(
+        "recursive-input-unchecked",
+        &[("RawBound.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 warnings"), "{diagnostics}");
+    assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
+}

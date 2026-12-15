@@ -4268,6 +4268,47 @@ fn invocation_issue_for_target(
     let Some(applicable) = solver.applicability(ctx, method, &params, args) else {
         return Ok(None);
     };
+    // A raw interface target on a result resolved before both parents
+    // can still give way to a more specific class overload.
+    let provisional = |solver: &Solver<'_, '_, '_>| {
+        ctx.argument_call.is_some() && ivar(&result).is_some_and(|r| {
+            let Some(mid) = solver.declared_parent(r) else { return false };
+            r < mid && solver.declared_parent(mid).is_some_and(|t| r < t)
+                && matches!(target, Type::Object(n) if ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0))
+        })
+    };
+    // A recursive argument can be unresolved until a deferred callback
+    // supplies a lower bound. Recheck only for an unchecked conversion.
+    // Preserve the original rejection for all other outcomes.
+    if let Err(rejection) = applicable {
+        let mut pending = false;
+        if rejection.reason.is_none() && !rejection.unsolvable && !ctx.probing_types
+            && !ctx.lambda_argument && method.flags & VARARGS == 0
+            && let [first, rest @ .., lambda @ Expr::Lambda(_)] = args
+            && matches!(rest, [] | [Expr::Null]) && params.len() == args.len()
+            && let Some(formal) = params.last()
+            && !pertinent(ctx, lambda, formal)
+            // An interface may supply a provisional bound to nested calls.
+            && (is_object(target) || !nested_calls(lambda, 1)
+                && matches!(target, Type::Object(name) if ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)))
+            && applicability::recursive_factory(ctx, first).is_some()
+            && args[..args.len() - 1].iter().zip(&params).all(|(arg, param)| {
+                solver.argument(ctx, arg, param).is_some()
+            })
+            && solver.incorporate_declared(0..own).is_some()
+            && solver.return_compatible(&result, target).is_ok()
+            && solver.argument(ctx, lambda, formal).is_some()
+            && solver.deferred.is_empty() && !solver.unchecked
+            && ivar(&result).is_some_and(|r| solver.vars[r].lower.iter().any(|t| proper(t) && !matches!(t, Type::Null)))
+            && let Some(values) = solver.solve_for_target(false, target, &mut pending)
+            && solver.unchecked && !provisional(&solver)
+        {
+            let ty = Solver::apply(formal, &values);
+            let ground = ctx.non_wildcard_target(&ty).into_owned();
+            return Ok(Some(InvocationIssue::Unchecked(vec![(args.len() - 1, ground)])));
+        }
+        return Err(rejection);
+    }
     let declarations = solver;
     let (mut solver, expanded_params, expanded) = applicable?;
     if solver.unchecked {
@@ -4306,16 +4347,7 @@ fn invocation_issue_for_target(
         if solver.unchecked && !retry.unchecked && solver.vars.len() > own
             && !ctx.probing_types && !ctx.lambda_argument
         {
-            // When a result is resolved before both parents in a chain,
-            // a raw interface target can still give way to a more specific
-            // class overload. Do not warn on that provisional instantiation.
-            if ctx.argument_call.is_some()
-                && let Some(r) = ivar(&result)
-                && let Some(mid) = solver.declared_parent(r)
-                && let Some(t) = solver.declared_parent(mid)
-                && r < mid && r < t
-                && matches!(target, Type::Object(n) if ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0))
-            {
+            if provisional(&solver) {
                 return Ok(None);
             }
             // javac displays the ground types of the deferred lambda expressions,
