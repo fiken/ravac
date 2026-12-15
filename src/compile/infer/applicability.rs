@@ -120,6 +120,29 @@ impl Solver<'_, '_, '_> {
         children >= 2
     }
 
+    // A nested field(x) used as Field<? super A> contributes A <: X
+    // and x <: X. If a separate generic argument can take A's target,
+    // resolve it before picking X from x alone. Otherwise the two
+    // concrete types can appear to need a common subtype.
+    fn open_lower_with_sibling(&self, a: usize, start: usize) -> bool {
+        let var = &self.vars[a];
+        if self.vars.len() != start + 2 || var.lower.len() != 1 || !var.eq.is_empty()
+            || !var.upper.iter().take(var.declared_upper_count).all(is_object)
+            || !self.unbounded_lower(a, start)
+        {
+            return false;
+        }
+        let inferred = var.upper.iter().skip(var.declared_upper_count);
+        let upper = inferred.clone().filter_map(ivar).find(|&i| i >= start);
+        let mut concrete = inferred.filter(|t| proper(t) && !is_object(t));
+        matches!(concrete.next(), Some(Type::Object(_) | Type::Variable(..)))
+            && concrete.next().is_none()
+            && upper.is_some_and(|i| {
+                let input = &self.vars[i];
+                input.upper.iter().all(is_object) && input.lower.iter().any(proper)
+            })
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
@@ -2077,7 +2100,15 @@ pub(super) fn argument_target_uncached(
     // before fixing the enclosing input at its first lower bound. A
     // nullary callback has no input constraints of its own. Only a
     // variable that actually flows to its result can influence the call.
-    let values = if nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+    let open_argument = original_vars == 1 && !recursive_result && prefix.is_empty()
+        && matches!(args, [Expr::Call(..), Expr::Call(..)])
+        && target.is_some_and(|t| matches!(t.direct_arguments(), [Type::Extends(_)]))
+        && matches!(result_type.direct_arguments(), [r] if *r == f)
+        && params.get(1).is_some_and(|p| {
+            matches!(p.direct_arguments(), [Type::Super(a)] if **a == f)
+        })
+        && ivar(&f).is_some_and(|i| solver.open_lower_with_sibling(i, original_vars));
+    let values = if open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
         && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))

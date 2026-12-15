@@ -6089,3 +6089,44 @@ class Test {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
     }
 }
+
+#[test]
+fn a_lifted_consumer_accepts_the_upper_target_of_a_sibling_argument() {
+    let output = compare_program(
+        "consumer-sibling-target",
+        r#"package demo;
+import java.util.List;
+class Main {
+    static class Field<A> {}
+    static <X> X any() { return null; }
+    static <X> Field<X> field(X x) { return new Field<>(); }
+    static <A> Field<A> sup(A a, Field<? super A> f) { return new Field<>(); }
+    static <A> List<A> add(A a, List<? super A> xs) { return List.of(); }
+    static <Q> Field<? extends Integer> test(Q q) { return sup(any(), field(q)); }
+    public static void main(String[] args) {
+        Field<? extends Integer> a = sup(any(), field((String) null));
+        List<? extends Integer> b = add(any(), List.of("s"));
+        System.out.println(a != null && test("s") != null && b.isEmpty());
+    }
+}"#,
+    );
+    assert_eq!(output, b"true\n");
+}
+
+#[test]
+fn a_second_pair_argument_can_also_constrain_the_consumer() {
+    let workspace = Workspace::new("consumer-pair-constraint");
+    let source = workspace.0.join("Bad.java");
+    std::fs::write(&source, r#"class Bad {
+    static class Field<A> {}
+    static class Pair<A,B> {}
+    static <X> X any() { return null; }
+    static <X,Y> Pair<X,Y> pair(X x, Y y) { return null; }
+    static <A> Field<A> both(A x, Pair<? super A,A> pair) { return null; }
+    Field<? extends Integer> demand() { return both(any(), pair("x", any())); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
