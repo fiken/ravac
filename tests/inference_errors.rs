@@ -3,6 +3,42 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_recursive_callback_results_conflict_with_fresh_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class Linked {
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Runnable x) {}
+    void a() { pick(link(num(), null, x -> thru(nums()))); }
+    void b() { pick(link(num(), null, x -> bounded(num()))); }
+    void c() { pick(link(num(), null, x -> bounded(nums()))); }
+    void d() { pick(link(num(), null, x -> id(id(nums())))); }
+    void e() { pick(link(arr(), null, x -> bounded(null))); }
+    void valid() { pick(link(num(), null, x -> id(val()))); }
+}
+"#;
+    let errors = compare_diagnostics("linked-recursive", &[("Linked.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, V,X"));
+    assert!(errors.contains("compiler.misc.incompatible.arg.types.in.lambda"));
+    assert!(errors.contains("10 errors"), "{errors}");
+    let workspace = common::Workspace::new("linked-recursive-plain");
+    std::fs::write(workspace.0.join("Linked.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Linked.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn recursive_supplier_result_uses_nearest_concrete_sibling() {
     let source = r#"import java.util.List;
 import java.util.function.Supplier;

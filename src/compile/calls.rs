@@ -4349,6 +4349,11 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         if self.pool.emitting && !self.probing_types
+            && self.report_linked_argument(owner, receiver, methods, original)?
+        {
+            return Ok(None);
+        }
+        if self.pool.emitting && !self.probing_types
             && let [method] = &*methods
             && (self.report_chain_target_failure(owner, receiver, method, original, context, offset)?
                 || self.report_supplier_failure(owner, receiver, method, original, offset)?)

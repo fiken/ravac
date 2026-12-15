@@ -1292,6 +1292,98 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 }
 
+// A recursive input to T can leave U and V fresh in
+// <T, U extends T, V extends U> V link(T, U, Function<U,V>).
+// Check a callback independent of U before substituting its bound.
+pub(in crate::compile) fn linked_result_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<(String, String)> {
+    let [input @ Expr::Call(_, _, inner, None, _), Expr::Null, Expr::Lambda(l)] = args else { return None; };
+    if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
+        || l.params.len() != 1 || !l.explicit_types.is_empty()
+    {
+        return None;
+    }
+    let LambdaBody::Value(body) = &l.body else { return None };
+    let mut leaf = &body.expr;
+    loop {
+        let Expr::Call(None, _, args, None, _) = leaf else { return None };
+        match args.as_slice() {
+            [] | [Expr::Null] => break,
+            [arg] => leaf = arg,
+            _ => return None,
+        }
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let [first, other, last] = params.as_slice() else { return None; };
+    let r = ivar(&result)?;
+    let mid = solver.declared_parent(r)?;
+    let t = solver.declared_parent(mid)?;
+    let (_, inputs, output) = ctx.functional_signature(last).ok()?;
+    if !(t < mid && mid < r) || ivar(first) != Some(t) || ivar(other) != Some(mid)
+        || inputs.as_slice() != std::slice::from_ref(other) || output != result
+        || !solver.vars[t].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+    {
+        return None;
+    }
+    let own = solver.vars.len();
+    solver.argument(ctx, input, first)?;
+    let start = solver.vars.len();
+    if !solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
+        i >= own && solver.vars[i].recursive_upper(i) && solver.vars[i].lower.is_empty()
+    }) {
+        return None;
+    }
+    solver.argument(ctx, &body.expr, &result)?;
+    solver.incorporate_declared(0..own)?;
+    if !solver.deferred.is_empty() || solver.vars[r].lower.iter().any(proper) {
+        return None;
+    }
+    let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
+    if bad < start { return None; }
+    // A fresh V can still acquire interface bounds. A second class
+    // bound on the lifted result conflicts with the fresh chain.
+    let failed = solver.vars[r].lower.iter().filter_map(ivar)
+        .filter(|&i| i >= start && i <= bad).max()?;
+    if !solver.vars[failed].upper.iter().any(|t| {
+        !is_object(t) && t.declared_name()
+            .and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE == 0)
+    }) {
+        return None;
+    }
+    // Keep the original bounds of the supplier invocation and the
+    // formal V, excluding bounds inherited through T and U.
+    let keep_object = solver.vars.iter_from(start)
+        .any(|v| v.upper.iter().take(v.declared_upper_count).any(is_object));
+    let mut upper = solver.vars[failed].upper.iter()
+        .filter(|u| !ivar(u).is_some_and(|i| i < start) && (keep_object || !is_object(u)))
+        .cloned().collect::<Vec<_>>();
+    upper.push(inference(r));
+    solver.vars[failed].upper = upper.into();
+    solver.failure = Some((failed, Bound::Upper, Bound::Upper));
+    let reason = solver.format_failure(false, ctx.diagnostics.is_none())?;
+    // Only the variables that actually reached the callback result
+    // occur in the lambda diagnostic. For <X extends Number,Y extends X>
+    // Y nums(), X may already have been resolved to Number.
+    for i in start..solver.vars.len() {
+        if !solver.vars[r].lower.contains(&inference(i)) {
+            solver.vars[i].name.clear();
+        }
+    }
+    let lambda = if ctx.diagnostics.is_some() {
+        argument_inference_error(&solver.vars, false,
+            "(compiler.misc.incompatible.arg.types.in.lambda)".into())
+    } else {
+        incompatible_lambda(&mut solver)?
+    };
+    Some((reason, lambda))
+}
+
 // For <T, U extends T, V extends U>, resolving an implicit callback
 // from U or V to U can lose the target on V. Check the fresh bounds
 // in declaration order before using a standalone argument type.
@@ -1423,8 +1515,16 @@ pub(in crate::compile) fn fresh_callback_error(
 fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
-    for (_, decl) in &origins {
-        clauses.formals(solver.classes, *decl);
+    for (range, decl) in &origins {
+        if range.clone().all(|i| !solver.vars[i].name.is_empty()) {
+            clauses.formals(solver.classes, *decl);
+            continue;
+        }
+        for i in range.clone() {
+            if !solver.vars[i].name.is_empty() {
+                clauses.variable(solver.classes, &solver.vars[i].name, *decl);
+            }
+        }
     }
     for (range, decl) in &origins {
         for i in range.clone() {

@@ -2365,6 +2365,46 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
+    pub(super) fn report_linked_argument(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &[Candidate<'a>],
+        args: &[Expr],
+    ) -> Result<bool> {
+        let [arg @ Expr::Call(site, name, inner, None, Some(call))] = args else { return Ok(false) };
+        if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Null, Expr::Lambda(_)]) {
+            return Ok(false);
+        }
+        let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
+        // A generic selector may still contribute its own bounds.
+        if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
+            return Ok(false);
+        }
+        let Some(method) = methods.iter().find(|m| matches!(m.params.as_slice(), [p] if infer::is_object(p)))
+            else { return Ok(false); };
+        let Some((ty, methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
+        let [callee] = methods.as_slice() else { return Ok(false) };
+        let Some((reason, lambda)) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
+            else { return Ok(false) };
+        if self.diagnostics.is_none() {
+            self.plain_call_error(call.arguments, lambda, "compiler.err.prob.found.req")?;
+        } else {
+            let argument = Argument {
+                expr: Some(arg),
+                display: Some(ArgumentDisplay::Text("<any>".into())),
+                nested_error: Some(Inapplicable::deferred_argument(reason, false)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(call.arguments, BodyError::Inference(lambda, String::new()))?;
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn report_chain_target_failure(
         &mut self,
         owner: &'a Class,
