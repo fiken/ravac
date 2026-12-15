@@ -1259,6 +1259,11 @@ fn chain_callback(
         // through the lambda parameter. A forwarding invocation also
         // needs the simple signature for which the caller can widen
         // matching fresh bounds when attributing the lambda.
+        // A second T supplied by an unconstrained factory also adds no
+        // lower bound for V -> U. Keep the ordinary check for mixed
+        // prefixes, multiple results and variable arity factories.
+        let repeated = matches!(params, [_, p] if ivar(p) == Some(input))
+            && matches!(inputs.as_slice(), [p] if ivar(p) == Some(result));
         let independent = || {
             if ctx.generic_overload || !lambda.explicit_types.is_empty() || lambda.params.len() != 1
                 || !matches!(inputs.as_slice(), [p] if ivar(p) == Some(result))
@@ -1268,6 +1273,10 @@ fn chain_callback(
             let results = specificity::lambda_results(lambda);
             let simple = solver.vars.len() == 3
                 && matches!(results.as_slice(), [e] if sole_non_null_result(e).is_some());
+            if repeated && (!simple || !solver.vars[input].upper.iter().all(is_object)
+                || recursive_factory(ctx, &prefix[0]).is_none()) {
+                return false;
+            }
             results.iter().all(|e| {
                 specificity::all_results(e, &mut |part| {
                     if matches!(part, Expr::Null) { return true; }
@@ -1282,6 +1291,8 @@ fn chain_callback(
                             return false;
                         }
                         ChainResult::FixedNullary
+                    } else if repeated {
+                        ChainResult::FixedNullary
                     } else {
                         ChainResult::Nullary
                     };
@@ -1295,7 +1306,7 @@ fn chain_callback(
             || !nullary
             || !prefix.iter().zip(params).skip(1).all(|(arg, param)| {
                 matches!(arg, Expr::Null)
-                    || ivar(param) == Some(mid) && unconstrained_chain_input(ctx, arg)
+                    || (ivar(param) == Some(mid) || repeated) && unconstrained_chain_input(ctx, arg)
             })
         {
             return false;
@@ -1472,6 +1483,19 @@ enum ChainSite<'a> {
     Argument(&'a Type),
 }
 
+fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    let Expr::Call(receiver, name, inner, None, _) = first else { return None };
+    if !inner.is_empty() { return None; }
+    let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
+    let [factory] = methods.as_slice() else { return None };
+    let mut input = Solver::new(ctx.classes);
+    let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
+    if input.vars.len() != 1 || ivar(&method.result) != Some(0) || !input.vars[0].recursive_upper(0) {
+        return None;
+    }
+    Some(input)
+}
+
 // Attribute the single result in the lambda's own scope. A call such
 // as id(x) forwards that type, whereas low(x) can have a fresh subtype
 // that still depends on its target.
@@ -1482,15 +1506,7 @@ fn fits_recursive_input(
     inputs: &[Type],
     sam: &Method,
 ) -> Option<bool> {
-    let Expr::Call(receiver, name, inner, None, _) = first else { return None };
-    if !inner.is_empty() { return None; }
-    let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
-    let [factory] = methods.as_slice() else { return None };
-    let mut input = Solver::new(ctx.classes);
-    let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
-    if input.vars.len() != 1 || ivar(&method.result) != Some(0) || !input.vars[0].recursive_upper(0) {
-        return None;
-    }
+    let input = recursive_factory(ctx, first)?;
     let results = specificity::lambda_results(lambda);
     let [expr] = results.as_slice() else { return None };
     let mut part = sole_non_null_result(expr)?;

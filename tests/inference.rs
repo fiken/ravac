@@ -8105,6 +8105,29 @@ public class Main {
 }
 
 #[test]
+fn an_unconstrained_second_parent_does_not_narrow_the_callback() {
+    let output = compare_program("inverse-repeat-parent", r#"package demo;
+import java.util.List;
+import java.util.function.Function;
+public class Main {
+    static <X extends List<Integer>> X integers() { return null; }
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X comparable() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <T, U extends T, V extends U> V call(T t, T other, Function<V,U> f) { return null; }
+    static String accept(Object x) { return "ok"; }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(comparable(), any(), x -> first(list(), null))));
+        System.out.println(accept(call(integers(), any(), x -> first(list(), null))));
+    }
+}"#);
+    assert_eq!(output, b"object\nok\n");
+}
+
+#[test]
 fn forwarded_interface_factories_widen_inverse_wildcard_callbacks() {
     let output = compare_program("inverse-wildcard-factories", r#"package demo;
 import java.util.Set;
