@@ -2554,6 +2554,7 @@ pub(in crate::compile) fn applicability_error(
     if failed {
         if site != InferenceSite::Diamond
             && let Some(reason) = fresh.declared_bound_error(&params, actual)
+                .or_else(|| solver.declared_equality_error())
         {
             return Some(ApplicabilityError::Reason(reason));
         }
@@ -2567,6 +2568,35 @@ pub(in crate::compile) fn applicability_error(
 }
 
 impl Solver<'_, '_, '_> {
+    // For S extends U, javac checks the proper lower bound from S's
+    // equality before propagating U's equality back to S. It then adds
+    // the declared lower bound S, which retains its name in the error.
+    fn declared_equality_error(&self) -> Option<String> {
+        let (i, Bound::Eq, kind) = self.failure? else { return None };
+        let (s, u) = match kind {
+            Bound::Upper => (i, self.declared_parent(i)?),
+            Bound::Lower => (ivar(self.vars[i].lower.first()?)?, i),
+            _ => return None,
+        };
+        let (child, parent) = (&self.vars[s], &self.vars[u]);
+        if self.declared_parent(s) != Some(u)
+            || child.eq.len() != 1 || !proper(&child.eq[0])
+            || parent.eq.len() != 1 || !proper(&parent.eq[0])
+            || !parent.upper.iter().all(is_object)
+            || parent.lower.len() != 2
+            || ivar(&parent.lower[0]) != Some(s)
+            || parent.lower[1] != child.eq[0]
+            || self.clone().subtype(&child.eq[0], &parent.eq[0]).is_ok()
+        {
+            return None;
+        }
+        let mut report = self.clone();
+        report.vars[u].lower.reverse_from(0);
+        report.trace = Some(Box::default());
+        report.failure = Some((u, Bound::Eq, Bound::Lower));
+        report.failure_message()
+    }
+
     /// javac incorporates the argument bounds of a sole variable `T extends C<T>` or
     /// `T extends C<? super T>` only after all of them: the declared bound derives a bound
     /// from each lower bound, newest first, before the first lower bound is checked against

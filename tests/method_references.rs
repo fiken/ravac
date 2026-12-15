@@ -1403,3 +1403,25 @@ class Test<T> {
     assert!(errors.contains("kindname.method, m, Test.A<? super java.lang.Integer>"));
     assert!(errors.contains("compiler.misc.type.captureof"));
 }
+
+#[test]
+fn linked_reference_equalities_name_the_declared_lower_bound() {
+    compare_diagnostics(
+        "mref-linked-equalities",
+        &[("Main.java", r#"import java.util.List;
+import java.util.function.*;
+class Main {
+    static <S extends U, U> List<S> f(List<S> a, List<U> b) { return a; }
+    <U, S extends U> List<S> g(List<U> a, List<S> b) { return b; }
+    static <S extends U, U extends Number> void bounded(List<S> a, List<U> b) {}
+    <T> void test(List<String> s, List<Integer> i, List<Number> n) {
+        BinaryOperator<List<? super T>> captures = Main::f;
+        BiFunction<List<Integer>, List<String>, Object> bound = this::g;
+        BiFunction<List<Integer>, List<Number>, Object> valid = Main::f;
+        f(s, i);
+        bounded(s, n);
+    }
+}"#)],
+        &[],
+    );
+}

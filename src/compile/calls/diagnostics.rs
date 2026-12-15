@@ -3752,6 +3752,7 @@ impl<'a> Context<'a, '_> {
                     names.add(self.classes, param);
                 }
             }
+            let before = names.capture_count();
             for arg in arguments {
                 let shown = match &arg.display {
                     _ if deferred_display(arg) => None,
@@ -3761,6 +3762,11 @@ impl<'a> Context<'a, '_> {
                 if let Some(ty) = shown {
                     names.add(self.classes, ty);
                 }
+            }
+            // A reference displays the original descriptor arguments. Its
+            // internal captures are first seen in the reason for rejection.
+            if shown.is_some() {
+                names.truncate_captures(before);
             }
 
             let visible = |m: &Candidate<'_>| {
