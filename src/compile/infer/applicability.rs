@@ -1186,6 +1186,27 @@ fn unconstrained_chain_input(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
         && solver.vars[r].upper.iter().all(is_object))
 }
 
+// A trailing unbounded parameter absent from the invocation's inputs
+// does not constrain the three variables of the callback chain.
+fn simple_callback_vars(
+    solver: &Solver<'_, '_, '_>,
+    own: usize,
+    result: usize,
+    params: &[Type],
+) -> bool {
+    if own == 3 { return true; }
+    if own < 3 || result != 2 || !solver.vars.iter_from(3).take(own - 3).all(|v| {
+        v.upper.iter().all(is_object) && v.lower.is_empty() && v.eq.iter().all(is_object)
+    }) {
+        return false;
+    }
+    !params.iter().any(|p| {
+        let mut used = false;
+        visit(p, &mut |i| used |= i >= 3);
+        used
+    })
+}
+
 fn chain_callback(
     ctx: &Context<'_, '_>,
     args: &[Expr],
@@ -1271,7 +1292,7 @@ fn chain_callback(
                 return false;
             }
             let results = specificity::lambda_results(lambda);
-            let simple = solver.vars.len() == 3
+            let simple = simple_callback_vars(solver, solver.vars.len(), result, &sig.params)
                 && matches!(results.as_slice(), [e] if sole_non_null_result(e).is_some());
             if repeated && (!simple || !solver.vars[input].upper.iter().all(is_object)
                 || recursive_factory(ctx, &prefix[0]).is_none()) {
@@ -1282,10 +1303,13 @@ fn chain_callback(
                     if matches!(part, Expr::Null) { return true; }
                     let direct = matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty());
                     if !simple && !direct { return false; }
-                    let mode = if !direct && formal.direct_wildcard().is_some() {
-                        // With wildcard parameters a branch can select its own
-                        // target. Only widen matching interface bounds here.
+                    let extra = solver.vars.len() > 3;
+                    let mode = if !direct && (extra || formal.direct_wildcard().is_some()) {
+                        // A branch may select a separate target. In the
+                        // extended chain keep a concrete first bound too.
                         if !matches!(e, Expr::Call(..))
+                            || extra && (!solver.vars[input].upper.iter().all(is_object)
+                                || recursive_factory(ctx, &prefix[0]).is_none())
                             || !forwarded_chain_result(ctx, &prefix[0], ChainResult::FixedNullary)
                         {
                             return false;
@@ -2984,9 +3008,10 @@ pub(super) fn argument_target_uncached(
         // For V -> U with V extends U extends T, two independent
         // interface bounds can be widened together. A lambda returning
         // a nullary call does not use its parameter to constrain U.
-        if original_vars == 3 && args.len() == 1 && implicit_lambda(arg)
+        if original_vars >= 3 && args.len() == 1 && implicit_lambda(arg)
             && target.is_none_or(is_object)
             && let Some(result) = ivar(&result_type)
+            && simple_callback_vars(&solver, original_vars, result, &params)
             && let Some(mid) = solver.declared_parent(result)
             && let Some(input) = solver.declared_parent(mid)
             && input < mid && mid < result && params.first().and_then(ivar) == Some(input)
@@ -2998,8 +3023,8 @@ pub(super) fn argument_target_uncached(
             && let results = specificity::lambda_results(l)
             && let [expr] = results.as_slice()
             && let Some(part) = sole_non_null_result(expr)
-            && (f.direct_wildcard().is_none() || matches!(expr, Expr::Call(..)))
-            && forwarded_chain_result(ctx, part, if f.direct_wildcard().is_some() {
+            && (original_vars == 3 && f.direct_wildcard().is_none() || matches!(expr, Expr::Call(..)))
+            && forwarded_chain_result(ctx, part, if original_vars > 3 || f.direct_wildcard().is_some() {
                 ChainResult::FixedNullary
             } else {
                 ChainResult::Nullary

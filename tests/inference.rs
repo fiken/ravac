@@ -8105,6 +8105,33 @@ public class Main {
 }
 
 #[test]
+fn an_unused_trailing_type_parameter_preserves_callback_selection() {
+    let output = compare_program("unused-chain-variable", r#"package demo;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+public class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Set<X>> X set() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> X forward(X x) { return x; }
+    static <T, U extends T, V extends U, W> V call(T t, U u, Function<V,U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(Integer x) { return "integer"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(task(), any(), x -> forward(text()))));
+        System.out.println(choose(call(list(), any(), x -> { return id(set()); })));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\n");
+}
+
+#[test]
 fn an_unconstrained_second_parent_does_not_narrow_the_callback() {
     let output = compare_program("inverse-repeat-parent", r#"package demo;
 import java.util.List;
