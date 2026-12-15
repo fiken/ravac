@@ -80,17 +80,37 @@ impl Solver<'_, '_, '_> {
         })
     }
 
+    // In <X,Y extends X> Y low(X arg), X may be a common supertype of
+    // the callback result Y and a recursive variable contributed by arg.
+    // X itself does not have to be a subtype of the result.
+    fn separate_output(&self, result: usize, output: usize) -> bool {
+        self.vars[output].lower.is_empty()
+            && self.vars[result].lower.contains(&inference(output))
+    }
+
+    fn separate_input(&self, result: usize, input: usize, start: usize) -> bool {
+        self.vars[input].recursive_upper(input)
+            && !self.vars[result].lower.contains(&inference(input))
+            && self.vars[input].upper.iter().filter_map(ivar).any(|parent| {
+                parent >= start && self.vars[parent].lower.iter().filter_map(ivar).any(|output| {
+                    self.declared_parent(output) == Some(parent)
+                        && self.separate_output(result, output)
+                })
+            })
+    }
+
     // A recursive result fixed by equality, an already lifted variable
     // without its declaration, or a narrower class bound still needs
     // the ordinary applicability check against the callback input.
-    fn fixed_callback_result(&self, start: usize, target: &Type) -> bool {
+    fn fixed_callback_result(&self, start: usize, target: &Type, result: Option<usize>) -> bool {
         self.vars.iter_from(start).enumerate().any(|(i, var)| {
             var.declared_upper_count == 0
                 || var.recursive_upper(start + i) && var.eq.iter().any(proper)
                 || var.upper.iter().take(var.declared_upper_count).any(|bound| {
                     matches!(bound, Type::Object(name) if !is_object(bound)
                         && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
-                        && !self.assignable(target, bound))
+                        && !self.assignable(target, bound)
+                        && !result.is_some_and(|r| self.separate_input(r, start + i, start)))
                 })
         })
     }
@@ -1718,7 +1738,7 @@ pub(super) fn argument_target_uncached(
     let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
     if let Some(target) = dependent
         && (failed.as_ref().is_none_or(|failures| !failures.is_empty())
-            || attempt.fixed_callback_result(solver.vars.len(), target))
+            || attempt.fixed_callback_result(solver.vars.len(), target, None))
     {
         attempt = solver.clone();
         failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
@@ -1800,6 +1820,17 @@ pub(super) fn argument_target_uncached(
     let recursive_result = matches!(arg, Expr::Call(..))
         && solver.vars.iter_from(original_vars).enumerate()
             .any(|(n, var)| var.recursive_upper(original_vars + n));
+    // A proper argument or an equality below the result would constrain
+    // the callback independently. Check before solving, as resolution
+    // introduces its own equalities even when it fails later.
+    let callback_target = target.filter(|t| !is_object(t) && implicit_lambda(arg)
+        && args.len() == 1 && !prefix.is_empty() && ctx.argument_call.is_some());
+    let open_lower = matches!(callback_target, Some(Type::Object(_)))
+        && ivar(&result_type).is_some_and(|r| solver.declared_parent(r).is_some()
+            && solver.vars[r].lower.iter().all(|b| {
+                ivar(b).is_some_and(|i| i >= original_vars && solver.vars[i].eq.is_empty()
+                    && solver.declared_parent(i).and_then(|p| solver.declared_parent(p)).is_none())
+            }));
     // Resolve a lifted, unbounded lower variable against the target
     // before fixing the enclosing input at its first lower bound. A
     // nullary callback has no input constraints of its own. Only a
@@ -1819,11 +1850,11 @@ pub(super) fn argument_target_uncached(
         // A lifted recursive lambda result can conflict with the enclosing
         // invocation even though the callback already has a proper target.
         // Verify the whole lambda against that target before giving up.
-        if implicit_lambda(arg) && args.len() == 1 && !prefix.is_empty()
-            && ctx.argument_call.is_some()
-            && let Some(target) = target.filter(|t| !is_object(t))
+        if let Some(target) = callback_target
             && solver.vars.iter_from(original_vars).enumerate()
                 .any(|(n, v)| v.recursive_upper(original_vars + n))
+            && let Some(result) = ivar(&result_type)
+            && solver.declared_parent(result).is_some()
             && solver.vars.iter_from(original_vars).enumerate().all(|(n, v)| {
                 v.recursive_upper(original_vars + n)
                     || v.upper.iter().take(v.declared_upper_count).all(|b| {
@@ -1832,16 +1863,18 @@ pub(super) fn argument_target_uncached(
                         // can impose independent constraints on that result.
                         is_object(b) || ivar(b).is_some_and(|i| {
                             i >= original_vars
-                                && ivar(&result_type).is_some_and(|r| solver.vars[r].lower.contains(b))
+                                && (solver.vars[result].lower.contains(b)
+                                    || open_lower && solver.separate_output(result, original_vars + n)
+                                        && solver.vars[i].lower.iter().filter_map(ivar)
+                                            .any(|j| solver.vars[j].recursive_upper(j)))
                                 && solver.vars[i].lower.iter().filter_map(ivar).all(|j| {
                                     solver.vars[j].recursive_upper(j) || solver.declared_parent(j).is_some()
                                 })
                         })
                     })
             })
-            && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
             && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
-            && !solver.fixed_callback_result(original_vars, target)
+            && !solver.fixed_callback_result(original_vars, target, open_lower.then_some(result))
         {
             let formal = uncapture(&solver.instantiate(&f), arg);
             if proper(&formal) && ctx.accepts_target(arg, &formal) {

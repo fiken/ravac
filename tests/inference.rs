@@ -5277,22 +5277,51 @@ fn callback_result_uses_only_its_own_constraints_for_overload_selection() {
     let output = compare_program(
         "callback-result-overload",
         r#"package demo;
-import java.util.function.Supplier;
+import java.util.function.*;
 class Main {
     static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <X, Y extends X> X forward(X x) { return x; }
     static <X, Y> Y consume(X arg) { return null; }
     static <T, U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
     static <T, U extends T, V extends U> V chain(T t, Supplier<V> f) { return f.get(); }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<U, V> f) { return f.apply(u); }
     static String pick(String s) { return "string"; }
     static String pick(Object o) { return "object"; }
     public static void main(String[] args) {
         System.out.println(pick(feed(1, () -> consume(num()))));
         System.out.println(pick(chain(1, () -> consume(num()))));
+        System.out.println(pick(link("s", null, x -> forward(low(num())))));
+        System.out.println(pick(link("s", null, x -> forward(low(list())))));
     }
 }
 "#,
     );
-    assert_eq!(output, b"string\nobject\n");
+    assert_eq!(output, b"string\nobject\nstring\nstring\n");
+}
+
+#[test]
+fn a_concrete_lower_bound_on_the_callback_result_still_rejects_the_overload() {
+    let workspace = Workspace::new("callback-result-concrete-bound");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, r#"
+import java.util.function.Function;
+class Bad {
+    static <X extends Enum<X>> X num() { return null; }
+    static <X, Y extends X> Y second(X x, Y y) { return y; }
+    static <T, U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    static void test() { pick(link(null, null, x -> second(num(), 1))); }
+}
+"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
 }
 
 #[test]
