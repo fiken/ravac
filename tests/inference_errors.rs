@@ -3305,3 +3305,27 @@ fn lifted_argument_conflicts_are_reported_on_the_target_variable() {
     assert_eq!(errors.matches("compiler.misc.incompatible.bounds: A,").count(), 3);
     assert_eq!(errors.matches("compiler.misc.lower.bounds: P,java.lang.String").count(), 2);
 }
+
+#[test]
+fn plain_lifted_bounds_distinguish_variables_and_qualified_names() {
+    let source = r#"class Test<T> {
+    static class Field<A> {}
+    static <T> Field<T> field(T x) { return null; }
+    static <T> Field<T> pick(Field<T> f, T x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T> Field<T> same(T t) { return pick(field(t), "s"); }
+    Field<T> outer(T t) { return pick(field(t), "s"); }
+    static Field<java.sql.Date> dates(java.sql.Date p) { return pick(field(p), new java.util.Date()); }
+    static <P> Field<? extends Integer> wild(P p) { return pick(field(p), id(p)); }
+}"#;
+    let errors = compare_diagnostics("lifted-bounds", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds: T,").count(), 4);
+    let workspace = common::Workspace::new("lifted-bounds-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

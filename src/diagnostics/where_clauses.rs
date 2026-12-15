@@ -424,12 +424,20 @@ impl<'a> WhereClauses<'a> {
         ty: &Type,
         scope: Declaration<'_>,
     ) -> String {
-        let ty = crate::syntax::map_variables(ty, &|name, bound| {
+        self.plain_printed(classes, &self.caller_type(classes, ty, scope))
+    }
+
+    pub(crate) fn caller_type(
+        &self,
+        classes: &Classes<'_>,
+        ty: &Type,
+        scope: Declaration<'_>,
+    ) -> Type {
+        crate::syntax::map_variables(ty, &|name, bound| {
             let (declaring, _) = scope.parameter(classes, name)?;
             self.plain_name(name, declaring)
                 .map(|label| Type::Variable(label.into(), bound.clone().into()))
-        });
-        self.plain_printed(classes, &ty)
+        })
     }
 
     fn plain_printer<'c>(&self, classes: &'c Classes<'c>) -> TypePrinter<'c> {

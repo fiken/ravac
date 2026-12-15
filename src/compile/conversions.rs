@@ -479,6 +479,26 @@ impl Context<'_, '_> {
                 )),
                 result => result,
             };
+            // Replay the lifted bounds for the plain diagnostic only when
+            // neither overload selection nor varargs expansion is ambiguous.
+            if result.is_err() && !self.probing_types && !crate::console::raw()
+                && let Some(offset) = offset.filter(|o| self.target_errors.contains_key(o))
+                && let Some(Expr::Call(base, name, args, None, _)) = expr
+                && let Some((site, methods)) = infer::invoked_methods(self, base.as_deref(), name, args)
+                && let [method] = methods.as_slice()
+                && method.flags & VARARGS == 0
+                && let Some((reason, suffix)) = infer::nested_target_error(
+                    self, method, site.as_ref(), args, to, infer::InvocationPhase::Selected { expanded: false },
+                )
+            {
+                let message = crate::messages::text("compiler.err.prob.found.req", &[&reason.replace('\n', "\n    ")]);
+                self.classes.plain_attr_error(offset, format!("{message}{suffix}"), || {
+                    msg!("compiler.err.prob.found.req", self.target_errors[&offset].0)
+                });
+                self.discard(from);
+                self.code.default_value(to);
+                return Ok(());
+            }
             if result.is_err()
                 && !self.probing_types
                 && !crate::console::raw()

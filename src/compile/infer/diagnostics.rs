@@ -285,6 +285,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn format_failure(&self, declared_first: bool, plain: bool) -> Option<String> {
+        self.format_failure_in(declared_first, plain, None)
+    }
+
+    fn format_failure_in(
+        &self,
+        declared_first: bool,
+        plain: bool,
+        context: Option<(&WhereClauses<'c>, Declaration<'c>)>,
+    ) -> Option<String> {
         if let Some(conflict) = &self.uninferred_failure
             && !plain
         {
@@ -341,7 +350,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     shown.push(bound.clone());
                 }
             }
-            shown.iter().map(|b| self.named(b)).collect::<Vec<_>>()
+            shown.iter().map(|b| {
+                if let Some((clauses, caller)) = context {
+                    self.named(&clauses.caller_type(self.classes, b, caller))
+                } else {
+                    self.named(b)
+                }
+            }).collect::<Vec<_>>()
         };
         let first_bounds = list(first);
         let second_bounds = if first != second {
@@ -376,6 +391,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return Some(message);
             }
             let mut printer = printer.plain();
+            let mut names;
+            if context.is_some() {
+                names = crate::diagnostics::names::SimpleNames::new(true);
+                for ty in first_bounds.iter().chain(&second_bounds) {
+                    names.add(self.classes, ty);
+                }
+                printer = printer.names(&names);
+            }
             let first_types = printer.print_types(&first_bounds);
             if first == second {
                 let key = format!("compiler.misc.incompatible.{}.bounds", key(first));
@@ -413,20 +436,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn failure_clauses_with_labels(&mut self, plain: bool) -> Option<WhereClauses<'c>> {
+        self.failure_clauses_in(plain, None)
+    }
+
+    fn failure_clauses_in(&mut self, plain: bool, caller: Option<Declaration<'c>>) -> Option<WhereClauses<'c>> {
         let mut clauses = WhereClauses::default();
         if plain || self.classes.where_clauses || self.classes.disambiguate_tvars {
             let trace = self.trace.as_ref()?;
             let (failed, first, second) = self.failure?;
-            let mut collect = |i: usize| {
+            let collect = |clauses: &mut WhereClauses<'c>, i: usize| {
                 if let Some(scope) = trace.declaration(i) {
                     clauses.variable(self.classes, &self.vars[i].name, scope);
                 }
             };
-            collect(failed);
+            collect(&mut clauses, failed);
             let var = &self.vars[failed];
             for kind in [first, second] {
                 for ty in var.diagnostic_bounds(kind, false) {
-                    visit(ty, &mut collect);
+                    if let Some(caller) = caller {
+                        clauses.visit(self.classes, ty, caller);
+                    }
+                    visit(ty, &mut |i| collect(&mut clauses, i));
                 }
             }
             if plain || self.classes.disambiguate_tvars {
@@ -1719,6 +1749,9 @@ pub(in crate::compile) fn nested_target_error(
     }
     let mut solver = Solver::new(ctx.classes);
     solver.infer_captures = true;
+    if ctx.diagnostics.is_none() {
+        solver.origins = Some(vec![]);
+    }
     solver.trace = Some(Box::default());
     let MethodType {
         mut params, result, ..
@@ -1781,9 +1814,12 @@ pub(in crate::compile) fn nested_target_error(
                 solver.failure = Some((a, kind, Bound::Lower));
             } else if kind == Bound::Upper
                 && let Some(a) = var.upper.iter().filter_map(ivar).find(|&a| outer(a))
-                && solver.vars[a].eq.iter().any(proper)
             {
-                solver.failure = Some((a, Bound::Eq, Bound::Lower));
+                if solver.vars[a].eq.iter().any(proper) {
+                    solver.failure = Some((a, Bound::Eq, Bound::Lower));
+                } else if solver.vars[a].has_upper_target() {
+                    solver.failure = Some((a, Bound::Upper, Bound::Lower));
+                }
             }
         }
         // javac adds direct arguments before incorporating the bounds
@@ -1800,6 +1836,18 @@ pub(in crate::compile) fn nested_target_error(
             }
             *lower = ordered.into();
         }
+    }
+    if ctx.diagnostics.is_none() {
+        let (a, _, Bound::Lower) = solver.failure? else { return None };
+        if a >= own {
+            return None;
+        }
+        solver.trace.as_mut()?.methods = solver.origins.take()?;
+        let caller = Declaration(ctx.class, Some(ctx.lexical_method));
+        let mut clauses = solver.failure_clauses_in(true, Some(caller))?;
+        clauses.simple_names = true;
+        let message = solver.format_failure_in(false, true, Some((&clauses, caller)))?;
+        return Some((message, clauses.render_plain(ctx.classes)));
     }
     let clauses = solver.failure_clauses()?;
     let suffix = if ctx.classes.where_clauses {
