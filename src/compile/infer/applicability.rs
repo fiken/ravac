@@ -1553,6 +1553,7 @@ fn fits_recursive_input(
         };
     }
     if !matches!(part, Expr::Name(n, _) if lambda.params.contains(n))
+        && !matches!(part, Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null))
         && !matches!(part, Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Boolean(_)
             | Expr::Char(_) | Expr::Float(_) | Expr::Double(_))
     {

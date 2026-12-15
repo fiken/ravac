@@ -8391,3 +8391,26 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn a_forwarded_null_cast_keeps_its_declared_type_in_conditional_overload_selection() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <Z extends Y,Y extends X,X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number n) { return "number"; }
+    static String other(Object o) { return "object"; }
+    static String other(String s) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? apply(value(), x -> id((Integer)null)) : null));
+        System.out.println(other(flag ? apply(value(), x -> id((Integer)null)) : null));
+    }
+}
+"#;
+    let out = compare_program("forwarded-null-cast", source);
+    assert_eq!(out, b"object\nobject\n");
+}
