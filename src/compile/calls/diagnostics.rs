@@ -2509,7 +2509,9 @@ impl<'a> Context<'a, '_> {
             [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
                 if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => {}
             [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => {}
-            [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] if branch.is_some() => {}
+            [Expr::Call(_, _, first, None, _), Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
+                if first.is_empty() && second.is_empty()
+                    && (branch.is_some() || matches!(check, LinkedCheck::Input)) => {}
             _ => return Ok(false),
         }
         let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };

@@ -1542,7 +1542,7 @@ pub(in crate::compile) fn linked_result_failure(
 ) -> Option<LinkedFailure> {
     let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
     let sibling = !matches!(rest, [] | [Expr::Null]);
-    if sibling && (fixed_input || branch.is_none()) { return None; }
+    if sibling && fixed_input { return None; }
     if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || l.params.len() != 1 || !l.explicit_types.is_empty()
     {
@@ -1640,7 +1640,7 @@ pub(in crate::compile) fn linked_result_failure(
     } else { None };
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    let parent = if !fixed_input && branch.is_some()
+    let parent = if !fixed_input
         && matches!(body, Expr::Call(None, _, inner, None, _) if inner.is_empty())
     {
         applicability::parent_callback_variables(ctx, &solver, &sig, args)
@@ -1899,8 +1899,8 @@ pub(in crate::compile) fn linked_result_failure(
         .cloned().collect::<Vec<_>>();
     // The parent of V is fresh on the V -> U path. Other callbacks
     // can retain additional bounds on V from the enclosing overload.
-    let plain_branch = branch.filter(|_| parent.is_some() && ctx.diagnostics.is_none());
-    if plain_branch.is_some() {
+    let plain_parent = parent.is_some() && ctx.diagnostics.is_none();
+    if plain_parent {
         let fresh = format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, r, solver.vars[r].name);
         upper.push(Type::Variable(fresh.into(), object().into()));
     } else {
@@ -1922,8 +1922,9 @@ pub(in crate::compile) fn linked_result_failure(
         argument_inference_error(&solver.vars, false,
             "(compiler.misc.incompatible.arg.types.in.lambda)".into())
     } else {
-        if let Some(key) = plain_branch {
-            let conflict = Some((crate::messages::message(key, &[&reason]), extra));
+        if plain_parent {
+            let detail = if let Some(key) = branch { crate::messages::message(key, &[&reason]) } else { reason };
+            let conflict = Some((detail, extra));
             let (reason, suffix) = plain_lambda_failure(&mut solver, branch, None)?;
             return Some(LinkedFailure::PlainFixed { reason, suffix, conflict });
         }

@@ -23,7 +23,7 @@ class ClassInput {
 }
 
 #[test]
-fn recursive_lambda_result_constrains_parent_inside_a_branch() {
+fn recursive_lambda_result_constrains_parent_in_direct_and_branch_arguments() {
     let source = r#"import java.util.function.Function;
 class Parent {
     static <X extends Enum<X>> X val() { return null; }
@@ -33,6 +33,8 @@ class Parent {
     static String pick(Integer x) { return "specific"; }
     static void consume(String x) {}
     static void test(boolean flag) {
+        consume(pick(call(val(), any(), x -> val())));
+        consume(pick(call(val(), null, x -> val())));
         consume(pick(flag ? call(val(), any(), x -> val()) : null));
         consume(pick(flag ? call(val(), null, x -> val()) : null));
         consume(pick(switch (flag ? 1 : 0) {
@@ -43,7 +45,7 @@ class Parent {
 }"#;
     let errors = compare_diagnostics("branch-parent", &[("Parent.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,java.lang.Enum<X>"));
-    assert!(errors.contains("6 errors"));
+    assert!(errors.contains("10 errors"));
     let w = common::Workspace::new("branch-parent-plain");
     std::fs::write(w.0.join("Parent.java"), source).unwrap();
     for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
