@@ -1421,6 +1421,8 @@ pub(in crate::compile) fn linked_result_failure(
         let Expr::Call(None, _, args, None, _) = leaf else { return None };
         match args.as_slice() {
             [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
+            [Expr::Long(_) | Expr::Double(_) | Expr::Float(_) | Expr::Char(_) | Expr::Boolean(_)]
+                if fixed_input && std::ptr::eq(leaf, body) => break,
             [Expr::Name(n, _)] if fixed_input && l.params.contains(n) => break,
             [Expr::New(ty, a, false, _)] if fixed_input && is_object(ty) && a.values.is_empty() => break,
             [arg] => leaf = arg,
@@ -1431,6 +1433,7 @@ pub(in crate::compile) fn linked_result_failure(
     let direct_factory = fixed_input
         && matches!(body, Expr::Call(None, _, child, None, _) if child.is_empty());
     let mut null_argument = false;
+    let mut fixed_argument = None;
     let subtype_result = if fixed_input && !direct_factory {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
@@ -1447,7 +1450,13 @@ pub(in crate::compile) fn linked_result_failure(
             // variable. The wrapper can still fail on its own upper bounds.
             null_argument = matches!(child.as_slice(), [Expr::Null]);
             if !null_argument && !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
-                return None;
+                if child.len() != 1 || forwarding.vars.len() != 1 || ivar(&sig.result) != Some(0)
+                    || !forwarding.vars[0].upper.iter().all(is_object)
+                {
+                    return None;
+                }
+                let scope = Declaration(wrapper.owner, Some(wrapper.method));
+                fixed_argument = Some((arg, forwarding.vars[0].name.clone(), scope));
             }
             None
         } else {
@@ -1480,6 +1489,43 @@ pub(in crate::compile) fn linked_result_failure(
             || output != sig.result || !matches!(inputs.as_slice(), [ty] if proper(ty))
         {
             return None;
+        }
+        if let Some((arg, name, scope)) = fixed_argument {
+            let actual = match arg {
+                Expr::Name(n, _) if l.params.contains(n) => inputs[0].clone(),
+                Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
+                | Expr::Char(_) | Expr::Boolean(_) | Expr::New(..) => ctx.evidence(arg)?,
+                _ => return None,
+            };
+            // For id(x) the lower bound on the forwarded result has to meet
+            // the recursive input bounds. An unchecked conversion still admits
+            // a solution. Diagnose the original operand before boxing.
+            let factory = applicability::recursive_factory(ctx, input)?;
+            let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
+            if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
+                return None;
+            }
+            if ctx.diagnostics.is_none() {
+                use crate::messages::message;
+                let mut clauses = WhereClauses::default();
+                let owner = Declaration(method.owner, Some(method.method));
+                clauses.variable(ctx.classes, &name, scope);
+                let bounds = [solver.named(&inference(t)), object(), solver.named(&inference(mid))];
+                let to = clauses.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, bounds);
+                let label = clauses.plain_name(&name, scope).unwrap_or(name);
+                let from = clauses.plain_print(ctx.classes, &actual, owner);
+                let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
+                let mut reason = message("compiler.misc.infer.no.conforming.assignment.exists", &[&label, &detail]);
+                if let Some(key) = branch {
+                    reason = message(key, &[&reason]);
+                }
+                let mut text = message("compiler.err.prob.found.req", &[&reason]);
+                text.push_str(&clauses.render_plain(ctx.classes));
+                return Some((text.clone(), text, false));
+            }
+            let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
+            let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {from}, {name}))");
+            return Some((reason.clone(), reason, false));
         }
         (t, mid, r)
     } else {

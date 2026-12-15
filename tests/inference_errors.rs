@@ -4183,3 +4183,40 @@ class NullWrap {
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,java.lang.Object,U,T,java.lang.Number"));
     assert!(errors.contains("4 errors"), "{errors}");
 }
+
+#[test]
+fn fixed_callback_checks_the_unboxed_operand_against_recursive_input_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Proof {
+    interface H<S> {}
+    static class Raw implements H {}
+    static <X extends H<? super X>> X hs() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static <T,U extends T,V extends U> V raw(T t, Function<Raw,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad(boolean b) {
+        pick(apply(list(), x -> id(new Object())));
+        pick(b ? apply(list(), x -> id(1)) : null);
+        pick(apply(list(), x -> id(x)));
+        pick(apply(list(), x -> id(1L)));
+    }
+    @SuppressWarnings("unchecked")
+    void accepted() { pick(raw(hs(), x -> id(x))); }
+}
+"#;
+    let errors = compare_diagnostics("callback-fixed-argument", &[("Proof.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, X"));
+    assert!(errors.contains("8 errors"), "{errors}");
+    let w = common::Workspace::new("callback-fixed-argument-plain");
+    std::fs::write(w.0.join("Proof.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).arg("Proof.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        output.stderr
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

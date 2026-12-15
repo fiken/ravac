@@ -351,6 +351,23 @@ impl<'a> WhereClauses<'a> {
             .map(|ordinal| format!("{}#{ordinal}", self.variables[index].0))
     }
 
+    /// In an argument mismatch the wrapper's fresh result extends the fresh
+    /// callback result. Their declared counterparts have separate ordinals.
+    pub(crate) fn plain_fresh_chain(
+        &mut self, classes: &'a Classes<'_>, scope: Declaration<'a>, name: &str,
+        result: &str, bounds: [Type; 3],
+    ) -> String {
+        let i = self.variables.len();
+        self.variables.push((name.to_owned(), Type::Void, Origin::Fresh(i.to_string())));
+        self.variables.push((result.to_owned(), Type::Void, Origin::Fresh((i + 1).to_string())));
+        self.formals(classes, scope);
+        let parent = self.plain_label(i + 1).unwrap_or_else(|| result.to_owned());
+        let upper = self.plain_type(&Type::Intersection(bounds.into()), scope);
+        self.variables[i].1 = Type::Variable(parent.into(), upper.clone().into());
+        self.variables[i + 1].1 = upper;
+        self.plain_label(i).unwrap_or_else(|| name.to_owned())
+    }
+
     /// A failed conversion between fresh variables can mention the
     /// declaration of the second variable in the bounds of the first.
     /// Register both before assigning the ordinals in those bounds.

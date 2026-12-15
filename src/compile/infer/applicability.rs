@@ -1507,7 +1507,7 @@ enum ChainSite<'a> {
     Argument(&'a Type),
 }
 
-fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
     if !inner.is_empty() { return None; }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
