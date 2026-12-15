@@ -1673,26 +1673,28 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
 
 // A flag or a comparison with null does not constrain the callback
 // parameter. Only follow branches whose bodies consist of returns.
+fn isolated_condition(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Boolean(_) => true,
+        Expr::Name(name, _) => name != param,
+        Expr::Compare(a, Compare::Eq | Compare::Ne, b, _) =>
+            matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))),
+        _ => false,
+    }
+}
+
+fn isolated_result(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Null | Expr::Name(..) | Expr::Call(..) => true,
+        Expr::Conditional(test, a, b, _) => isolated_condition(test, param) && isolated_result(a, param) && isolated_result(b, param),
+        _ => false,
+    }
+}
+
 fn isolated_returns(body: &[Statement], param: &str) -> bool {
-    fn condition(expr: &Expr, param: &str) -> bool {
-        match expr {
-            Expr::Boolean(_) => true,
-            Expr::Name(name, _) => name != param,
-            Expr::Compare(a, Compare::Eq | Compare::Ne, b, _) =>
-                matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))),
-            _ => false,
-        }
-    }
-    fn simple(expr: &Expr, param: &str) -> bool {
-        match expr {
-            Expr::Null | Expr::Name(..) | Expr::Call(..) => true,
-            Expr::Conditional(test, a, b, _) => condition(test, param) && simple(a, param) && simple(b, param),
-            _ => false,
-        }
-    }
     body.iter().all(|stmt| match &stmt.kind {
-        Stmt::Return { value: Some(value), .. } => simple(&value.expr, param),
-        Stmt::If(test, a, b, _) => condition(test, param) && isolated_returns(a, param) && isolated_returns(b, param),
+        Stmt::Return { value: Some(value), .. } => isolated_result(&value.expr, param),
+        Stmt::If(test, a, b, _) => isolated_condition(test, param) && isolated_returns(a, param) && isolated_returns(b, param),
         _ => false,
     })
 }
@@ -1821,26 +1823,51 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     {
         return true;
     }
-    if !ctx.generic_overload
-        && (matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
-            || matches!(mode, ChainSite::Identity) && solver.vars.len() == 3)
+    let wrapped = matches!(mode, ChainSite::Identity);
+    let pair = matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_));
+    let ordinary = pair || wrapped && solver.vars.len() == 3;
+    let fresh = solver.vars.len() > 3 && (pair || wrapped || matches!(mode, ChainSite::Branch(Some(_))))
+        && matches!(args.as_slice(), [_, Expr::Call(..), _]);
+    if !ctx.generic_overload && (fresh || ordinary)
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
-        && parent_callback_variables(ctx, &solver, &sig, args).is_some()
+        && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
         && let results = specificity::lambda_results(lambda)
         && let [result] = results.as_slice()
-        && let Some(part) = sole_non_null_result(result)
-        && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
-            || !matches!(mode, ChainSite::Identity) && recursive_factory(ctx, part).is_some_and(|factory| {
-                let upper = &factory.vars[0].upper;
-                upper.len() == 1 && upper.iter().all(|t| matches!(t, Type::Parameterized(n, a)
-                    if a.iter().all(|ty| ivar(ty) == Some(0))
-                        && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
-            }))
-        && recursive_factory(ctx, &args[0]).is_some()
     {
-        return true;
+        // The parameter already satisfies V <: U. Returning it or null
+        // adds no bound, even when unused variables change resolution
+        // order. An identity wrapper can still link a repeated T to
+        // the target, so only propagate through it for a fresh U.
+        // Multiple factories in separate arms can jointly constrain U.
+        let mut seen_factory = false;
+        let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
+            && match &lambda.body {
+                LambdaBody::Value(_) => isolated_result(result, &lambda.params[0]),
+                LambdaBody::Block(body) => isolated_returns(body, &lambda.params[0]),
+            }
+            && specificity::all_results(result, &mut |part| match part {
+                Expr::Null => true,
+                Expr::Name(n, _) => n == &lambda.params[0],
+                // A receiver in the lambda can itself depend on V.
+                Expr::Call(None, _, a, None, _) if a.is_empty() && !seen_factory => {
+                    seen_factory = true;
+                    forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+                }
+                _ => false,
+            });
+        let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {
+            forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                || !wrapped && recursive_factory(ctx, part).is_some_and(|factory| {
+                    let upper = &factory.vars[0].upper;
+                    upper.len() == 1 && upper.iter().all(|t| matches!(t, Type::Parameterized(n, a)
+                        if a.iter().all(|ty| ivar(ty) == Some(0))
+                            && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
+                })
+        });
+        if (simple || forwarded()) && recursive_factory(ctx, &args[0]).is_some() {
+            return true;
+        }
     }
-    let wrapped = matches!(mode, ChainSite::Identity);
     if wrapped || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
         let Some(mid) = solver.declared_parent(r) else { return false };
         let Some(input) = solver.declared_parent(mid) else { return false };

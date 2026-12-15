@@ -3,6 +3,58 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn a_fresh_sibling_keeps_callback_parameter_bounds_through_conditionals() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static <T,U extends T,V extends U,W> V repeat(T t, T t2, Function<V,U> f) { return null; }
+    static String pick(Object value) { return "object"; }
+    static String pick(Double value) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(num(), any(), x -> flag ? x : null)));
+        System.out.println(pick(id(call(num(), any(), x -> flag ? x : null))));
+        System.out.println(pick(flag ? call(num(), any(), x -> flag ? x : null) : null));
+        System.out.println(pick(flag ? repeat(num(), any(), x -> flag ? x : null) : null));
+    }
+}"#;
+    assert_eq!(compare_program("fresh-conditional-parameter", source), b"object\nobject\nobject\nobject\n");
+
+    let bad = r#"import java.util.function.Function;
+class Guard {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V repeat(T t, T t2, Function<V,U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "specific"; }
+    static <T,U extends T,V extends U,W,Z> V many(T t, U u, Function<V,U> f) { return null; }
+    static boolean acceptsNum(Number x) { return true; }
+    static String condition(boolean flag) {
+        return pick(flag ? many(num(), any(), x -> acceptsNum(x) ? x : null) : null);
+    }
+    static String test(boolean flag) {
+        return pick(id(repeat(num(), any(), x -> flag ? x : null)));
+    }
+}"#;
+    let w = Workspace::new("fresh-repeated-parent");
+    std::fs::write(w.0.join("Guard.java"), bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Guard.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        for (line, method) in [(12, "acceptsNum"), (15, "pick")] {
+            assert!(errors.lines().any(|msg| msg.starts_with(&format!("Guard.java:{line}:"))
+                && msg.contains(&format!("kindname.method, {method},"))), "{errors}");
+        }
+    }
+}
+
+#[test]
 fn a_fresh_forwarded_subtype_in_a_callback_uses_the_joint_object_target() {
     let source = r#"package demo;
 import java.util.function.Function;
