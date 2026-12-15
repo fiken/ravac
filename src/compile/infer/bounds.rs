@@ -53,13 +53,40 @@ impl Bounds {
     }
 
     pub(super) fn contains(&self, t: &Type) -> bool {
-        match ivar(t) {
-            Some(i) => self
-                .variables
+        if let Some(i) = ivar(t) {
+            self.variables
                 .get(i / 64)
-                .is_some_and(|w| w & (1 << (i % 64)) != 0),
-            _ => self.chunks.iter().any(|c| c.contains(t)),
+                .is_some_and(|w| w & (1 << (i % 64)) != 0)
+        } else if let Type::Object(n) = t {
+            // Compare class names directly, skipping inference variables
+            // without asking for a structural comparison of each type.
+            self.chunks.iter().any(|c| {
+                c.iter().any(|u| matches!(u, Type::Object(m) if n == m))
+            })
+        } else {
+            self.chunks.iter().any(|c| c.contains(t))
         }
+    }
+
+    /// Compare the bound sets, disregarding the reciprocal edges of
+    /// the variables being minimized. Direct variables are already indexed.
+    pub(super) fn same_except(
+        &self,
+        other: &Self,
+        skip: Option<usize>,
+        other_skip: Option<usize>,
+    ) -> bool {
+        let word = |bounds: &Self, i: usize, except: Option<usize>| {
+            let mut bits = bounds.variables.get(i).copied().unwrap_or(0);
+            if let Some(n) = except && n / 64 == i {
+                bits &= !(1 << (n % 64));
+            }
+            bits
+        };
+        (0..self.variables.len().max(other.variables.len()))
+            .all(|i| word(self, i, skip) == word(other, i, other_skip))
+            && self.iter().all(|t| ivar(t).is_some() || other.contains(t))
+            && other.iter().all(|t| ivar(t).is_some() || self.contains(t))
     }
 
     pub(super) fn len(&self) -> usize {
@@ -560,17 +587,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.bound_subtype(l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
+        if let Some(b) = ivar(&t) {
+            let me = inference(a);
+            if !self.vars[b].lower.contains(&me) {
+                self.add_lower(b, me)?;
+            }
+            return Ok(());
+        }
         // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
         // non-wildcard arguments.
         let compared = |u: &Type| {
             proper_class(u) || self.variable_supertypes && matches!(u, Type::Variable(..))
         };
+        if !compared(&t) {
+            return Ok(());
+        }
         let others: Vec<&Type> = var
             .upper
             .iter()
-            .filter(|u| **u != t && compared(u))
+            .filter(|u| compared(u) && **u != t)
             .collect();
-        if !others.is_empty() && compared(&t) {
+        if !others.is_empty() {
             for name in self.generic_supertypes(&t) {
                 let Some(Type::Parameterized(_, args)) = self.supertype(&t, &name) else {
                     continue;
@@ -588,12 +625,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     }
                 }
-            }
-        }
-        if let Some(b) = ivar(&t) {
-            let me = inference(a);
-            if !self.vars[b].lower.contains(&me) {
-                self.add_lower(b, me)?;
             }
         }
         Ok(())
@@ -658,4 +689,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.failure.get_or_insert((a, first, second));
         Err(())
     }
+}
+
+#[test]
+fn equivalent_bounds_mask_only_the_reciprocal_variables() {
+    let object = Type::Object("java/lang/Object".into());
+    let mut a: Bounds = vec![inference(63), object.clone(), inference(128)].into();
+    let mut b: Bounds = vec![object.clone(), inference(64), inference(128)].into();
+    assert!(a.same_except(&b, Some(63), Some(64)));
+    assert!(!a.same_except(&b, Some(64), Some(63)));
+    b.retain(|ty| *ty != inference(128));
+    assert!(!a.same_except(&b, Some(63), Some(64)));
+    a.split_off(2);
+    assert!(a.same_except(&b, Some(63), Some(64)));
+    a.push(inference(64));
+    assert!(!a.same_except(&b, Some(63), Some(64)));
+    assert!(a.same_except(&b, Some(63), None));
+    b.retain(|ty| *ty != object);
+    assert!(!a.same_except(&b, Some(63), None));
 }

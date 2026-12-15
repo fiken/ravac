@@ -1216,7 +1216,6 @@ impl<'e> Solver<'_, '_, 'e> {
         if all.len() < 2 || self.vars.iter_from(first).any(|v| v.capture.is_some()) {
             return;
         }
-        let me = |a: usize| inference(a);
         let mut reached = vec![false; self.vars.len()];
         while let Some(a) = pending.pop() {
             if !all.contains(&a) || std::mem::replace(&mut reached[a], true) {
@@ -1234,7 +1233,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 for bound in var.bounds(kind) {
                     match ivar(bound) {
                         Some(b) if all.contains(&b) => {
-                            if !reached[b] && (recursive || !self.equivalent(a, b, kind, &me)) {
+                            if !reached[b] && (recursive || !self.equivalent(a, b, kind)) {
                                 pending.push(b);
                             }
                         }
@@ -1262,7 +1261,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// javac `ReachabilityVisitor.isEquiv`: `b`, a `kind` bound of `a`, has the bounds of
     /// `a` but for their bounds on each other.
-    fn equivalent(&self, a: usize, b: usize, kind: Bound, me: &impl Fn(usize) -> Type) -> bool {
+    fn equivalent(&self, a: usize, b: usize, kind: Bound) -> bool {
         let complement = match kind {
             Bound::Eq => Bound::Eq,
             Bound::Upper => Bound::Lower,
@@ -1273,19 +1272,12 @@ impl<'e> Solver<'_, '_, 'e> {
         if self.vars[a].binary != self.vars[b].binary {
             return false;
         }
-        let (a_type, b_type) = (me(a), me(b));
         [Bound::Eq, Bound::Upper, Bound::Lower]
             .into_iter()
             .all(|k| {
                 let ours = self.vars[a].bounds(k);
                 let theirs = self.vars[b].bounds(k);
-                ours.iter().all(|t| {
-                    k == kind && *t == b_type
-                        || (k != complement || *t != a_type) && theirs.contains(t)
-                }) && theirs.iter().all(|t| {
-                    k == complement && *t == a_type
-                        || (k != kind || *t != b_type) && ours.contains(t)
-                })
+                ours.same_except(theirs, (k == kind).then_some(b), (k == complement).then_some(a))
             })
     }
 
@@ -1554,11 +1546,8 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     pub(super) fn instantiate(&self, t: &Type) -> Type {
-        let values: Vec<Option<Type>> = self
-            .vars
-            .iter()
-            .map(|v| v.eq.iter().find(|t| proper(t)).cloned())
-            .collect();
-        substitute(t, &values)
+        crate::syntax::map_inference(t, &mut |i| {
+            self.vars.get(i as usize)?.eq.iter().find(|t| proper(t)).cloned()
+        })
     }
 }
