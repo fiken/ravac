@@ -946,9 +946,11 @@ pub(in crate::compile) fn invoked_methods<'a>(
 
 /// Can an Object formal target this invocation without prematurely resolving
 /// a nested call that constrains its lambda result?
-pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr, class_fallback: bool) -> bool {
     if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
-        return chain_argument(ctx, arg, ChainSite::Branch(None));
+        return chain_argument(ctx, arg, if class_fallback {
+            ChainSite::ClassPair
+        } else { ChainSite::Branch(None) });
     }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
@@ -1330,6 +1332,7 @@ enum ChainSite<'a> {
     Identity,
     // None denotes the implicit Object target during argument typing.
     Branch(Option<&'a Type>),
+    ClassPair,
     Argument(&'a Type),
 }
 
@@ -1369,6 +1372,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // instead form a valid intersection with the input.
         let reverse = r < mid && mid < input && solver.vars.len() == 3
             && match mode {
+                ChainSite::ClassPair => true,
                 ChainSite::Branch(Some(Type::Object(name))) if name != "java/lang/Object" =>
                     ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0),
                 _ => false,
@@ -1385,7 +1389,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let [param] = inputs.as_slice() else { return false };
         // With a V -> U callback the input is the invocation result.
         // Resolve its dependency cycle before accepting a non-array target.
-        if !reverse && matches!(mode, ChainSite::Branch(_)) && solver.vars.len() == 3
+        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ClassPair) && solver.vars.len() == 3
             && ivar(param) == Some(r)
             && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
             && sig.params.first().and_then(ivar) == Some(input)
@@ -1414,7 +1418,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
                 && specificity::lambda_results(lambda).iter().all(|e| {
                     specificity::all_results(e, &mut |part| {
-                        if reverse {
+                        if reverse && !matches!(mode, ChainSite::ClassPair) {
                             // A forwarding call with its own lower bounds
                             // can constrain V independently of the input.
                             return matches!(part, Expr::Null)
@@ -1424,6 +1428,18 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                                             || matches!(arg, Expr::Call(_, _, p, None, _) if p.is_empty())
                                     }))
                                     && forwarded_chain_result(ctx, part, ChainResult::Unbounded);
+                        }
+                        if reverse {
+                            // first(null, call()) contributes just the bounds of
+                            // call(). Nested arguments may add another chain.
+                            if matches!(part, Expr::Null) { return true; }
+                            let Expr::Call(_, _, a, None, _) = part else { return false };
+                            let sibling = matches!(a.as_slice(), [_, Expr::Null] | [Expr::Null, _])
+                                && a.iter().all(|arg| matches!(arg, Expr::Null)
+                                    || matches!(arg, Expr::Call(_, _, p, None, _) if p.is_empty()));
+                            return (sibling || simple_branch_result(ctx, part))
+                                && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                                    || forwarded_chain_result(ctx, part, ChainResult::Nullary));
                         }
                         if matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()) {
                             return forwarded_chain_result(ctx, part, ChainResult::Nullary);
@@ -1490,7 +1506,7 @@ pub(in crate::compile) fn applicable(
     args: &[Expr],
     phase: Phase,
 ) -> Option<bool> {
-    candidate_applicable(ctx, method, receiver, args, phase, false)
+    candidate_applicable(ctx, method, receiver, args, phase, Resolution::Method)
 }
 
 pub(in crate::compile) fn candidate_applicable(
@@ -1499,15 +1515,15 @@ pub(in crate::compile) fn candidate_applicable(
     receiver: Option<&Type>,
     args: &[Expr],
     phase: Phase,
-    branch: bool,
+    resolution: Resolution,
 ) -> Option<bool> {
     if args.is_empty() {
-        return applicable_uncached(ctx, method, receiver, args, phase, branch);
+        return applicable_uncached(ctx, method, receiver, args, phase, resolution);
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
         (
-            if branch { "applicable-branch" } else { "applicable" },
+            "applicable", resolution,
             std::ptr::from_ref(method.method) as usize,
             phase as u8,
             method.fixed_parameters,
@@ -1519,7 +1535,7 @@ pub(in crate::compile) fn candidate_applicable(
     if let Some(&cached) = probes.borrow().applicable.get(&key) {
         return cached;
     }
-    let result = applicable_uncached(ctx, method, receiver, args, phase, branch);
+    let result = applicable_uncached(ctx, method, receiver, args, phase, resolution);
     probes.borrow_mut().applicable.insert(key, result);
     result
 }
@@ -1530,7 +1546,7 @@ fn applicable_uncached(
     receiver: Option<&Type>,
     args: &[Expr],
     phase: Phase,
-    branch: bool,
+    resolution: Resolution,
 ) -> Option<bool> {
     let expand = phase == Phase::Varargs;
     let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
@@ -1552,14 +1568,14 @@ fn applicable_uncached(
     } else {
         declared[hidden..].to_vec()
     };
-    let resolution = if branch { Resolution::FixedBranch } else { Resolution::Method };
     arguments_applicable(ctx, solver, args, &params, phase, resolution)
 }
 
-pub(super) enum Resolution {
+#[derive(Clone, Copy, Hash)]
+pub(in crate::compile) enum Resolution {
     Diamond,
     Method,
-    FixedBranch,
+    FixedBranch { class_pair: bool },
 }
 
 // Array constraints reduce to constraints on the innermost component.
@@ -1725,14 +1741,16 @@ pub(super) fn arguments_applicable<'e>(
         && match arg {
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
                 solver.dependent_chain(nested_result) && chain_argument(ctx, arg, match resolution {
-                    Resolution::FixedBranch => ChainSite::Argument(&params[0]),
+                    Resolution::FixedBranch { .. } => ChainSite::Argument(&params[0]),
                     _ => ChainSite::Ordinary,
                 }),
-            Expr::Call(..) if matches!(resolution, Resolution::FixedBranch) =>
+            Expr::Call(..) if matches!(resolution, Resolution::FixedBranch { .. }) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
-            _ => matches!(resolution, Resolution::FixedBranch)
+            _ => matches!(resolution, Resolution::FixedBranch { .. })
                 && solver.dependent_chain(nested_result) && chain_argument(ctx, arg,
-                    if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) {
+                    if matches!(resolution, Resolution::FixedBranch { class_pair: true }) && !is_object(&params[0]) {
+                        ChainSite::ClassPair
+                    } else if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) {
                         ChainSite::Branch(Some(&params[0]))
                     } else { ChainSite::Ordinary }),
         }

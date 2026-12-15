@@ -7508,6 +7508,7 @@ fn a_reversed_chain_in_a_branch_can_rule_out_a_class_overload() {
     compare_program("reverse-class-branch", r#"package demo;
 import java.util.function.Function;
 class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
     static <X> X any() { return null; }
     static <X> X first(X a, X b) { return a; }
     static <X extends Number & Comparable<X>> X num() { return null; }
@@ -7520,6 +7521,7 @@ class Main {
     static void test(boolean flag) {
         System.out.println(pick(flag ? rev(var(), null, x -> flag ? first(any(), null) : null) : null));
         System.out.println(pick(flag ? rev(var(), null, x -> first(null, null)) : null));
+        System.out.println(pick(flag ? rev(num(), null, x -> low(var())) : null));
         System.out.println(other(flag ? null : rev(num(), null, x -> flag ? any() : null)));
     }
     public static void main(String[] args) {
@@ -7578,4 +7580,30 @@ class Main {
     }
 }
 "#);
+}
+
+#[test]
+fn a_third_overload_can_constrain_a_reversed_callback_branch() {
+    let workspace = Workspace::new("third-branch-target");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Number x) {}
+    static void pick(List<?> x) {}
+    void test(boolean flag) {
+        pick(flag ? null : rev(en(), null, x -> flag ? first(list(), null) : null));
+    }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Test.java"), "{output:?}");
+    }
 }

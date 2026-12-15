@@ -306,6 +306,8 @@ pub(super) struct Candidate<'a> {
     pub(super) inference_target: Option<Type>,
     /// Whether an argument of the call with `inference_target` is a conditional or switch.
     pub(super) branch_arguments: bool,
+    /// Object selected over a single, fixed class parameter for a poly branch.
+    class_fallback: bool,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
     pub(super) target_error: Option<String>,
     /// `target_error` comes from inferring the invocation type, not from the result's fit.
@@ -1738,6 +1740,7 @@ impl<'a> Context<'a, '_> {
                         imported: false,
                         inference_target: None,
                         branch_arguments: false,
+                        class_fallback: false,
                         target_error: None,
                         forced_target_error: false,
                         inferred_exceptions: generics::receiver_throws(
@@ -3859,7 +3862,7 @@ impl<'a> Context<'a, '_> {
                     || matches!(t, Type::Object(name) if name != "java/lang/Object"
                         // Object can still trigger eager inference when sibling
                         // arguments supply different parameterizations (JLS 18.5.2.1).
-                        || !m.generic() && (infer::independent_callback_result(self, arg)
+                        || !m.generic() && (infer::independent_callback_result(self, arg, m.class_fallback)
                             || matches!(arg, Expr::Call(_, _, inner, None, _)
                                 if inner.len() > 1 && inner.iter().any(|n| self.has_nested_callback(n))))
                         || (infer::functional_branch(arg) && m.inferred_parameter(index))
@@ -5649,6 +5652,20 @@ impl<'a> Context<'a, '_> {
         Ok(ControlFlow::Continue(()))
     }
 
+    // One fixed class bound competes with Object. A third overload
+    // or an interface can supply a different target for the same branch.
+    fn class_overload_pair(&self, methods: &[Candidate<'_>], args: &[Expr]) -> bool {
+        if !matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            || methods.len() != 2 || methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0)
+        {
+            return false;
+        }
+        let ([a], [b]) = (methods[0].params.as_slice(), methods[1].params.as_slice()) else { return false };
+        let target = if infer::is_object(a) { b } else if infer::is_object(b) { a } else { return false };
+        matches!(target, Type::Object(name) if !infer::is_object(target)
+            && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))
+    }
+
     /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
     fn select_preselected_overload(
         &mut self,
@@ -5694,6 +5711,12 @@ impl<'a> Context<'a, '_> {
             self.preselected_overloads = Some((offset, listed, chosen));
         }
         let reported = self.diagnostic_count();
+        // During argument typing only the selected descriptor is visible.
+        // Retain whether a class bound ruled out the other overload.
+        let class_fallback = applicable.len() == 1
+            && matches!(methods[index].params.as_slice(), [t] if infer::is_object(t))
+            && self.class_overload_pair(methods, args);
+        let previous = std::mem::replace(&mut methods[index].class_fallback, class_fallback);
         let selected = self.select_at(
             owner,
             receiver,
@@ -5703,6 +5726,7 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        methods[index].class_fallback = previous;
         // A fresh variable in the diagnostic can hide the descriptor chosen
         // by overload selection. Check the result against that descriptor
         // before falling back to standalone argument types.
@@ -5894,10 +5918,13 @@ impl<'a> Context<'a, '_> {
             [call @ Expr::Call(..)] => infer::identity_overloads(self, methods, call),
             _ => false,
         };
+        let resolution = if branch {
+            infer::Resolution::FixedBranch { class_pair: self.class_overload_pair(methods, args) }
+        } else { infer::Resolution::Method };
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
-                match infer::candidate_applicable(self, method, receiver, args, phase, branch) {
+                match infer::candidate_applicable(self, method, receiver, args, phase, resolution) {
                     Some(true) => applicable.push(i),
                     Some(false) => {}
                     None => {
