@@ -81,11 +81,14 @@ impl Bounds {
                 .get(i / 64)
                 .is_some_and(|w| w & (1 << (i % 64)) != 0)
         } else if let Type::Object(n) = t {
-            // Compare class names directly, skipping inference variables
-            // without asking for a structural comparison of each type.
-            self.chunks.iter().any(|c| {
-                c.iter().any(|u| matches!(u, Type::Object(m) if n == m))
-            })
+            // Object is usually declared first. A concrete target is often
+            // appended after the variables that forwarded the constraint.
+            let same = |u: &Type| matches!(u, Type::Object(m) if n == m);
+            if n == "java/lang/Object" {
+                self.chunks.iter().any(|c| c.iter().any(same))
+            } else {
+                self.chunks.iter().rev().any(|c| c.iter().rev().any(same))
+            }
         } else {
             self.chunks.iter().any(|c| c.contains(t))
         }
