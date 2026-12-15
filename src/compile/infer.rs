@@ -44,9 +44,19 @@ fn ivar(t: &Type) -> Option<usize> {
     }
 }
 
+// Most bounds are either a direct inference variable or a simple class.
+// Keep those cases inline when visiting the bounds of many variables.
+#[inline]
 fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     match t {
         Type::Inference(i) => f(*i as usize),
+        Type::Object(_) => {}
+        _ => visit_nested(t, f),
+    }
+}
+
+fn visit_nested(t: &Type, f: &mut impl FnMut(usize)) {
+    match t {
         Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => visit(e, f),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().for_each(|a| visit(a, f));

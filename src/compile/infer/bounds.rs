@@ -19,12 +19,49 @@ pub(super) struct Var {
     pub(super) capture: Option<std::rc::Rc<CapturedType>>,
 }
 
+// A single direct variable can occur in thousands of bound lists. Share
+// common indices without allocating an Rc or copying the full Type.
+const DIRECT: &[Type; 512] = &{
+    let mut list = [const { Type::Inference(0) }; 512];
+    let mut i = 0;
+    while i < list.len() {
+        if let Type::Inference(n) = &mut list[i] {
+            *n = i as u32;
+        }
+        i += 1;
+    }
+    list
+};
+
+#[derive(Clone)]
+pub(super) enum Entry {
+    Direct(&'static Type),
+    Other(std::rc::Rc<Type>),
+}
+
+impl Entry {
+    fn new(t: Type) -> Self {
+        if let Type::Inference(i) = t && let Some(v) = DIRECT.get(i as usize) {
+            Self::Direct(v)
+        } else {
+            Self::Other(std::rc::Rc::new(t))
+        }
+    }
+
+    fn ty(&self) -> &Type {
+        match self {
+            Self::Direct(ty) => ty,
+            Self::Other(ty) => ty,
+        }
+    }
+}
+
 /// The bounds of one kind on a variable, with the plain inference variables among them
 /// indexed: incorporation asks again and again whether it already has one. The list lies in
 /// shared chunks, so a solver copy that adds a bound copies at most one chunk.
 #[derive(Clone, Default)]
 pub(super) struct Bounds {
-    chunks: Vec<std::rc::Rc<Vec<Type>>>,
+    chunks: Vec<std::rc::Rc<Vec<Entry>>>,
     len: usize,
     variables: Vec<u64>,
 }
@@ -34,6 +71,7 @@ impl Bounds {
         if let Some(i) = ivar(&t) {
             self.index(i);
         }
+        let t = Entry::new(t);
         match self.chunks.last_mut() {
             Some(chunk) if chunk.len() < CHUNK => std::rc::Rc::make_mut(chunk).push(t),
             _ => {
@@ -64,12 +102,14 @@ impl Bounds {
         };
         for chunk in &self.chunks {
             let copy: Vec<_> = chunk.iter().map(|t| {
-                if let Type::Inference(i) = t {
+                if let Type::Inference(i) = t.ty() {
                     let j = shift(*i as usize);
                     result.index(j);
-                    inference(j)
+                    Entry::new(inference(j))
+                } else if matches!(t.ty(), Type::Object(_)) {
+                    t.clone()
                 } else {
-                    map(t)
+                    Entry::new(map(t.ty()))
                 }
             }).collect();
             result.chunks.push(copy.into());
@@ -85,14 +125,14 @@ impl Bounds {
         } else if let Type::Object(n) = t {
             // Object is usually declared first. A concrete target is often
             // appended after the variables that forwarded the constraint.
-            let same = |u: &Type| matches!(u, Type::Object(m) if n == m);
+            let same = |u: &Entry| matches!(u.ty(), Type::Object(m) if n == m);
             if n == "java/lang/Object" {
                 self.chunks.iter().any(|c| c.iter().any(same))
             } else {
                 self.chunks.iter().rev().any(|c| c.iter().rev().any(same))
             }
         } else {
-            self.chunks.iter().any(|c| c.contains(t))
+            self.iter().any(|u| u == t)
         }
     }
 
@@ -128,11 +168,11 @@ impl Bounds {
     pub(super) fn iter(
         &self,
     ) -> impl DoubleEndedIterator<Item = &Type> + Clone + '_ {
-        self.chunks.iter().flat_map(|c| c.iter())
+        self.chunks.iter().flat_map(|c| c.iter()).map(Entry::ty)
     }
 
     pub(super) fn get(&self, i: usize) -> Option<&Type> {
-        self.chunks.get(i / CHUNK)?.get(i % CHUNK)
+        self.chunks.get(i / CHUNK)?.get(i % CHUNK).map(Entry::ty)
     }
 
     pub(super) fn first(&self) -> Option<&Type> {
@@ -170,7 +210,7 @@ impl Bounds {
 impl std::ops::Index<usize> for Bounds {
     type Output = Type;
     fn index(&self, i: usize) -> &Type {
-        &self.chunks[i / CHUNK][i % CHUNK]
+        self.chunks[i / CHUNK][i % CHUNK].ty()
     }
 }
 
@@ -192,13 +232,17 @@ impl FromIterator<Type> for Bounds {
 
 impl<'a> IntoIterator for &'a Bounds {
     type Item = &'a Type;
-    type IntoIter = std::iter::FlatMap<
-        std::slice::Iter<'a, std::rc::Rc<Vec<Type>>>,
-        std::slice::Iter<'a, Type>,
-        fn(&'a std::rc::Rc<Vec<Type>>) -> std::slice::Iter<'a, Type>,
+    type IntoIter = std::iter::Map<
+        std::iter::FlatMap<
+            std::slice::Iter<'a, std::rc::Rc<Vec<Entry>>>,
+            std::slice::Iter<'a, Entry>,
+            fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry>,
+        >,
+        fn(&'a Entry) -> &'a Type,
     >;
     fn into_iter(self) -> Self::IntoIter {
-        self.chunks.iter().flat_map(|c| c.iter())
+        let entries: fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry> = |c| c.iter();
+        self.chunks.iter().flat_map(entries).map(Entry::ty)
     }
 }
 
@@ -757,4 +801,27 @@ fn equivalent_bounds_mask_only_the_reciprocal_variables() {
     assert!(a.same_except(&b, Some(63), None));
     b.retain(|ty| *ty != object);
     assert!(!a.same_except(&b, Some(63), None));
+}
+
+#[test]
+fn renumbering_bounds_across_the_shared_variable_range() {
+    let end = DIRECT.len();
+    let start = end - CHUNK;
+    let mut bounds: Bounds = (start..end + 2).map(inference).collect();
+    let snapshot = bounds.clone();
+    let object = Type::Object("java/lang/Object".into());
+    bounds.push(object.clone());
+    assert!(!snapshot.contains(&object));
+    assert_eq!(snapshot.len(), CHUNK + 2);
+
+    let shifted = bounds.remap(|n| n + CHUNK, Clone::clone);
+    assert!(!shifted.contains(&inference(end - 1)));
+    assert_eq!(shifted[0], inference(end));
+    assert!(shifted.contains(&object));
+    let restored = shifted.remap(|n| n - CHUNK, Clone::clone);
+    assert_eq!(restored.to_vec(), bounds.to_vec());
+    for n in start..end + 2 {
+        assert!(restored.contains(&inference(n)));
+        assert!(shifted.contains(&inference(n + CHUNK)));
+    }
 }
