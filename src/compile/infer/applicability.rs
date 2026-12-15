@@ -737,7 +737,7 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
 // A call with signature <X> X id(X) passes the same constraint on to
 // its argument. Follow that chain to the nullary result, unless a class
 // bound requires a separate compatibility check against the input.
-fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
+fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Option<&str>) -> bool {
     while let Expr::Call(receiver, name, args, None, _) = expr {
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
             else { return false };
@@ -746,6 +746,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
         if args.is_empty() {
+            if identity.is_some() { return false; }
             return solver.vars[result].upper.iter().all(|bound| {
                 is_object(bound) || bound.declared_name().is_some_and(|name| {
                     solver.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
@@ -758,7 +759,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
         }
         expr = arg;
     }
-    false
+    matches!(expr, Expr::Name(n, _) if Some(n.as_str()) == identity)
 }
 
 // A nullary <X> X factory supplies no proper lower bound to the middle
@@ -801,15 +802,31 @@ fn chain_callback(
         return false;
     }
     let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
-    if prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null)) {
+    let nullary = matches!(prefix.first(), Some(Expr::Call(_, _, args, None, _)) if args.is_empty());
+    // In U -> U, returning the argument (directly or through id) adds
+    // no new lower bound. Both checks below may need the same chain.
+    let identity = std::cell::LazyCell::new(|| {
+        nullary
+            && inputs.as_slice() == std::slice::from_ref(&output)
+            && lambda.explicit_types.is_empty()
+            && lambda.params.len() == 1
+            && specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    matches!(part, Expr::Null)
+                        || forwarded_chain_result(ctx, part, Some(&lambda.params[0]))
+                })
+            })
+    });
+    let relaxed = prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null));
+    if relaxed {
         // For <T,U extends T,V extends U> V call(T,U,Function<P,U>),
         // an unconstrained U argument behaves like null when the first
         // call contributes no argument constraints. A different solving
         // order or a dependent P may instead constrain U through V.
         if !(input < mid && mid < result)
             || ivar(&output) != Some(mid)
-            || !inputs.iter().all(proper)
-            || !matches!(prefix.first(), Some(Expr::Call(_, _, args, None, _)) if args.is_empty())
+            || !inputs.iter().all(proper) && !*identity
+            || !nullary
             || !prefix.iter().zip(params).skip(1).all(|(arg, param)| {
                 matches!(arg, Expr::Null)
                     || ivar(param) == Some(mid) && unconstrained_chain_input(ctx, arg)
@@ -830,13 +847,13 @@ fn chain_callback(
             });
             input < mid && mid < result
                 && solver.vars[mid].lower.iter().all(|b| ivar(b) == Some(result))
-                && (!uses(mid) || uses(result))
+                && (!uses(mid) || uses(result) || *identity)
         })))
         || inputs.iter().any(|t| ivar(t) == Some(input))
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
                 || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
-                || forwarded_chain_result(ctx, part))
+                || forwarded_chain_result(ctx, part, None))
         })
 }
 

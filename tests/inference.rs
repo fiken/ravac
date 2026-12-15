@@ -5724,3 +5724,28 @@ class Main {
     );
     assert_eq!(output, b"object\nspecific\n");
 }
+
+#[test]
+fn identity_callback_propagates_a_recursive_input_without_losing_concrete_bounds() {
+    let output = compare_program(
+        "identity-callback-inputs",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Number & Comparable<X>> X fixed(X n) { return n; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, Function<U,U> fn) { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,U> fn) { return null; }
+    static String pick(Integer x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(num(), x -> id(x))));
+        System.out.println(pick(call(num(), any(), x -> args.length == 0 ? x : null)));
+        System.out.println(pick(call(fixed(1), x -> x)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\nspecific\n");
+}
