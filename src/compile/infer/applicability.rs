@@ -524,7 +524,8 @@ pub(in crate::compile) fn undetermined_invocation(
         .is_empty()
         .then_some(())?;
     let mut lower = None;
-    let mut values = solver.solve_with_lower(false, callback.is_some().then_some(&mut lower))?;
+    let mut values = solver.fixed_solution()
+        .or_else(|| solver.solve_with_lower(false, callback.is_some().then_some(&mut lower)))?;
     for arg in args {
         restore_array_wildcards(arg, &mut values);
     }

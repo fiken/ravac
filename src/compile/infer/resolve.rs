@@ -297,6 +297,51 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         types::glb(self.classes, upper).non_error()
     }
 
+    /// After resolving callback inputs, many variables can already be
+    /// fixed to classes. If the rest can only resolve to Object, verify
+    /// all bounds directly instead of replaying those instantiations.
+    pub(super) fn fixed_solution(&self) -> Option<Vec<Type>> {
+        if self.vars.len() < 8 || self.vars[0].eq.is_empty() || self.incomplete_bounds.is_some() {
+            return None;
+        }
+        let values = self.vars.iter().map(|v| {
+            if v.capture.is_some() || v.throws || v.eq.len() > 1 {
+                return None;
+            }
+            match v.eq.first() {
+                Some(t @ Type::Object(_)) => Some(t.clone()),
+                None => Some(object()),
+                _ => None,
+            }
+        }).collect::<Option<Vec<_>>>()?;
+        // A class may be a lower bound of a variable fixed to Object.
+        // For an open variable a narrower lower bound can determine its
+        // instantiation instead, so require Object on both sides.
+        for (v, ty) in self.vars.iter().zip(&values) {
+            for t in &v.upper {
+                let upper = match ivar(t) {
+                    Some(i) => values.get(i)?,
+                    None => t,
+                };
+                if upper != ty && !is_object(upper) {
+                    return None;
+                }
+            }
+            for t in &v.lower {
+                let lower = match ivar(t) {
+                    Some(i) => values.get(i)?,
+                    None => t,
+                };
+                if lower != ty
+                    && (v.eq.is_empty() || !is_object(ty) || !matches!(lower, Type::Object(_)))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(values)
+    }
+
     /// When only the result is needed, a common concrete lower bound
     /// determines every variable if the remaining constraints can only
     /// relate those variables to each other, that type or Object.
@@ -344,7 +389,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             values.push(t.clone());
             return Some(values);
         }
-        self.solve()
+        self.fixed_solution().or_else(|| self.solve())
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
