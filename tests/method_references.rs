@@ -1434,6 +1434,8 @@ interface Join<T> {
     static <U> Join<U> pair(Join<U> a, Join<? super U> b) { return a; }
     static <S extends U, U> Join<S> link(Join<S> a, Join<U> b) { return a; }
     static <S> void fixed(Join<S> a, Join<String> b) {}
+    static <S> void both(Join<S> a, Join<S> b) {}
+    static <U extends Number> void lower(Join<? super U> a) {}
 }
 class Plain {
     <T extends P, P> void test() {
@@ -1445,6 +1447,8 @@ class Plain {
         BiConsumer<Join<Integer>, Join<String>> raw = Join::next;
         BiConsumer<Join<Integer>, Join<String>> typed = Join<Integer>::next;
         BiConsumer<Join<Integer>, Join<?>> fixed = Join::fixed;
+        BiConsumer<Join<Integer>, String> wrong = Join::both;
+        Consumer<Join<? extends T>> bounds = Join::lower;
     }
 }"#;
     let workspace = Workspace::new("mref-descriptor-captures");

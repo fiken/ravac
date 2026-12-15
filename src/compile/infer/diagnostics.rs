@@ -3679,21 +3679,26 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     }
     clauses.visit(classes, &owner_type, owner);
     let mut printer = crate::diagnostics::TypePrinter::new(classes).simple();
-    // A mismatch against a proper formal takes precedence over a
-    // conflict in the bounds inferred from the other arguments.
-    let mismatch = captured.iter().zip(&formals)
-        .find(|(from, to)| proper(to) && solver.argument_compatible(from, to).is_err());
+    // A direct conversion error takes precedence over a conflict in
+    // the bounds inferred from the other arguments. Even a formal
+    // containing inference variables can reject the argument outright.
+    let mismatch = captured.iter().zip(&formals).find(|(from, to)| {
+        let first = solver.failure.take();
+        let rejected = solver.argument_compatible(from, to).is_err() && solver.failure.is_none();
+        solver.failure = first.or(solver.failure);
+        rejected
+    });
+    let formal;
     let why = if let Some((from, to)) = mismatch {
         clauses.visit(classes, from, caller);
         clauses.visit(classes, to, caller);
-        msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(to))
+        formal = clauses.plain_type(&solver.named(to), scope);
+        msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(&formal))
     } else {
-        for (ty, p) in captured.iter().zip(&formals) {
-            if solver.argument_compatible(ty, p).is_err() && solver.failure.is_none() {
-                return None;
-            }
-        }
         let _ = solver.incorporate_declared(0..solver.vars.len());
+        if solver.failure.is_none() {
+            let _ = solver.solve();
+        }
         let (i, first, second) = solver.failure?;
         for kind in [first, second] {
             for bound in solver.vars[i].diagnostic_bounds(kind, false) {
@@ -3708,7 +3713,7 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
         solver.format_failure_in(false, true, Some((&clauses, caller)))?.replace('\n', "\n  ")
     };
     let kind = crate::messages::kind(false, "method");
-    let detail = if mismatch.is_some() && classes.compact_method_diagnostics {
+    let detail = if mismatch.is_some_and(|(_, to)| proper(to)) && classes.compact_method_diagnostics {
         msg!("compiler.err.prob.found.req", why)
     } else {
         let why = if mismatch.is_none() {
