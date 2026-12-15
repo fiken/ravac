@@ -3,6 +3,32 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn fresh_dependent_parameter_reports_the_argument_or_the_call() {
+    let source = r#"class Pending {
+    static <X extends Number> X n() { return null; }
+    static <I extends java.io.IOException> I io() { return null; }
+    static <E extends Throwable, F extends E> F m(E x, F y) throws F { return y; }
+    static <A, B extends A> B select(A x, B y, B z) { return z; }
+    @SafeVarargs static <A, B extends A> B many(A x, B... ys) { return ys[0]; }
+    Object a = select(n(), null, "s");
+    Object b = many(n(), null, "s");
+    static Object test() { return m(io(), new RuntimeException()); }
+}
+"#;
+    let workspace = common::Workspace::new("fresh-dependent-parameter-plain");
+    std::fs::write(workspace.0.join("Pending.java"), source).unwrap();
+    for flags in [vec![], vec!["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(&flags)
+                .arg("Pending.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
 fn incompatible_siblings_cannot_supply_a_fresh_dependent_parameter() {
     let errors = compare_diagnostics(
         "incompatible-dependent-parameter",

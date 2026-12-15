@@ -2822,6 +2822,13 @@ impl<'a> Context<'a, '_> {
                 && let Some(known) = known
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
+                if let Some(index) = failure.compact_at {
+                    let at = self.argument_position(index).unwrap_or(pos);
+                    let mut text = msg!("compiler.err.prob.found.req", failure.reason);
+                    text.push_str(&failure.suffix);
+                    self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                    return Ok(true);
+                }
                 let mut printer = TypePrinter::new(self.classes).plain();
                 let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {
                     if let Some((at, actual)) = &failure.standalone

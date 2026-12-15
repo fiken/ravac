@@ -4,6 +4,7 @@ use super::*;
 
 /// Localized reason and the declarations referenced by the diagnostic.
 pub(in crate::compile) struct PlainBounds {
+    pub compact_at: Option<usize>,
     pub required: String,
     pub standalone: Option<(usize, Type)>,
     pub reason: String,
@@ -165,6 +166,52 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    pub(super) fn plain_dependent_mismatch(
+        &self,
+        index: usize,
+        params: &[Type],
+        actual: &Type,
+        fresh: &Type,
+        vararg: bool,
+    ) -> Option<Box<PlainBounds>> {
+        let origins = self.origins.as_ref()?;
+        let owner = origins.first()?.1;
+        let compact = !vararg && self.classes.compact_method_diagnostics;
+        let mut clauses = WhereClauses::default();
+        if !compact {
+            for (_, declaration) in origins {
+                clauses.formals(self.classes, *declaration);
+            }
+        }
+        let formal = clauses.plain_fresh(self.classes, fresh, 0, owner);
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+        let detail = crate::messages::text("compiler.misc.inconvertible.types",
+            &[&printer.print(actual), &printer.print(&formal)]);
+        let reason = if compact {
+            detail
+        } else {
+            let names = origins.iter().flat_map(|(range, scope)| range.clone().map(|i| {
+                let name = &self.vars[i].name;
+                clauses.plain_name(name, *scope).unwrap_or_else(|| name.clone())
+            })).collect::<Vec<_>>().join(",");
+            let key = if vararg {
+                "compiler.misc.infer.varargs.argument.mismatch"
+            } else {
+                "compiler.misc.infer.no.conforming.assignment.exists"
+            };
+            crate::messages::text(key, &[&names, &detail])
+        };
+        let required = params.iter().map(|t| clauses.plain_print(self.classes, &self.named(t), owner))
+            .collect::<Vec<_>>().join(",");
+        Some(Box::new(PlainBounds {
+            compact_at: compact.then_some(index),
+            standalone: None,
+            required,
+            reason,
+            suffix: clauses.render_plain(self.classes),
+        }))
+    }
+
     pub(super) fn plain_reference_bounds(
         &self,
         variable: usize,
@@ -220,6 +267,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         };
         let params = params.iter().map(|p| named(&clauses, p)).collect::<Vec<_>>();
         Some(Box::new(PlainBounds {
+            compact_at: None,
             standalone: actual.map(|(i, t)| (i, clauses.plain_fresh(self.classes, &t, 0, owner))),
             required: crate::diagnostics::TypePrinter::new(self.classes).plain().print_types(&params),
             reason,
@@ -2789,6 +2837,7 @@ pub(in crate::compile) fn supplier_failure(
         Some(match plain {
             Some(bounds) => *bounds,
             None => PlainBounds {
+                compact_at: None,
                 required: crate::diagnostics::TypePrinter::new(ctx.classes).plain()
                     .print_types(&params.iter().map(|p| solver.named(p)).collect::<Vec<_>>()),
                 standalone: None,

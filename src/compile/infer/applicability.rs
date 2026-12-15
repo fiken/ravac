@@ -2087,12 +2087,12 @@ impl<'e> Solver<'_, '_, 'e> {
         &self,
         ctx: &Context<'_, '_>,
         method: &calls::Candidate<'_>,
-        params: &[Type],
+        declared: &[Type],
         args: &'e [Expr],
     ) -> Option<std::result::Result<(Self, Vec<Type>, bool), Rejection>> {
         let mut rejection = Rejection::default();
         for expand in [false, true] {
-            let mut params = params.to_vec();
+            let mut params = declared.to_vec();
             if expand {
                 if method.flags & VARARGS == 0 {
                     break;
@@ -2121,18 +2121,21 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             }
             if !ctx.probing_types
-                && let Some((i, actual)) = attempt.dependent_lower_conflict(self.vars.len())
-                && let Some(index) = params.iter().position(|p| ivar(p) == Some(i))
+                && let Some((i, actual, fresh)) = attempt.dependent_lower_conflict(self.vars.len())
+                && let Some(index) = params.iter().zip(args)
+                    .position(|(p, arg)| ivar(p) == Some(i) && !matches!(arg, Expr::Null))
+                    .or_else(|| params.iter().position(|p| ivar(p) == Some(i)))
             {
+                let vararg = expand && index + 1 >= declared.len();
                 let detail = format!(
                     "(compiler.misc.inconvertible.types: {}, {})",
                     attempt.show(&actual), attempt.vars[i].name,
                 );
                 rejection = Rejection {
                     reason: Some(argument_inference_error(
-                        &attempt.vars, expand && index + 1 >= method.params.len(), detail,
+                        &attempt.vars, vararg, detail,
                     )),
-                    plain: None,
+                    plain: attempt.plain_dependent_mismatch(index, declared, &actual, &fresh, vararg),
                     unsolvable: true,
                 };
                 continue;

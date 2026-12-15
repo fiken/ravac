@@ -393,7 +393,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// back the whole node. B extends A then becomes a fresh variable and
     /// a proper argument of B may no longer fit. Check the original node
     /// before resolving individual variables loses that dependency.
-    pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type)> {
+    pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type, Type)> {
         if own < 2 || self.vars.len() <= own || !self.deferred.is_empty()
             || !(0..own).any(|i| {
                 let child = &self.vars[i];
@@ -410,11 +410,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let all = (0..self.vars.len()).collect::<Vec<_>>();
         let node = self.merged_node(bad, &all);
         let empty = vec![None; self.vars.len()];
-        if let Err(Uninferred::Lower(i, actual, _)) =
+        if let Err(Uninferred::Lower(i, actual, fresh)) =
             self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged)
             && i < own
         {
-            Some((i, actual))
+            Some((i, actual, fresh))
         } else {
             None
         }
