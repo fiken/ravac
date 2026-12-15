@@ -506,6 +506,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     shown.push(bound.clone());
                 }
             }
+            shown
+        };
+        let display = |shown: &[Type]| {
             shown.iter().map(|b| {
                 if let Some((clauses, caller)) = context {
                     self.named(&clauses.caller_type(self.classes, b, caller))
@@ -514,9 +517,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }).collect::<Vec<_>>()
         };
-        let first_bounds = list(first);
+        let original = list(first);
+        let first_bounds = display(&original);
         let second_bounds = if first != second {
-            list(second)
+            display(&list(second))
         } else {
             vec![]
         };
@@ -546,6 +550,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     names.add(self.classes, bound);
                 }
                 clauses.variable(self.classes, &var.name, *scope);
+                // A lifted variable can refer back to another method's bounds.
+                let origin = |i| self.origins.iter().flatten().find(|(r, _)| r.contains(&i)).map(|(_, d)| *d);
+                let mut first_bounds = first_bounds;
+                for (bound, shown) in original.iter().zip(&mut first_bounds) {
+                    if let Some(i) = ivar(bound)
+                        && let Some(owner) = origin(i)
+                    {
+                        clauses.variable(self.classes, &self.vars[i].name, owner);
+                        *shown = clauses.plain_type(shown, owner);
+                        if let Some(method) = owner.1 {
+                            names.add_method(self.classes, owner.0, method);
+                        }
+                    }
+                }
                 let bounds = clauses.plain_inference_bounds(self.classes, first_bounds, *scope);
                 let label = clauses.plain_name(&var.name, *scope).unwrap_or_else(|| var.name.clone());
                 let types = printer.plain().names(&names).print_types(&bounds);
@@ -1965,7 +1983,7 @@ pub(in crate::compile) fn chain_target_failure(
     // supply a lower bound through another lifted variable.
     let [Expr::Call(_, _, inner, None, _), rest @ .., lambda @ Expr::Lambda(l)] = args else { return None; };
     if !matches!(rest, [] | [Expr::Null]) || !inner.is_empty() || !implicit_lambda(lambda)
-        || !method.generic() || method.fixed_parameters || is_object(target)
+        || !method.generic() || method.fixed_parameters
         || !proper(target) || target.contains_variable(&|_| true)
     {
         return None;
@@ -1986,10 +2004,19 @@ pub(in crate::compile) fn chain_target_failure(
     let (_, inputs, output) = ctx.functional_signature(last).ok()?;
     // A null result supplies no lower bound on V, even when the
     // callback input is proper. A null sibling leaves the same cycle.
+    let mut forwarded = false;
     let null_result = ivar(&output) == Some(r) && own == 3 && method.flags & VARARGS == 0
         && matches!(inputs.as_slice(), [p] if proper(p)) && l.params.len() == 1
-        && matches!(specificity::lambda_results(l).as_slice(), [Expr::Null])
-        && siblings.len() == rest.len() && siblings.iter().all(|p| ivar(p).is_some());
+        && siblings.len() == rest.len() && siblings.iter().all(|p| ivar(p).is_some())
+        && match specificity::lambda_results(l).as_slice() {
+            [Expr::Null] => true,
+            [expr @ Expr::Call(_, _, args, None, _)] if matches!(args.as_slice(), [Expr::Null]) => {
+                forwarded = applicability::identity_method(ctx, expr);
+                forwarded
+            }
+            _ => false,
+        };
+    if !forwarded && is_object(target) { return None; }
     if !null_result && (!rest.is_empty() || !siblings.is_empty() || ivar(&output) != Some(mid)
         || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r)))
     {
@@ -2007,8 +2034,20 @@ pub(in crate::compile) fn chain_target_failure(
     }) {
         return None;
     }
+    // A returned identity call contributes one additional variable
+    // below V. It can fail before V even for an Object target.
+    let extra = solver.vars.len();
+    if forwarded {
+        if extra != own + 1 { return None; }
+        solver.argument(ctx, lambda, last)?;
+        if solver.vars.len() != extra + 1 || !solver.deferred.is_empty() { return None; }
+    }
     solver.incorporate_declared(0..own)?;
     solver.return_compatible(&result, target).ok()?;
+    if forwarded {
+        solver.failure = Some((extra, Bound::Upper, Bound::Upper));
+        return Some((solver.named(&result), solver.format_failure(false, ctx.diagnostics.is_none())?));
+    }
     if !solver.vars[r].has_upper_target()
         || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()])
     {

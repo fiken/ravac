@@ -1421,7 +1421,7 @@ pub(in crate::compile) fn identity_overloads(
 
 // A non-overloaded <X> X id(X) lifts the inner result into the lower
 // bounds of X without adding any constraints on the callback.
-fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(super) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let [_] = args.as_slice() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)

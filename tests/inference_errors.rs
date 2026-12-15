@@ -4405,6 +4405,7 @@ class FixedOperand {
 fn null_lambda_result_leaves_recursive_upper_bounds_unresolved() {
     let source = r#"import java.util.function.Function;
 class Bounds {
+    static <V> V id(V x) { return x; }
     static class A { interface H<X> {} }
     static class B { interface H<X> {} }
     static <X extends Comparable<X>> X value() { return null; }
@@ -4413,12 +4414,15 @@ class Bounds {
     void test() {
         A.H<?> collision = call(value(), x -> null);
         A.H<?> simple = other(value(), null, x -> { return null; });
+        A.H<?> forwarded = other(value(), null, x -> id(null));
+        Object unresolved = call(value(), x -> id(null));
         Object valid = call(value(), x -> null);
     }
 }"#;
     let errors = compare_diagnostics("null-callback", &[("Bounds.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, Bounds.A.H<?>,T,java.lang.Object,U"));
-    assert!(errors.contains("2 errors"), "{errors}");
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object"));
+    assert!(errors.contains("4 errors"), "{errors}");
     let w = common::Workspace::new("null-callback-plain");
     std::fs::write(w.0.join("Bounds.java"), source).unwrap();
     let run = |mut compiler: std::process::Command| {
