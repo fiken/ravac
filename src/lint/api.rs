@@ -313,7 +313,7 @@ pub(super) struct ExpressionAnnotation {
 }
 
 // An innermost member's annotation wraps its qualifier, but its type arguments follow the qualifier.
-fn type_tree_order(mut left: &[[u8; 2]], mut right: &[[u8; 2]]) -> std::cmp::Ordering {
+fn type_tree_order(mut left: &[[u32; 2]], mut right: &[[u32; 2]]) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     loop {
         let l = left.iter().take_while(|step| **step == [1, 0]).count();

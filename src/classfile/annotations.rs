@@ -158,18 +158,21 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
                 _ => unreachable!(),
             };
             let mut location = vec![tag, hi, lo];
-            location.extend(index);
+            location.extend(index.map(|i| i as u8));
             location
         }
-        TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
+        // javac writes the low byte of type parameter and bound indices
+        // in target_info. The generic signature retains all declarations.
+        TypeTarget::Parameter { method, index } => vec![u8::from(method), index as u8],
         TypeTarget::Bound {
             method,
             index,
             bound,
-        } => vec![if method { 0x12 } else { 0x11 }, index, bound],
+        } => vec![if method { 0x12 } else { 0x11 }, index as u8, bound as u8],
     };
     out.push(u8::try_from(position.path.len()).map_err(|_| "type annotation path too deep")?);
-    out.extend(position.path.iter().flatten());
+    // Like target_info, a type_path encodes each type argument index in one byte.
+    out.extend(position.path.iter().flatten().map(|&part| part as u8));
     Ok(out)
 }
 

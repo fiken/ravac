@@ -145,7 +145,7 @@ impl Parser<'_> {
         let mut problems = Vec::new();
         let mut any_missing = false;
         loop {
-            let index = u8::try_from(declarations.len()).map_err(|_| "too many type parameters")?;
+            let index = u16::try_from(declarations.len()).map_err(|_| "too many type parameters")?;
             let missing_start = self.checks.enter_issues.len();
             annotations.extend(self.type_annotations(TypeTarget::Parameter { method, index })?);
             for issue in &mut self.checks.enter_issues[missing_start..] {
@@ -212,7 +212,7 @@ impl Parser<'_> {
                 _ => return Err("invalid type variable bound".into()),
             };
             let mut bounds = vec![bound];
-            let mut position = u8::from(interface);
+            let mut position = u16::from(interface);
             for a in &mut bound_annotations {
                 a.type_use.as_mut().unwrap().target = TypeTarget::Bound {
                     method,
@@ -222,7 +222,7 @@ impl Parser<'_> {
             }
             annotations.append(&mut bound_annotations);
             while self.take("&") {
-                let first_secondary = position == u8::from(interface);
+                let first_secondary = position == u16::from(interface);
                 position = position.checked_add(1).ok_or("too many bounds")?;
                 let first_variable = matches!(bounds[0], Type::Variable(..));
                 let (next, offset, class_offset) = self.type_parameter_bound(
@@ -320,7 +320,7 @@ impl Parser<'_> {
                     .erroneous_formals
                     .entry(formals_offset)
                     .or_default()
-                    .push(index);
+                    .push(usize::from(index));
             }
             signature.push_str(&name);
             if interface {
@@ -424,7 +424,7 @@ impl Parser<'_> {
                 .erroneous_formals
                 .entry(formals_offset)
                 .or_default();
-            erroneous.extend(reaching.into_iter().map(|i| i as u8));
+            erroneous.extend(reaching);
         }
         let invalid = !cyclic.is_empty()
             || problems
@@ -453,7 +453,7 @@ impl Parser<'_> {
                 let parent = variable_bounds.iter().find(|(i, parent)| {
                     *i == index
                         && !cyclic.contains(i)
-                        && erroneous.contains(&(index as u8))
+                        && erroneous.contains(&index)
                         && names.contains_key(&**parent)
                 });
                 match parent {
@@ -462,7 +462,7 @@ impl Parser<'_> {
                 }
                 let object = Type::Object("java/lang/Object".into());
                 self.type_variables.get_mut(&name).unwrap().bound = if erroneous
-                    .contains(&(names[&name] as u8))
+                    .contains(&names[&name])
                 {
                     VariableBound::recursive(object, VariableDeclaration::incomplete(owner.clone()))
                 } else {
@@ -491,7 +491,7 @@ impl Parser<'_> {
             .map_or(&[][..], Vec::as_slice);
         let parameters =
             crate::signature::qualified_parameters(&signature, scoped, &enclosing, &|name| {
-                if erroneous.is_some_and(|bad| bad.contains(&(names[name] as u8))) {
+                if erroneous.is_some_and(|bad| bad.contains(&names[name])) {
                     return Some(VariableDeclaration::incomplete(owner.clone()));
                 }
                 Some(VariableDeclaration::lexical(owner.as_ref()?.clone(), false))
@@ -1913,14 +1913,14 @@ impl Parser<'_> {
 
     pub(super) fn invocation_types(
         &mut self,
-        target: impl Fn(u8) -> TypeTarget,
+        target: impl Fn(u16) -> TypeTarget,
     ) -> Result<InvocationTypes> {
         let mut sites = vec![];
         let mut args = vec![];
         let mut annotations = vec![];
         loop {
             let index =
-                u8::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
+                u16::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
             let kind = target(index);
             let mut site = 0;
             if self.peek() == "void" {
@@ -2031,9 +2031,7 @@ impl Parser<'_> {
             };
             let ty = self.reference_argument(site, ty);
             if !annotations.is_empty() {
-                let index = u8::try_from(args.len())
-                    .map_err(|_| "type argument index exceeds JVM limit")?;
-                prepend(&mut annotations, [3, index], 1);
+                prepend(&mut annotations, [3, args.len() as u32], 1);
                 out.extend(annotations);
             }
             args.push(ty);
@@ -2194,7 +2192,7 @@ fn receiver_uses_parameter(ty: &Type, name: &str) -> bool {
     }
 }
 
-pub(super) fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usize) {
+pub(super) fn prepend(annotations: &mut [Annotation], step: [u32; 2], count: usize) {
     for position in annotations.iter_mut().filter_map(|a| a.type_use.as_mut()) {
         position.path.splice(0..0, std::iter::repeat_n(step, count));
     }

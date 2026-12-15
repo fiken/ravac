@@ -100,11 +100,11 @@ impl crate::syntax::InvalidTypeBound {
 fn annotated_bound<'a>(
     ty: &'a Type,
     printer: &mut TypePrinter<'a>,
-    labels: &[(&[[u8; 2]], String)],
-    path: &mut Vec<[u8; 2]>,
+    labels: &[(&[[u32; 2]], String)],
+    path: &mut Vec<[u32; 2]>,
     member: Option<&str>,
 ) -> String {
-    let names = |at: &[[u8; 2]]| {
+    let names = |at: &[[u32; 2]]| {
         labels
             .iter()
             .filter(|(p, _)| *p == at)
@@ -137,7 +137,7 @@ fn annotated_bound<'a>(
                 if i > 0 {
                     name.push(',');
                 }
-                path.push([3, i as u8]);
+                path.push([3, i as u32]);
                 name.push_str(&annotated_bound(arg, printer, labels, path, None));
                 path.pop();
             }

@@ -247,7 +247,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         &mut self,
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
-        erroneous: &[u8],
+        erroneous: &[usize],
         scoped: &types::ScopedBounds<'_>,
     ) -> Option<Bindings<'a>> {
         let mut vars = outer.clone();
@@ -267,7 +267,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         for (i, (name, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
-            if erroneous.contains(&(i as u8)) {
+            if erroneous.contains(&i) {
                 let known = bounds
                     .iter()
                     .enumerate()

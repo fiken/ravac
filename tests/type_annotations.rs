@@ -104,6 +104,56 @@ fn compiled_annotations(name: &str, source: &str, kinds: &[&str]) -> [Vec<String
 }
 
 #[test]
+fn type_parameter_indices_are_not_limited_by_the_annotation_encoding() {
+    let mut params: Vec<_> = (0..260).map(|i| format!("T{i}")).collect();
+    params[256] = "@A T256".into();
+    params[259] = "T259 extends @A CharSequence".into();
+    let params = params.join(", ");
+    let mut args = vec!["String"; 260];
+    args[2] = "@A String";
+    args[258] = "@A String";
+    let args = args.join(", ");
+    let source = format!(r#"package demo;
+import java.lang.annotation.*;
+@Target({{ElementType.TYPE_PARAMETER, ElementType.TYPE_USE}}) @interface A {{}}
+public class Main<{params}> {{
+    static <{params}> T259 last(T259 value) {{ return value; }}
+    Main<{args}> field;
+    static String value() {{ return Main.<{args}>last("ok"); }}
+}}"#);
+    let kinds = ["CLASS_TYPE_PARAMETER", "METHOD_TYPE_PARAMETER", "FIELD", "METHOD_INVOCATION_TYPE_ARGUMENT"];
+    let [expected, actual] = compiled_annotations("wide-parameter-indices", &source, &kinds);
+    assert_eq!(actual, expected);
+    assert_eq!(expected.len(), 8);
+}
+
+#[test]
+fn intersection_bounds_can_exceed_a_byte() {
+    let interfaces: String = (0..258).map(|i| format!("interface I{i} {{}}\n")).collect();
+    let mut bounds: Vec<_> = (0..258).map(|i| format!("I{i}")).collect();
+    bounds[257] = "@A I257".into();
+    let bounds = bounds.join(" & ");
+    let source = format!(r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {{}}
+{interfaces}
+class Main<T extends {bounds}> {{}}"#);
+    let workspace = Workspace::new("wide-bound-indices");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    let annotations = |name: &str, mut compiler: std::process::Command| {
+        let out = workspace.0.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        let listing = success(jdk("javap").args(["-v", "-cp"]).arg(out).arg("Main"));
+        String::from_utf8(listing.stdout).unwrap().lines()
+            .filter_map(|line| line.split_once("(): ").map(|(_, rest)| rest.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let expected = annotations("javac", jdk("javac"));
+    assert_eq!(annotations("ravac", ravac()), expected);
+    assert_eq!(expected.len(), 1);
+}
+
+#[test]
 fn pattern_annotations_end_at_the_short_circuit_branch() {
     let [javac, ravac] = compiled_annotations(
         "pattern-annotation-scope",

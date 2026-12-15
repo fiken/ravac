@@ -163,7 +163,7 @@ pub(super) fn identity_type_parameters(
         {
             let target = TypeTarget::Parameter {
                 method,
-                index: info[0],
+                index: u16::from(info[0]),
             };
             out.push(identity_annotation(Some(TypeUse {
                 target,

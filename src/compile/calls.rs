@@ -995,7 +995,7 @@ impl<'a> Candidate<'a> {
                     .as_deref()
                     .and_then(crate::signature::formals)
                     .and_then(|(formals, _)| formals.iter().position(|(n, _)| **n == **name))
-                    .is_some_and(|i| erroneous.contains(&(i as u8)))
+                    .is_some_and(|i| erroneous.contains(&i))
         });
         self.result = if erroneous {
             self.method.ret.clone()

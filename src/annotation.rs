@@ -72,7 +72,7 @@ pub(crate) fn annotate_type(
 
 /// Follows a class file type path (JVMS 4.7.20.2). javac prints a wildcard's annotations before
 /// its bound.
-fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u8; 2]], text: std::rc::Rc<str>) {
+fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u32; 2]], text: std::rc::Rc<str>) {
     use crate::syntax::Type;
     match (path.split_first(), ty) {
         (None, Type::Object(class) | Type::Parameterized(class, _)) => class.annotate(text),
@@ -88,7 +88,7 @@ fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u8; 2]], text: std::r
             place_annotation(bound, rest, text);
         }
         (Some(([3, index], rest)), Type::Parameterized(_, args)) => {
-            if let Some(arg) = args.get_mut(usize::from(*index)) {
+            if let Some(arg) = args.get_mut(*index as usize) {
                 place_annotation(arg, rest, text);
             }
         }
@@ -587,7 +587,8 @@ fn check_uses(
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TypeUse {
     pub target: TypeTarget,
-    pub path: Vec<[u8; 2]>,
+    // Keep type arguments distinct while grouping repeatable annotations.
+    pub path: Vec<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -597,16 +598,16 @@ pub enum TypeTarget {
     Supertype(u16),
     Parameter {
         method: bool,
-        index: u8,
+        index: u16,
     },
     Bound {
         method: bool,
-        index: u8,
-        bound: u8,
+        index: u16,
+        bound: u16,
     },
     Throws(u16),
-    Invocation(u8),
-    ConstructorInvocation(u8),
+    Invocation(u16),
+    ConstructorInvocation(u16),
     /// Type before `::`.
     Reference {
         constructor: bool,
@@ -614,11 +615,11 @@ pub enum TypeTarget {
     /// Explicit type argument after `::`.
     ReferenceArgument {
         constructor: bool,
-        index: u8,
+        index: u16,
     },
     Receiver,
     /// Component index in an intersection cast.
-    Cast(u8),
+    Cast(u16),
     InstanceOf,
     New,
 }

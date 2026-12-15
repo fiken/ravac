@@ -531,7 +531,7 @@ impl<'c, 'p> Relations<'c, 'p> {
         let (formals, _) = formals(class.signature.as_deref()?)?;
         let (formal, bounds) = formals.get(index)?;
         // A variable bounded by an erroneous one keeps that bound.
-        if class.erroneous_formals(None).contains(&(index as u8))
+        if class.erroneous_formals(None).contains(&index)
             && !bounds.iter().any(|bound| bound.starts_with('T'))
         {
             return Some(self.error);
