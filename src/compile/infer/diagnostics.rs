@@ -1479,20 +1479,23 @@ pub(in crate::compile) fn linked_result_failure(
     }
     let [expr] = results.as_slice() else { return None };
     let body = applicability::sole_non_null_result(expr)?;
-    let mut leaf = body;
-    loop {
-        let Expr::Call(None, _, args, None, _) = leaf else { return None };
-        match args.as_slice() {
-            [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
-            [Expr::Long(_) | Expr::Double(_) | Expr::Float(_) | Expr::Char(_) | Expr::Boolean(_)]
-                if fixed_input && std::ptr::eq(leaf, body) => break,
-            [Expr::Name(n, _)] if fixed_input && l.params.contains(n) => break,
-            [Expr::ReferenceCast(_, inner, ..)] if fixed_input && std::ptr::eq(leaf, body)
-                && matches!(inner.as_ref(), Expr::Null) => break,
-            [Expr::New(ty, a, false, _)] if fixed_input && is_object(ty) && a.values.is_empty() => break,
-            [arg] => leaf = arg,
-            [arg, Expr::Null] | [Expr::Null, arg] if fixed_input => leaf = arg,
-            _ => return None,
+    let direct_operand = fixed_input && !matches!(body, Expr::Call(..)) && std::ptr::eq(*expr, body);
+    if !direct_operand {
+        let mut leaf = body;
+        loop {
+            let Expr::Call(None, _, args, None, _) = leaf else { return None };
+            match args.as_slice() {
+                [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
+                [Expr::Long(_) | Expr::Double(_) | Expr::Float(_) | Expr::Char(_) | Expr::Boolean(_)]
+                    if fixed_input && std::ptr::eq(leaf, body) => break,
+                [Expr::Name(n, _)] if fixed_input && l.params.contains(n) => break,
+                [Expr::ReferenceCast(_, inner, ..)] if fixed_input && std::ptr::eq(leaf, body)
+                    && matches!(inner.as_ref(), Expr::Null) => break,
+                [Expr::New(ty, a, false, _)] if fixed_input && is_object(ty) && a.values.is_empty() => break,
+                [arg] => leaf = arg,
+                [arg, Expr::Null] | [Expr::Null, arg] if fixed_input => leaf = arg,
+                _ => return None,
+            }
         }
     }
     let direct_factory = fixed_input
@@ -1500,7 +1503,7 @@ pub(in crate::compile) fn linked_result_failure(
     let mut null_argument = false;
     let mut fixed_argument = None;
     let mut forwarded_subtype = false;
-    let subtype_result = if fixed_input && !direct_factory {
+    let subtype_result = if fixed_input && !direct_factory && !direct_operand {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
             [arg] | [arg, Expr::Null] | [Expr::Null, arg] => arg,
@@ -1582,14 +1585,37 @@ pub(in crate::compile) fn linked_result_failure(
         {
             return None;
         }
+        let operand = |arg: &Expr| match arg {
+            Expr::Name(n, _) if l.params.contains(n) => Some(inputs[0].clone()),
+            Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
+            | Expr::Char(_) | Expr::Boolean(_) => ctx.evidence(arg),
+            Expr::New(ty, a, false, _) if is_object(ty) && a.values.is_empty() => Some(object()),
+            Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null) => ctx.evidence(arg),
+            _ => None,
+        };
+        if direct_operand {
+            let actual = operand(body)?;
+            let factory = applicability::recursive_factory(ctx, input)?;
+            let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
+            if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
+                return None;
+            }
+            solver.argument(ctx, input, &sig.params[0])?;
+            if ctx.diagnostics.is_none() {
+                let mismatch = LambdaMismatch::Direct(&actual, r, mid);
+                let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(mismatch))?;
+                return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
+            }
+            let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
+            let to = &solver.vars[r].name;
+            let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
+            let reason = argument_inference_error(&solver.vars, false,
+                format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"));
+            return Some(LinkedFailure::Argument(reason.clone(), reason, false));
+        }
         if let Some((arg, root, names, scope)) = fixed_argument {
             let name = names[root].clone();
-            let actual = match arg {
-                Expr::Name(n, _) if l.params.contains(n) => inputs[0].clone(),
-                Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
-                | Expr::Char(_) | Expr::Boolean(_) | Expr::New(..) | Expr::ReferenceCast(..) => ctx.evidence(arg)?,
-                _ => return None,
-            };
+            let actual = operand(arg)?;
             // For id(x) the lower bound on the forwarded result has to meet
             // the input bounds. An unchecked conversion still admits a
             // solution. Diagnose the original operand before boxing.
@@ -1771,7 +1797,7 @@ pub(in crate::compile) fn linked_result_failure(
                 format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"))
         } else {
             let conditional = matches!(expr, Expr::Conditional(..));
-            let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some((first, r, conditional)))?;
+            let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(LambdaMismatch::Forwarded(first, r, conditional)))?;
             return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
         };
         return Some(LinkedFailure::Argument(reason.clone(), reason, false));
@@ -1969,10 +1995,15 @@ fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>)
     Some(text)
 }
 
+enum LambdaMismatch<'a> {
+    Direct(&'a Type, usize, usize),
+    Forwarded(usize, usize, bool),
+}
+
 fn plain_lambda_failure(
     solver: &mut Solver<'_, '_, '_>,
     branch: Option<&str>,
-    mismatch: Option<(usize, usize, bool)>,
+    mismatch: Option<LambdaMismatch<'_>>,
 ) -> Option<(String, String)> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
@@ -1988,7 +2019,13 @@ fn plain_lambda_failure(
         }
     }
     use crate::messages::message;
-    let why = if let Some((first, result, conditional)) = mismatch {
+    let why = if let Some(LambdaMismatch::Direct(actual, r, mid)) = mismatch {
+        let owner = origins.first()?.1;
+        let to = clauses.plain_fresh_chain(solver.classes, owner, &solver.vars[r].name, &solver.vars[mid].name, [object()]);
+        let from = clauses.plain_print(solver.classes, actual, owner);
+        let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
+        message("compiler.misc.incompatible.ret.type.in.lambda", &[&detail])
+    } else if let Some(LambdaMismatch::Forwarded(first, result, conditional)) = mismatch {
         let bounds = [first, result].map(|i| {
             let var = &solver.vars[i];
             let upper = var.diagnostic_bounds(Bound::Upper, false).map(|t| solver.named(t)).collect();

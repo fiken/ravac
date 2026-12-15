@@ -4340,3 +4340,21 @@ class Forwarded {
     assert!(diagnostics.contains("compiler.misc.inconvertible.types: java.lang.Number, X"));
     assert!(diagnostics.contains("4 errors"), "{diagnostics}");
 }
+
+#[test]
+fn direct_callback_result_must_satisfy_recursive_factory_bound() {
+    let source = r#"import java.util.function.Function;
+class DirectOperand {
+    static <X extends java.util.List<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> x)); }
+    void constant() { pick(apply(value(), x -> 1)); }
+}
+"#;
+    let errors = compare_diagnostics("direct-operand", &[("DirectOperand.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.Integer, V"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, V"));
+    assert!(errors.contains("4 errors"), "{errors}");
+}
