@@ -3987,14 +3987,19 @@ class Test {
 "#;
     let errors = compare_diagnostics("proper-input-branch", &[("Test.java", source)], &[]);
     assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
-    let workspace = common::Workspace::new("proper-input-branch-plain");
-    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
-    let run = |mut compiler: std::process::Command| {
-        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        String::from_utf8(output.stderr).unwrap()
-    };
-    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    let identity = source.replace("<X,Y extends X> X extra", "<X> X extra");
+    let errors = compare_diagnostics("proper-input-identity", &[("Test.java", &identity)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+    for source in [source, identity.as_str()] {
+        let workspace = common::Workspace::new("proper-input-branch-plain");
+        std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
 }
 
 #[test]

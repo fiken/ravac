@@ -1443,6 +1443,35 @@ pub(in crate::compile) fn linked_result_failure(
         {
             return None;
         }
+        if solver.vars[first].lower.is_empty() {
+            // With no lower bound the wrapper fails on its own upper
+            // bounds, before there is a fresh conversion to diagnose.
+            let reason = if ctx.diagnostics.is_some() {
+                solver.failure = Some((first, Bound::Upper, Bound::Upper));
+                solver.format_failure(false, false)?
+            } else {
+                use crate::messages::message;
+                let origins = solver.origins.as_ref()?;
+                let mut clauses = WhereClauses::default();
+                let var = &solver.vars[first];
+                let scope = origins.iter().find(|(range, _)| range.contains(&first))?.1;
+                let owner = origins.first()?.1;
+                clauses.variable(ctx.classes, &var.name, scope);
+                clauses.variable(ctx.classes, &solver.vars[r].name, owner);
+                let label = clauses.plain_name(&var.name, scope).unwrap_or_else(|| var.name.clone());
+                let bounds = var.diagnostic_bounds(Bound::Upper, false)
+                    .map(|ty| clauses.plain_print(ctx.classes, &solver.named(ty), owner))
+                    .collect::<Vec<_>>().join(",");
+                let mut reason = message("compiler.misc.incompatible.upper.bounds", &[&label, &bounds]);
+                if let Some(key) = branch {
+                    reason = message(key, &[&reason]);
+                }
+                let mut text = message("compiler.err.prob.found.req", &[&reason]);
+                text.push_str(&clauses.render_plain(ctx.classes));
+                text
+            };
+            return Some((reason.clone(), reason, false));
+        }
         for i in start..solver.vars.len() {
             if !solver.vars[r].lower.contains(&inference(i)) {
                 solver.vars[i].name.clear();
