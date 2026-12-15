@@ -3007,7 +3007,7 @@ pub(in crate::compile) fn linked_callback_target(
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
-) -> Option<Type> {
+) -> Option<std::result::Result<Type, ForwardConflict>> {
     let [first_arg, Expr::Null, Expr::Lambda(lambda)] = args else { return None; };
     let numeric = matches!(first_arg, Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_));
     if !matches!(first_arg, Expr::Call(_, _, a, None, _) if a.is_empty())
@@ -3035,12 +3035,13 @@ pub(in crate::compile) fn linked_callback_target(
     if !reversed && !std::ptr::eq(leaf, &body.expr) { return None; }
     // A concrete or array result already constrains T. Only a lifted
     // result variable can be solved jointly with the callback here.
-    if let Expr::Call(receiver, name, args, None, _) = first_arg {
+    let recursive_input = if let Expr::Call(receiver, name, args, None, _) = first_arg {
         let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
         let [input] = methods.as_slice() else { return None; };
         let mut first = Solver::new(ctx.classes);
-        ivar(&first.method_type(input.owner, site.as_ref(), input)?.result)?;
-    }
+        let i = ivar(&first.method_type(input.owner, site.as_ref(), input)?.result)?;
+        first.vars[i].recursive_upper(i)
+    } else { false };
     if !is_object(target) {
         // Parameterized bounds on X in <X> X f(X) can constrain the
         // inner call independently, even when the enclosing target fits.
@@ -3057,7 +3058,7 @@ pub(in crate::compile) fn linked_callback_target(
         // A proper first argument contributes a lower bound that can
         // conflict with Z extends Y extends X in the forwarding call.
         // Keep ordinary inference unless that input is itself lifted.
-        if (0..probe.vars.len()).any(|i| {
+        if let Some(z) = (0..probe.vars.len()).find(|&i| {
             probe.declared_parent(i).and_then(|j| probe.declared_parent(j)) == Some(x)
         }) {
             if !probe.vars[x].upper.iter().all(is_object) { return None; }
@@ -3085,6 +3086,18 @@ pub(in crate::compile) fn linked_callback_target(
                     && solver.vars[i].recursive_upper(i)
                     && (deeper || solver.declared_conflict(i, target, &mut vec![None; solver.vars.len()], true))
                 {
+                    // With an independent variable and no recursive input,
+                    // the failed instantiation is the middle of Z <: Y <: X.
+                    // Preserve the fresh pair for reporting after selection.
+                    if !recursive_input && separate && probe.vars.len() == 4
+                        && matches!(&body.expr, Expr::Call(..))
+                    {
+                        let y = probe.declared_parent(z)?;
+                        return Some(Err(ForwardConflict {
+                            inferred: probe.vars[y].name.clone(),
+                            child: probe.vars[z].name.clone(),
+                        }));
+                    }
                     return None;
                 }
             }
@@ -3096,10 +3109,10 @@ pub(in crate::compile) fn linked_callback_target(
             values[t] = Some(object());
             values[mid] = Some(object());
             values[r] = Some(target.clone());
-            return Some(substitute(formal, &values));
+            return Some(Ok(substitute(formal, &values)));
         }
         if !std::ptr::eq(leaf, &body.expr) { return None; }
-        return driver_argument_target(ctx, method, receiver, args, target, 2);
+        return driver_argument_target(ctx, method, receiver, args, target, 2).map(Ok);
     }
     // An Object target adds no constraints. Use it throughout the
     // chain only when the inner call can forward its input unchanged.
@@ -3111,7 +3124,7 @@ pub(in crate::compile) fn linked_callback_target(
     let mut values = vec![None; solver.vars.len()];
     for i in [t, mid, r] { values[i] = Some(object()); }
     let substituted = substitute(formal, &values);
-    proper(&substituted).then_some(substituted)
+    proper(&substituted).then_some(Ok(substituted))
 }
 
 // In <T,U extends T,V extends U> V call(T,Function<U,U>), the

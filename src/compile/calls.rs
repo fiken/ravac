@@ -3182,7 +3182,8 @@ impl<'a> Context<'a, '_> {
                         // The standalone type of the first call may be narrower
                         // than the type inferred jointly with a lambda. Keep
                         // the selected overload's target while lifting that call.
-                        let linked = infer::linked_callback_target(self, method, receiver_type, args, target);
+                        let linked = infer::linked_callback_target(self, method, receiver_type, args, target)
+                            .and_then(|check| check.ok());
                         linked.or_else(|| infer_target(Some(target))).or_else(|| {
                             if index > 0 && matches!(args[0], Expr::Call(..))
                                 && let Expr::Lambda(l) = arg
@@ -4350,7 +4351,7 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         if self.pool.emitting && !self.probing_types
-            && self.report_linked_argument(owner, receiver, methods, original)?
+            && self.report_linked_argument(owner, receiver, methods, original, diagnostics::LinkedCheck::Input)?
         {
             return Ok(None);
         }
@@ -4361,7 +4362,37 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(None);
         }
-        let selected = self.select_at(owner, receiver, methods, args, context, offset, check)?;
+        // An unresolved parameter can fall through to the signature
+        // mismatch in expect. Keep any earlier, more specific diagnostic.
+        let before = self.diagnostic_count();
+        let plain = self.classes.plain_attr.borrow().len();
+        let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
+        if selected.as_ref().is_err_and(|error| {
+            expected_signature(error).is_some_and(|ty| ty.starts_with('T') && crate::signature::names_variable(ty))
+        }) && self.pool.emitting && !self.probing_types && self.diagnostic_count() == before
+            && (self.diagnostics.is_some() || self.classes.plain_failure.borrow().is_none())
+        {
+            let reported = self.diagnostics.is_none() && self.classes.plain_attr.borrow().len() > plain;
+            if self.argument_selector.is_none()
+                && let [method] = &*methods
+                && let CallContext::Target(target) = context
+                && let Some(paren) = self.call_parens.last().copied().flatten()
+                && let Some(Err(conflict)) = infer::linked_callback_target(self, method, receiver.ty(), args, target)
+            {
+                if self.diagnostics.is_some() {
+                    self.case_error(paren, BodyError::Inference(conflict.raw(self.classes, target), String::new()))?;
+                } else if !reported {
+                    let message = conflict.plain(self.classes, target, method.owner, self.lambda_site.is_some());
+                    self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+                }
+                return Ok(None);
+            }
+            let check = diagnostics::LinkedCheck::Result { reported };
+            if self.report_linked_argument(owner, receiver, methods, original, check)? {
+                return Ok(None);
+            }
+        }
+        let selected = selected?;
         Ok(selected.map(|call| call.attach(methods)))
     }
 

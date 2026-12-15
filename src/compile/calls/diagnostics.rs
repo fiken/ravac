@@ -6,6 +6,11 @@ use crate::messages::{self, msg};
 pub(super) const IMPLICIT_VOID_LAMBDA: &str =
     "(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.missing.ret.val: void))";
 
+pub(super) enum LinkedCheck {
+    Input,
+    Result { reported: bool },
+}
+
 #[derive(Default)]
 struct Argument<'e> {
     incompatible_block: std::cell::Cell<Option<usize>>,
@@ -2371,6 +2376,7 @@ impl<'a> Context<'a, '_> {
         receiver: ReceiverType,
         methods: &[Candidate<'a>],
         args: &[Expr],
+        check: LinkedCheck,
     ) -> Result<bool> {
         let [arg @ Expr::Call(site, name, inner, None, Some(call))] = args else { return Ok(false) };
         if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Null, Expr::Lambda(_)]) {
@@ -2381,12 +2387,46 @@ impl<'a> Context<'a, '_> {
         if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
             return Ok(false);
         }
-        let Some(method) = methods.iter().find(|m| matches!(m.params.as_slice(), [p] if infer::is_object(p)))
-            else { return Ok(false); };
+        let mut candidates = methods.iter().filter(|m| {
+            matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input))
+        });
+        let Some(method) = candidates.next() else { return Ok(false) };
+        if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
+            return Ok(false);
+        }
         let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
         let [callee] = inner_methods.as_slice() else { return Ok(false) };
-        let Some((reason, lambda, reversed)) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
-            else { return Ok(false) };
+        let (reason, lambda, reversed) = match check {
+            LinkedCheck::Input => {
+                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
+                    else { return Ok(false); };
+                errors
+            }
+            LinkedCheck::Result { reported } => {
+                // After failure, a single concrete parameter supplies the
+                // target. javac also reports the argument without a target.
+                let target = &method.params[0];
+                let Some(Err(conflict)) = infer::linked_callback_target(self, callee, ty.as_ref(), inner, target)
+                    else { return Ok(false); };
+                if reported { return Ok(true); }
+                let object = Type::Object("java/lang/Object".into());
+                let lambda = if self.diagnostics.is_some() {
+                    conflict.raw(self.classes, &object)
+                } else {
+                    conflict.plain(self.classes, &object, callee.owner, false)
+                };
+                if self.diagnostics.is_none() && !self.classes.compact_method_diagnostics {
+                    // Keep the error in the argument ahead of the one on
+                    // the enclosing invocation when ordered by offset.
+                    let message = self.classes.diagnostic_message(lambda, || "compiler.err.prob.found.req".into());
+                    self.classes.plain_attr.borrow_mut().push((at, Some(call.arguments), message));
+                    let (reason, suffix) = conflict.plain_reason(self.classes, target, callee.owner);
+                    self.report_plain_callback_result(method, args, 0, target, &Type::Error(None), &reason, &suffix)?;
+                    return Ok(true);
+                }
+                (conflict.raw(self.classes, target), lambda, false)
+            }
+        };
         // When V resolves before U and T, a second interface bound
         // does not force Object during overload selection.
         let method = if reversed && methods.len() == 2 {

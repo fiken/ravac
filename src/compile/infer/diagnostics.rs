@@ -1297,6 +1297,56 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 }
 
+pub(in crate::compile) struct ForwardConflict {
+    pub(super) inferred: String,
+    pub(super) child: String,
+}
+
+impl ForwardConflict {
+    fn bounds(&self, target: &Type) -> Vec<Type> {
+        let fresh = |name: &str, upper: Type| Type::Variable(
+            format!("{}{}", crate::syntax::FRESH_VARIABLE, name).into(), upper.into(),
+        );
+        let inferred = fresh(&self.inferred, target.clone());
+        let mut bounds = vec![inferred.clone(), fresh(&self.child, inferred), target.clone()];
+        if !is_object(target) { bounds.push(object()); }
+        bounds
+    }
+
+    pub(in crate::compile) fn raw(&self, classes: &Classes<'_>, target: &Type) -> String {
+        let mut printer = crate::diagnostics::TypePrinter::new(classes);
+        let bounds = self.bounds(target);
+        format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {}, {})",
+            printer.print(&bounds[0]), printer.print_types(&bounds[1..]))
+    }
+
+    pub(in crate::compile) fn plain_reason(
+        &self, classes: &Classes<'_>, target: &Type, owner: &Class,
+    ) -> (String, String) {
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = true;
+        let bounds = clauses.plain_inference_bounds(classes, self.bounds(target), Declaration(owner, None));
+        let mut printer = crate::diagnostics::TypePrinter::new(classes).simple();
+        let reason = crate::messages::text("compiler.misc.inferred.do.not.conform.to.upper.bounds",
+            &[&printer.print(&bounds[0]), &printer.print_types(&bounds[1..])]);
+        (reason, clauses.render_plain(classes))
+    }
+
+    pub(in crate::compile) fn plain(
+        &self, classes: &Classes<'_>, target: &Type, owner: &Class, lambda: bool,
+    ) -> String {
+        use crate::messages::message;
+        let (reason, suffix) = self.plain_reason(classes, target, owner);
+        let mut reason = reason.replace('\n', "\n  ");
+        if lambda {
+            reason = message("compiler.misc.incompatible.ret.type.in.lambda", &[&reason]);
+        }
+        let mut text = message("compiler.err.prob.found.req", &[&reason]);
+        text.push_str(&suffix);
+        text
+    }
+}
+
 // A recursive input to T can leave U and V fresh in
 // <T, U extends T, V extends U> V link(T, U, Function<U,V>).
 // Check a callback independent of U before substituting its bound.

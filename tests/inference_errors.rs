@@ -3,6 +3,40 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn forwarded_recursive_result_reports_the_inferred_upper_bounds() {
+    let source = r#"import java.util.function.Function;
+import java.util.List;
+class Test {
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends java.util.ArrayList<X>,Y extends X> X broken() { return null; }
+    static <X,Y extends X,Z extends Y,W> X forward(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void invalid() { pick(call(fixed(), null, x -> forward(list()))); }
+    void valid() { pick(call(fixed(), null, x -> forward(num()))); }
+    Integer direct() { return call(fixed(), null, x -> forward(list())); }
+    Integer priorError() { return call(fixed(), null, x -> forward(broken())); }
+}
+"#;
+    let errors = compare_diagnostics("recursive-forward", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.upper.bounds: Y, Z,java.lang.Integer,java.lang.Object"));
+    assert!(errors.contains("4 errors"));
+    let workspace = common::Workspace::new("recursive-forward-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, option: &str| {
+        let output = compiler.current_dir(&workspace.0).args([option, "Test.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for option in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        assert_eq!(run(common::ravac(), option), run(common::jdk("javac"), option));
+    }
+}
+
+#[test]
 fn nullary_calls_check_recursive_bounds_before_invocation_targets() {
     let source = r#"class Pending {
     static class A<X> {}
