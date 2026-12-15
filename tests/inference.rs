@@ -8576,3 +8576,51 @@ class Main {
     );
     assert_eq!(output, b"string\n");
 }
+
+#[test]
+fn identity_preserves_the_interface_target_of_a_fresh_callback_subtype() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import java.util.List;
+class Main {
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return fn.apply(5); }
+    static <T,U extends T,V extends U> V other(T t, U u, Function<String,V> fn) { return fn.apply("s"); }
+    static String pick(Object o) { return "object"; }
+    static String pick(List<?> v) { return "list"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(Runnable v) { return "task"; }
+    public static void main(String[] args) {
+        System.out.println(pick(apply(fixed(), x -> { return id(low(1L)); })));
+        System.out.println(choose(other(nums(), null, x -> id(low(x)))));
+    }
+}
+"#;
+    assert_eq!(compare_program("interface-callback-subtype", source), b"list\ntask\n");
+}
+
+#[test]
+fn concrete_interface_arguments_can_conflict_with_a_forwarded_lower_bound() {
+    let source = r#"import java.util.function.Function;
+class Lost {
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V f(T t, Function<Integer,V> g) { return null; }
+    static void pick(Object x) {}
+    static void pick(Comparable<String> x) {}
+    void test(boolean flag) { pick(flag ? f(any(), x -> id(low(1))) : null); }
+}"#;
+    let w = Workspace::new("concrete-interface-lower-bound");
+    std::fs::write(w.0.join("Lost.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Lost.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("compiler.misc.incompatible.type.in.conditional"), "{errors}");
+        assert!(errors.contains("1 error"), "{errors}");
+    }
+}

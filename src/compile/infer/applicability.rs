@@ -3783,6 +3783,47 @@ fn linked_target(
     {
         return None;
     }
+    // A proper input to the callback lets the result of id(low(x))
+    // be checked against the selected interface instead of a fresh V.
+    // A recursive first argument still needs joint bound resolution.
+    if !numeric && !ctx.generic_overload && method.flags & VARARGS == 0
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let [body @ Expr::Call(None, _, nested, None, _)] = specificity::lambda_results(lambda).as_slice()
+        && let [leaf @ Expr::Call(None, _, inner, None, _)] = nested.as_slice()
+        && matches!(inner.as_slice(), [arg] if !matches!(arg, Expr::Call(..) | Expr::Null))
+        && target.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0))
+        // Concrete type arguments may constrain an inherited generic
+        // supertype of the operand. Arrays also need joint inference.
+        && match target {
+            Type::Object(n) => plain_interface_target(ctx, n),
+            Type::Parameterized(_, a) => a.iter().all(Type::unbounded_wildcard),
+            _ => false,
+        }
+        && identity_method(ctx, body)
+        && forwarded_chain_result(ctx, leaf, ChainResult::Independent(&lambda.params[0]))
+        && let Expr::Call(site, input, prefix, None, _) = first_arg
+    {
+        let (owner, methods) = invoked_methods(ctx, site.as_deref(), input, prefix)?;
+        let [factory] = methods.as_slice() else { return None; };
+        let mut from = Solver::new(ctx.classes);
+        if factory.fixed_parameters || factory.raw_receiver || factory.flags & VARARGS != 0 {
+            return None;
+        }
+        ivar(&from.method_type(factory.owner, owner.as_ref(), factory)?.result)?;
+        if from.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i)) { return None; }
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let formal = sig.params.last()?;
+        let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+        if solver.vars.len() == 3 && ivar(&sig.result) == Some(2) && sig.params.len() == args.len()
+            && solver.declared_parent(2) == Some(1) && solver.declared_parent(1) == Some(0)
+            && (args.len() == 2 || ivar(&sig.params[1]) == Some(1))
+            && ivar(&sig.params[0]) == Some(0) && solver.vars[0].upper.iter().all(is_object)
+            && matches!(inputs.as_slice(), [Type::Object(_)]) && output == sig.result
+        {
+            return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(target.clone())])));
+        }
+    }
     // In <V extends U, U extends T, T>, V may be checked against
     // an unbounded wildcard interface before U and T are fixed. Avoid
     // imposing the standalone type of the first call on the callback.
