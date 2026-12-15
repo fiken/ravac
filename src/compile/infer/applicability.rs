@@ -1053,6 +1053,9 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
     if chain_callback(ctx, args, &solver, &sig, r) {
         return true;
     }
+    if !method.fixed_parameters && independent_parent_callback(ctx, &solver, &sig, args) {
+        return true;
+    }
     solver.vars.iter().all(|v| v.upper.iter().all(proper))
         && !sig.params.iter().take(prefix.len()).any(|p| {
             let mut linked = false;
@@ -1594,6 +1597,32 @@ pub(super) fn parent_callback_variables(
         .then_some((input, mid, r))
 }
 
+// The same test must drive overload resolution and argument attribution.
+// For a V -> U callback, null arms add no bound, and a factory returning
+// an interface-bounded variable can be checked against the fresh U.
+// A fourth variable may change the resolution order in an enclosing call.
+fn independent_parent_callback(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, args: &[Expr],
+) -> bool {
+    let [first, _, Expr::Lambda(lambda)] = args else { return false };
+    if ctx.generic_overload || solver.vars.len() != 3 || lambda.params.len() != 1
+        || !lambda.explicit_types.is_empty() || parent_callback_variables(ctx, solver, sig, args).is_none()
+        || recursive_factory(ctx, first).is_none()
+    {
+        return false;
+    }
+    let mut seen = false;
+    specificity::lambda_results(lambda).iter().all(|result| {
+        specificity::all_results(result, &mut |part| {
+            if matches!(part, Expr::Null) { return true; }
+            seen = true;
+            !matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                && forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                || forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+        })
+    }) && seen
+}
+
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
     // Null arms add no bounds to the one invocation being targeted.
     let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
@@ -1624,6 +1653,11 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // For V <: U <: T, the callback consumes V but returns a fresh subtype of U.
     // A null or unconstrained second argument cannot fix the recursive first
     // argument, so check the candidate against the fresh chain before solving.
+    if matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_) | ChainSite::Branch(None) | ChainSite::Identity)
+        && independent_parent_callback(ctx, &solver, &sig, args)
+    {
+        return true;
+    }
     if !ctx.generic_overload
         && (matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
             || matches!(mode, ChainSite::Identity) && solver.vars.len() == 3)
@@ -3654,14 +3688,17 @@ fn linked_target(
         && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
         && matches!(target, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))
         && proper(target) && !target.contains_variable(&|_| true)
-        && let LambdaBody::Value(body) = &l.body
-        && matches!(&body.expr, Expr::Call(None, _, values, None, _) if values.is_empty())
-        && single_variable_factory(ctx, first).is_some_and(|f| f.vars[0].upper.iter().all(proper))
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
+        if is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
+            return Some(Ok(substitute(sig.params.last()?, &[Some(object()), Some(object()), Some(object())])));
+        }
         if solver.vars.len() == 3
+            && let LambdaBody::Value(body) = &l.body
+            && matches!(&body.expr, Expr::Call(None, _, values, None, _) if values.is_empty())
             && let Some((_, _, r)) = parent_callback_variables(ctx, &solver, &sig, args)
+            && single_variable_factory(ctx, first).is_some_and(|f| f.vars[0].upper.iter().all(proper))
             && recursive_factory(ctx, &body.expr).is_some()
         {
             let mut values = vec![Some(object()); solver.vars.len()];

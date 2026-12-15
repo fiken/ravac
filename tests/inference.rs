@@ -3,6 +3,60 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn recursive_callback_branches_use_the_same_target_during_selection_and_attribution() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    @SafeVarargs static <X extends Runnable> X observe(X... items) {
+        System.out.println(items.getClass().getName());
+        return null;
+    }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static void take(Object x) {}
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends java.util.Set<X>> X set() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X first(X x, X y) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Double n) { return "double"; }
+    static String branch(boolean b) {
+        return pick(b ? call(value(), any(), x -> b ? id(set()) : value()) : null);
+    }
+    public static void main(String[] args) {
+        take(call(up(), null, x -> observe()));
+        System.out.println(branch(true));
+        System.out.println(pick(call(set(), any(), x -> {
+            if (args.length > 0) return low(x);
+            return value();
+        })));
+        System.out.println(pick(call(value(), any(), x -> first(set(), null))));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-callback-branches", source), b"[Ljava.lang.Object;\nobject\nobject\nobject\n");
+
+    // An additional variable changes resolution order through the enclosing id().
+    let bad = r#"import java.util.function.Function;
+class Extra {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) { return null; }
+    static void pick(Object x) {}
+    static void test(boolean b) { pick(id(call(list(), null, x -> { if (b) return value(); return null; }))); }
+}"#;
+    let w = Workspace::new("recursive-callback-extra");
+    let file = w.0.join("Extra.java");
+    std::fs::write(&file, bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn independent_callback_result_can_widen_the_target_of_its_input() {
     let source = r#"package demo;
 import java.util.function.Function;
