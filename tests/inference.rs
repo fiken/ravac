@@ -96,6 +96,31 @@ class Main {
 }
 
 #[test]
+fn independent_recursive_interfaces_can_share_the_object_target() {
+    let output = compare_program("recursive-interface-inputs", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends java.util.Map<X,X>> X map() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<V,U> f) {
+        f.apply(null);
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(java.util.List<?> x) { return "list"; }
+    static String run(boolean flag) {
+        return pick(flag ? call(map(), null, x -> sup()) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(run(true));
+        System.out.println(run(false));
+        System.out.println(pick(call(map(), null, x -> sup())));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\nobject\n");
+}
+
+#[test]
 fn null_lambda_with_a_fixed_input_preserves_conditional_overload_selection() {
     let output = compare_program("null-lambda-fixed-input", r#"package demo;
 import java.util.function.Function;

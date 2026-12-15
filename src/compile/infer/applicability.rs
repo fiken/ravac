@@ -2341,6 +2341,18 @@ pub(in crate::compile) fn forwards(ctx: &Context<'_, '_>, params: &[String], e: 
     })
 }
 
+fn fresh_interface_bound(ctx: &Context<'_, '_>, ty: &Type) -> bool {
+    let Type::Variable(name, bound) = ty else { return false };
+    if !name.starts_with(crate::syntax::FRESH_VARIABLE) { return false; }
+    let interface = |ty: &Type| ty.declared_name().is_some_and(|name| {
+        ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+    });
+    match &*bound.resolved() {
+        Type::Intersection(bounds) => bounds.iter().all(interface),
+        ty => interface(ty),
+    }
+}
+
 pub(super) fn argument_target_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -2800,6 +2812,31 @@ pub(super) fn argument_target_uncached(
         solver.solution()
     };
     let Some(values) = values else {
+        // For V -> U with V extends U extends T, two independent
+        // interface bounds can be widened together. A lambda returning
+        // a nullary call does not use its parameter to constrain U.
+        if original_vars == 3 && args.len() == 1 && implicit_lambda(arg)
+            && target.is_none_or(is_object)
+            && let Some(result) = ivar(&result_type)
+            && let Some(mid) = solver.declared_parent(result)
+            && let Some(input) = solver.declared_parent(mid)
+            && input < mid && mid < result && params.first().and_then(ivar) == Some(input)
+            && solver.vars[input].upper.iter().take(solver.vars[input].declared_upper_count).all(is_object)
+            && solver.vars[mid].declared_upper_count == 1 && solver.vars[result].declared_upper_count == 1
+            && f.direct_wildcard().is_none()
+            && matches!(prefix, [v] | [v, Type::Null] if fresh_interface_bound(ctx, v))
+            && let Expr::Lambda(l) = arg
+            && let results = specificity::lambda_results(l)
+            && let [expr] = results.as_slice()
+            && let Some(part) = sole_non_null_result(expr)
+            && forwarded_chain_result(ctx, part, ChainResult::Nullary)
+            && ctx.functional_signature(&f).is_ok_and(|(_, inputs, output)| {
+                inputs.as_slice() == std::slice::from_ref(&result_type) && ivar(&output) == Some(mid)
+            })
+        {
+            let formal = Solver::apply(&f, &[object(), object(), object()]);
+            if ctx.accepts_target(arg, &formal) { return Some(formal); }
+        }
         // A lifted recursive lambda result can conflict with the enclosing
         // invocation even though the callback already has a proper target.
         // Verify the whole lambda against that target before giving up.
