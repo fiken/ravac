@@ -389,6 +389,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    // A defaulted F extends E must not fix E before its other lower bounds
+    // have contributed. Require a single such exception, whose inputs are
+    // themselves inference variables bounded by RuntimeException.
+    fn defaulted_throws_parent(&self, index: usize) -> Option<usize> {
+        let child = &self.vars[index];
+        let parent = child.upper.iter().take(child.declared_upper_count).find_map(ivar)?;
+        let var = &self.vars[parent];
+        let mut thrown = var.lower.iter().filter_map(ivar).filter(|&i| self.vars[i].throws);
+        if var.throws || thrown.next() != Some(index) || thrown.next().is_some() {
+            return None;
+        }
+        for t in child.lower.iter() {
+            let arg = &self.vars[ivar(t)?];
+            if !arg.lower.is_empty() || !arg.upper.iter().take(arg.declared_upper_count).any(|u| {
+                proper(u) && self.assignable(u, &Type::Object("java/lang/RuntimeException".into()))
+            }) {
+                return None;
+            }
+        }
+        Some(parent)
+    }
+
     // javac chooses the throws default and other upper bounds of an
     // unresolved cycle together. Solving a lower variable first can turn
     // its upper bound into a concrete exception argument. Check whether
@@ -476,9 +498,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         mut lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<Vec<Option<Type>>> {
+        // Check the original bounds before substitution makes a resolved
+        // variable indistinguishable from a concrete exception argument.
+        let mut throws_parents = Vec::new();
         let mut open = vec![false; self.vars.len()];
         for &a in &remaining {
             open[a] = true;
+            if !resolve_lower_dependencies && self.vars[a].throws
+                && let Some(parent) = self.defaulted_throws_parent(a)
+            {
+                throws_parents.push(parent);
+            }
         }
         let mut values: Vec<Option<Type>> = self
             .vars
@@ -527,7 +557,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .copied()
                             .find(|&a| self.vars[a].lower.iter().any(proper))
                             .map(|a| {
-                                if !resolve_lower_dependencies {
+                                if !resolve_lower_dependencies && !throws_parents.contains(&a) {
                                     return a;
                                 }
                                 // Resolve a lower variable against its target before taking

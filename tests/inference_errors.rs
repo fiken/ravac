@@ -2538,6 +2538,77 @@ fn dependent_throws_trial_does_not_hide_an_unreported_exception() {
 }
 
 #[test]
+fn defaulted_exception_does_not_fix_the_parent_before_its_other_lower_bounds() {
+    let errors = compare_diagnostics(
+        "throws-lower-bounds",
+        &[("Lower.java", r#"class Lower {
+    static <X extends java.io.IOException> X io() { return null; }
+    static <Y extends RuntimeException> Y run() { return null; }
+    static <I> I id(I x) { return x; }
+    static <E extends Throwable, F extends E> F m(E x, F y) throws F { return y; }
+    static Object test() { return m(id(io()), run()); }
+}"#)],
+        &[],
+    );
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn explicit_exception_argument_is_not_a_defaulted_inference_variable() {
+    let dir = common::Workspace::new("explicit-throws-lower-bound");
+    std::fs::write(dir.0.join("Concrete.java"), r#"class Concrete {
+    static <X extends java.io.IOException> X io() { return null; }
+    static <I> I id(I x) { return x; }
+    static <E extends Throwable, F extends E> F m(E x, F y) throws F { return y; }
+    static Object test() { return m(id(io()), new RuntimeException()); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let result = compiler.current_dir(&dir.0)
+            .args(["-XDrawDiagnostics", "Concrete.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(errors.contains("compiler.err.cant.apply.symbol: kindname.method, m,"), "{errors}");
+    }
+}
+
+#[test]
+fn distinct_exception_arguments_still_require_a_common_bound() {
+    use common::{Workspace, jdk, ravac};
+    let dir = Workspace::new("two-throws-lower-bounds");
+    std::fs::write(dir.0.join("Guard.java"), r#"class Guard {
+    static <X> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <Q extends java.io.IOException> Q io() throws Q { return null; }
+    static <E extends Exception, F extends E> F take(F x, E y) throws F { return x; }
+    static RuntimeException test() throws Throwable { return id(take(id(id(value())), io())); }
+}"#).unwrap();
+    std::fs::write(dir.0.join("Sibling.java"), r#"class Sibling {
+    static <X extends java.io.IOException> X io() { return null; }
+    static <T> T id(T x) { return x; }
+    static <Y> Y y() { return null; }
+    static <E extends Exception, F extends E> F m(E x, F y) throws F { return null; }
+    static RuntimeException test() throws Exception { return id(m(id(io()), id(y()))); }
+}"#).unwrap();
+    std::fs::write(dir.0.join("Unchecked.java"), r#"class Unchecked {
+    static <X> X x() { return null; }
+    static <Y extends AssertionError> Y y() { return null; }
+    static <Q extends RuntimeException> Q q(Q x) { return x; }
+    static <P> P p(P x, P y) { return x; }
+    static <E extends Throwable, F extends E> Object m(E x, F y) throws F { return null; }
+    static Object test() { return p(m(q(x()), y()), x()); }
+}"#).unwrap();
+    for file in ["Guard.java", "Sibling.java", "Unchecked.java"] {
+        for mut compiler in [jdk("javac"), ravac()] {
+            let result = compiler.current_dir(&dir.0)
+                .args(["-XDrawDiagnostics", file]).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{file}");
+            let errors = String::from_utf8_lossy(&result.stderr);
+            assert!(errors.contains("compiler.misc.incompatible.upper.bounds:"), "{errors}");
+        }
+    }
+}
+
+#[test]
 fn nested_lambda_failure_keeps_the_most_specific_overload() {
     let errors = compare_diagnostics(
         "selected-nested-lambda",
