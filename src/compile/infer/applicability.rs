@@ -1587,6 +1587,33 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     {
         return false;
     }
+    // For V <: U <: T, the callback consumes V but returns a fresh subtype of U.
+    // A null or unconstrained second argument cannot fix the recursive first
+    // argument, so check the candidate against the fresh chain before solving.
+    if !ctx.generic_overload && matches!(mode, ChainSite::ClassPair | ChainSite::Argument(_))
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let Some(mid) = solver.declared_parent(r)
+        && let Some(input) = solver.declared_parent(mid)
+        && input < mid && mid < r
+        && solver.vars[input].upper.iter().all(is_object)
+        && solver.vars[mid].declared_upper_count == 1 && solver.vars[r].declared_upper_count == 1
+        && simple_callback_vars(&solver, solver.vars.len(), r, &sig.params)
+        && let [first, next, formal] = sig.params.as_slice()
+        && ivar(first) == Some(input)
+        && matches!(ivar(next), Some(n) if n == mid || n == input)
+        && let [prefix, sibling, _] = args.as_slice()
+        && (matches!(sibling, Expr::Null) || unconstrained_chain_input(ctx, sibling))
+        && let Ok((_, inputs, output)) = ctx.functional_signature(formal)
+        && matches!(inputs.as_slice(), [p] if ivar(p) == Some(r))
+        && ivar(&output) == Some(mid)
+        && let results = specificity::lambda_results(lambda)
+        && let [result] = results.as_slice()
+        && let Some(part) = sole_non_null_result(result)
+        && forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+        && recursive_factory(ctx, prefix).is_some()
+    {
+        return true;
+    }
     let wrapped = matches!(mode, ChainSite::Identity);
     if wrapped || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
         let Some(mid) = solver.declared_parent(r) else { return false };

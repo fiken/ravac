@@ -3,6 +3,48 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn independent_callback_result_preserves_recursive_input_during_overload_selection() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T x, T y, Function<V,U> fn) { return null; }
+    static <T,U extends T,V extends U,W> V other(T x, U y, Function<V,U> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(val(), any(), x -> low(x))));
+        System.out.println(pick(flag ? call(val(), any(), x -> low(val())) : null));
+        System.out.println(pick(other(val(), any(), x -> flag ? low(x) : null)));
+        System.out.println(pick(call(any(), any(), x -> low(x))));
+    }
+}"#;
+    let out = compare_program("independent-callback-overload", source);
+    assert_eq!(out, b"object\nobject\nobject\nspecific\n");
+
+    // Without an Object fallback, removing just the interface candidate
+    // would incorrectly allow a call for which neither target is valid.
+    let (prefix, _) = source.split_once("    static String pick").unwrap();
+    let bad = format!(r#"{prefix}
+    static void pick(Double x) {{}}
+    static void pick(Runnable x) {{}}
+    void test(boolean flag) {{
+        pick(flag ? call(val(), any(), x -> low(null)) : null);
+    }}
+}}"#);
+    let w = Workspace::new("independent-callback-overload-error");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn linked_result_is_constrained_before_the_first_argument_during_overload_selection() {
     let source = r#"package demo;
 import java.util.ArrayList;
