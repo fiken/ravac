@@ -3220,6 +3220,10 @@ impl<'a> Context<'a, '_> {
                             infer::proper_callback_target(self, method, receiver_type, args, target, &actual)
                         }).or_else(|| infer_target(None))
                     }
+                    CallContext::Infer if index == 2 => {
+                        infer::inferred_parent_target(self, method, receiver_type, args)
+                            .or_else(joint_target).or_else(|| infer_target(None))
+                    }
                     _ => joint_target().or_else(|| infer_target(None)),
                 }
                 .map(|target| {

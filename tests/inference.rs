@@ -351,6 +351,33 @@ public class Main {
 }
 
 #[test]
+fn lifted_varargs_result_in_callback_uses_the_joint_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static class Child implements Self<Child> {}
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X values(X... xs) {
+        System.out.println(xs.getClass().getName()); return null;
+    }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) {
+        f.apply(null); return null;
+    }
+    static String pick(Object o) { return "object"; }
+    static String pick(Child c) { return "child"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(Main.val(), any(), x -> { return id(values()); })));
+        System.out.println(pick(call(val(), any(), x -> id(values()))));
+    }
+}"#;
+    assert_eq!(compare_program("lifted-identity-varargs", source),
+        b"[Ljava.lang.Object;\nobject\n[Ljava.lang.Object;\nobject\n");
+}
+
+#[test]
 fn fresh_callback_erases_only_the_component_of_multidimensional_varargs() {
     let source = r#"package demo;
 import java.util.function.Function;

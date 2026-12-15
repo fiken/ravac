@@ -1545,25 +1545,34 @@ pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Opti
 }
 
 pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
-    factory_variable(ctx, first, false)
+    factory_variable(ctx, first, FactoryPosition::Any)
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FactoryPosition { Any, Input, Result }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
 fn factory_variable<'a>(
-    ctx: &Context<'a, '_>, first: &Expr, fixed_interface: bool,
+    ctx: &Context<'a, '_>, first: &Expr, position: FactoryPosition,
 ) -> Option<Solver<'a, 'a, 'a>> {
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
     if !inner.is_empty() { return None; }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
     let [factory] = methods.as_slice() else { return None };
-    if fixed_interface && factory.flags & VARARGS != 0 { return None; }
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
     if input.vars.len() != 1 || ivar(&method.result) != Some(0) {
         return None;
     }
-    if fixed_interface && !input.vars[0].upper.iter().all(|bound| {
+    // The callback result can use the fresh varargs component. An
+    // independent first argument still needs its original erasure.
+    if position == FactoryPosition::Input && factory.flags & VARARGS != 0
+        && method.params.iter().any(|p| !proper(p))
+    {
+        return None;
+    }
+    if position != FactoryPosition::Any && !input.vars[0].upper.iter().all(|bound| {
         is_object(bound) || bound.declared_name().is_some_and(|name| {
             ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
         })
@@ -1795,12 +1804,13 @@ fn simple_parent_result(
             identity = true;
             wrapped_factory = true;
             return sole_non_null_result(result).is_some()
-                && factory_variable(ctx, arg, true).is_some();
+                && factory_variable(ctx, arg, FactoryPosition::Result).is_some();
         }
         matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
             && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
     }) && (!attribution || identity && factory)
-        && factory_variable(ctx, first, wrapped_factory).is_some_and(|s| s.vars[0].recursive_upper(0))
+        && factory_variable(ctx, first, if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any })
+            .is_some_and(|s| s.vars[0].recursive_upper(0))
 }
 
 // The same test must drive overload resolution and argument attribution.
@@ -3943,6 +3953,36 @@ fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, usage: FactoryUse) -> bool 
     })
 }
 
+// When inferring without a target, keep the same callback descriptor
+// as the unbounded Object candidate. Otherwise a forwarded factory
+// may be inferred against the recursive input before U is widened.
+pub(in crate::compile) fn inferred_parent_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
+) -> Option<Type> {
+    let [first @ Expr::Call(_, _, prefix, None, _), Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args
+        else { return None; };
+    if !prefix.is_empty() || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
+        || ctx.generic_overload || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    forwarded_parent_target(ctx, &solver, &sig, args, first, l)
+}
+
+fn forwarded_parent_target(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
+    args: &[Expr], first: &Expr, lambda: &Lambda,
+) -> Option<Type> {
+    if solver.vars.len() <= 3 || !matches!(args[1], Expr::Call(..)) { return None; }
+    let results = specificity::lambda_results(lambda);
+    let [result] = results.as_slice() else { return None; };
+    parent_callback_variables(ctx, solver, sig, args)?;
+    if !simple_parent_result(ctx, lambda, result, first, true) { return None; }
+    Some(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()]))
+}
+
 // For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
 // null supplies no lower bound on U. A lambda returning f(factory())
 // independently of its parameter can use the joint invocation target.
@@ -3976,13 +4016,10 @@ fn linked_target(
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
-        if solver.vars.len() > 3 && is_object(target)
-            && matches!(&args[1], Expr::Call(..))
-            && let [result] = specificity::lambda_results(l).as_slice()
-            && parent_callback_variables(ctx, &solver, &sig, args).is_some()
-            && simple_parent_result(ctx, l, result, first, true)
+        if is_object(target)
+            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l)
         {
-            return Some(Ok(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()])));
+            return Some(Ok(formal));
         }
         if solver.vars.len() == 3 && is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
             return Some(Ok(substitute(sig.params.last()?, &[Some(object()), Some(object()), Some(object())])));
