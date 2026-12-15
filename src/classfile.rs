@@ -371,6 +371,7 @@ impl Code {
         if !expression.bytes.is_empty() {
             self.read = read.map(|(_, ty)| (base + expression.position(), ty));
         }
+        let handler_base = self.handlers.len();
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
             .extend(expression.handlers.into_iter().map(|h| Handler {
@@ -424,13 +425,15 @@ impl Code {
             .zip(expression.type_annotations)
         {
             for mut annotation in batch {
-                let at = match annotation[0] {
-                    0x43..=0x4b => 1,
-                    0x40 | 0x41 if annotation[1..3] == [0, 1] => 3,
+                let (at, origin) = match annotation[0] {
+                    0x43..=0x4b => (1, base),
+                    0x40 | 0x41 if annotation[1..3] == [0, 1] => (3, base),
+                    // A catch_target stores an exception table index.
+                    0x42 => (1, handler_base),
                     _ => return Err("unsupported local scope inside call argument".into()),
                 };
                 let relative = u16::from_be_bytes([annotation[at], annotation[at + 1]]);
-                let offset = u16::try_from(base + usize::from(relative))
+                let offset = u16::try_from(origin + usize::from(relative))
                     .map_err(|_| "instruction exceeds JVM code limit")?;
                 annotation[at..at + 2].copy_from_slice(&offset.to_be_bytes());
                 attrs.push(annotation);
