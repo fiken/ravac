@@ -5294,3 +5294,46 @@ class Main {
     );
     assert_eq!(output, b"string\nobject\n");
 }
+
+#[test]
+fn unbounded_supplier_result_does_not_bind_the_invocation_result() {
+    let output = compare_program(
+        "supplier-intermediate-result",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <T,U extends T,V extends U> V sep(T t, Supplier<U> f) { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(java.io.Serializable x) { return "serial"; }
+    public static void main(String[] args) {
+        System.out.println(pick(sep(str(), () -> id(null))));
+        System.out.println(pick(sep("s", () -> id(str()))));
+        System.out.println(pick(sep(str(), () -> low(null))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nserial\nobject\n");
+}
+
+#[test]
+fn intermediate_type_used_as_a_callback_input_remains_constrained() {
+    let source = r#"import java.util.function.Function;
+class T {
+    static <T,U extends T,V extends U> V call(T t, Function<U,U> f) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    static void test() { pick(call(num(), x -> id(num()))); }
+}"#;
+    let workspace = Workspace::new("dependent-callback-input");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

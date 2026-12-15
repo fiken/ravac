@@ -65,7 +65,12 @@ impl Solver<'_, '_, '_> {
         self.vars.iter().enumerate().any(|(i, var)| {
             if var.has_upper_target() && var.lower.is_empty()
                 && let Some(mid) = self.declared_parent(i)
-                && self.vars[mid].lower.iter().all(|b| ivar(b) == Some(i))
+                // An independent, unbounded callback result may also
+                // flow into the intermediate variable. A concrete upper
+                // bound there still needs ordinary resolution.
+                && self.vars[mid].lower.iter().all(|b| ivar(b).is_some_and(|j| {
+                    j == i || self.vars[j].upper.iter().all(|u| ivar(u).is_some() || is_object(u))
+                }))
                 && let Some(input) = self.declared_parent(mid)
             {
                 return self.vars[input].lower.iter().filter_map(ivar)
@@ -731,8 +736,9 @@ fn chain_callback(
     {
         return false;
     }
-    let Ok((_, inputs, _)) = ctx.functional_signature(formal) else { return false };
-    inputs.iter().any(|t| ivar(t) == Some(input))
+    let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
+    inputs.is_empty() && ivar(&output) == solver.declared_parent(result)
+        || inputs.iter().any(|t| ivar(t) == Some(input))
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
                 || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
