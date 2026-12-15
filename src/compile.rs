@@ -777,6 +777,9 @@ struct Context<'a, 'p> {
     argument_call: Option<usize>,
     /// Selector of the enclosing invocation while checking a poly argument.
     argument_selector: Option<usize>,
+    /// A generic invocation checks an argument against a fixed formal.
+    /// The enclosing inference cannot supply a target variable for this argument.
+    fixed_generic_argument: bool,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
@@ -957,6 +960,7 @@ impl<'a, 'p> Context<'a, 'p> {
             unchecked_argument: false,
             argument_call: None,
             argument_selector: None,
+            fixed_generic_argument: false,
             loose_applicability: false,
             thrown: None,
             uncaught: None,
@@ -2519,6 +2523,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
+        self.fixed_generic_argument.hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -10025,6 +10030,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.lexical_method = self.lexical_method;
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
+        probe.fixed_generic_argument = self.fixed_generic_argument;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.
         self.probes.get_or_init(Default::default);

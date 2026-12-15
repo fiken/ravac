@@ -47,6 +47,41 @@ impl Solver<'_, '_, '_> {
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }
 
+    // A result Y extends X from low(X x) may flow to U extends T
+    // through a supplier, and from there directly to the outer result.
+    // The arguments constrain X and T independently, not Y. Keep any
+    // additional lifted constraints for ordinary inference.
+    fn shared_output(&self, result: usize, first: usize) -> Option<usize> {
+        self.vars[result].lower.iter().filter_map(ivar).find(|&y| {
+            let output = &self.vars[y];
+            if !output.lower.is_empty() || !output.eq.is_empty() {
+                return false;
+            }
+            let Some(x) = self.declared_parent(y) else { return false; };
+            let input = &self.vars[x];
+            if x < first || !input.upper.iter().all(is_object)
+                || input.lower.len() != 2 || !input.lower.iter().any(proper)
+                || !input.lower.contains(&inference(y))
+            {
+                return false;
+            }
+            output.upper.iter().filter_map(ivar).any(|u| {
+                let Some(t) = self.declared_parent(u) else { return false; };
+                let link = &self.vars[u];
+                let root = &self.vars[t];
+                t != x && root.upper.iter().all(is_object)
+                    && (u == result || link.upper.contains(&inference(result)))
+                    && link.upper.iter().filter_map(ivar).all(|i| i == t || i == result)
+                    && link.lower.iter().all(|b| ivar(b).is_some_and(|i| i == y
+                        || self.declared_parent(i) == Some(u) && self.vars[i].lower.is_empty()))
+                    && root.lower.iter().all(|b| match b {
+                        Type::Variable(n, _) => !n.starts_with(crate::syntax::FRESH_VARIABLE),
+                        _ => ivar(b).is_none_or(|i| i == u || link.lower.contains(b)),
+                    })
+            })
+        })
+    }
+
     // A callback may supply the only lower bound for its result U extends T.
     // The unconstrained variable in that bound must see the overload target
     // before T is instantiated from an earlier argument.
@@ -2023,6 +2058,21 @@ pub(super) fn argument_target_uncached(
                 ivar(b).is_some_and(|i| i >= original_vars && solver.vars[i].eq.is_empty()
                     && solver.declared_parent(i).and_then(|p| solver.declared_parent(p)).is_none())
             }));
+    // For id(mine(1, () -> low("s"))), fixing T and X to Integer
+    // and String first can leave the supplier result without a common
+    // subtype. Check the target for Y before choosing either input.
+    if !ctx.fixed_generic_argument && solver.vars.len() > original_vars
+        && let Some(t) = target.filter(|t| t.reference() && proper(t) && !matches!(t, Type::Array(..)))
+        && let Some(r) = ivar(&result_type)
+        && (f == result_type || nullary && ctx.functional_signature(&f)
+            .is_ok_and(|(_, _, output)| output == result_type))
+        && let Some(y) = solver.shared_output(r, original_vars)
+    {
+        let mut attempt = solver.clone();
+        if attempt.add_eq(y, t.clone()).is_ok() {
+            solver = attempt;
+        }
+    }
     // Resolve a lifted, unbounded lower variable against the target
     // before fixing the enclosing input at its first lower bound. A
     // nullary callback has no input constraints of its own. Only a

@@ -3986,8 +3986,13 @@ impl<'a> Context<'a, '_> {
                 && methods.iter().any(|m| m.inferred_parameter(index));
             let before = self.diagnostic_count();
             let outer = std::mem::replace(&mut self.argument_selector, offset);
+            let fixed = std::mem::replace(
+                &mut self.fixed_generic_argument,
+                !self.own_result && selected.is_some_and(|m| m.generic()),
+            );
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
             self.argument_selector = outer;
+            self.fixed_generic_argument = fixed;
             self.own_result = false;
             // A deferred callback can fail against a fixed parameter even
             // when the standalone argument type happens to fit it.

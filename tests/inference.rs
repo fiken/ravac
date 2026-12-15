@@ -6044,3 +6044,48 @@ class Main {
     );
     assert_eq!(output, b"specific\n");
 }
+
+#[test]
+fn a_supplier_subtype_can_share_the_target_without_sharing_input_types() {
+    let output = compare_program(
+        "shared-supplier-subtype",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    @SafeVarargs static <X> X first(X... xs) { return xs[0]; }
+    static <T,U extends T> U take(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T,V extends U> U mine(T t, Object o, Supplier<? extends U> f) {
+        return f.get();
+    }
+    public static void main(String[] args) {
+        Number n = first(mine(1, null, () -> low("s")), null);
+        String s = id(take(1, () -> low("s")));
+        System.out.println(n == null && s == null);
+    }
+}"#,
+    );
+    assert_eq!(output, b"true\n");
+}
+
+#[test]
+fn a_fixed_generic_parameter_does_not_supply_a_shared_target_to_switch_arms() {
+    let workspace = Workspace::new("fixed-generic-switch");
+    let source = workspace.0.join("Test.java");
+    std::fs::write(&source, r#"import java.util.function.Supplier;
+class Test {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U take(T t, Supplier<U> f) { return f.get(); }
+    static <T> String wrap(String x) { return x; }
+    String test(int k) {
+        return wrap(switch (k) { case 1 -> take(1, () -> low("s")); default -> null; });
+    }
+}"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let result = compiler.arg(&source).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+    }
+}

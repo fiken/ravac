@@ -130,6 +130,7 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
+        self.fixed_generic_argument.hash(&mut hasher);
         for (name, ty) in self.locals.iter() {
             name.hash(&mut hasher);
             ty.hash(&mut hasher);
