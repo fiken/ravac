@@ -6461,8 +6461,17 @@ impl<'a> Context<'a, '_> {
             let allocated = if actual.is_empty()
                 && let Some(site) = self.fresh_array_site
                 && self.call_parens.last() == Some(&Some(site.get()))
+                && let Some((_, declared @ Type::Array(..))) = method.method.params.last()
             {
-                Some(Type::Object("java/lang/Object".into()).array_of(1))
+                // Erase the fresh variable, retaining the declared
+                // dimensions of X[]... and higher-rank varargs.
+                let mut rank = 0;
+                let mut formal = declared;
+                while let Type::Array(component, _) = formal {
+                    rank += 1;
+                    formal = component;
+                }
+                Some(Type::Object("java/lang/Object".into()).array_of(rank))
             } else if let Some((_, formal)) = method.method.params.last() {
                 self.varargs_intersection_array(array, formal)?
             } else {

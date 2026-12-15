@@ -351,6 +351,35 @@ public class Main {
 }
 
 #[test]
+fn fresh_callback_erases_only_the_component_of_multidimensional_varargs() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Comparable<X>> X up() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Self<X>> X rows(X[]... xs) {
+        System.out.println(xs.getClass().getName()); return null;
+    }
+    static <X extends Self<X>> X planes(X[][]... xs) {
+        System.out.println(xs.getClass().getName()); return null;
+    }
+    static <T,U extends T,V extends U> V call(T a,T b,Function<V,U> f) {
+        f.apply(null); return null;
+    }
+    static void pick(Object o) {}
+    public static void main(String[] args) {
+        pick(call(up(), null, x -> rows()));
+        pick(call(up(), null, x -> id(rows())));
+        pick(call(up(), null, x -> planes()));
+        Object c = rows();
+    }
+}"#;
+    assert_eq!(compare_program("fresh-array-rank", source),
+        b"[[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[[[Ljava.lang.Object;\n[[Ldemo.Main$Self;\n");
+}
+
+#[test]
 fn empty_varargs_array_preserves_the_erasure_of_a_fresh_callback_result() {
     let source = r#"package demo;
 import java.util.function.Function;

@@ -1719,7 +1719,7 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
     let mut returned = Solver::new(ctx.classes);
     let ret = returned.method_type(vararg.owner, owner.as_ref(), vararg)?;
     if returned.vars.len() != 1 || ivar(&ret.result) != Some(0)
-        || !matches!(ret.params.as_slice(), [Type::Array(element, _)] if **element == ret.result)
+        || !matches!(ret.params.as_slice(), [array] if matches!(array_variable(array), Some((0, 1..))))
         || !returned.vars[0].upper.iter().all(|b| is_object(b)
             || b.declared_name().and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE != 0))
     {
