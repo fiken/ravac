@@ -1996,14 +1996,23 @@ pub(in crate::compile) fn chain_target_failure(
     // An argument of the input call, including a deferred lambda, may
     // supply a lower bound through another lifted variable.
     let [Expr::Call(_, _, inner, None, _), rest @ .., lambda @ Expr::Lambda(l)] = args else { return None; };
-    if !matches!(rest, [] | [Expr::Null]) || !inner.is_empty() || !implicit_lambda(lambda)
+    let factory_sibling = matches!(rest, [Expr::Call(_, _, a, None, _)] if a.is_empty());
+    if !factory_sibling && !matches!(rest, [] | [Expr::Null])
+        || !inner.is_empty() || !implicit_lambda(lambda)
         || !method.generic() || method.fixed_parameters
         || !proper(target) || target.contains_variable(&|_| true)
     {
         return None;
     }
     let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
-    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    // A null or unbounded sibling imposes no extra constraint on T or U.
+    // The V -> U callback therefore still depends on a fresh input.
+    // An enclosing call must resolve its own alternatives first.
+    let parent = ctx.argument_call.is_none() && !rest.is_empty() && solver.vars.len() == 3 && method.flags & VARARGS == 0
+        && applicability::parent_callback_variables(ctx, &solver, &sig, args).is_some();
+    if factory_sibling && !parent { return None; }
+    let MethodType { params, result, .. } = sig;
     let r = ivar(&result)?;
     let own = solver.vars.len();
     let [first, siblings @ .., last] = params.as_slice() else { return None; };
@@ -2079,7 +2088,7 @@ pub(in crate::compile) fn chain_target_failure(
         if matches!(args.as_slice(), [Expr::Null]) && applicability::identity_method(ctx, expr));
     let null_result = forwarded || matches!(results.as_slice(), [Expr::Null]);
     if !forwarded && is_object(target) { return None; }
-    if !null_result && (!rest.is_empty() || !siblings.is_empty() || ivar(&output) != Some(mid)
+    if !parent && !null_result && (!rest.is_empty() || !siblings.is_empty() || ivar(&output) != Some(mid)
         || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r)))
     {
         return None;

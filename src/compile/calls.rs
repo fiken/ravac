@@ -5742,7 +5742,7 @@ impl<'a> Context<'a, '_> {
         match target {
             Type::Object(name) if !infer::is_object(target)
                 && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0) => BranchPair::Class,
-            Type::Object(_) | Type::Parameterized(..) => BranchPair::Other,
+            Type::Object(_) | Type::Parameterized(..) | Type::Array(..) => BranchPair::Other,
             _ => BranchPair::None,
         }
     }

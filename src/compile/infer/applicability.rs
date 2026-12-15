@@ -1652,6 +1652,32 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
     std::num::NonZeroUsize::new(site.arguments)
 }
 
+// A flag or a comparison with null does not constrain the callback
+// parameter. Only follow branches whose bodies consist of returns.
+fn isolated_returns(body: &[Statement], param: &str) -> bool {
+    fn condition(expr: &Expr, param: &str) -> bool {
+        match expr {
+            Expr::Boolean(_) => true,
+            Expr::Name(name, _) => name != param,
+            Expr::Compare(a, Compare::Eq | Compare::Ne, b, _) =>
+                matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))),
+            _ => false,
+        }
+    }
+    fn simple(expr: &Expr, param: &str) -> bool {
+        match expr {
+            Expr::Null | Expr::Name(..) | Expr::Call(..) => true,
+            Expr::Conditional(test, a, b, _) => condition(test, param) && simple(a, param) && simple(b, param),
+            _ => false,
+        }
+    }
+    body.iter().all(|stmt| match &stmt.kind {
+        Stmt::Return { value: Some(value), .. } => simple(&value.expr, param),
+        Stmt::If(test, a, b, _) => condition(test, param) && isolated_returns(a, param) && isolated_returns(b, param),
+        _ => false,
+    })
+}
+
 // The same test must drive overload resolution and argument attribution.
 // For a V -> U callback, null arms add no bound, and a factory returning
 // an interface-bounded variable can be checked against the fresh U.
@@ -1666,20 +1692,33 @@ fn independent_parent_callback(
     {
         return false;
     }
-    // For a single returned invocation the variable cannot influence
-    // the result through another statement in the lambda.
-    let direct = match &lambda.body {
-        LambdaBody::Value(value) => Some(&value.expr),
-        LambdaBody::Block(body) => match body.as_slice() {
-            [Statement { kind: Stmt::Return { value: Some(value), .. }, .. }] => Some(&value.expr),
-            _ => None,
-        },
+    // Expressions are checked directly. In a block an intervening use
+    // of the parameter (for example onlyNumber(x)) can add a bound.
+    let param = &lambda.params[0];
+    let isolated = match &lambda.body {
+        LambdaBody::Value(_) => true,
+        LambdaBody::Block(body) => isolated_returns(body, param),
     };
-    if let Some(Expr::Call(..)) = direct && returned_varargs(ctx, lambda).is_some() {
+    if isolated && returned_varargs(ctx, lambda).is_some() {
+        return true;
+    }
+    let results = specificity::lambda_results(lambda);
+    // Returning the parameter itself only repeats V <: U. A null
+    // alternative or an identity call adds no independent lower bound.
+    let mut forwarded = false;
+    if isolated && results.iter().all(|expr| {
+        specificity::all_results(expr, &mut |part| {
+            forwarded = true;
+            let leaf = if let Expr::Call(None, _, args, None, _) = part
+                && let [arg] = args.as_slice() && identity_method(ctx, part)
+            { arg } else { part };
+            matches!(leaf, Expr::Null) || matches!(leaf, Expr::Name(n, _) if n == param)
+        })
+    }) && forwarded {
         return true;
     }
     let mut seen = false;
-    specificity::lambda_results(lambda).iter().all(|result| {
+    results.iter().all(|result| {
         specificity::all_results(result, &mut |part| {
             if matches!(part, Expr::Null) { return true; }
             seen = true;

@@ -3,6 +3,55 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn conditional_callback_results_keep_the_object_overload_beside_an_array() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X> X arr(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> fn) { fn.apply(null); return null; }
+    static String pick(Object o) { return "base"; }
+    static String pick(String[] t) { return "array"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? call(num(), any(), x -> arr()) : null));
+        System.out.println(pick(id(call(num(), null, x -> flag ? arr() : null))));
+        System.out.println(pick(id(call(num(), any(), x -> { if (x == null) return arr(); return null; }))));
+        System.out.println(pick(flag ? call(num(), any(), x -> x) : null));
+        System.out.println(pick(flag ? call(num(), any(), x -> id(x)) : null));
+        System.out.println(pick(flag ? call(num(), any(), x -> null) : null));
+        System.out.println(pick(flag ? call(num(), any(), x -> id(null)) : null));
+    }
+}"#;
+    assert_eq!(compare_program("conditional-callback-array", source), "base\n".repeat(7).as_bytes());
+
+    // The additional statement uses the callback parameter as a Number.
+    let bad = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Runnable> X job(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> fn) { return null; }
+    static void only(Number x) {}
+    static void pick(Object o) {}
+    static void pick(String[] t) {}
+    void test(boolean flag) {
+        pick(id(call(num(), null, x -> { if (flag) only(x); return job(); })));
+    }
+}"#;
+    let w = Workspace::new("callback-parameter-use");
+    std::fs::write(w.0.join("Bad.java"), bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Bad.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Bad.java:11:") && errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
 fn empty_varargs_callback_preserves_fresh_bounds_during_overload_resolution() {
     let source = r#"package demo;
 import java.util.function.Function;

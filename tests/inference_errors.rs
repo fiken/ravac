@@ -3,6 +3,29 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn unbounded_siblings_preserve_fresh_callback_assignment_constraints() {
+    let source = r#"import java.util.function.Function;
+class Assignment {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X> X arr(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> fn) { return null; }
+    static <T,U extends T,V extends U> V other(T a, U b, Function<? super V,? extends U> fn) { return null; }
+    void test() {
+        String a = call(val(), null, x -> any());
+        Comparable<?> b = call(val(), any(), x -> arr());
+        String c = other(val(), any(), x -> x);
+        Object d = call(val(), null, x -> arr());
+        String e = call(any(), null, x -> any());
+    }
+}"#;
+    let errors = compare_diagnostics("fresh-callback-assignment", &[("Assignment.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.lang.String,T,java.lang.Object,U"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.lang.Comparable<?>,T,java.lang.Object,U"));
+    assert!(errors.contains("3 errors"), "{errors}");
+}
+
+#[test]
 fn lifted_return_types_keep_the_applicable_interface_overload() {
     let source = r#"package demo;
 public class Main {
