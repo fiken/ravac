@@ -1417,10 +1417,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 } else {
                     types::glb(self.classes, upper).non_error().ok_or(Some(a))?
                 };
+                // Substitution can expose an older fresh variable of the
+                // same name inside the merged intersection. Completing the
+                // link would turn that bound into a direct cycle.
+                let own = name(a);
+                let same = |t: &Type| matches!(t, Type::Variable(n, _) if **n == *own);
+                if same(&upper) || matches!(&upper, Type::Intersection(bs) if bs.iter().any(same)) {
+                    return Err(None);
+                }
                 Ok((
                     a,
                     Type::Variable(
-                        name(a).into(),
+                        own.into(),
                         crate::syntax::VariableBound::complete(upper, Some(link)),
                     ),
                 ))

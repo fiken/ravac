@@ -5154,3 +5154,27 @@ class T {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
     }
 }
+
+#[test]
+fn substituted_intersection_does_not_make_a_fresh_variable_its_own_bound() {
+    let source = r#"import java.util.function.Supplier;
+class T {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <T,U extends T,V extends U> V tied(T t, V u, Supplier<V> f) { return f.get(); }
+    static void pick(Object x) {}
+    static void pick(Runnable x) {}
+    static void test() { pick(tied(str(), null, () -> thru(str()))); }
+}"#;
+    let workspace = Workspace::new("recursive-substituted-intersection");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let result = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr)
+            .contains("compiler.misc.incompatible.upper.bounds"), "{result:?}");
+    }
+    let result = ravac().arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+}
