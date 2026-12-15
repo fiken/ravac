@@ -1494,6 +1494,12 @@ impl<'e> Solver<'_, '_, 'e> {
         if wanted.is_empty() {
             return Some(());
         }
+        // A later callback may request the same input through a fixed
+        // variable. If the whole graph is fixed, no traversal can add
+        // a variable that needs solving.
+        if through_fixed && self.vars.iter().all(|v| v.eq.iter().any(proper)) {
+            return Some(());
+        }
         let mut set = wanted.to_vec();
         // Collect the transitive dependencies in encounter order. A
         // variable may occur in the bound lists of every other variable.

@@ -41,10 +41,16 @@ pub(super) enum Entry {
 
 impl Entry {
     fn new(t: Type) -> Self {
-        if let Type::Inference(i) = t && let Some(v) = DIRECT.get(i as usize) {
-            Self::Direct(v)
-        } else {
-            Self::Other(std::rc::Rc::new(t))
+        match t {
+            Type::Inference(i) => Self::variable(i as usize),
+            _ => Self::Other(std::rc::Rc::new(t)),
+        }
+    }
+
+    fn variable(i: usize) -> Self {
+        match DIRECT.get(i) {
+            Some(v) => Self::Direct(v),
+            None => Self::Other(std::rc::Rc::new(inference(i))),
         }
     }
 
@@ -95,6 +101,9 @@ impl Bounds {
     /// Rebuild a lifted list at a different variable offset. Preserve chunk
     /// boundaries, so indexing and the next push see the same layout.
     pub(super) fn remap(&self, shift: impl Fn(usize) -> usize, map: impl Fn(&Type) -> Type) -> Self {
+        if self.variables.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
+            return self.clone();
+        }
         let mut result = Self {
             chunks: Vec::with_capacity(self.chunks.len()),
             len: self.len,
@@ -105,7 +114,7 @@ impl Bounds {
                 if let Type::Inference(i) = t.ty() {
                     let j = shift(*i as usize);
                     result.index(j);
-                    Entry::new(inference(j))
+                    Entry::variable(j)
                 } else if matches!(t.ty(), Type::Object(_)) {
                     t.clone()
                 } else {
@@ -117,12 +126,20 @@ impl Bounds {
         result
     }
 
+    #[inline]
     pub(super) fn contains(&self, t: &Type) -> bool {
         if let Some(i) = ivar(t) {
             self.variables
                 .get(i / 64)
                 .is_some_and(|w| w & (1 << (i % 64)) != 0)
-        } else if let Type::Object(n) = t {
+        } else {
+            self.contains_other(t)
+        }
+    }
+
+    #[inline(never)]
+    fn contains_other(&self, t: &Type) -> bool {
+        if let Type::Object(n) = t {
             // Object is usually declared first. A concrete target is often
             // appended after the variables that forwarded the constraint.
             let same = |u: &Entry| matches!(u.ty(), Type::Object(m) if n == m);
@@ -628,6 +645,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// Whether `add_upper` or `add_lower` would find the bound already there.
+    #[inline(always)]
     pub(super) fn known(&self, a: usize, kind: Bound, t: &Type) -> bool {
         (!self.infer_captures || self.vars[a].capture.is_none())
             && (ivar(t) == Some(a)
