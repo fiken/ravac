@@ -2928,6 +2928,24 @@ pub(in crate::compile) fn linked_callback_target(
         }) {
             if !probe.vars[x].upper.iter().all(is_object) { return None; }
             if numeric { return None; }
+            // In W extends Z extends Y extends X, resolving Z before
+            // W can conflict with the recursive input to X. Substituting
+            // the outer target first would erase that dependency.
+            if let [Expr::Call(None, leaf, a, None, _)] = values.as_slice()
+                && (0..probe.vars.len()).any(|w| {
+                    let Some(z) = probe.declared_parent(w) else { return false };
+                    z < w && probe.declared_parent(z).and_then(|y| probe.declared_parent(y)) == Some(x)
+                })
+                && let Some((_, leaves)) = invoked_methods(ctx, None, leaf, a)
+                && let [leaf] = leaves.as_slice()
+            {
+                let mut solver = Solver::new(ctx.classes);
+                if let Some(ty) = solver.method_type(leaf.owner, None, leaf)
+                    && ivar(&ty.result).is_some_and(|i| solver.vars[i].recursive_upper(i))
+                {
+                    return None;
+                }
+            }
         }
         return driver_argument_target(ctx, method, receiver, args, target, 2);
     }

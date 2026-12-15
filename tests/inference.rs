@@ -6752,3 +6752,32 @@ class Test {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn declaration_order_matters_in_a_forwarded_recursive_chain() {
+    let workspace = Workspace::new("forwarded-recursive-chain");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, r#"import java.util.function.Function;
+class Test {
+    static <V extends U,U extends T,T> V call(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X,Y extends X,Z extends Y,W extends Z> X forward(X x) { return x; }
+    static <W extends Z,Z extends Y,Y extends X,X> X back(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(java.io.Serializable x) {}
+    void invalid() { pick(call(nums(), null, x -> forward(num()))); }
+    static String g() { return null; }
+    static <X> X g(Object... args) { return null; }
+    java.io.Serializable overload() { return call(nums(), null, x -> forward(g())); }
+    Number valid() { return call(nums(), null, x -> back(num())); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Test.java:10:") && errors.contains("1 error"), "{errors}");
+        assert!(errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
+    }
+}
