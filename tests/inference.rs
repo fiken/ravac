@@ -3,6 +3,47 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn independent_callback_result_can_widen_the_target_of_its_input() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Enum<X>> X val() { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number n) { return "number"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(String[] n) { return "array"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(any(), any(), x -> val())));
+        System.out.println(choose(call(fixed(), null, x -> val())));
+    }
+}"#;
+    assert_eq!(compare_program("independent-callback-upper", source), b"number\narray\n");
+
+    // A fourth variable can change inference order through an enclosing
+    // identity call. Both compilers reject this invocation.
+    let bad = r#"import java.util.function.Function;
+class Chain {
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String[] x) {}
+    static void test() { pick(id(call(any(), null, x -> value()))); }
+}"#;
+    let w = Workspace::new("independent-callback-wrapper");
+    let file = w.0.join("Chain.java");
+    std::fs::write(&file, bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn recursive_interface_callback_independent_of_the_consumer_target() {
     let source = r#"package demo;
 import java.util.function.Function;

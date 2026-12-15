@@ -3646,6 +3646,29 @@ fn linked_target(
     target: &Type,
     overload: bool,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
+    // An independent factory call constrains U, while the enclosing
+    // return target constrains V. For V <: U <: T with a proper first
+    // upper bound, both T and U can accommodate V and the fresh result.
+    if let [first @ Expr::Call(_, _, prefix, None, _), _, Expr::Lambda(l)] = args
+        && prefix.is_empty() && l.params.len() == 1 && l.explicit_types.is_empty()
+        && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
+        && matches!(target, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))
+        && proper(target) && !target.contains_variable(&|_| true)
+        && let LambdaBody::Value(body) = &l.body
+        && matches!(&body.expr, Expr::Call(None, _, values, None, _) if values.is_empty())
+        && single_variable_factory(ctx, first).is_some_and(|f| f.vars[0].upper.iter().all(proper))
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        if solver.vars.len() == 3
+            && let Some((_, _, r)) = parent_callback_variables(ctx, &solver, &sig, args)
+            && recursive_factory(ctx, &body.expr).is_some()
+        {
+            let mut values = vec![Some(object()); solver.vars.len()];
+            values[r] = Some(target.clone());
+            return Some(Ok(substitute(sig.params.last()?, &values)));
+        }
+    }
     let (first_arg, lambda) = match args {
         [first, Expr::Lambda(lambda)] | [first, Expr::Null, Expr::Lambda(lambda)] => (first, lambda),
         _ => return None,
