@@ -5717,18 +5717,26 @@ impl<'a> Context<'a, '_> {
         selected.filter(|_| fallback && infer::independent_callback_result(self, arg, false))
     }
 
-    // One fixed class bound competes with Object. A third overload
-    // or an interface can supply a different target for the same branch.
-    fn class_overload_pair(&self, methods: &[Candidate<'_>], args: &[Expr]) -> bool {
+    // With exactly one fixed overload beside Object, eliminating that
+    // candidate leaves a known target. Some dependent chains also need
+    // a class bound, since an interface may form a valid intersection.
+    fn branch_pair(&self, methods: &[Candidate<'_>], args: &[Expr]) -> infer::BranchPair {
+        use infer::BranchPair;
         if !matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
             || methods.len() != 2 || methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0)
         {
-            return false;
+            return BranchPair::None;
         }
-        let ([a], [b]) = (methods[0].params.as_slice(), methods[1].params.as_slice()) else { return false };
-        let target = if infer::is_object(a) { b } else if infer::is_object(b) { a } else { return false };
-        matches!(target, Type::Object(name) if !infer::is_object(target)
-            && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))
+        let ([a], [b]) = (methods[0].params.as_slice(), methods[1].params.as_slice())
+            else { return BranchPair::None };
+        let target = if infer::is_object(a) { b } else if infer::is_object(b) { a }
+            else { return BranchPair::None };
+        match target {
+            Type::Object(name) if !infer::is_object(target)
+                && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0) => BranchPair::Class,
+            Type::Object(_) | Type::Parameterized(..) => BranchPair::Other,
+            _ => BranchPair::None,
+        }
     }
 
     /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
@@ -5780,7 +5788,7 @@ impl<'a> Context<'a, '_> {
         // Retain whether a class bound ruled out the other overload.
         let class_fallback = applicable.len() == 1
             && matches!(methods[index].params.as_slice(), [t] if infer::is_object(t))
-            && self.class_overload_pair(methods, args);
+            && matches!(self.branch_pair(methods, args), infer::BranchPair::Class);
         let saved = if ambiguous.is_none() && methods[index].generic()
             && let Some((i, bound)) = self.generic_branch_target(methods, args)
             && i == index
@@ -5996,7 +6004,7 @@ impl<'a> Context<'a, '_> {
             _ => false,
         };
         let resolution = if branch {
-            infer::Resolution::FixedBranch { class_pair: self.class_overload_pair(methods, args) }
+            infer::Resolution::FixedBranch(self.branch_pair(methods, args))
         } else { infer::Resolution::Method };
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
@@ -6006,7 +6014,7 @@ impl<'a> Context<'a, '_> {
                 let resolution = if !branch && matches!(method.params.as_slice(), [Type::Array(..)])
                     && self.generic_branch_target(methods, args).is_some()
                 {
-                    infer::Resolution::FixedBranch { class_pair: false }
+                    infer::Resolution::FixedBranch(infer::BranchPair::None)
                 } else { resolution };
                 match infer::candidate_applicable(self, method, receiver, args, phase, resolution) {
                     Some(true) => applicable.push(i),

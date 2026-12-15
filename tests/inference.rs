@@ -25,6 +25,10 @@ public class Main {
     let out = compare_program("independent-callback-overload", source);
     assert_eq!(out, b"object\nobject\nobject\nspecific\n");
 
+    // A single competing interface target can be ruled out too.
+    let interface = source.replace("pick(Double", "pick(Runnable");
+    assert_eq!(compare_program("independent-callback-interface", &interface), out);
+
     // Without an Object fallback, removing just the interface candidate
     // would incorrectly allow a call for which neither target is valid.
     let (prefix, _) = source.split_once("    static String pick").unwrap();

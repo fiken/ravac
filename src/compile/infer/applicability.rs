@@ -1027,7 +1027,7 @@ pub(in crate::compile) fn invoked_methods<'a>(
 pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr, class_fallback: bool) -> bool {
     if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
         return chain_argument(ctx, arg, if class_fallback {
-            ChainSite::ClassPair
+            ChainSite::ObjectPair { class: true }
         } else { ChainSite::Branch(None) });
     }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
@@ -1503,7 +1503,7 @@ enum ChainSite<'a> {
     Identity,
     // None denotes the implicit Object target during argument typing.
     Branch(Option<&'a Type>),
-    ClassPair,
+    ObjectPair { class: bool },
     Argument(&'a Type),
 }
 
@@ -1590,7 +1590,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // For V <: U <: T, the callback consumes V but returns a fresh subtype of U.
     // A null or unconstrained second argument cannot fix the recursive first
     // argument, so check the candidate against the fresh chain before solving.
-    if !ctx.generic_overload && matches!(mode, ChainSite::ClassPair | ChainSite::Argument(_))
+    if !ctx.generic_overload && matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
         && let Some(mid) = solver.declared_parent(r)
         && let Some(input) = solver.declared_parent(mid)
@@ -1623,7 +1623,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // instead form a valid intersection with the input.
         let reverse = r < mid && mid < input && solver.vars.len() == 3
             && match mode {
-                ChainSite::ClassPair => true,
+                ChainSite::ObjectPair { class: true } => true,
                 ChainSite::Branch(Some(Type::Object(name))) if name != "java/lang/Object" =>
                     ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0),
                 _ => false,
@@ -1658,7 +1658,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // With a V -> U callback the input is the invocation result.
         // Resolve its dependency cycle before accepting a non-array target.
         // An identity wrapper carries that same constraint to the overload.
-        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ClassPair | ChainSite::Identity)
+        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ObjectPair { .. } | ChainSite::Identity)
             && solver.vars.len() == 3
             && ivar(param) == Some(r)
             && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
@@ -1688,7 +1688,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
                 && specificity::lambda_results(lambda).iter().all(|e| {
                     specificity::all_results(e, &mut |part| {
-                        if reverse && !matches!(mode, ChainSite::ClassPair) {
+                        if reverse && !matches!(mode, ChainSite::ObjectPair { class: true }) {
                             // A forwarding call with its own lower bounds
                             // can constrain V independently of the input.
                             return matches!(part, Expr::Null)
@@ -1842,10 +1842,17 @@ fn applicable_uncached(
 }
 
 #[derive(Clone, Copy, Hash)]
+pub(in crate::compile) enum BranchPair {
+    None,
+    Class,
+    Other,
+}
+
+#[derive(Clone, Copy, Hash)]
 pub(in crate::compile) enum Resolution {
     Diamond,
     Method,
-    FixedBranch { class_pair: bool },
+    FixedBranch(BranchPair),
 }
 
 // Array constraints reduce to constraints on the innermost component.
@@ -2019,18 +2026,21 @@ pub(super) fn arguments_applicable<'e>(
         && match arg {
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
                 solver.dependent_chain(nested_result) && chain_argument(ctx, arg, match resolution {
-                    Resolution::FixedBranch { .. } => ChainSite::Argument(&params[0]),
+                    Resolution::FixedBranch(_) => ChainSite::Argument(&params[0]),
                     _ => ChainSite::Ordinary,
                 }),
-            Expr::Call(..) if matches!(resolution, Resolution::FixedBranch { .. }) =>
+            Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
-            _ => matches!(resolution, Resolution::FixedBranch { .. })
-                && solver.dependent_chain(nested_result) && chain_argument(ctx, arg,
-                    if matches!(resolution, Resolution::FixedBranch { class_pair: true }) && !is_object(&params[0]) {
-                        ChainSite::ClassPair
-                    } else if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) {
-                        ChainSite::Branch(Some(&params[0]))
-                    } else { ChainSite::Ordinary }),
+            _ => if let Resolution::FixedBranch(pair) = resolution {
+                let mode = match pair {
+                    BranchPair::Class | BranchPair::Other if !is_object(&params[0]) =>
+                        ChainSite::ObjectPair { class: matches!(pair, BranchPair::Class) },
+                    _ if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) =>
+                        ChainSite::Branch(Some(&params[0])),
+                    _ => ChainSite::Ordinary,
+                };
+                solver.dependent_chain(nested_result) && chain_argument(ctx, arg, mode)
+            } else { false },
         }
         && !fresh::FreshVariables::bounded(
             solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],
