@@ -2299,6 +2299,30 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
+// In <T,U extends T,V extends U> V call(T,Function<U,U>), the
+// callback input and output constrain an intermediate variable. Do
+// not fix it using the standalone type of the first invocation.
+pub(in crate::compile) fn dependent_callback_input(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Expr],
+) -> bool {
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, receiver, method) else { return false };
+    let Some(mid) = ivar(&sig.result).and_then(|r| solver.declared_parent(r)) else { return false };
+    solver.declared_parent(mid).is_some_and(|i| sig.params.first().and_then(ivar) == Some(i))
+        && sig.params.get(prefix.len()).is_some_and(|p| {
+            ctx.functional_signature(p).is_ok_and(|(_, inputs, output)| {
+                ivar(&output) == Some(mid) && inputs.as_slice() == std::slice::from_ref(&output)
+            })
+        })
+        && prefix.iter().zip(&sig.params).skip(1).all(|(arg, param)| {
+            matches!(arg, Expr::Null)
+                || ivar(param) == Some(mid) && unconstrained_chain_input(ctx, arg)
+        })
+}
+
 /// The formal of `args[index]` instantiated by the driver (JLS 18.5.2), or by the equality
 /// bounds it reached when invocation type inference fails.
 pub(in crate::compile) fn driver_argument_target(

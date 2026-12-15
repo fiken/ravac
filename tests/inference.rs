@@ -5796,3 +5796,67 @@ class Bad {
         assert!(message.contains("cant.resolve") && message.contains("intValue"), "{message}");
     }
 }
+
+#[test]
+fn lift_preceding_calls_when_a_callback_parameter_depends_on_the_result_target() {
+    let output = compare_program(
+        "joint-callback-input",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,U> fn) { return null; }
+    static String pick(String x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(low(1), null, x -> x)));
+        System.out.println(pick(call(low(1), null, x -> args.length == 0 ? x : 1)));
+        System.out.println(pick(call(any(), any(), x -> id(num()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"specific\nspecific\nspecific\n");
+}
+
+#[test]
+fn callback_on_the_first_type_parameter_still_rejects_incompatible_bounds_in_plain_mode() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U call(T t, Function<T,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() { pick(call(low(1), x -> id(x))); }
+}"#;
+    let workspace = Workspace::new("incompatible-callback-input");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("incompatible bounds"), "{message}");
+    }
+}
+
+#[test]
+fn two_lambda_inputs_keep_distinct_bounds_when_the_first_is_the_return_variable() {
+    let diagnostics = compare_diagnostics(
+        "distinct-callback-inputs",
+        &[("Two.java", r#"import java.util.function.BiFunction;
+class Two {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test(boolean flag) { pick(call(low(1), (x,y) -> flag ? x : id(1))); }
+}"#)],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics}");
+}

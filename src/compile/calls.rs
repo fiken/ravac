@@ -3175,11 +3175,15 @@ impl<'a> Context<'a, '_> {
                 && let Some(target) = match context {
                     CallContext::Target(target) if method.generic() => {
                         // The standalone type of the first call may be narrower
-                        // than the type inferred jointly with a supplier. Keep
+                        // than the type inferred jointly with a lambda. Keep
                         // the selected overload's target while lifting that call.
                         infer_target(Some(target)).or_else(|| {
-                            if index == 1 && matches!(arg, Expr::Lambda(l) if l.params.is_empty())
-                                && matches!(args[0], Expr::Call(..))
+                            if index > 0 && matches!(args[0], Expr::Call(..))
+                                && let Expr::Lambda(l) = arg
+                                && (index == 1 && l.params.is_empty()
+                                    || index + 1 == args.len() && !l.params.is_empty()
+                                        && method.flags & VARARGS == 0
+                                        && infer::dependent_callback_input(self, method, receiver_type, &args[..index]))
                             {
                                 return infer::driver_argument_target(
                                     self, method, receiver_type, args, target, index,
