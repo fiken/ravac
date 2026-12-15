@@ -1248,3 +1248,27 @@ class Host<A extends QF & Comparable<A>> {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn unchecked_lifted_bounds_warn_on_the_enclosing_invocation() {
+    let source = r#"import java.util.ArrayList;
+import java.util.function.Function;
+
+class Test {
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+
+    static Comparable direct() { return call(fixed(), null, x -> id(num())); }
+    static Comparable nested() { return id(call(fixed(), null, x -> id(num()))); }
+    static Integer checked() { return call(fixed(), null, x -> id(num())); }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "unchecked-lifted",
+        &[("Test.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 warnings"));
+    assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
+}

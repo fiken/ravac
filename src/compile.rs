@@ -1668,7 +1668,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         && (!call.errors.invalid_value() && !saved.errors.invalid_value()
                             || call.recovered_names())
                     {
-                        call.report_warnings(self.classes, at, end, positions);
+                        call.report_warnings(self.classes, at, end, positions, false);
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
@@ -5804,7 +5804,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let positions = self.call_positions();
-            call.report_warnings(self.classes, site.arguments, site.end, positions);
+            call.report_warnings(self.classes, site.arguments, site.end, positions, own_result);
             call.warn_identity(self, types, positions);
             call.warn_unsafe_varargs(self, args, positions);
         }

@@ -1892,8 +1892,8 @@ pub(in crate::compile) fn selected_callback_mismatch(
         }
         let (site, methods) = invoked_methods(&probe, receiver.as_deref(), name, args)?;
         if let [method] = methods.as_slice()
-            && let Some(InvocationFailure::Target(reason)) =
-                invocation_failure(&probe, method, site.as_ref(), args, &output, false)
+            && let Some(InvocationIssue::Target(reason)) =
+                invocation_issue(&probe, method, site.as_ref(), args, &output, false)
         {
             return Some((actual, reason));
         }
@@ -3400,27 +3400,26 @@ pub(in crate::compile) fn captured_call_argument<'e>(
     Some((target, inferred))
 }
 
-/// Why the invocation type of an applicable call cannot be inferred against `target`
-/// (JLS 18.5.2.1), as javac's `InferenceException` reports it.
-pub(in crate::compile) enum InvocationFailure {
+/// Diagnostic from applicability and invocation type inference (JLS 18.5).
+pub(in crate::compile) enum InvocationIssue {
     /// JLS 18.5.1 rejects the method, with the reason when the bounds give one.
     Inapplicable(Rejection),
     /// JLS 18.5.2: the invocation is not compatible with its target.
     Target(String),
+    /// Invocation type inference succeeded but required an unchecked conversion.
+    Unchecked(Vec<(usize, Type)>),
 }
 
-pub(in crate::compile) fn invocation_failure(
+pub(in crate::compile) fn invocation_issue(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
     nested: bool,
-) -> Option<InvocationFailure> {
-    invocation_failure_reason(ctx, method, receiver, args, target, nested).map_or_else(
-        |rejection| Some(InvocationFailure::Inapplicable(rejection)),
-        |target| target.map(InvocationFailure::Target),
-    )
+) -> Option<InvocationIssue> {
+    invocation_issue_for_target(ctx, method, receiver, args, target, nested)
+        .unwrap_or_else(|rejection| Some(InvocationIssue::Inapplicable(rejection)))
 }
 
 /// The reason `method` is inapplicable to `args` (JLS 18.5.1), for a call without target.
@@ -4156,14 +4155,14 @@ fn rejection(
     solver.applicability(ctx, method, &params, args)?.err()
 }
 
-fn invocation_failure_reason(
+fn invocation_issue_for_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
     nested: bool,
-) -> std::result::Result<Option<String>, Rejection> {
+) -> std::result::Result<Option<InvocationIssue>, Rejection> {
     if !method
         .owner
         .erroneous_formals(Some(method.method))
@@ -4200,7 +4199,7 @@ fn invocation_failure_reason(
             && trial.return_compatible(&result, target).is_ok()
             && let Some(reason) = trial.wildcard_intersection_error(target)
         {
-            return Ok(Some(reason));
+            return Ok(Some(InvocationIssue::Target(reason)));
         }
     }
     let Some(applicable) = solver.applicability(ctx, method, &params, args) else {
@@ -4223,7 +4222,7 @@ fn invocation_failure_reason(
     }
     solver.failure = None;
     if solver.return_compatible(&result, target).is_err() {
-        return Ok(solver.failure_message());
+        return Ok(solver.failure_message().map(InvocationIssue::Target));
     }
     if !solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
@@ -4232,16 +4231,44 @@ fn invocation_failure_reason(
         return Ok(solver
             .node_failure
             .clone()
-            .or_else(|| solver.failure_message()));
+            .or_else(|| solver.failure_message())
+            .map(InvocationIssue::Target));
     }
     if let Some(reason) = solver.array_target_failure(ctx, array_parent, &result, target, &expanded_params, args, false) {
-        return Ok(Some(reason));
+        return Ok(Some(InvocationIssue::Target(reason)));
     }
     let retry = solver.clone();
     let mut pending = false;
-    if solver.solve_for_target(expanded, target, &mut pending).is_some()
-        || !pending && retry.clone().solve_all(true).is_some()
-    {
+    if let Some(values) = solver.solve_for_target(expanded, target, &mut pending) {
+        if solver.unchecked && !retry.unchecked && solver.vars.len() > own
+            && !ctx.probing_types && !ctx.lambda_argument
+        {
+            // When a result is resolved before both parents in a chain,
+            // a raw interface target can still give way to a more specific
+            // class overload. Do not warn on that provisional instantiation.
+            if ctx.argument_call.is_some()
+                && let Some(r) = ivar(&result)
+                && let Some(mid) = solver.declared_parent(r)
+                && let Some(t) = solver.declared_parent(mid)
+                && r < mid && r < t
+                && matches!(target, Type::Object(n) if ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0))
+            {
+                return Ok(None);
+            }
+            // javac displays the ground types of the deferred lambda expressions,
+            // not the provisional target types used while compiling arguments.
+            let mut deferred = Vec::new();
+            for (i, (arg, param)) in args.iter().zip(&expanded_params).enumerate() {
+                if matches!(arg, Expr::Lambda(..)) {
+                    let target = Solver::apply(param, &values);
+                    deferred.push((i, ctx.non_wildcard_target(&target).into_owned()));
+                }
+            }
+            return Ok(Some(InvocationIssue::Unchecked(deferred)));
+        }
+        return Ok(None);
+    }
+    if !pending && retry.clone().solve_all(true).is_some() {
         return Ok(None);
     }
     // javac reports a failed resolution through the arguments it rechecks.
@@ -4251,7 +4278,8 @@ fn invocation_failure_reason(
         .collect::<Option<Vec<_>>>()
         .filter(|_| solver.vars.len() == declarations.vars.len())
         .and_then(|actual| solver.resolution_error(declarations, &params, &actual, expanded))
-        .or_else(|| solver.failure_message()))
+        .or_else(|| solver.failure_message())
+        .map(InvocationIssue::Target))
 }
 
 pub(in crate::compile) fn plain_target_failure(

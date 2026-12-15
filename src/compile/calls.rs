@@ -291,6 +291,8 @@ pub(super) struct Candidate<'a> {
     pub(super) method: &'a Method,
     pub(super) raw_receiver: bool,
     pub(super) unchecked_inference: bool,
+    /// Unchecked conversion during invocation type inference, after applicability.
+    unchecked_target: Option<Box<[Type]>>,
     abstract_arity: AbstractArity,
     pub(super) imported: bool,
     pub(super) fixed_parameters: bool,
@@ -440,6 +442,7 @@ impl SelectedCall<'_, '_> {
         offset: usize,
         end: usize,
         positions: &[usize],
+        lifted: bool,
     ) {
         self.method.report_raw_call_at(
             classes,
@@ -450,7 +453,14 @@ impl SelectedCall<'_, '_> {
                 offset
             },
         );
-        self.report_unchecked(classes, offset, end, positions);
+        // An enclosing invocation owns the warning for a poly argument.
+        if !lifted && self.unchecked.is_none()
+            && let Some(actual) = &self.method.unchecked_target
+        {
+            self.method.warn_unchecked_arguments(classes, actual, offset, end, positions, |_| None);
+        } else {
+            self.report_unchecked(classes, offset, end, positions);
+        }
         self.warn_varargs_creation(classes, offset, end);
     }
 
@@ -1736,6 +1746,7 @@ impl<'a> Context<'a, '_> {
                         driver_inapplicable: None,
                         raw_receiver: false,
                         unchecked_inference: false,
+                        unchecked_target: None,
                         abstract_arity: AbstractArity::Both,
                         imported: false,
                         inference_target: None,
@@ -4175,8 +4186,8 @@ impl<'a> Context<'a, '_> {
                                 | BodyError::TargetMismatch { .. }
                         ))
                     })
-                    && let Some(infer::InvocationFailure::Target(reason)) =
-                        infer::invocation_failure(self, method, receiver_type, args, t, false)
+                    && let Some(infer::InvocationIssue::Target(reason)) =
+                        infer::invocation_issue(self, method, receiver_type, args, t, false)
                     && reason.starts_with("(compiler.misc.incompatible.")
                     && let Some(&Some(paren)) = self.call_parens.last()
                     && let Some(diagnostics) = self.diagnostics.as_deref_mut()
@@ -5321,7 +5332,7 @@ impl<'a> Context<'a, '_> {
                             Some(reason)
                         }
                     } else {
-                        match infer::invocation_failure(
+                        match infer::invocation_issue(
                             self,
                             method,
                             receiver_type,
@@ -5333,9 +5344,19 @@ impl<'a> Context<'a, '_> {
                                 && self.call_parens.last() == Some(&self.nested_argument_reason)
                                 && target.contains_variable(&|_| true),
                         ) {
-                            Some(infer::InvocationFailure::Target(reason)) => Some(reason),
+                            Some(infer::InvocationIssue::Unchecked(deferred)) => {
+                                let mut types = actual.to_vec();
+                                for (i, t) in deferred {
+                                    if let Some(ty) = types.get_mut(i) {
+                                        *ty = t;
+                                    }
+                                }
+                                method.unchecked_target = Some(types.into_boxed_slice());
+                                None
+                            }
+                            Some(infer::InvocationIssue::Target(reason)) => Some(reason),
                             // Argument typing checks a branch only against the erased formal.
-                            Some(infer::InvocationFailure::Inapplicable(rejection))
+                            Some(infer::InvocationIssue::Inapplicable(rejection))
                                 if rejection.unsolvable
                                     || args.iter().any(|arg| {
                                         matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
