@@ -1093,6 +1093,10 @@ impl<'a> Candidate<'a> {
     }
 }
 
+fn expected_signature(err: &str) -> Option<&str> {
+    Some(err.strip_prefix("expected ")?.split_once(", found ")?.0)
+}
+
 /// javac shows a captured argument by its bound.
 fn shown_argument(ty: &Type) -> Type {
     match ty {
@@ -3991,9 +3995,7 @@ impl<'a> Context<'a, '_> {
             // Only retry failures from expect() against a still-generic
             // target. Keep unrelated errors from the other conditional arm.
             let generic_mismatch = typed.as_ref().is_err_and(|error| {
-                error.strip_prefix("expected ")
-                    .and_then(|types| types.split_once(", found "))
-                    .is_some_and(|(wanted, _)| crate::signature::names_variable(wanted))
+                expected_signature(error).is_some_and(crate::signature::names_variable)
             });
             if (generic_mismatch || forced_error)
                 && self.diagnostic_count() == before
@@ -5600,6 +5602,24 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        // A fresh variable in the diagnostic can hide the descriptor chosen
+        // by overload selection. Check the result against that descriptor
+        // before falling back to standalone argument types.
+        if let Err(err) = &selected
+            && self.pool.emitting && !self.probing_types && self.diagnostics.is_none()
+            && self.classes.plain_failure.borrow().is_none()
+            && ambiguous.is_none() && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && expected_signature(err)
+                .and_then(|ty| ty.strip_prefix('T'))
+                .is_some_and(|s| s.starts_with(crate::syntax::FRESH_VARIABLE))
+            && let [arg @ Expr::Call(_, _, _, None, Some(site))] = args
+            && let Some(message) = infer::fresh_callback_error(self, arg, target)
+        {
+            self.plain_call_error(site.arguments, message, "compiler.err.prob.found.req")?;
+            return Ok(ControlFlow::Break(None));
+        }
         // A direct lambda in a generic argument may become incompatible only
         // during invocation typing. When this has already been reported on
         // the chosen overload, typing standalone arguments would discard it.

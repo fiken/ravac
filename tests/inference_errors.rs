@@ -3,6 +3,38 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn fresh_callback_result_is_checked_against_the_selected_final_target() {
+    let source = r#"import java.util.function.Function;
+class Scoped {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U map(T t, U u, Function<? super U,? extends U> f) { return null; }
+    static void sink(Object x) {}
+    static void sink(String x) {}
+    static void accept(Object x) {}
+    static void accept(Integer x) {}
+    void valid(boolean flag) { accept(map(low("s"), null, x -> flag ? x : id(1))); }
+    void pattern(Object o) {
+        accept(map(low("s"), null, x -> o instanceof Integer i ? id(i) : x));
+        accept(map(low("s"), null, x -> switch (o.hashCode()) {
+            case 0 -> { Integer i = 1; yield id(i); }
+            default -> x;
+        }));
+    }
+    void test(boolean flag) { sink(map(low(1), null, x -> flag ? x : id(1))); }
+}
+"#;
+    let workspace = common::Workspace::new("fresh-callback-plain");
+    std::fs::write(workspace.0.join("Scoped.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Scoped.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn a_failed_lambda_result_does_not_reopen_overload_selection() {
     let errors = compare_diagnostics(
         "failed-selected-callback",

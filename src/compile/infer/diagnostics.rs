@@ -1212,10 +1212,56 @@ pub(in crate::compile) fn unresolved_lambda_error(
     {
         return None;
     }
+    incompatible_lambda(&mut solver)
+}
+
+pub(in crate::compile) fn fresh_callback_error(
+    ctx: &Context<'_, '_>,
+    arg: &Expr,
+    target: &Type,
+) -> Option<String> {
+    // For U -> U and a final target C, U <: C fixes both the input and
+    // output of the descriptor. A call that fails against C cannot be
+    // rescued by another choice of U.
+    let Type::Object(name) = target else { return None };
+    if ctx.classes.get(name).ok()?.flags & FINAL == 0 { return None; }
+    let Expr::Call(_, _, args, _, _) = arg else { return None };
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let result = solver.lift_call(ctx, arg)?;
+    ivar(&result)?;
+    let [node] = solver.deferred.as_slice() else { return None };
+    let Expr::Lambda(lambda) = node.expr else { return None };
+    let LambdaBody::Value(body) = &lambda.body else { return None };
+    let (_, inputs, output) = ctx.functional_signature(&node.formal).ok()?;
+    if output != result || inputs != [result]
+        || !implicit_lambda(node.expr) || lambda.params.len() != 1
+        || !args.iter().any(|a| std::ptr::eq(a, node.expr))
+    {
+        return None;
+    }
+    let mut pool = Pool::default();
+    let mut probe = ctx.type_probe(&mut pool);
+    probe.declare(&lambda.params[0], target).ok()?;
+    let scopes = BranchScopes::collect(&probe, &body.expr)?;
+    let mut incompatible = false;
+    specificity::all_results(&body.expr, &mut |leaf| {
+        if matches!(leaf, Expr::Call(_, _, _, None, _)) {
+            scopes.with_scope(&probe, leaf, |ctx| {
+                incompatible |= ctx.type_probe(&mut Pool::default()).checked_expr(leaf, target).is_err();
+                let _ = solver.lift_call(ctx, leaf);
+            });
+        }
+        true
+    });
+    if !incompatible { return None; }
+    incompatible_lambda(&mut solver)
+}
+
+fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
     for (_, decl) in &origins {
-        clauses.formals(ctx.classes, *decl);
+        clauses.formals(solver.classes, *decl);
     }
     for (range, decl) in &origins {
         for i in range.clone() {
@@ -1229,7 +1275,7 @@ pub(in crate::compile) fn unresolved_lambda_error(
     let why = message("compiler.misc.incompatible.arg.types.in.lambda", &[]);
     let why = message("compiler.misc.infer.no.conforming.assignment.exists", &[&names, &why]);
     let mut text = message("compiler.err.prob.found.req", &[&why]);
-    text.push_str(&clauses.render_plain(ctx.classes));
+    text.push_str(&clauses.render_plain(solver.classes));
     Some(text)
 }
 
