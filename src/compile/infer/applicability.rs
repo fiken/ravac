@@ -51,6 +51,7 @@ impl Solver<'_, '_, '_> {
     // other arm after reducing both, so scoped pattern bindings are kept.
     fn supplier_output(
         &self,
+        ctx: &Context<'_, '_>,
         mut arg: &Expr,
         result: Option<usize>,
         target: &Type,
@@ -66,9 +67,8 @@ impl Solver<'_, '_, '_> {
         }
         let Expr::Call(_, _, args, None, _) = arg else { return None; };
         let mut callbacks = args.iter().filter(|a| poly(a));
-        if !matches!(callbacks.next()?, Expr::Lambda(l) if l.params.is_empty())
-            || callbacks.next().is_some()
-        {
+        let Expr::Lambda(lambda) = callbacks.next()? else { return None; };
+        if !lambda.params.is_empty() || callbacks.next().is_some() {
             return None;
         }
         // A conditional has no lifted result of its own. Find its arm's
@@ -91,7 +91,33 @@ impl Solver<'_, '_, '_> {
         {
             return None;
         }
-        Some((t, self.shared_output(r, 0, true)?))
+        // With a conditional argument, a nested callback can still
+        // constrain the arm's result when its body is checked.
+        Some((t, self.shared_output(r, 0, true)
+            .or_else(|| self.free_supplier_result(r, r + 1).filter(|_| {
+                result.is_some() || !specificity::lambda_results(lambda).iter()
+                    .any(|expr| ctx.has_nested_callback(expr))
+            }))?))
+    }
+
+    // An independent result Y from <X,Y> Y consume(X x) is constrained
+    // by the target of the supplier, even if X has recursive bounds.
+    fn free_supplier_result(&self, result: usize, start: usize) -> Option<usize> {
+        let lower = &self.vars[result].lower;
+        if lower.len() != 1 || !self.unbounded_lower(result, start) {
+            return None;
+        }
+        let y = lower.first().and_then(ivar)?;
+        let var = &self.vars[y];
+        // Bounds inferred from the arguments of the inner invocation
+        // precede its link to the supplier. A later target may duplicate
+        // such a bound without making the result independent.
+        if !var.eq.is_empty() || !var.upper.iter()
+            .take_while(|t| ivar(t) != Some(result)).all(is_object)
+        {
+            return None;
+        }
+        Some(y)
     }
 
     // A result Y extends X from low(X x) may flow to U extends T
@@ -1354,7 +1380,7 @@ pub(super) fn arguments_applicable<'e>(
         && formal.reference() && proper(formal) && !is_object(formal)
         && !matches!(formal, Type::Array(..))
         && let [arg] = args
-        && let Some((t, y)) = solver.supplier_output(arg, nested_result, formal)
+        && let Some((t, y)) = solver.supplier_output(ctx, arg, nested_result, formal)
     {
         // Check for a solution before selecting the overload. T can be
         // Object, even when a recursive input would narrow it too early.
@@ -2221,6 +2247,31 @@ pub(super) fn argument_target_uncached(
     {
         let mut attempt = solver.clone();
         if attempt.add_eq(y, t.clone()).is_ok() {
+            solver = attempt;
+        }
+    }
+    // Recheck the selected supplier with the independent result fixed
+    // to its target. A speculative target (including a varargs element)
+    // or another argument that mentions the result can still change it.
+    if nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+        && !ctx.fixed_generic_argument && (!ctx.probing_types || ctx.argument_selector.is_some())
+        && let Some(t) = target.filter(|t| !is_object(t) && proper(t) && t.reference()
+            && !matches!(t, Type::Array(..)))
+        && let Some(r) = ivar(&result_type)
+        && let Some(a) = solver.declared_parent(r)
+        && solver.vars[a].upper.iter().all(is_object)
+        && solver.vars[a].eq.is_empty() && solver.vars[r].eq.is_empty()
+        && let Some(y) = solver.free_supplier_result(r, original_vars)
+        && !params.iter().enumerate().any(|(i, param)| {
+            if i == index { return false; }
+            let mut mentions = false;
+            visit(param, &mut |v| mentions |= v == r);
+            mentions
+        })
+        && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
+    {
+        let mut attempt = solver.clone();
+        if attempt.add_eq(a, object()).is_ok() && attempt.add_eq(y, t.clone()).is_ok() {
             solver = attempt;
         }
     }

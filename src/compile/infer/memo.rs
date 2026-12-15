@@ -53,6 +53,7 @@ pub(super) fn cached_argument_target(
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),
         ctx.pool.emitting,
+        ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
         method.owner.name.as_str(),
         method.name.as_str(),

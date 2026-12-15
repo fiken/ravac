@@ -6296,3 +6296,83 @@ class Bad {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn independent_supplier_result_reaches_the_selected_non_array_target() {
+    let output = compare_program(
+        "supplier-independent-result",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <U extends T,T> U rev(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String pickInt(Object x) { return "object"; }
+    static String pickInt(Integer x) { return "integer"; }
+    static String pickArray(Object x) { return "object"; }
+    static String pickArray(Number[] x) { return "array"; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <T,U extends T> U out(T t, Supplier<? extends U> f) { return null; }
+    static String args(Object x) { return "object"; }
+    static String args(Number... xs) { return "varargs"; }
+    static String generic(Object x) { return "object"; }
+    static <K> String generic(String x) { return "generic"; }
+    static <T> T id(T x) { return x; }
+    static <X,Y> Y inverse(X x, java.util.function.Consumer<? super Y> c) { return null; }
+    static void use(Object x) {}
+    static void use(String x) {}
+    static void nested(boolean flag) {
+        use(flag ? feed(1, () -> inverse(1, x -> {})) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(pick(rev(en(), () -> consume(nums()))));
+        System.out.println(id(pick(args.length > 0 ? null : rev(en(), () -> consume(num())))));
+        System.out.println(pickInt(rev(fixed(), () -> consume(num()))));
+        System.out.println(pickArray(feed(val(), () -> consume(1))));
+        System.out.println(args(out(str(), () -> consume(num()))));
+        System.out.println(generic(feed(list(), () -> consume(num()))));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"number\nnumber\ninteger\nobject\nobject\nobject\n");
+}
+
+#[test]
+fn a_class_argument_still_constrains_the_result_of_a_supplier() {
+    let workspace = Workspace::new("supplier-class-bounds");
+    let file = workspace.0.join("Pin.java");
+    std::fs::write(&file, r#"import java.util.function.Supplier;
+class Pin {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <T,U extends T,V> U pad(T t, V v, Supplier<U> f) { return null; }
+    static <T,U extends T> U guard(T t, Supplier<U> f, Class<? super U> c) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <X,Y> Y widen(X x, Class<? super Y> c) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    static void other(Object x) {}
+    static void other(Integer x) {}
+    void inner() { pick(pad(val(), 1, () -> widen(num(), String.class))); }
+    void outer() { other(guard(str(), () -> consume(1), Integer.class)); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        for method in ["pad", "guard"] {
+            assert!(errors.contains(&format!("compiler.err.cant.apply.symbol: kindname.method, {method},")), "{errors}");
+        }
+    }
+}
