@@ -7428,3 +7428,23 @@ class Main {
 }
 "#);
 }
+
+#[test]
+fn a_cast_null_in_an_independent_result_does_not_fix_the_callback_input() {
+    compare_program("independent-cast-null", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(flag ? link(text(), null, x -> flag ? consume((Number)null) : null) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+}

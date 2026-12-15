@@ -1036,7 +1036,8 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             // id(x) returns x itself and never enters this branch.
             if let ChainResult::Independent(param) | ChainResult::Branch(param) = mode
                 && (matches!(arg, Expr::Name(n, _) if n == param)
-                    || matches!(arg, Expr::New(_, args, false, _) if args.values.is_empty()))
+                    || matches!(arg, Expr::New(_, args, false, _) if args.values.is_empty())
+                    || matches!(arg, Expr::ReferenceCast(Type::Object(_), value, ..) if matches!(**value, Expr::Null)))
             {
                 return true;
             }
@@ -1416,7 +1417,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
                 simple_branch_result(ctx, part)
                     || solver.vars.len() == 3 && !ctx.generic_overload
                         && matches!(part, Expr::Call(_, _, args, None, _)
-                            if matches!(args.as_slice(), [Expr::New(..) | Expr::Call(..)]))
+                            if matches!(args.as_slice(), [Expr::New(..) | Expr::Call(..) | Expr::ReferenceCast(..)]))
                         && forwarded_chain_result(ctx, part, ChainResult::Branch(&lambda.params[0]))
                     || matches!(part, Expr::Call(_, _, args, None, _)
                         if matches!(args.as_slice(), [_, Expr::Null] | [Expr::Null, _]))
