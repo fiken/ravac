@@ -1385,3 +1385,21 @@ fn unbound_signature_polymorphic_references_report_descriptor_arity() {
         &[],
     );
 }
+
+#[test]
+fn raw_unbound_reference_reports_erased_parameters_but_captured_mismatch() {
+    let errors = compare_diagnostics(
+        "raw-unbound-reference",
+        &[("Test.java", r#"import java.util.function.BiFunction;
+class Test<T> {
+    interface A<X> { Object m(A<? super X> other); }
+    BiFunction<A<? super T>, A<? super T>, Object> raw = A::m;
+    BiFunction<A<Integer>, A<String>, Object> typed = A<Integer>::m;
+}
+"#)],
+        &[],
+    );
+    assert!(errors.contains("kindname.method, m, Test.A, Test.A<? super T>"));
+    assert!(errors.contains("kindname.method, m, Test.A<? super java.lang.Integer>"));
+    assert!(errors.contains("compiler.misc.type.captureof"));
+}

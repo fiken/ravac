@@ -3284,6 +3284,7 @@ impl<'a> Context<'a, '_> {
     pub(in crate::compile) fn reference_inapplicable(
         &self,
         (owner, receiver): (&'a Class, &Type),
+        raw_qualifier: bool,
         candidates: &[Candidate<'a>],
         (name, explicit): (&str, Option<&[Type]>),
         args: &[Type],
@@ -3318,6 +3319,8 @@ impl<'a> Context<'a, '_> {
                 RejectedCandidates::InaccessibleReceiver(candidates, explicit)
             } else if let Some(types) = explicit {
                 RejectedCandidates::Explicit(candidates, types)
+            } else if raw_qualifier {
+                RejectedCandidates::RawMethodReference(candidates)
             } else {
                 RejectedCandidates::Overloads(candidates)
             },
@@ -3550,6 +3553,7 @@ impl<'a> Context<'a, '_> {
                 (std::slice::from_ref(m), m.name.as_str(), m.imported, false)
             }
             RejectedCandidates::Overloads(methods)
+            | RejectedCandidates::RawMethodReference(methods)
             | RejectedCandidates::Explicit(methods, _)
             | RejectedCandidates::InaccessibleReceiver(methods, _)
             | RejectedCandidates::Inaccessible(methods) => {
@@ -3860,7 +3864,12 @@ impl<'a> Context<'a, '_> {
                     with_where,
                 )?
             };
-            let declared = if raw.is_some() {
+            // A raw unbound reference uses the first descriptor argument
+            // for lookup, but shows the erased declaration in diagnostics.
+            let declared = if raw.is_some()
+                || matches!(candidates, RejectedCandidates::RawMethodReference(_))
+                    && declaration.flags & STATIC == 0
+            {
                 Some(declaration.declared_params())
             } else if matches!(receiver_type, ReceiverType::Lexical(_))
                 && declaration.flags & PRIVATE != 0

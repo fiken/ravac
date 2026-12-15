@@ -2633,6 +2633,7 @@ impl<'a> Context<'a, '_> {
             .collect();
         match self.reference_inapplicable(
             (owner, receiver),
+            owner_type != receiver && matches!(owner_type, Type::Object(_)),
             &candidates,
             (name, explicit),
             &captured,

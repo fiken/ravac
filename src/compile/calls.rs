@@ -141,6 +141,7 @@ pub(super) enum RejectedCandidates<'m, 'a> {
     InaccessibleReceiver(&'m [Candidate<'a>], Option<&'m [Type]>),
     Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
+    RawMethodReference(&'m [Candidate<'a>]),
     RawConstructorReference(references::RawConstructor),
 }
 
