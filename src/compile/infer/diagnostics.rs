@@ -1356,6 +1356,7 @@ pub(in crate::compile) fn linked_result_failure(
     receiver: Option<&Type>,
     args: &[Expr],
     branch: Option<&str>,
+    fixed_input: bool,
 ) -> Option<(String, String, bool)> {
     let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
     if !matches!(rest, [] | [Expr::Null]) { return None; }
@@ -1376,9 +1377,41 @@ pub(in crate::compile) fn linked_result_failure(
             _ => return None,
         }
     }
+    if fixed_input {
+        // A nullary invocation forwarded through a single method can
+        // contribute an independent result variable. Further arguments
+        // may settle the result before the lambda is checked.
+        let Expr::Call(None, name, child, None, _) = body else { return None; };
+        if !matches!(child.as_slice(), [Expr::Call(_, _, inner, None, _)] if inner.is_empty()) {
+            return None;
+        }
+        // A different input variable can fail its own declared bound.
+        // Leave the error at the inner call in that case.
+        let (site, methods) = applicability::invoked_methods(ctx, None, name, child)?;
+        let [wrapper] = methods.as_slice() else { return None; };
+        let mut forwarding = Solver::new(ctx.classes);
+        let sig = forwarding.method_type(wrapper.owner, site.as_ref(), wrapper)?;
+        if sig.params != [sig.result] { return None; }
+    }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    let (t, mid, r) = applicability::linked_callback_variables(ctx, &solver, &sig)?;
+    let (t, mid, r) = if fixed_input {
+        // A proper lambda input allows constraints on the result to
+        // be incorporated before a target is chosen for the branch.
+        let r = ivar(&sig.result)?;
+        let mid = solver.declared_parent(r)?;
+        let t = solver.declared_parent(mid)?;
+        let (_, inputs, output) = ctx.functional_signature(sig.params.last()?).ok()?;
+        if !(t < mid && mid < r) || !solver.vars[t].upper.iter().all(is_object)
+            || sig.params.len() != args.len() || ivar(&sig.params[0]) != Some(t)
+            || output != sig.result || !matches!(inputs.as_slice(), [ty] if proper(ty))
+        {
+            return None;
+        }
+        (t, mid, r)
+    } else {
+        applicability::linked_callback_variables(ctx, &solver, &sig)?
+    };
     let reversed = solver.vars.len() == 3 && r < mid && mid < t;
     if !(reversed || t < mid && mid < r) { return None; }
     let first = &sig.params[0];
@@ -1391,10 +1424,43 @@ pub(in crate::compile) fn linked_result_failure(
     }) {
         return None;
     }
-    solver.argument(ctx, body, &result)?;
+    if fixed_input {
+        solver.argument(ctx, args.last()?, sig.params.last()?)?;
+    } else {
+        solver.argument(ctx, body, &result)?;
+    }
     solver.incorporate_declared(0..own)?;
     if !solver.deferred.is_empty() || solver.vars[r].lower.iter().any(proper) {
         return None;
+    }
+    if fixed_input {
+        // The outermost returned invocation is diagnosed before its
+        // input. A child declared before its parent is not the result.
+        let first = solver.vars[r].lower.iter().filter_map(ivar)
+            .find(|&i| i >= start && solver.declared_parent(i).is_none())?;
+        if first + 1 >= solver.vars.len() || solver.vars[first].declared_upper_count != 1
+            || !solver.vars[first].upper.first().is_some_and(is_object)
+        {
+            return None;
+        }
+        for i in start..solver.vars.len() {
+            if !solver.vars[r].lower.contains(&inference(i)) {
+                solver.vars[i].name.clear();
+            }
+        }
+        let reason = if ctx.diagnostics.is_some() {
+            let from = &solver.vars[first].name;
+            let to = &solver.vars[r].name;
+            let mut detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
+            if matches!(expr, Expr::Conditional(..)) {
+                detail = format!("(compiler.misc.incompatible.type.in.conditional: {detail})");
+            }
+            argument_inference_error(&solver.vars, false,
+                format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"))
+        } else {
+            plain_fixed_input_failure(&mut solver, first, r, branch, matches!(expr, Expr::Conditional(..)))?
+        };
+        return Some((reason.clone(), reason, false));
     }
     let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
     if bad < start { return None; }
@@ -1569,6 +1635,20 @@ fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
 }
 
 fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>) -> Option<String> {
+    plain_lambda_failure(solver, branch, None)
+}
+
+fn plain_fixed_input_failure(
+    solver: &mut Solver<'_, '_, '_>, first: usize, result: usize, branch: Option<&str>, conditional: bool,
+) -> Option<String> {
+    plain_lambda_failure(solver, branch, Some((first, result, conditional)))
+}
+
+fn plain_lambda_failure(
+    solver: &mut Solver<'_, '_, '_>,
+    branch: Option<&str>,
+    mismatch: Option<(usize, usize, bool)>,
+) -> Option<String> {
     let mut clauses = WhereClauses::default();
     let origins = solver.origins.take()?;
     for (range, decl) in &origins {
@@ -1582,6 +1662,22 @@ fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>)
             }
         }
     }
+    use crate::messages::message;
+    let why = if let Some((first, result, conditional)) = mismatch {
+        let bounds = [first, result].map(|i| {
+            let var = &solver.vars[i];
+            let upper = var.diagnostic_bounds(Bound::Upper, false).map(|t| solver.named(t)).collect();
+            (var.name.clone(), Type::Intersection(upper))
+        });
+        let [from, to] = clauses.plain_fresh_pair(origins.first()?.1, bounds);
+        let mut detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
+        if conditional {
+            detail = message("compiler.misc.incompatible.type.in.conditional", &[&detail]);
+        }
+        message("compiler.misc.incompatible.ret.type.in.lambda", &[&detail])
+    } else {
+        message("compiler.misc.incompatible.arg.types.in.lambda", &[])
+    };
     for (range, decl) in &origins {
         for i in range.clone() {
             if let Some(label) = clauses.plain_name(&solver.vars[i].name, *decl) {
@@ -1589,9 +1685,7 @@ fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>)
             }
         }
     }
-    use crate::messages::message;
     let names = variable_names(&solver.vars);
-    let why = message("compiler.misc.incompatible.arg.types.in.lambda", &[]);
     let why = message("compiler.misc.infer.no.conforming.assignment.exists", &[&names, &why]);
     let why = if let Some(key) = branch {
         message(key, &[&why])

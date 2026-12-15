@@ -8,6 +8,7 @@ pub(super) const IMPLICIT_VOID_LAMBDA: &str =
 
 pub(super) enum LinkedCheck {
     Input,
+    Fixed,
     Result { reported: bool },
 }
 
@@ -2374,6 +2375,12 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
+    pub(in crate::compile) fn fixed_input_branch(
+        &mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>], args: &[Expr],
+    ) -> Result<bool> {
+        self.report_linked_argument(owner, receiver, methods, args, LinkedCheck::Fixed)
+    }
+
     pub(super) fn report_linked_argument(
         &mut self,
         owner: &'a Class,
@@ -2390,14 +2397,14 @@ impl<'a> Context<'a, '_> {
             _ => return Ok(false),
         };
         let call_expr = if branch.is_some() {
-            if !matches!(check, LinkedCheck::Input) { return Ok(false); }
+            if !matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) { return Ok(false); }
             let Some(expr) = infer::unscoped_callback_argument(arg) else { return Ok(false); };
             expr
         } else { arg };
         let Expr::Call(site, name, inner, None, Some(call)) = call_expr else { return Ok(false); };
         match inner.as_slice() {
             [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
-                if input.is_empty() && matches!(check, LinkedCheck::Input) => {}
+                if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => {}
             [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => {}
             _ => return Ok(false),
         }
@@ -2407,7 +2414,7 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         let mut candidates = methods.iter().filter(|m| {
-            matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input))
+            matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input | LinkedCheck::Fixed))
         });
         let Some(method) = candidates.next() else { return Ok(false) };
         if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
@@ -2416,8 +2423,8 @@ impl<'a> Context<'a, '_> {
         let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
         let [callee] = inner_methods.as_slice() else { return Ok(false) };
         let (reason, lambda, reversed) = match check {
-            LinkedCheck::Input => {
-                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch)
+            LinkedCheck::Input | LinkedCheck::Fixed => {
+                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, matches!(check, LinkedCheck::Fixed))
                     else { return Ok(false); };
                 errors
             }

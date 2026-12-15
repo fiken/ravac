@@ -351,6 +351,25 @@ impl<'a> WhereClauses<'a> {
             .map(|ordinal| format!("{}#{ordinal}", self.variables[index].0))
     }
 
+    /// A failed conversion between fresh variables can mention the
+    /// declaration of the second variable in the bounds of the first.
+    /// Register both before assigning the ordinals in those bounds.
+    pub(crate) fn plain_fresh_pair(
+        &mut self,
+        scope: Declaration<'_>,
+        bounds: [(String, Type); 2],
+    ) -> [String; 2] {
+        let start = self.variables.len();
+        for (name, bound) in bounds {
+            let id = self.variables.len().to_string();
+            self.variables.push((name, bound, Origin::Fresh(id)));
+        }
+        [start, start + 1].map(|i| {
+            self.variables[i].1 = self.plain_type(&self.variables[i].1, scope);
+            self.plain_label(i).unwrap_or_else(|| self.variables[i].0.clone())
+        })
+    }
+
     /// Registers the fresh type variables of `ty`, which `candidate` tells apart from those
     /// of other candidates, and names them as the where clause does.
     pub(crate) fn plain_fresh(

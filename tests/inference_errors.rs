@@ -3969,3 +3969,48 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
     let errors = compare_diagnostics("capture-parent-conflict", &[("Reject.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: T"));
 }
+
+#[test]
+fn recursive_input_and_forwarded_result_conflict_before_the_branch_overload_is_chosen() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> X extra(X x) { return x; }
+    static <X,Y extends X,Z extends Y> Z call(X t, Y u, Function<Integer,Z> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), null, x -> extra(any())) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("proper-input-branch", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
+    let workspace = common::Workspace::new("proper-input-branch-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_concrete_assignment_target_can_satisfy_both_recursive_bounds() {
+    compare_program("proper-input-target", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<Object,V> f) { return null; }
+    static String test(boolean flag) {
+        return flag ? call(text(), null, x -> id(text())) : null;
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+    }
+}
+"#);
+}

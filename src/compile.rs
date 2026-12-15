@@ -4602,6 +4602,9 @@ impl<'a, 'p> Context<'a, 'p> {
         explicit: Option<&[Type]>,
         target: Option<&Type>,
     ) -> Result<Option<BranchParameters>> {
+        if self.pool.emitting && !self.probing_types && self.fixed_input_branch(owner, receiver_type, candidates, args)? {
+            return Ok(None);
+        }
         let check = calls::ArgumentCheck::Invocation {
             originals: None,
             unchecked: false,
