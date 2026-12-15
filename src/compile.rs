@@ -4888,7 +4888,16 @@ impl<'a, 'p> Context<'a, 'p> {
             .extend(parameters.captured.iter().cloned());
         let previous = self.generic_overload;
         self.generic_overload = self.has_generic_overload(candidates);
+        let fixed = self.fixed_generic_argument;
+        // Preserve the context used by select_at while emitting a
+        // branch against the selected generic parameter.
+        if self.generic_overload && candidates.len() > 1
+            && parameters.selected.is_some_and(|i| candidates[i].generic() && candidates[i].fixed_parameters)
+        {
+            self.fixed_generic_argument = true;
+        }
         let result = self.spill_call_arguments(args, parameters, storage);
+        self.fixed_generic_argument = fixed;
         self.generic_overload = previous;
         self.captured_calls.truncate(start);
         result

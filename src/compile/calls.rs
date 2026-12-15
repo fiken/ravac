@@ -5652,6 +5652,44 @@ impl<'a> Context<'a, '_> {
         Ok(ControlFlow::Continue(()))
     }
 
+    // For <W extends I> R pick(W), where R is independent of W, the
+    // bound I suffices to type the branch once the generic overload
+    // wins. A fixed pick(I) would impose I during applicability instead.
+    fn generic_branch_target(
+        &self,
+        methods: &[Candidate<'_>],
+        args: &[Expr],
+    ) -> Option<(usize, Type)> {
+        let [arg @ (Expr::Conditional(..) | Expr::Switch(_))] = args else { return None; };
+        let mut selected = None;
+        let mut fallback = false;
+        for (index, m) in methods.iter().enumerate() {
+            let [param] = m.params.as_slice() else { return None; };
+            if !m.generic() {
+                if infer::is_object(param) {
+                    fallback = true;
+                } else if !matches!(param, Type::Array(..)) {
+                    return None;
+                }
+                continue;
+            }
+            let Type::Variable(var, bound) = param else { return None; };
+            let (vars, _) = crate::signature::formals(m.binary_signature.as_deref()?)?;
+            if !matches!(vars.as_slice(), [(v, bounds)] if *v == &**var && bounds.len() == 1) {
+                return None;
+            }
+            let Type::Object(name) = &**bound else { return None; };
+            if selected.is_some() || m.fixed_parameters || m.flags & VARARGS != 0
+                || m.result.contains_variable(&|_| true)
+                || !infer::plain_interface_target(self, name)
+            {
+                return None;
+            }
+            selected = Some((index, (**bound).clone()));
+        }
+        selected.filter(|_| fallback && infer::independent_callback_result(self, arg, false))
+    }
+
     // One fixed class bound competes with Object. A third overload
     // or an interface can supply a different target for the same branch.
     fn class_overload_pair(&self, methods: &[Candidate<'_>], args: &[Expr]) -> bool {
@@ -5716,6 +5754,15 @@ impl<'a> Context<'a, '_> {
         let class_fallback = applicable.len() == 1
             && matches!(methods[index].params.as_slice(), [t] if infer::is_object(t))
             && self.class_overload_pair(methods, args);
+        let saved = if ambiguous.is_none() && methods[index].generic()
+            && let Some((i, bound)) = self.generic_branch_target(methods, args)
+            && i == index
+        {
+            let old = methods[index].clone();
+            methods[index].fixed_parameters = true;
+            methods[index].params[0] = bound;
+            Some(old)
+        } else { None };
         let previous = std::mem::replace(&mut methods[index].class_fallback, class_fallback);
         let selected = self.select_at(
             owner,
@@ -5727,6 +5774,9 @@ impl<'a> Context<'a, '_> {
             check,
         );
         methods[index].class_fallback = previous;
+        if !matches!(selected, Ok(Some(_))) && let Some(m) = saved {
+            methods[index] = m;
+        }
         // A fresh variable in the diagnostic can hide the descriptor chosen
         // by overload selection. Check the result against that descriptor
         // before falling back to standalone argument types.
@@ -5924,6 +5974,13 @@ impl<'a> Context<'a, '_> {
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
+                // An array (also a fixed-arity use of varargs) imposes
+                // its component constraints even with a generic sibling.
+                let resolution = if !branch && matches!(method.params.as_slice(), [Type::Array(..)])
+                    && self.generic_branch_target(methods, args).is_some()
+                {
+                    infer::Resolution::FixedBranch { class_pair: false }
+                } else { resolution };
                 match infer::candidate_applicable(self, method, receiver, args, phase, resolution) {
                     Some(true) => applicable.push(i),
                     Some(false) => {}

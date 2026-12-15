@@ -1378,7 +1378,7 @@ pub(super) fn linked_callback_variables(
 
 // A superinterface may contribute another instantiation of an
 // existing recursive bound (for example Comparable<String>).
-fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
+pub(in crate::compile) fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
     ctx.classes.get(name).is_ok_and(|c| {
         c.flags & INTERFACE != 0 && c.interfaces.is_empty()
             && !c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
@@ -3511,6 +3511,30 @@ pub(in crate::compile) fn linked_callback_target(
             })
         }) && seen {
             return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
+        }
+    }
+    // In <T,U extends T,V extends U> V call(T, Function<T,V>),
+    // the independent result f(factory()) can share the interface
+    // target of the generic overload without constraining T to it.
+    if args.len() == 2 && ctx.generic_overload && ctx.fixed_generic_argument
+        && plain_interface_target(ctx, name)
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let LambdaBody::Value(body) = &lambda.body
+        && let Some(expr) = sole_non_null_result(&body.expr)
+        && matches!(expr, Expr::Call(_, _, inner, None, _) if inner.len() == 1)
+        && forwarded_chain_result(ctx, expr, ChainResult::Nullary)
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let r = ivar(&sig.result)?;
+        if r == 2 && solver.vars.len() == 3 && chain_callback(ctx, args, &solver, &sig, r)
+            && solver.declared_parent(r) == Some(1) && solver.declared_parent(1) == Some(0)
+            && solver.vars[0].upper.iter().all(is_object)
+            && ctx.functional_signature(sig.params.last()?).is_ok_and(|(_, inputs, output)|
+                matches!(inputs.as_slice(), [t] if ivar(t) == Some(0)) && output == sig.result)
+        {
+            let values = [Some(object()), Some(object()), Some(target.clone())];
+            return Some(Ok(substitute(sig.params.last()?, &values)));
         }
     }
     if args.len() != 3 { return None; }

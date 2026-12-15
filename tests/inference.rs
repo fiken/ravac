@@ -7916,3 +7916,62 @@ class Bad {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn generic_overload_keeps_the_conditional_target_for_a_linked_callback() {
+    let output = compare_program("generic-branch-overload", r#"package demo;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+
+public class Main {
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Map<String,X>> X tree() { return null; }
+    static <X, Y extends X, Z extends Y> X thru(X x) { return x; }
+    static <T, U extends T, V extends U> V omit(T t, Function<U,V> f) { return null; }
+    static <T, U extends T, V extends U> V top(T t, Function<T,V> f) { return null; }
+
+    static String pick(Object x) { return "object"; }
+    static <W extends Runnable> String pick(W x) { return "generic"; }
+    static String fixed(Object x) { return "object"; }
+    static String fixed(Runnable x) { return "fixed"; }
+    static String which(Object x) { return "object"; }
+    static String which(Integer... x) { return "array"; }
+    static <W extends CharSequence> String which(W x) { return "sequence"; }
+
+    static void test(boolean flag) {
+        System.out.println(pick(flag ? omit(list(), x -> flag ? tree() : null) : null));
+        System.out.println(fixed(flag ? omit(list(), x -> flag ? tree() : null) : null));
+        System.out.println(which(flag ? null : top(list(), x -> thru(tree()))));
+        System.out.println(which(flag ? null : new Integer[0]));
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#);
+    assert_eq!(output, b"generic\nobject\nsequence\narray\ngeneric\nobject\nsequence\narray\n");
+}
+
+#[test]
+fn inherited_parameterized_bounds_still_constrain_the_callback_result() {
+    let w = Workspace::new("generic-branch-parent");
+    let source = w.0.join("Bad.java");
+    std::fs::write(&source, r#"import java.util.List;
+import java.util.function.Function;
+class Bad {
+    interface ID extends Comparable<Integer> {}
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X, Y extends X> X fwd(X x) { return x; }
+    static <T, U extends T, V extends U> V omit(T t, Function<U,V> f) { return null; }
+    static void pick(Object x) {}
+    static <W extends ID> void pick(W x) {}
+    static void pick(Integer... x) {}
+    static void pick(String[] x) {}
+    void bad(boolean flag) { pick(flag ? omit(list(), x -> fwd(val())) : null); }
+}"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
