@@ -5768,10 +5768,11 @@ class Main {
         System.out.println(pick(call(num(), x -> low(x))));
         System.out.println(pick(call(num(), x -> consume(1))));
         System.out.println(pick(call(num(), x -> consume("s"))));
+        System.out.println(pick(call(num(), x -> consume(num()))));
     }
 }"#,
     );
-    assert_eq!(output, b"object\nobject\nobject\nobject\n");
+    assert_eq!(output, b"object\nobject\nobject\nobject\nobject\n");
 }
 
 #[test]

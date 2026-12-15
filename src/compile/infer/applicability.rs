@@ -761,8 +761,9 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
             && input != result && solver.vars[input].upper.iter().all(is_object)
         {
             if solver.vars[result].upper.iter().all(is_object)
-                && matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
+                && (matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
                     | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
+                    || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty()))
             {
                 return true;
             }
