@@ -1148,7 +1148,7 @@ impl<'a> std::ops::Deref for Candidate<'a> {
 }
 
 impl<'a> Context<'a, '_> {
-    fn grouped_argument(&self, index: usize) -> bool {
+    pub(super) fn grouped_argument(&self, index: usize) -> bool {
         self.class
             .source
             .as_ref()

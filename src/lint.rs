@@ -198,7 +198,7 @@ impl Warning {
             (anchor, flow, declaration_order)
         }
     }
-    fn order(&self) -> (usize, usize, usize) {
+    pub(crate) fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
             WarningKind::Unchecked(rendered) => rendered.order,
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),

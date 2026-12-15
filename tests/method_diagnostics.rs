@@ -1313,3 +1313,36 @@ fn eager_argument_diagnostics_precede_a_missing_receiver() {
         &[],
     );
 }
+
+#[test]
+fn failed_receiver_diagnostics_follow_argument_attribution() {
+    compare_diagnostics(
+        "failed-receiver-chain",
+        &[("T.java", r#"class T {
+    void test() {
+        this.e.m.get(size);
+        this.x.f.call(a(), b, () -> c, d);
+        this.x.f.call(new A<>(), new B());
+        this.x.f.call(outer.f(inner), other);
+        null.call((a), b);
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn failed_receiver_diagnostics_keep_their_order_with_warnings() {
+    compare_diagnostics(
+        "failed-receiver-with-warnings",
+        &[("T.java", r#"class T {
+    static <X> X id(X x) { return x; }
+    void test(Object o) {
+        this.e.m.get(size);
+        this.missing.call((java.util.List<String>)o);
+        this.missing.call(id((java.util.List<String>)o));
+    }
+}"#)],
+        &["-Xlint:unchecked"],
+    );
+}

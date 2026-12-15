@@ -1757,7 +1757,7 @@ pub struct Classes<'a> {
     pub attribution_after: RefCell<HashMap<usize, usize>>,
     /// Source ranges of unresolved receivers and their eager arguments.
     /// Missing types are reported in Enter, other errors in Attr.
-    pub failed_receivers: RefCell<Vec<(usize, usize, usize)>>,
+    pub failed_receivers: RefCell<Vec<crate::compile::FailedReceiver>>,
     pub resolution_notes: Option<Box<crate::compile::resolution::Notes>>,
     pub lambda_notes: RefCell<Vec<(usize, usize, String, Vec<Type>)>>,
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,

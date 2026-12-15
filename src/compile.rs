@@ -313,6 +313,54 @@ fn value_site(expr: &Expr) -> Option<usize> {
     }
 }
 
+/// javac attributes standalone arguments first. Checking the deferred
+/// arguments requires either a resolved call or a failed receiver lookup.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CallPhase {
+    Standalone(usize),
+    Receiver,
+    Deferred(usize),
+}
+
+pub(crate) struct FailedReceiver {
+    pub start: usize,
+    pub end: usize,
+    // Each argument's start position and whether it waits for lookup.
+    arguments: Vec<(usize, bool)>,
+}
+
+impl FailedReceiver {
+    pub fn phase(&self, offset: usize) -> CallPhase {
+        let i = self.arguments.partition_point(|&(p, _)| p <= offset);
+        if i == 0 {
+            CallPhase::Receiver
+        } else if self.arguments[i - 1].1 {
+            CallPhase::Deferred(i)
+        } else {
+            CallPhase::Standalone(i)
+        }
+    }
+}
+
+// A call's preferred position can be the opening parenthesis. For
+// ordering we need the earlier qualifier too, e.g. `e` in this.e.m.get(i).
+fn first_value_site(mut expr: &Expr) -> Option<usize> {
+    let mut start = bad_class_site(expr);
+    loop {
+        match expr {
+            Expr::Field(base, ..) | Expr::Index(base, ..)
+            | Expr::Call(Some(base), ..) | Expr::Conditional(base, ..)
+            | Expr::Binary(base, ..) | Expr::Compare(base, ..)
+            | Expr::And(base, ..) | Expr::Or(base, ..) | Expr::Matches(base, ..)
+            | Expr::Increment(base, ..) | Expr::InstanceOf(base, ..)
+            | Expr::Assign(base, ..) | Expr::Compound(base, ..)
+            | Expr::MethodReference(base, ..) | Expr::MemberNew(base, ..) => expr = base,
+            _ => return start,
+        }
+        start = bad_class_site(expr).or(start);
+    }
+}
+
 fn bad_class_site(expr: &Expr) -> Option<usize> {
     match expr {
         Expr::Call(.., Some(site)) => Some(site.selector),
@@ -4912,6 +4960,31 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    // Record calls inside out, once both receiver and argument errors
+    // are known. The body loop merges these with missing-type diagnostics.
+    fn failed_receiver_order(&self, expr: &Expr, site: Option<CallSite>, args: &[Expr]) {
+        if self.probing_types || self.diagnostics.is_none() || args.is_empty() {
+            return;
+        }
+        let Some(site) = site else { return };
+        let start = first_value_site(expr).unwrap_or(site.selector);
+        let mut arguments = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let Some(p) = self.argument_position(i) else { return };
+            let deferred = !standalone_argument(arg) || self.grouped_argument(i)
+                || matches!(arg, Expr::Erroneous(_, _, true) | Expr::ArrayConstructor(..));
+            let position = if i == 0 {
+                site.arguments
+            } else {
+                first_value_site(arg).map_or(p, |s| s.min(p))
+            };
+            arguments.push((position, deferred));
+        }
+        self.classes.failed_receivers.borrow_mut().push(FailedReceiver {
+            start, end: site.end, arguments,
+        });
+    }
+
     fn unresolved_call_receiver(&mut self, error: BodyDiagnostic, args: &[Expr]) -> Result<()> {
         if args.is_empty() || self.diagnostics.is_none() {
             return self.case_error(error.offset, error.kind);
@@ -5209,6 +5282,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Qualifier::Missing(offset, kind) => {
                     self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
+                    self.failed_receiver_order(expr, site, args);
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value(ty) => {
@@ -5222,20 +5296,13 @@ impl<'a, 'p> Context<'a, 'p> {
                             },
                             args,
                         )?;
+                        self.failed_receiver_order(expr, Some(site), args);
                         self.code.op(0x57, -1);
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     if self.discard_missing_receiver(expr, &ty)? {
-                        if !self.probing_types && self.diagnostics.is_some()
-                            && let Some(site) = site
-                            && !args.is_empty()
-                            && args.iter().all(|a| standalone_argument(a)
-                                && !matches!(a, Expr::Erroneous(_, _, true) | Expr::ArrayConstructor(..)))
-                            && let Some(start) = value_site(expr)
-                        {
-                            self.classes.failed_receivers.borrow_mut().push((start, site.arguments, site.end));
-                        }
                         self.diagnose_argument_expressions(args, false);
+                        self.failed_receiver_order(expr, site, args);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
                     if (ty == Type::Null || !ty.reference())
@@ -5248,6 +5315,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             },
                             args,
                         )?;
+                        self.failed_receiver_order(expr, Some(site), args);
                         if ty.width() > 0 {
                             self.code
                                 .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
