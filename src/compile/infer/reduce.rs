@@ -1227,10 +1227,15 @@ impl<'e> Solver<'_, '_, 'e> {
             return;
         }
         let mut reached = vec![false; self.vars.len()];
-        while let Some(a) = pending.pop() {
-            if !all.contains(&a) || std::mem::replace(&mut reached[a], true) {
-                continue;
+        // Mark variables when queued. Their bounds do not change during
+        // this search, so another path never needs to enqueue them again.
+        pending.retain(|&a| all.contains(&a) && !std::mem::replace(&mut reached[a], true));
+        let mut next = 0;
+        while let Some(&a) = pending.get(next) {
+            if pending.len() == all.len() {
+                return;
             }
+            next += 1;
             let var = &self.vars[a];
             // A declared recursive bound on a and the same bound propagated
             // to b refer to a, not to each variable in turn.
@@ -1244,16 +1249,18 @@ impl<'e> Solver<'_, '_, 'e> {
                     match ivar(bound) {
                         Some(b) if all.contains(&b) => {
                             if !reached[b] && (recursive || !self.equivalent(a, b, kind)) {
+                                reached[b] = true;
                                 pending.push(b);
                             }
                         }
-                        _ => visit(bound, &mut |i| pending.push(i)),
+                        _ => visit(bound, &mut |i| {
+                            if all.contains(&i) && !std::mem::replace(&mut reached[i], true) {
+                                pending.push(i);
+                            }
+                        }),
                     }
                 }
             }
-        }
-        if all.clone().all(|a| reached[a]) {
-            return;
         }
         let redundant = |t: &Type| ivar(t).is_some_and(|b| all.contains(&b) && !reached[b]);
         for a in all.clone().filter(|&a| reached[a]) {

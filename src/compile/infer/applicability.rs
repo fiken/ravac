@@ -2629,6 +2629,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            // Success returns the original constraints. A common class
+            // lower bound needs neither fresh variables nor a solved copy.
+            if attempt.common_lower().is_some() {
+                return Some(Ok((attempt, params, expand)));
+            }
             let mut solved = attempt.clone();
             let values = solved.solve();
             if attempt.trace.is_some() && attempt.vars.len() > self.vars.len()

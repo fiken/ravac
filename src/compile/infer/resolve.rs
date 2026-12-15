@@ -345,7 +345,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// When only the result is needed, a common concrete lower bound
     /// determines every variable if the remaining constraints can only
     /// relate those variables to each other, that type or Object.
-    pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
+    pub(super) fn common_lower(&self) -> Option<&Type> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
         if self.vars.len() > 1
             && let Some(t @ Type::Object(_)) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
@@ -355,6 +355,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     && v.upper.iter().all(|b| b == t || is_object(b) || variable(b))
             })
         {
+            return Some(t);
+        }
+        None
+    }
+
+    pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
+        let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
+        if let Some(t) = self.common_lower() {
             return Some(vec![t.clone(); self.vars.len()]);
         }
         // With only variable dependencies and Object as the sole proper
@@ -417,6 +425,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         target: &Type,
         pending: &mut bool,
     ) -> Option<Vec<Type>> {
+        if let Some(t) = self.common_lower() {
+            return Some(vec![t.clone(); self.vars.len()]);
+        }
         let array = method.flags & VARARGS == 0 && target.direct_arguments().iter().any(|t| {
             matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
         });
