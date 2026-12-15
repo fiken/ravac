@@ -6376,3 +6376,79 @@ class Pin {
         }
     }
 }
+
+#[test]
+fn a_supplier_can_infer_a_dependent_result_from_an_unresolved_input() {
+    let output = compare_program(
+        "supplier-dependent-open-input",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T,V> U extra(T t, Supplier<U> f) { return f.get(); }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <U extends T,T> U rev(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T> U over(T t, U v, Supplier<U> f) { return f.get(); }
+    static String numeric(Object x) { return "object"; }
+    static String numeric(Number x) { return "number"; }
+    static String select(Object x) { return "object"; }
+    static String select(Double x) { return "double"; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static String other(Object x) { return "object"; }
+    static String other(String x) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(feed(arr(), () -> flag ? low(nums()) : null)));
+        System.out.println(pick(extra(nums(), () -> flag ? low(str()) : null)));
+        System.out.println(other(feed(arr(), () -> flag ? low(null) : null)));
+        System.out.println(other(feed(sup(), () -> fwd(null))));
+        System.out.println(numeric(rev(arr(), () -> flag ? null : null)));
+        System.out.println(select(over("s", null, () -> flag ? low(val()) : null)));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"integer\ninteger\nstring\nstring\nnumber\ndouble\n");
+}
+
+#[test]
+fn upper_bounds_from_class_literals_still_constrain_dependent_supplier_results() {
+    let workspace = Workspace::new("supplier-dependent-upper");
+    let file = workspace.0.join("Guard.java");
+    std::fs::write(&file, r#"import java.util.function.Supplier;
+class Guard {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <T,U extends T> U out(T t, Supplier<? extends U> f) { return null; }
+    static <T,U extends T> U guard(T t, Supplier<U> f, Class<? super U> c) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X> Y pin(X x, Class<? super Y> c) { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <T,U extends T,V> U pad(T t, V v, Supplier<U> f) { return f.get(); }
+    static <X,Y extends X> Y one(Class<? super Y> c) { return null; }
+    static void select(Object x) {}
+    static void select(Integer x) {}
+    void third() { select(pad(arr(), 1, () -> one(Number.class))); }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    static void other(Object x) {}
+    static void other(Double x) {}
+    void first(boolean flag) { pick(flag ? guard(str(), () -> low(sup()), String.class) : null); }
+    void second(boolean flag) { other(out(str(), () -> flag ? pin(nums(), Number.class) : null)); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("3 errors"), "{errors}");
+    }
+}

@@ -41,6 +41,18 @@ pub(in crate::compile) fn more_specific(
     )
 }
 
+// An additional argument or a nested callback can still pin a
+// dependent result when the lambda is attributed against its target.
+fn simple_supplier(ctx: &Context<'_, '_>, lambda: &crate::syntax::Lambda) -> bool {
+    specificity::lambda_results(lambda).iter().all(|expr| {
+        specificity::all_results(expr, &mut |part| match part {
+            Expr::Null => true,
+            Expr::Call(_, _, args, None, _) => args.len() == 1 && !ctx.has_nested_callback(part),
+            _ => false,
+        })
+    })
+}
+
 impl Solver<'_, '_, '_> {
     pub(super) fn declared_parent(&self, i: usize) -> Option<usize> {
         let var = &self.vars[i];
@@ -93,7 +105,7 @@ impl Solver<'_, '_, '_> {
         }
         // With a conditional argument, a nested callback can still
         // constrain the arm's result when its body is checked.
-        Some((t, self.shared_output(r, 0, true)
+        Some((t, self.shared_output(r, 0, true, || simple_supplier(ctx, lambda))
             .or_else(|| self.free_supplier_result(r, r + 1).filter(|_| {
                 result.is_some() || !specificity::lambda_results(lambda).iter()
                     .any(|expr| ctx.has_nested_callback(expr))
@@ -120,11 +132,34 @@ impl Solver<'_, '_, '_> {
         Some(y)
     }
 
+    // Neither a null result nor fwd(null) for <X,Y extends X> X fwd(X)
+    // supplies a concrete lower bound. In the latter case the two
+    // lifted variables are related only by the declaration.
+    fn empty_supplier_result(&self, result: usize, start: usize) -> Option<usize> {
+        let lower = &self.vars[result].lower;
+        if lower.is_empty() { return Some(result); }
+        if lower.len() != 2 { return None; }
+        lower.iter().filter_map(ivar).find(|&x| {
+            let v = &self.vars[x];
+            x >= start && v.eq.is_empty() && v.lower.len() == 1
+                && v.upper.iter().take(v.declared_upper_count).all(is_object)
+                && v.lower.iter().all(|l| lower.contains(l)
+                    && ivar(l).is_some_and(|i| self.declared_parent(i) == Some(x)
+                        && self.vars[i].lower.is_empty() && self.vars[i].eq.is_empty()))
+        })
+    }
+
     // A result Y extends X from low(X x) may flow to U extends T
     // through a supplier, and from there directly to the outer result.
     // The arguments constrain X and T independently, not Y. Keep any
     // additional lifted constraints for ordinary inference.
-    fn shared_output(&self, result: usize, first: usize, supplier: bool) -> Option<usize> {
+    fn shared_output(
+        &self,
+        result: usize,
+        first: usize,
+        supplier: bool,
+        open: impl Fn() -> bool,
+    ) -> Option<usize> {
         self.vars[result].lower.iter().filter_map(ivar).find(|&y| {
             let output = &self.vars[y];
             if !output.lower.is_empty() || !output.eq.is_empty() {
@@ -133,7 +168,12 @@ impl Solver<'_, '_, '_> {
             let Some(x) = self.declared_parent(y) else { return false; };
             let input = &self.vars[x];
             if x < first || !input.upper.iter().all(is_object)
-                || input.lower.len() != 2 || !input.lower.iter().any(proper)
+                || !(input.lower.len() == 2 && input.lower.iter().any(proper)
+                    || supplier && input.eq.is_empty() && input.lower.len() <= 2
+                        && input.lower.iter().all(|l| ivar(l).is_some_and(|i| self.vars[i].lower.is_empty())) && open()
+                        // An earlier bound, e.g. from Class<? super Y>,
+                        // constrains Y before it reaches the supplier.
+                        && output.upper.get(output.declared_upper_count).and_then(ivar) == Some(result))
                 || !input.lower.contains(&inference(y))
             {
                 return false;
@@ -2232,6 +2272,12 @@ pub(super) fn argument_target_uncached(
                 ivar(b).is_some_and(|i| i >= original_vars && solver.vars[i].eq.is_empty()
                     && solver.declared_parent(i).and_then(|p| solver.declared_parent(p)).is_none())
             }));
+    let other_input = |r, allow_null| params.iter().enumerate().any(|(i, param)| {
+        if i == index || allow_null && prefix.get(i) == Some(&Type::Null) { return false; }
+        let mut mentions = false;
+        visit(param, &mut |v| mentions |= v == r);
+        mentions
+    });
     // For id(mine(1, () -> low("s"))), fixing T and X to Integer
     // and String first can leave the supplier result without a common
     // subtype. Check the target for Y before choosing either input.
@@ -2243,10 +2289,17 @@ pub(super) fn argument_target_uncached(
         && let Some(y) = solver.shared_output(r, original_vars,
             nullary && ctx.argument_call.is_some() && solver.vars[r].eq.is_empty()
                 && !args.iter().skip(1).any(poly)
-                && !params.iter().take(index).any(|p| matches!(p, Type::Parameterized(..))))
+                && !params.iter().take(index).any(|p| matches!(p, Type::Parameterized(..))),
+            || (!ctx.probing_types || ctx.argument_selector.is_some())
+                && matches!(arg, Expr::Lambda(l) if simple_supplier(ctx, l)))
     {
         let mut attempt = solver.clone();
-        if attempt.add_eq(y, t.clone()).is_ok() {
+        // If X has only variable inputs, its other bounds may still
+        // rule out the proposed target. Keep the ordinary solution then.
+        let open = solver.declared_parent(y).is_some_and(|x| !solver.vars[x].lower.iter().any(proper));
+        if (!open || !other_input(r, true)) && attempt.add_eq(y, t.clone()).is_ok()
+            && (!open || attempt.clone().solution().is_some())
+        {
             solver = attempt;
         }
     }
@@ -2262,12 +2315,8 @@ pub(super) fn argument_target_uncached(
         && solver.vars[a].upper.iter().all(is_object)
         && solver.vars[a].eq.is_empty() && solver.vars[r].eq.is_empty()
         && let Some(y) = solver.free_supplier_result(r, original_vars)
-        && !params.iter().enumerate().any(|(i, param)| {
-            if i == index { return false; }
-            let mut mentions = false;
-            visit(param, &mut |v| mentions |= v == r);
-            mentions
-        })
+            .or_else(|| solver.empty_supplier_result(r, original_vars))
+        && !other_input(r, false)
         && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
     {
         let mut attempt = solver.clone();
