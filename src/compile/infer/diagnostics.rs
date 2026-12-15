@@ -1717,7 +1717,7 @@ pub(in crate::compile) fn linked_result_failure(
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let parent = if !fixed_input
-        && matches!(body, Expr::Call(None, _, inner, None, _) if inner.is_empty())
+        && matches!(body, Expr::Call(None, _, _, None, _))
     {
         applicability::parent_callback_variables(ctx, &solver, &sig, args)
     } else { None };
@@ -1817,9 +1817,10 @@ pub(in crate::compile) fn linked_result_failure(
     solver.argument(ctx, input, first)?;
     if sibling { solver.argument(ctx, &args[1], &sig.params[1])?; }
     let start = solver.vars.len();
-    if !solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
+    let recursive_input = solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
         i >= own && solver.vars[i].recursive_upper(i) && solver.vars[i].lower.is_empty()
-    }) {
+    });
+    if !recursive_input && !(fixed_input && alternate.is_some() && subtype_result.is_none() && !null_argument) {
         return None;
     }
     if fixed_input {
@@ -1827,12 +1828,24 @@ pub(in crate::compile) fn linked_result_failure(
     } else {
         solver.argument(ctx, body, &result)?;
     }
-    // A factory with multiple variables can already be inapplicable
-    // on its own. Keep the primary error on that invocation.
-    if parent.is_some() && solver.vars.len() != start + 1 { return None; }
     solver.incorporate_declared(0..own)?;
     if !solver.deferred.is_empty() || solver.vars[r].lower.iter().any(proper) {
         return None;
+    }
+    if !recursive_input {
+        let target = alternate.filter(|ty| ty.reference() && proper(ty))?;
+        let leaf = solver.vars[r].lower.iter().filter_map(ivar)
+            .find(|&i| i >= start && solver.vars[i].recursive_upper(i))?;
+        // The alternate target may already supply an instantiation of
+        // the recursive bound, including through inherited interfaces.
+        // For X extends Comparable<X>, Comparable<String> admits String.
+        let var = &solver.vars[leaf];
+        if var.upper.iter().take(var.declared_upper_count).any(|bound| {
+            bound.declared_name().is_some_and(|name| solver.supertype(target, name).is_some())
+        })
+        {
+            return None;
+        }
     }
     if fixed_input {
         // The outermost returned invocation is diagnosed before its
@@ -1926,6 +1939,9 @@ pub(in crate::compile) fn linked_result_failure(
             let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(LambdaMismatch::Forwarded(first, r, conditional)))?;
             return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
         };
+        if !recursive_input {
+            return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict: None });
+        }
         return Some(LinkedFailure::Argument(reason.clone(), reason, false));
     }
     let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
@@ -1939,6 +1955,15 @@ pub(in crate::compile) fn linked_result_failure(
             .and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE == 0)
     }) {
         return None;
+    }
+    // When several variables were lifted from a V -> U callback,
+    // its return expression can already fail independently of U.
+    // In that case retain the diagnostic on the inner invocation.
+    if parent.is_some() && solver.vars.len() > start + 1 {
+        let mut standalone = Solver::for_callback_error(ctx.classes, true, false);
+        standalone.lift_call(ctx, body)?;
+        standalone.reduce_deferred(ctx)?;
+        standalone.solve()?;
     }
     // Keep the original bounds of the supplier invocation and the
     // formal V, excluding bounds inherited through T and U.

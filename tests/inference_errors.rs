@@ -3,6 +3,82 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn an_alternate_target_can_supply_the_recursive_type_argument() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Parent extends Comparable<Child> {}
+    abstract static class Child implements Parent {}
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <T,U extends T,V extends U> V call(T a, U b, Function<Integer,V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Comparable<String> s) { return "typed"; }
+    static String raw(Object o) { return "object"; }
+    static String raw(Comparable s) { return "raw"; }
+    static String inherited(Object o) { return "object"; }
+    static String inherited(Parent p) { return "inherited"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(any(), null, x -> rec())));
+        System.out.println(raw(call(any(), null, x -> rec())));
+        System.out.println(inherited(call(any(), null, x -> rec())));
+    }
+}"#;
+    let output = compare_program("recursive-target-argument", source);
+    assert_eq!(output, b"typed\nraw\ninherited\n");
+}
+
+#[test]
+fn forwarded_callback_bounds_preserve_the_failing_invocation() {
+    let parent = r#"import java.util.function.Function;
+class Parent {
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X> X any() { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable o) { return "specific"; }
+    static String test(boolean flag) { return pick(call(deep(), any(), x -> flag ? fwd(num()) : null)); }
+}"#;
+    let errors = compare_diagnostics("forwarded-parent-conflict", &[("Parent.java", parent)], &[]);
+    assert!(errors.contains("incompatible.arg.types.in.lambda"), "{errors}");
+
+    let inner = r#"import java.util.function.Function;
+class Outer {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <T,U extends T,V extends U> V rev(T t, U u, Function<V,U> f) { return null; }
+    static <X extends Number,Y extends X> X wr(Y y) { return null; }
+    static <X extends java.util.HashMap<X,X>> X hm() { return null; }
+    static String pick(Object o) { return "object"; }
+    static String test() { return pick(rev(rec(), null, x -> wr(hm()))); }
+    static String other() { return pick(rev(rec(), null, x -> wr(rec()))); }
+}"#;
+    let errors = compare_diagnostics("inner-forwarding-conflict", &[("Outer.java", inner)], &[]);
+    assert!(errors.contains("kindname.method, wr,"), "{errors}");
+}
+
+#[test]
+fn recursive_callback_result_must_fit_the_alternate_target() {
+    let source = r#"import java.util.*;
+import java.util.function.Function;
+class Acceptance {
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <Z extends X,X> X simple(X x) { return x; }
+    static <T,U extends T,V extends U> V separate(T t, U u, Function<Integer,V> f) { return null; }
+    static String pick(Object value) { return "object"; }
+    static String pick(List<?> value) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? separate(fixed(), null, x -> { return simple(sup()); }) : null));
+    }
+}"#;
+    let errors = compare_diagnostics("callback-alternate-target", &[("Acceptance.java", source)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.util.List<?>"), "{errors}");
+}
+
+#[test]
 fn unbounded_siblings_preserve_fresh_callback_assignment_constraints() {
     let source = r#"import java.util.function.Function;
 class Assignment {
