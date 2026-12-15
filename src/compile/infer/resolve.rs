@@ -405,24 +405,48 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Some(Cow::Owned(Self::apply(&self.supertype(&template, last)?, args)))
     }
 
-    // In K<?> extends I<List<X>>, the nested wildcard is unbounded
-    // for containment but still has X's implicit upper bound. Compare
-    // both directions before requiring equality of invariant arguments.
+    // A nested ? keeps its implicit upper bound in an invariant
+    // argument. For ? super X only use that bound in a subtype check.
+    fn align_nested_wildcards(&self, actual: &mut Type, projected: &Type, expected: &Type, subtype: bool) {
+        match (actual, projected, expected) {
+            (a @ (Type::Wildcard | Type::Super(_)), Type::Extends(bound), Type::Extends(target))
+                if (subtype || matches!(a, Type::Wildcard))
+                    && types::cast_assignable(self.classes, bound, target).unwrap_or(false) =>
+            {
+                *a = expected.clone();
+            }
+            (Type::Extends(a), Type::Extends(b), Type::Extends(c))
+            | (Type::Super(a), Type::Super(b), Type::Super(c)) => {
+                self.align_nested_wildcards(a, b, c, false);
+            }
+            (Type::Parameterized(a, xs), Type::Parameterized(b, ys), target) if a == b => {
+                let ty = match target {
+                    Type::Super(t) | Type::Extends(t) => t.as_ref(),
+                    _ => target,
+                };
+                if let Type::Parameterized(c, zs) = ty && b == c {
+                    for ((x, y), z) in xs.iter_mut().zip(ys).zip(zs) {
+                        self.align_nested_wildcards(x, y, z, matches!(target, Type::Extends(_)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn capture_projection(&self, upper: &Type, declared: &Type) -> Option<Type> {
-        let (Type::Parameterized(name, args), Type::Parameterized(parent, expected)) = (upper, declared)
+        let (Type::Parameterized(name, args), Type::Parameterized(parent, _)) = (upper, declared)
             else { return None; };
-        let projected = self.supertype(upper, parent)?;
-        if name == parent || !args.contains(&Type::Wildcard) { return Some(projected); }
+        if name == parent || !args.contains(&Type::Wildcard) { return self.supertype(upper, parent); }
+        let upper = Type::Parameterized(name.clone(), args.iter().map(|t| {
+            if matches!(t, Type::Super(_)) { Type::Wildcard } else { t.clone() }
+        }).collect());
+        let projected = self.supertype(&upper, parent)?;
         let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
         let mut preserved = Self::apply(&self.supertype(&template, parent)?, args);
         if let Type::Parameterized(_, actual) = &mut preserved {
-            for ((a, bound), b) in actual.iter_mut().zip(projected.direct_arguments()).zip(expected) {
-                if wildcarded(a) && a != bound && a.declared_name() == b.declared_name()
-                    && types::cast_assignable(self.classes, bound, b).ok()?
-                    && types::cast_assignable(self.classes, b, a).ok()?
-                {
-                    *a = b.clone();
-                }
+            for ((a, b), c) in actual.iter_mut().zip(projected.direct_arguments()).zip(declared.direct_arguments()) {
+                self.align_nested_wildcards(a, b, c, true);
             }
         }
         Some(preserved)

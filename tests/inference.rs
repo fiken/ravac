@@ -7233,3 +7233,26 @@ class Main {
 "#);
     assert_eq!(output, b"boxobject\n");
 }
+
+#[test]
+fn wildcard_bounds_survive_nested_map_and_list_projections() {
+    compare_program("nested-wildcard-map", r#"package demo;
+import java.util.*;
+class Main {
+    interface Box<T> {}
+    interface I<T> {}
+    interface Pair<X extends Number,Y extends CharSequence> extends I<Map<X,List<Y>>> {}
+    interface Nested<X extends Number,Y extends CharSequence> extends I<Map<List<X>,Y>> {}
+    static <T extends I<? extends Map<? extends Number,List<?>>>> void mixed(Box<? super T> a) {}
+    static <T extends I<Map<List<?>,? extends CharSequence>>> void nested(Box<? super T> a) {}
+    static <T extends I<? super Map<List<? extends Number>,?>>> void lower(Box<? super T> a) {}
+    public static void main(String[] args) {
+        Box<? extends Pair<? super Integer,?>> pair = null;
+        Box<? extends Nested<?,?>> input = null;
+        mixed(pair);
+        nested(input);
+        lower(input);
+    }
+}
+"#);
+}
