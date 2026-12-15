@@ -1627,15 +1627,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
-    /// Check the entire dependency node after an exact method reference
+    /// Check the entire dependency node after a pertinent callback
     /// constrains a lifted invocation. Resolving only the remaining variables
     /// can lose an incompatible bound on a previously instantiated input.
-    pub(super) fn reference_node_failure(
+    pub(super) fn callback_input_failure(
         &mut self,
         input: usize,
         own: usize,
         values: Option<&[Type]>,
         params: &[Type],
+        lambda: bool,
     ) -> Option<(String, Option<Box<PlainBounds>>)> {
         let n = self.vars.len();
         let node = self.merged_node(input, &(0..n).collect::<Vec<_>>());
@@ -1669,6 +1670,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params, None)));
             }
             let variable = failed.0;
+            let mut failed = failed;
+            // An explicit parameter introduces an equality during applicability.
+            // Show the original bounds before resolution substituted the fresh
+            // variables. javac reports the callback input followed by its equality
+            // and inherited bounds, then the lifted declaration.
+            let var = &self.vars[variable];
+            if lambda && variable >= own && var.upper.contains(&inference(input)) {
+                let mut upper = var.upper.iter().rev().cloned().collect::<Vec<_>>();
+                upper.sort_by_key(|bound| {
+                    if ivar(bound) == Some(input) { 0 }
+                    else if !is_object(bound) && self.vars[input].eq.contains(bound) { 1 }
+                    else if ivar(bound).is_some() { 2 }
+                    else if is_object(bound) { 3 }
+                    else { 4 }
+                });
+                failed.1 = Some(upper);
+            }
             self.uninferred_bounds(failed);
             return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params, None)));
         }

@@ -3,6 +3,29 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn explicit_lambda_inputs_keep_lifted_callback_bounds() {
+    let errors = compare_diagnostics(
+        "explicit-input-lifted-bounds",
+        &[("Bad.java", r#"import java.util.function.*;
+class Bad {
+    static <X> X any() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> U sink(T t, Supplier<U> f, Consumer<U> g) { return f.get(); }
+    static <T, U extends T> U wild(T t, Supplier<? extends U> f, Consumer<? super U> g) { return f.get(); }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "specific"; }
+    String bad() { return pick(sink(any(), () -> low(1), (String x) -> {})); }
+    String recursive() { return pick(sink(list(), () -> low(1), (Integer x) -> {})); }
+    String good() { return pick(sink(any(), () -> low(1), (Integer x) -> {})); }
+    String wildcard() { return pick(wild(new String[0], () -> low(1), (String x) -> {})); }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+}
+
+#[test]
 fn identity_call_preserves_fresh_callback_constraints() {
     let output = compare_program("identity-callback-bounds", r#"package demo;
 import java.util.function.Function;

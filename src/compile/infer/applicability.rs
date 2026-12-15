@@ -3077,12 +3077,16 @@ impl<'e> Solver<'_, '_, 'e> {
                 && values.as_ref().is_none_or(|values| values.iter().skip(self.vars.len())
                     .any(|t| matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))))
                 && let Some((reason, plain)) = args.iter().zip(&params).find_map(|(arg, param)| {
-                    if !matches!(arg, Expr::MethodReference(..)) || !pertinent(ctx, arg, param) {
+                    let lambda = explicit_lambda(arg);
+                    if !(lambda || matches!(arg, Expr::MethodReference(..))) || !pertinent(ctx, arg, param) {
                         return None;
                     }
                     let (_, inputs, _) = ctx.functional_signature(param).ok()?;
                     input_variables(&inputs).into_iter().find_map(|i| {
-                        attempt.reference_node_failure(i, self.vars.len(), values.as_deref(), &params)
+                        if lambda && !attempt.vars[i].eq.iter().any(proper) {
+                            return None;
+                        }
+                        attempt.callback_input_failure(i, self.vars.len(), values.as_deref(), &params, lambda)
                     })
                 })
             {
