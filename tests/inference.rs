@@ -7127,15 +7127,24 @@ class Main {
     static <T extends I<Integer>> String pick(Box<? super T> x) { return "box"; }
     static String pick(Object x) { return "object"; }
     static <T extends K<?>> void nested(Box<? super T> x) {}
+    static <T extends I<java.util.List<?>>> void projected(Box<? super T> x) {}
+    static <T extends I<Object>> void same(Box<? super T> x) {}
+    static <V> V id(V v) { return v; }
     public static void main(String[] args) {
         Box<J<?>> unknown = null;
         Box<J<Integer>> exact = null;
         Box<K<Integer>> valid = null;
         nested(valid);
+        Box<? extends K<?>> inherited = null;
+        projected(inherited);
+        Box<? extends I<? super Object>> matching = null;
+        same(matching);
+        Box<? extends J<?>> captured = null;
+        System.out.println(pick(id(captured)));
         System.out.println(pick(unknown));
         System.out.println(pick(exact));
     }
 }
 "#);
-    assert_eq!(output, b"object\nbox\n");
+    assert_eq!(output, b"object\nobject\nbox\n");
 }

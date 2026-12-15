@@ -364,19 +364,35 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // constraint during incorporation. Their inferred instantiation can
     // still violate the other upper bound at the end of applicability.
     pub(super) fn wildcard_upper_conflict(&self) -> Option<(&Type, &Type)> {
-        if self.vars.len() != 1 { return None; }
+        if self.vars.len() == 0 { return None; }
         let v = &self.vars[0];
         if !v.lower.is_empty() || !v.eq.is_empty() || v.declared_upper_count != 1
-            || v.upper.len() != 2 || !v.upper.iter().all(proper) || !v.upper.iter().any(wildcarded)
+            || v.upper.len() != 2 || !v.upper.iter().all(proper)
         {
             return None;
         }
         let (declared, inferred) = (&v.upper[0], &v.upper[1]);
-        if !matches!(inferred, Type::Parameterized(..)) || !matches!(declared, Type::Parameterized(..))
-            || !self.classes.is_subtype(inferred.declared_name()?, declared.declared_name()?).ok()?
-            || self.assignable(inferred, declared) || self.assignable(declared, inferred)
+        let Type::Parameterized(parent, _) = declared else { return None; };
+        let upper = match inferred {
+            Type::Capture(c) if matches!(c.wildcard, Type::Extends(_)) => &c.upper,
+            Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
+            _ => return None,
+        };
+        if !matches!(upper, Type::Parameterized(..))
+            || !self.classes.is_subtype(upper.declared_name()?, parent).ok()?
+            || self.assignable(upper, declared)
+            || !matches!(inferred, Type::Capture(_)) && self.assignable(declared, upper)
         {
             return None;
+        }
+        if matches!(inferred, Type::Capture(_)) && types::same_type(&self.supertype(upper, parent)?, declared) {
+            return None;
+        }
+        if matches!(inferred, Type::Capture(_)) && wildcarded(upper) {
+            // A wildcard whose bounds coincide (e.g. ? super Object)
+            // becomes its bound on capture conversion.
+            let captured = types::capture_at(self.classes, upper.clone(), CaptureSite::of(upper));
+            if self.assignable(&captured, declared) { return None; }
         }
         Some((inferred, declared))
     }

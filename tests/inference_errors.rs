@@ -3905,15 +3905,19 @@ fn wildcard_upper_bounds_are_checked_after_applicability() {
     static <T extends I<Integer>> void exact(Box<? super T> x) {}
     static <T extends I<? super String>> void lower(Box<? super T> x) {}
     static <T extends K<? super String>> void nested(Box<? super T> x) {}
-    void test(Box<J<?>> j, Box<I<? super Integer>> i, Box<K<? super Number>> k) {
+    void test(Box<J<?>> j, Box<I<? super Integer>> i, Box<K<? super Number>> k,
+              Box<? extends J<?>> unknown, Box<? extends J<String>> concrete) {
         exact(j);
         lower(i);
         nested(k);
+        exact(unknown);
+        exact(concrete);
     }
 }
 "#;
     let errors = compare_diagnostics("wildcard-upper", &[("Reject.java", source)], &[]);
-    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 4);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 1);
     let workspace = common::Workspace::new("wildcard-upper-plain");
     std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
     let run = |mut compiler: std::process::Command| {

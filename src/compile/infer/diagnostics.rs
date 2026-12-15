@@ -2579,9 +2579,22 @@ pub(in crate::compile) fn applicability_error(
 }
 
 impl Solver<'_, '_, '_> {
+    // Incorporation compares non-wildcard arguments of the common
+    // supertype before testing the final instantiation.
+    fn incompatible_capture_arguments(&self, inferred: &Type, declared: &Type) -> bool {
+        let (Type::Capture(c), Type::Parameterized(parent, expected)) = (inferred, declared)
+            else { return false; };
+        let Some(Type::Parameterized(_, args)) = self.supertype(&c.upper, parent) else { return false; };
+        args.iter().zip(expected).any(|(a, b)| !wildcard(a) && !wildcard(b) && a != b)
+    }
+
     fn wildcard_upper_error(&self) -> Option<String> {
         let (inferred, declared) = self.wildcard_upper_conflict()?;
         let actual = self.show(inferred);
+        if self.incompatible_capture_arguments(inferred, declared) {
+            return Some(format!("(compiler.misc.incompatible.upper.bounds: {}, {actual},{})",
+                self.vars[0].name, self.show(declared)));
+        }
         Some(format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {actual}, {actual},{})",
             self.show(declared)))
     }
@@ -3753,7 +3766,13 @@ pub(in crate::compile) fn plain_wildcard_failure(
     let found = known.iter().map(|a| clauses.plain_print(classes, a, caller)).collect::<Vec<_>>().join(",");
     let actual = clauses.plain_print(classes, inferred, caller);
     let bounds = format!("{actual},{}", clauses.plain_print(classes, declared, owner));
-    let reason = msg!("compiler.misc.inferred.do.not.conform.to.upper.bounds", actual, bounds);
+    let reason = if solver.incompatible_capture_arguments(inferred, declared) {
+        let name = &solver.vars[0].name;
+        let label = clauses.plain_name(name, owner).unwrap_or_else(|| name.clone());
+        msg!("compiler.misc.incompatible.upper.bounds", label, bounds)
+    } else {
+        msg!("compiler.misc.inferred.do.not.conform.to.upper.bounds", actual, bounds)
+    };
     let mut text = msg!(
         "compiler.err.cant.apply.symbol", messages::kind(false, "method"), method.name, required, found,
         messages::kind(false, method.owner.diagnostic_kind()), clauses.plain_print(classes, &owner_type, class),
