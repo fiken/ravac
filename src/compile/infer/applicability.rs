@@ -68,6 +68,33 @@ impl Solver<'_, '_, '_> {
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }
 
+    // In pick(A<? super T>, X) with X extends T, typing pick(a, id(null))
+    // can give id(null) the very capture that constrains T. Keep it as the
+    // lower bound of X. Widening it to its upper bound loses that identity.
+    fn sibling_capture(&self, capture: &Type, var: usize, actual: &[Type], params: &[Type]) -> bool {
+        actual.iter().zip(params).any(|(arg, param)| {
+            let (Type::Parameterized(n, args), Type::Parameterized(m, bounds)) = (arg, param) else {
+                return false;
+            };
+            n == m && args.iter().zip(bounds).any(|(arg, bound)| {
+                let Type::Super(t) = bound else { return false };
+                let Some(parent) = ivar(t) else { return false };
+                // A saved branch can have the inferred type ? super CAP,
+                // or a capture of it, instead of CAP itself.
+                let wildcard = match arg {
+                    Type::Capture(c) => &c.wildcard,
+                    _ => arg,
+                };
+                if arg != capture && !matches!(wildcard, Type::Super(x) if x.as_ref() == capture) {
+                    return false;
+                }
+                std::iter::successors(Some(var), |&i| self.declared_parent(i))
+                    .take(self.vars.len())
+                    .any(|i| i == parent)
+            })
+        })
+    }
+
     // A null arm adds no constraints to a reference target. Inspect the
     // other arm after reducing both, so scoped pattern bindings are kept.
     fn supplier_output(
@@ -533,6 +560,11 @@ fn invocation(
                 && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
             {
                 attempt.argument_compatible(&upper, p).is_ok()
+            } else if matches!(a, Type::Capture(_))
+                && let Some(var) = ivar(p)
+                && solver.sibling_capture(a, var, actual, &params)
+            {
+                attempt.compatible(a, p).is_ok()
             } else {
                 attempt.argument_compatible(a, p).is_ok()
             }

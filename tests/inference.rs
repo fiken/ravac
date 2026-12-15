@@ -7630,3 +7630,25 @@ class Test {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Test.java"), "{output:?}");
     }
 }
+
+#[test]
+fn typed_argument_keeps_the_capture_of_its_sibling() {
+    let output = compare_program("sibling-capture", r#"package demo;
+class Main {
+    interface A<T> {}
+    interface I<T> {}
+    interface M<T> extends I<java.util.List<T>> {}
+    static <V> V id(V v) { return v; }
+    static <T extends I<?>, X extends T> String pick(A<? super T> a, X x) { return "first"; }
+    static <T extends I<?>, X extends T> String rev(X x, A<? super T> a) { return "last"; }
+    static String pick(Object a, Object x) { return "object"; }
+    static String rev(Object x, Object a) { return "object"; }
+    public static void main(String[] args) {
+        A<? extends M<?>> a = null;
+        System.out.println(pick(a, id(null)));
+        System.out.println(rev(id(null), a));
+        System.out.println(pick(args.length == 0 ? a : null, null));
+    }
+}"#);
+    assert_eq!(output, b"first\nlast\nfirst\n");
+}
