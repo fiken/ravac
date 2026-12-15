@@ -3173,6 +3173,48 @@ pub(in crate::compile) fn linked_callback_target(
     {
         return None;
     }
+    // In <V extends U, U extends T, T>, V may be checked against
+    // an unbounded wildcard interface before U and T are fixed. Avoid
+    // imposing the standalone type of the first call on the callback.
+    if let Type::Parameterized(name, types) = target {
+        if args.len() != 3 || numeric || method.flags & VARARGS != 0
+            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+            || !types.iter().all(|t| *t == Type::Wildcard)
+            || ctx.classes.get(name).ok()?.flags & INTERFACE == 0
+        {
+            return None;
+        }
+        let LambdaBody::Value(body) = &lambda.body else { return None };
+        let leaf = sole_non_null_result(&body.expr)?;
+        let Expr::Call(None, _, inner, None, _) = leaf else { return None };
+        let [Expr::Call(None, factory, a, None, _)] = inner.as_slice() else { return None };
+        if !a.is_empty() { return None; }
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let (t, mid, r) = linked_variables(ctx, &solver, &sig)?;
+        if solver.vars.len() != 3 || !(r < mid && mid < t) || !simple_branch_result(ctx, leaf) {
+            return None;
+        }
+        if !forwarded_chain_result(ctx, leaf, ChainResult::Independent(&lambda.params[0])) {
+            if !forwarded_chain_result(ctx, leaf, ChainResult::Nullary) { return None; }
+            // An identity call preserves the factory's bounds. A
+            // common generic supertype can constrain its arguments.
+            let (_, methods) = invoked_methods(ctx, None, factory, a)?;
+            let [first] = methods.as_slice() else { return None };
+            let mut from = Solver::new(ctx.classes);
+            let x = ivar(&from.method_type(first.owner, None, first)?.result)?;
+            if from.vars.len() != 1 || !from.vars[x].upper.iter().all(|bound| {
+                is_object(bound) || bound.declared_name().is_some_and(|parent| {
+                    !ctx.classes.is_subtype(name, parent).unwrap_or(true)
+                })
+            }) {
+                return None;
+            }
+        }
+        let mut values = vec![Some(object()); 3];
+        values[r] = Some(target.clone());
+        return Some(Ok(substitute(sig.params.last()?, &values)));
+    }
     let Type::Object(name) = target else { return None; };
     // A fresh result bounded only by interfaces can coexist with
     // the lifted input. Object adds no extra constraint on either.

@@ -7551,3 +7551,31 @@ class Main {
 }
 "#);
 }
+
+#[test]
+fn a_wildcard_interface_can_target_the_first_declared_result_variable() {
+    compare_program("reversed-wildcard-target", r#"package demo;
+import java.util.List;
+import java.util.ArrayList;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends ArrayList<X>> X arr() { return null; }
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(List<?> x) { return "list"; }
+    static void test(boolean flag) {
+        System.out.println(pick(flag ? null : rev(var(), null, x -> thru(val()))));
+        System.out.println(pick(flag ? rev(list(), null, x -> flag ? low(arr()) : null) : null));
+    }
+    public static void main(String[] args) {
+        test(true);
+        test(false);
+    }
+}
+"#);
+}
