@@ -4287,3 +4287,22 @@ class Chain {
     assert!(errors.contains("compiler.misc.infer.no.conforming.assignment.exists: T,U,V,X,X,X,Y"));
     assert!(errors.contains("2 errors"), "{errors}");
 }
+
+#[test]
+fn forwarding_method_checks_its_declared_result_after_dependent_variables() {
+    let source = r#"import java.util.function.Function;
+class Forwarded {
+    static <X extends java.util.List<X>> X value() { return null; }
+    static <Z extends X,X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> id((Number)null))); }
+    void inferred() { pick(apply(value(), x -> id(new Object()))); }
+}
+"#;
+    let diagnostics = compare_diagnostics("forwarded-result-order", &[("Forwarded.java", source)], &[]);
+    assert!(diagnostics.contains("compiler.misc.infer.no.conforming.assignment.exists: Z,X"));
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types: java.lang.Number, X"));
+    assert!(diagnostics.contains("4 errors"), "{diagnostics}");
+}

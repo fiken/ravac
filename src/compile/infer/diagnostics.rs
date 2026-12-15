@@ -1474,6 +1474,8 @@ pub(in crate::compile) fn linked_result_failure(
             [Expr::Long(_) | Expr::Double(_) | Expr::Float(_) | Expr::Char(_) | Expr::Boolean(_)]
                 if fixed_input && std::ptr::eq(leaf, body) => break,
             [Expr::Name(n, _)] if fixed_input && l.params.contains(n) => break,
+            [Expr::ReferenceCast(_, inner, ..)] if fixed_input && std::ptr::eq(leaf, body)
+                && matches!(inner.as_ref(), Expr::Null) => break,
             [Expr::New(ty, a, false, _)] if fixed_input && is_object(ty) && a.values.is_empty() => break,
             [arg] => leaf = arg,
             [arg, Expr::Null] | [Expr::Null, arg] if fixed_input => leaf = arg,
@@ -1501,8 +1503,9 @@ pub(in crate::compile) fn linked_result_failure(
             // variable. The wrapper can still fail on its own upper bounds.
             null_argument = matches!(child.as_slice(), [Expr::Null]);
             if !null_argument && !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
-                if child.len() != 1 || forwarding.vars.len() != 1 || ivar(&sig.result) != Some(0)
-                    || !forwarding.vars[0].upper.iter().all(is_object)
+                let root = ivar(&sig.result)?;
+                if child.len() != 1 || !forwarding.vars[root].upper.iter().all(is_object)
+                    || (0..forwarding.vars.len()).any(|i| i != root && forwarding.declared_parent(i).is_none())
                 {
                     return None;
                 }
@@ -1512,7 +1515,7 @@ pub(in crate::compile) fn linked_result_failure(
                     let mut nested = Solver::new(ctx.classes);
                     let sig = nested.method_type(inner.owner, site.as_ref(), inner)?;
                     let [parent] = sig.params.as_slice() else { return None };
-                    if nested.vars.len() != 2 || args.len() != 1
+                    if forwarding.vars.len() != 1 || nested.vars.len() != 2 || args.len() != 1
                         || ivar(parent) != Some(0) || ivar(&sig.result) != Some(1)
                         || nested.declared_parent(1) != Some(0)
                         || !nested.vars[0].upper.iter().all(is_object)
@@ -1522,7 +1525,8 @@ pub(in crate::compile) fn linked_result_failure(
                     forwarded_subtype = true;
                 } else {
                     let scope = Declaration(wrapper.owner, Some(wrapper.method));
-                    fixed_argument = Some((arg, forwarding.vars[0].name.clone(), scope));
+                    let names = forwarding.vars.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+                    fixed_argument = Some((arg, root, names, scope));
                 }
             }
             None
@@ -1557,11 +1561,12 @@ pub(in crate::compile) fn linked_result_failure(
         {
             return None;
         }
-        if let Some((arg, name, scope)) = fixed_argument {
+        if let Some((arg, root, names, scope)) = fixed_argument {
+            let name = names[root].clone();
             let actual = match arg {
                 Expr::Name(n, _) if l.params.contains(n) => inputs[0].clone(),
                 Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
-                | Expr::Char(_) | Expr::Boolean(_) | Expr::New(..) => ctx.evidence(arg)?,
+                | Expr::Char(_) | Expr::Boolean(_) | Expr::New(..) | Expr::ReferenceCast(..) => ctx.evidence(arg)?,
                 _ => return None,
             };
             // For id(x) the lower bound on the forwarded result has to meet
@@ -1593,10 +1598,11 @@ pub(in crate::compile) fn linked_result_failure(
             if ctx.diagnostics.is_none() {
                 use crate::messages::message;
                 let mut clauses = WhereClauses::default();
-                clauses.variable(ctx.classes, &name, scope);
+                clauses.formals(ctx.classes, scope);
                 let bounds = [solver.named(&inference(t)), object(), solver.named(&inference(mid))];
                 let to = clauses.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, bounds);
-                let label = clauses.plain_name(&name, scope).unwrap_or_else(|| name.clone());
+                let label = names.iter().map(|n| clauses.plain_name(n, scope).unwrap_or_else(|| n.clone()))
+                    .collect::<Vec<_>>().join(",");
                 let from = clauses.plain_print(ctx.classes, &actual, owner);
                 let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
                 let mut reason = message("compiler.misc.infer.no.conforming.assignment.exists", &[&label, &detail]);
@@ -1607,7 +1613,7 @@ pub(in crate::compile) fn linked_result_failure(
                 let conflict = conflict.or_else(|| {
                     let target = specific?;
                     let mut extra = WhereClauses::default();
-                    extra.variable(ctx.classes, &name, scope);
+                    extra.formals(ctx.classes, scope);
                     let upper = [target.clone(), solver.named(&inference(t)), object(), solver.named(&inference(mid))];
                     extra.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, upper);
                     Some((reason.clone(), extra.render_plain(ctx.classes)))
@@ -1616,7 +1622,8 @@ pub(in crate::compile) fn linked_result_failure(
                     else { LinkedFailure::PlainFixed { reason, suffix } });
             }
             let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
-            let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {from}, {name}))");
+            let labels = names.join(",");
+            let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {labels}, (compiler.misc.inconvertible.types: {from}, {name}))");
             if specific.is_some() {
                 return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict });
             }
