@@ -1464,7 +1464,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         }
         // With a V -> U callback the input is the invocation result.
         // Resolve its dependency cycle before accepting a non-array target.
-        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ClassPair) && solver.vars.len() == 3
+        // An identity wrapper carries that same constraint to the overload.
+        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ClassPair | ChainSite::Identity)
+            && solver.vars.len() == 3
             && ivar(param) == Some(r)
             && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
             && sig.params.first().and_then(ivar) == Some(input)

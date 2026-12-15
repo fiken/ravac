@@ -114,12 +114,14 @@ class Main {
     static <W extends CharSequence> String other(W x) { return "generic"; }
     public static void main(String[] args) {
         boolean flag = args.length == 0;
+        System.out.println(pick(id(link(list(), any(), x -> val()))));
+        System.out.println(pick(id(link(val(), null, x -> list()))));
         System.out.println(pick(flag ? link(val(), any(), x -> val()) : null));
         System.out.println(pick(link(val(), any(), x -> id(list()))));
         System.out.println(other(link(val(), any(), x -> val())));
     }
 }"#);
-    assert_eq!(output, b"object\nobject\ngeneric\n");
+    assert_eq!(output, b"object\nobject\nobject\nobject\ngeneric\n");
 }
 
 #[test]
