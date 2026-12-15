@@ -2584,8 +2584,9 @@ impl Solver<'_, '_, '_> {
     fn incompatible_capture_arguments(&self, inferred: &Type, declared: &Type) -> bool {
         let (Type::Capture(c), Type::Parameterized(parent, expected)) = (inferred, declared)
             else { return false; };
-        let Some(Type::Parameterized(_, args)) = self.supertype(&c.upper, parent) else { return false; };
-        args.iter().zip(expected).any(|(a, b)| !wildcard(a) && !wildcard(b) && a != b)
+        let Some(source) = self.capture_source(&c.upper, parent) else { return false; };
+        let Some(Type::Parameterized(_, args)) = self.capture_projection(&source, declared) else { return false; };
+        args.iter().zip(expected).any(|(a, b)| !wildcard(a) && !wildcard(b) && !types::same_type(a, b))
     }
 
     fn wildcard_upper_error(&self) -> Option<String> {

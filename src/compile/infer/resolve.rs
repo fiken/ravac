@@ -395,6 +395,39 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    pub(super) fn capture_source<'t>(&self, upper: &'t Type, parent: &str) -> Option<std::borrow::Cow<'t, Type>> {
+        use std::borrow::Cow;
+        let Type::Parameterized(name, args) = upper else { return None; };
+        if !wildcarded(upper) || name == parent { return Some(Cow::Borrowed(upper)); }
+        let last = self.wildcard_owner(name, parent)?;
+        if last == name.as_str() { return Some(Cow::Borrowed(upper)); }
+        let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
+        Some(Cow::Owned(Self::apply(&self.supertype(&template, last)?, args)))
+    }
+
+    // In K<?> extends I<List<X>>, the nested wildcard is unbounded
+    // for containment but still has X's implicit upper bound. Compare
+    // both directions before requiring equality of invariant arguments.
+    pub(super) fn capture_projection(&self, upper: &Type, declared: &Type) -> Option<Type> {
+        let (Type::Parameterized(name, args), Type::Parameterized(parent, expected)) = (upper, declared)
+            else { return None; };
+        let projected = self.supertype(upper, parent)?;
+        if name == parent || !args.contains(&Type::Wildcard) { return Some(projected); }
+        let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
+        let mut preserved = Self::apply(&self.supertype(&template, parent)?, args);
+        if let Type::Parameterized(_, actual) = &mut preserved {
+            for ((a, bound), b) in actual.iter_mut().zip(projected.direct_arguments()).zip(expected) {
+                if wildcarded(a) && a != bound && a.declared_name() == b.declared_name()
+                    && types::cast_assignable(self.classes, bound, b).ok()?
+                    && types::cast_assignable(self.classes, b, a).ok()?
+                {
+                    *a = b.clone();
+                }
+            }
+        }
+        Some(preserved)
+    }
+
     fn wildcard_upper_pair<'v>(&self, i: usize, v: &'v Var) -> Option<(&'v Type, &'v Type)> {
         // A declared child X extends T is not itself a concrete
         // argument of T. Wait for any actual arguments of X.
@@ -412,22 +445,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
             _ => return None,
         };
-        let Type::Parameterized(name, args) = upper else { return None; };
-        let projected;
-        let mut upper = upper;
-        if matches!(inferred, Type::Capture(_)) && wildcarded(upper) && name != parent {
-            // Preserve the original arguments until the final substitution.
-            let last = self.wildcard_owner(name, parent)?;
-            if last != name.as_str() {
-                let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
-                projected = Self::apply(&self.supertype(&template, last)?, args);
-                upper = &projected;
-            }
+        if !matches!(upper, Type::Parameterized(..))
+            || !self.classes.is_subtype(upper.declared_name()?, parent).ok()?
+        {
+            return None;
         }
-        if !self.classes.is_subtype(upper.declared_name()?, parent).ok()? { return None; }
         if matches!(inferred, Type::Capture(_)) {
+            let source = self.capture_source(upper, parent)?;
+            let upper = source.as_ref();
             if types::cast_assignable(self.classes, upper, declared).ok()?
                 || types::same_type(&self.supertype(upper, parent)?, declared)
+            {
+                return None;
+            }
+            if upper.direct_arguments().contains(&Type::Wildcard)
+                && types::cast_assignable(self.classes, &self.capture_projection(upper, declared)?, declared).ok()?
             {
                 return None;
             }

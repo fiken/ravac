@@ -7210,3 +7210,26 @@ class Main {
 "#);
     assert_eq!(output, b"box\nobjectbox\nobjectobject\n");
 }
+
+#[test]
+fn a_nested_wildcard_keeps_both_its_declaration_and_its_implicit_bound() {
+    let output = compare_program("nested-capture-bound", r#"package demo;
+import java.util.List;
+class Main {
+    interface Box<T> {}
+    interface I<T> {}
+    interface K<X extends Number> extends I<List<X>> {}
+    static <T extends I<List<? extends java.io.Serializable>>> String pick(Box<? super T> a) { return "box"; }
+    static String pick(Object a) { return "object"; }
+    static <T extends I<List<? extends Integer>>> String narrow(Box<? super T> a) { return "integer"; }
+    static String narrow(Object a) { return "object"; }
+    static <T extends I<List<?>>> void accept(Box<? super T> a) {}
+    public static void main(String[] args) {
+        Box<? extends K<?>> input = null;
+        accept(input);
+        System.out.println(pick(input) + narrow(input));
+    }
+}
+"#);
+    assert_eq!(output, b"boxobject\n");
+}
