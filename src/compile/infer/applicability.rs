@@ -2199,6 +2199,46 @@ impl<'e> Solver<'_, '_, 'e> {
                     .or_else(|| params.iter().position(|p| ivar(p) == Some(i)))
             {
                 let vararg = expand && index + 1 >= declared.len();
+                let child = &attempt.vars[i];
+                let own = self.vars.len();
+                if child.lower.iter().filter_map(ivar).any(|j| j >= own)
+                    && matches!(args[index], Expr::Call(..))
+                {
+                    // For a lifted argument such as id(1), javac reports
+                    // all lower bounds on the fresh parameter, including
+                    // those from the declaration and the nested call.
+                    let _ = attempt.incorporate_declared(0..own);
+                    let mut ordered = attempt.vars[i].lower.to_vec();
+                    ordered.sort_by_key(|b| match ivar(b) {
+                        Some(j) if j < own => 1,
+                        Some(_) => 2,
+                        None => 0,
+                    });
+                    attempt.vars[i].lower = ordered.into();
+                    let child = &attempt.vars[i];
+                    let bounds = child.lower.iter().map(|b| attempt.show(b))
+                        .collect::<Vec<_>>().join(",");
+                    let source = attempt.origins.as_ref().and_then(|_| {
+                        args.iter().zip(declared).enumerate().find_map(|(index, (arg, param))| {
+                            if !child.upper.contains(param) {
+                                return None;
+                            }
+                            Some((index, ctx.diagnostic_standalone_type(arg)?))
+                        })
+                    });
+                    rejection = Rejection {
+                        reason: Some(format!(
+                            "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {bounds})",
+                            child.name,
+                        )),
+                        plain: attempt.plain_reference_bounds(i, Some(&fresh), declared, source),
+                        unsolvable: true,
+                    };
+                    continue;
+                }
+                let actual = types::wrapper_primitive(&actual).and_then(|prim| {
+                    (ctx.type_probe(&mut Pool::default()).expr(&args[index]).ok()? == prim).then_some(prim)
+                }).unwrap_or(actual);
                 let detail = format!(
                     "(compiler.misc.inconvertible.types: {}, {})",
                     attempt.show(&actual), attempt.vars[i].name,

@@ -439,7 +439,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// a proper argument of B may no longer fit. Check the original node
     /// before resolving individual variables loses that dependency.
     pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type, Type)> {
-        if own < 2 || self.vars.len() <= own || !self.deferred.is_empty()
+        if own < 2 || self.vars.len() <= own
             || !(0..own).any(|i| {
                 let child = &self.vars[i];
                 child.lower.iter().any(proper)
@@ -448,12 +448,36 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return None;
         }
-        let bad = self.upper_glb_violation(&self.proper_lowers(), false)?;
+        let mut values = self.proper_lowers();
+        let bad = self.upper_glb_violation(&values, false).or_else(|| {
+            // For X <: A with X extends Comparable<X>, the proper bounds
+            // alone need not conflict. Check the recursive bound with the
+            // value imposed on A by the sibling before committing to it.
+            (own..self.vars.len()).find(|&i| {
+                let var = &self.vars[i];
+                if !var.lower.is_empty() || !var.eq.is_empty() || !var.recursive_upper(i) {
+                    return false;
+                }
+                var.upper.iter().filter_map(ivar).filter(|&p| p < own).any(|p| {
+                    let Some(t) = values[p].clone() else { return false };
+                    let old = values[i].replace(t.clone());
+                    let conflict = var.upper.iter().take(var.declared_upper_count).any(|b| {
+                        let bound = substitute(b, &values);
+                        proper(&bound) && !self.assignable(&t, &bound)
+                    });
+                    values[i] = old;
+                    conflict
+                })
+            })
+        })?;
         if bad < own || !self.vars[bad].lower.is_empty() {
             return None;
         }
         let all = (0..self.vars.len()).collect::<Vec<_>>();
-        let node = self.merged_node(bad, &all);
+        let mut node = self.merged_node(bad, &all);
+        // The node is checked in reverse order. Report the outer
+        // parameter before a lower bound lifted from its argument.
+        node.sort_by_key(|i| *i < own);
         let empty = vec![None; self.vars.len()];
         if let Err(Uninferred::Lower(i, actual, fresh)) =
             self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged)

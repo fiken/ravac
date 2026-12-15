@@ -3037,3 +3037,47 @@ class T {
 }"#;
     compare_diagnostics("recursive-argument-bound-callback", &[("T.java", callback)], &[]);
 }
+
+#[test]
+fn recursive_sibling_bounds_reject_direct_and_lifted_lower_bounds() {
+    let source = r#"class Bounds {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V pick(T t, U u) { return null; }
+    @SafeVarargs static <A,B extends A> B many(A a, B... b) { return b[0]; }
+    void test() {
+        pick(text(), "ok");
+        pick(text(), id("ok"));
+        pick(text(), 1);
+        pick(text(), id(1));
+        many(text(), null, id(1));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-sibling-lower", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, U"));
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: U, java.lang.Integer,V,X"));
+    let workspace = common::Workspace::new("recursive-sibling-lower-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Bounds.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn callback_does_not_hide_a_conflict_between_sibling_arguments() {
+    let errors = compare_diagnostics(
+        "recursive-sibling-callback",
+        &[("Bounds.java", r#"import java.util.function.Function;
+class Bounds {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V pick(T t, U u, Function<U,U> f) { return null; }
+    Object value = pick(list(), id(1), x -> x);
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds"));
+}
