@@ -293,7 +293,20 @@ impl<'s> Parsed<'s> {
                             // module's own package hides from every lookup.
                             hidden_classes |= !group.is_empty();
                             if !group.iter().any(|c| libraries.hidden_sources.contains(&c.name)) {
-                                group.clear();
+                                // A declaration shadowing a system class has its own members,
+                                // while references by name must still bind to the system class.
+                                // Nested classes would require remapping enclosing references too.
+                                if let [class] = &mut group[..]
+                                    && class.enclosing.is_none()
+                                    && !package_info
+                                {
+                                    class.name.push_str(classpath::SHADOWED_SOURCE);
+                                    class.declaration_type_cache.get_mut().take();
+                                    // Hidden declarations were excluded from the header duplicate check.
+                                    duplicate_names = true;
+                                } else {
+                                    group.clear();
+                                }
                             }
                         }
                         for class in &group {

@@ -1567,6 +1567,7 @@ impl<'a> Context<'a, '_> {
                 let erroneous = super::erroneous_superclass(owner, &supers);
                 owners.extend(supers);
                 if owner.name != "java/lang/Object"
+                    && owner.parent.is_some()
                     && !erroneous
                     && let Some(object) = self.classes.find("java/lang/Object")?
                 {

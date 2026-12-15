@@ -1702,6 +1702,10 @@ pub(crate) enum DuplicateMethod {
     Clash,
 }
 
+/// Distinguish a hidden declaration in the unnamed module from its namesake
+/// during error recovery. A colon is invalid in a class path lookup.
+pub(crate) const SHADOWED_SOURCE: &str = ":unnamed";
+
 pub struct Classes<'a> {
     pub duplicate_methods: HashMap<(&'a str, usize), DuplicateMethod>,
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
@@ -2876,6 +2880,7 @@ impl<'a> Classes<'a> {
             }
         }
         let mut qualified = local.unwrap_or_else(|| {
+            let name = name.strip_suffix(SHADOWED_SOURCE).unwrap_or(name);
             if qualified {
                 name.replace('/', ".")
             } else {

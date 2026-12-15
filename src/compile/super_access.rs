@@ -168,12 +168,10 @@ impl<'a> Context<'a, '_> {
                 .get(host.parent.as_deref().ok_or("no superclass")?)?;
             return Ok(receiver(host, owner, SuperState::Unavailable));
         }
-        let parent = host.parent.as_deref().ok_or("no superclass")?;
-        // javac enters no `super` for an erroneous superclass.
-        if host
-            .hierarchy_sites
-            .as_ref()
-            .is_some_and(|s| s.invalid_parent)
+        let parent = host.parent.as_deref().unwrap_or(&host.name);
+        // javac enters no `super` for a missing or erroneous superclass.
+        if host.parent.is_none()
+            || host.hierarchy_sites.as_ref().is_some_and(|s| s.invalid_parent)
             || host.anonymous.is_none()
                 && self.classes.recover_missing
                 && self.classes.find(parent)?.is_none()

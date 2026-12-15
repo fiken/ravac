@@ -16,6 +16,7 @@ pub(crate) fn public_filename_error(
         return None;
     }
     let name = class.name.rsplit('/').next().unwrap();
+    let name = name.strip_suffix(crate::classpath::SHADOWED_SOURCE).unwrap_or(name);
     if path.file_stem() == Some(name.as_ref()) && path.extension() == Some("java".as_ref()) {
         return None;
     }
