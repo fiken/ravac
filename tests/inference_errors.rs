@@ -4219,7 +4219,7 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
 }
 
 #[test]
-fn null_in_either_position_keeps_the_identity_wrapper_target() {
+fn standalone_arguments_preserve_callback_bounds_in_generic_wrappers() {
     let source = r#"package demo;
 import java.util.function.Function;
 public class Main {
@@ -4227,6 +4227,7 @@ public class Main {
     static <X extends Comparable<? super X>> X sup() { return null; }
     static <X> X any() { return null; }
     static <X> X first(X x, X y) { return x; }
+    static <X> X take(X a, X b, X c) { return b; }
     static <X,Y> Y second(X x, Y y) { return y; }
     static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
     static String pick(Object x) { return "object"; }
@@ -4234,11 +4235,13 @@ public class Main {
     public static void main(String[] args) {
         boolean flag = args.length == 0;
         System.out.println(pick(first(call(num(), any(), x -> flag ? sup() : null), null)));
+        System.out.println(pick(first(call(num(), any(), x -> flag ? sup() : null), 1.0)));
+        System.out.println(pick(take(null, call(num(), any(), x -> flag ? sup() : null), (Double)null)));
         System.out.println(pick(first(null, call(num(), any(), x -> flag ? sup() : null))));
         System.out.println(pick(second(call(num(), any(), x -> flag ? sup() : null), null)));
     }
 }"#;
-    assert_eq!(compare_program("identity-null-argument", source), b"object\nobject\nspecific\n");
+    assert_eq!(compare_program("identity-standalone-arguments", source), b"object\nobject\nobject\nobject\nspecific\n");
 }
 
 #[test]

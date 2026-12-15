@@ -1407,8 +1407,7 @@ pub(in crate::compile) fn identity_overloads(
     arg: &Expr,
 ) -> bool {
     let Expr::Call(_, _, args, None, _) = arg else { return false };
-    let Some(Expr::Call(_, _, inner, None, _)) = identity_operand(args) else { return false };
-    if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
+    if identity_operand(args).is_none() { return false; }
     let mut fallback = false;
     for m in methods {
         let [param] = m.params.as_slice() else { return false };
@@ -1422,8 +1421,8 @@ pub(in crate::compile) fn identity_overloads(
             }
         }
     }
-    // A two-argument call can also convert the nested result. Only
-    // treat it as transparent when both parameters use the result variable.
+    // A multi-argument call can also convert the nested result. Only
+    // treat it as transparent when all parameters use the result variable.
     fallback && (args.len() == 1 || identity_signature(ctx, arg))
 }
 
@@ -1450,12 +1449,21 @@ fn identity_signature(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
 }
 
 fn identity_operand(args: &[Expr]) -> Option<&Expr> {
-    // A second parameter of the same variable contributes no lower
-    // bound when its argument is the null literal.
-    match args {
-        [inner] | [inner, Expr::Null] | [Expr::Null, inner] => Some(inner),
-        _ => None,
+    // Only one argument can supply fresh inference variables. Standalone
+    // siblings still contribute their lower bounds to the shared result.
+    let mut operand = None;
+    for arg in args {
+        match arg {
+            Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_))) => {
+                if operand.replace(arg).is_some() { return None; }
+            }
+            Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_) | Expr::New(_, _, true, _)
+                | Expr::MemberNew(..) | Expr::Anonymous(..) => return None,
+            _ if poly(arg) => return None,
+            _ => {}
+        }
     }
+    operand
 }
 
 fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
