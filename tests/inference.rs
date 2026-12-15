@@ -6151,3 +6151,25 @@ class Main {
     );
     assert_eq!(output, b"field\nobject\n");
 }
+
+#[test]
+fn rejected_component_overloads_leave_the_fallback_applicable() {
+    let output = compare_program(
+        "fresh-array-overloads",
+        r#"package demo;
+class Main {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T,U extends T> String pick(T t, U[][] u) { return "array"; }
+    static String pick(Object t, Object u) { return "object"; }
+    static <T,U extends T> String choose(T t, U[] u) { return "array"; }
+    static String choose(Object t, Object u) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(list(), new String[0][]));
+        System.out.println(choose(num(), args.length == 0 ? new Object[0] : null));
+        System.out.println(choose("s", new String[0]));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\narray\n");
+}

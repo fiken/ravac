@@ -3329,3 +3329,19 @@ fn plain_lifted_bounds_distinguish_variables_and_qualified_names() {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn dependent_array_arguments_restore_their_dimensions_in_bound_errors() {
+    let source = r#"class Arrays {
+    static <X extends Number> X number() { return null; }
+    static <T,U extends T> U one(T t, U[] u) { return null; }
+    static <T,U extends T> U two(T t, U[][] u) { return null; }
+    static <T,U extends T> U mixed(T t, U u, U[] us) { return null; }
+    Object first() { return one(number(), new String[0]); }
+    Object second() { return two(number(), new String[0][]); }
+    Object third() { return mixed(number(), null, new String[0]); }
+}"#;
+    let errors = compare_diagnostics("dependent-components", &[("Arrays.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.String[], U[]").count(), 2);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[][]"));
+}

@@ -1100,6 +1100,17 @@ fn applicable_uncached(
     arguments_applicable(ctx, solver, args, &params, phase, true)
 }
 
+// Array constraints reduce to constraints on the innermost component.
+// Keep the rank so diagnostics can reconstruct the original argument.
+fn array_variable(mut ty: &Type) -> Option<(usize, usize)> {
+    let mut rank = 0;
+    while let Type::Array(component, _) = ty {
+        ty = component;
+        rank += 1;
+    }
+    Some((ivar(ty)?, rank))
+}
+
 /// The argument checks of `applicable` against instantiated formals, then 18.5.1 resolution.
 pub(super) fn arguments_applicable<'e>(
     ctx: &Context<'_, '_>,
@@ -1109,6 +1120,7 @@ pub(super) fn arguments_applicable<'e>(
     phase: Phase,
     resolve: bool,
 ) -> Option<bool> {
+    let own = solver.vars.len();
     let mut nested_result = None;
     let mut nested_parameter = false;
     for (arg, formal) in args.iter().zip(params) {
@@ -1233,6 +1245,16 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
+    // Exclude an overload with an incompatible array component before
+    // selecting it. A later retry on typed arguments can lose the
+    // constraints from a conditional or nested poly expression.
+    if reduced && resolve && own >= 2 && solver.vars.len() > own
+        && params.iter().any(|p| matches!(p, Type::Array(..)))
+        && let Some((i, _, _)) = solver.dependent_lower_conflict(own)
+        && params.iter().any(|p| matches!(array_variable(p), Some((v, 1..)) if v == i))
+    {
+        return Some(false);
+    }
     // Only one argument may contribute to this check. With siblings,
     // their independent variables must not participate in the same glb.
     if reduced && resolve && solver.vars.len() >= 4
@@ -2371,9 +2393,14 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             if !ctx.probing_types
                 && let Some((i, actual, fresh)) = attempt.dependent_lower_conflict(self.vars.len())
-                && let Some(index) = params.iter().zip(args)
+                && let Some((index, rank)) = params.iter().zip(args)
                     .position(|(p, arg)| ivar(p) == Some(i) && !matches!(arg, Expr::Null))
-                    .or_else(|| params.iter().position(|p| ivar(p) == Some(i)))
+                    .map(|index| (index, 0))
+                    .or_else(|| params.iter().zip(args).enumerate().find_map(|(index, (p, arg))| {
+                        let (v, rank) = array_variable(p)?;
+                        (v == i && !matches!(arg, Expr::Null)).then_some((index, rank))
+                    }))
+                    .or_else(|| params.iter().position(|p| ivar(p) == Some(i)).map(|index| (index, 0)))
             {
                 let vararg = expand && index + 1 >= declared.len();
                 let child = &attempt.vars[i];
@@ -2416,9 +2443,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 let actual = types::wrapper_primitive(&actual).and_then(|prim| {
                     (ctx.type_probe(&mut Pool::default()).expr(&args[index]).ok()? == prim).then_some(prim)
                 }).unwrap_or(actual);
+                let actual = actual.array_of(rank);
+                let fresh = fresh.array_of(rank);
                 let detail = format!(
                     "(compiler.misc.inconvertible.types: {}, {})",
-                    attempt.show(&actual), attempt.vars[i].name,
+                    attempt.show(&actual), attempt.show(&params[index]),
                 );
                 rejection = Rejection {
                     reason: Some(argument_inference_error(
