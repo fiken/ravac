@@ -3927,3 +3927,31 @@ fn wildcard_upper_bounds_are_checked_after_applicability() {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn a_declared_subinterface_can_leave_a_wildcard_intersection_in_the_formal() {
+    let source = r#"class Reject<U> {
+    interface Box<X> {}
+    interface I<X> {}
+    interface J<X> extends I<X> {}
+    static <T extends J<Integer>> void pick(Box<? super T> a) {}
+    <T extends J<? super U>> void lower(Box<? super T> a) {}
+    void run(Box<I<? super String>> a, Box<I<? extends String>> b) {
+        pick(a);
+        lower(b);
+    }
+}
+"#;
+    let errors = compare_diagnostics("wildcard-intersection-formal", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("java.lang.Object&Reject.J<java.lang.Integer>&Reject.I<? super java.lang.String>"));
+    let workspace = common::Workspace::new("wildcard-intersection-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args([mode, "Reject.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}

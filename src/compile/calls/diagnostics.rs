@@ -3060,9 +3060,14 @@ impl<'a> Context<'a, '_> {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) | RejectedCandidates::Selected(method) = candidates
                 && let Some(known) = known
-                && let Some(text) = infer::plain_wildcard_failure(self, method, receiver.ty(), known)
+                && let Some((text, compact)) = infer::plain_wildcard_failure(self, method, receiver.ty(), known)
             {
-                self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                if compact {
+                    let at = self.argument_position(0).unwrap_or(pos);
+                    self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                } else {
+                    self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                }
                 return Ok(true);
             }
             let uninferred = |methods: &[Candidate<'a>]| {

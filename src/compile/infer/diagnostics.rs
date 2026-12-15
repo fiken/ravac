@@ -2572,7 +2572,13 @@ pub(in crate::compile) fn applicability_error(
             .or_else(|| solver.failure_message())
             .map(ApplicabilityError::Reason)
     } else if matches!(site, InferenceSite::Method(_)) {
-        solver.wildcard_upper_error().map(ApplicabilityError::Reason)
+        solver.wildcard_upper_error().or_else(|| {
+            let [param] = params.as_slice() else { return None; };
+            let value = solver.reverse_wildcard_bound(param)?;
+            let formal = solver.show(&Solver::apply(param, &[value]));
+            let actual = solver.show(actual[0].0);
+            Some(format!("(compiler.misc.infer.no.conforming.assignment.exists: {variables}, (compiler.misc.inconvertible.types: {actual}, {formal}))"))
+        }).map(ApplicabilityError::Reason)
     } else {
         None
     }
@@ -2587,6 +2593,28 @@ impl Solver<'_, '_, '_> {
         let Some(source) = self.capture_source(&c.upper, parent) else { return false; };
         let Some(Type::Parameterized(_, args)) = self.capture_projection(&source, declared) else { return false; };
         args.iter().zip(expected).any(|(a, b)| !wildcard(a) && !wildcard(b) && !types::same_type(a, b))
+    }
+
+    // If the declared bound is the subtype, javac first forms the
+    // intersection, then checks the argument against that instantiation.
+    fn reverse_wildcard_bound(&self, param: &Type) -> Option<Type> {
+        if self.vars.len() != 1
+            || !matches!(param.direct_arguments(), [Type::Super(bound)] if ivar(bound) == Some(0))
+        {
+            return None;
+        }
+        let v = &self.vars[0];
+        if v.declared_upper_count != 1 || v.upper.len() != 2 || !v.lower.is_empty() || !v.eq.is_empty()
+            || !v.upper.iter().all(proper) || !v.upper.iter().any(wildcarded)
+        {
+            return None;
+        }
+        let (declared, inferred) = (&v.upper[0], &v.upper[1]);
+        let (Type::Parameterized(child, _), Type::Parameterized(parent, _)) = (declared, inferred) else { return None; };
+        if child == parent || !self.classes.is_subtype(child, parent).ok()? { return None; }
+        let Type::Intersection(bounds) = types::glb(self.classes, vec![inferred.clone(), declared.clone()])
+            else { return None; };
+        Some(Type::Intersection(types::object_first(self.classes, bounds)))
     }
 
     fn wildcard_upper_error(&self) -> Option<String> {
@@ -3741,7 +3769,7 @@ pub(in crate::compile) fn plain_wildcard_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     known: &[Type],
-) -> Option<String> {
+) -> Option<(String, bool)> {
     use crate::messages::{self, msg};
     if !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || method.name == "<init>" || known.len() != method.params.len()
@@ -3755,37 +3783,68 @@ pub(in crate::compile) fn plain_wildcard_failure(
     for (actual, formal) in known.iter().zip(&params) {
         solver.argument_compatible(actual, formal).ok()?;
     }
-    let (index, inferred, declared) = solver.wildcard_upper_conflict()?;
+    let reverse = match params.as_slice() {
+        [param] => solver.reverse_wildcard_bound(param),
+        _ => None,
+    };
+    let conflict = solver.wildcard_upper_conflict();
+    if reverse.is_none() && conflict.is_none() { return None; }
+    let compact = reverse.is_some() && classes.compact_method_diagnostics;
     let caller = Declaration(ctx.class, Some(ctx.lexical_method));
     let owner = Declaration(method.owner, Some(method.method));
     let mut clauses = WhereClauses::default();
     clauses.simple_names = true;
-    clauses.formals(classes, owner);
+    if !compact { clauses.formals(classes, owner); }
     for ty in known {
         clauses.visit(classes, ty, caller);
     }
     let owner_type = types::instance_type(classes, method.owner).ok()?;
     let class = Declaration(method.owner, None);
-    clauses.visit(classes, &owner_type, class);
+    if !compact {
+        clauses.visit(classes, &owner_type, class);
+    } else if let Some(Type::Intersection(bounds)) = &reverse {
+        for bound in bounds {
+            clauses.visit(classes, bound, caller);
+        }
+    }
     let required = params.iter().map(|p| clauses.plain_print(classes, &solver.named(p), owner))
         .collect::<Vec<_>>().join(",");
     let found = known.iter().map(|a| clauses.plain_print(classes, a, caller)).collect::<Vec<_>>().join(",");
-    let actual = clauses.plain_print(classes, inferred, caller);
-    let bounds = format!("{actual},{}", clauses.plain_print(classes, declared, owner));
-    let reason = if solver.incompatible_capture_arguments(inferred, declared) {
-        let name = &solver.vars[index].name;
-        let label = clauses.plain_name(name, owner).unwrap_or_else(|| name.clone());
-        msg!("compiler.misc.incompatible.upper.bounds", label, bounds)
+    let mut suffix = clauses.render_plain(classes);
+    let reason = if let Some(Type::Intersection(bounds)) = reverse {
+        let label = "INT#1";
+        let bounds = bounds.iter().map(|b| clauses.plain_print(classes, b, caller)).collect::<Vec<_>>().join(",");
+        let heading = msg!("compiler.misc.where.description.intersection", label);
+        let clause = msg!("compiler.misc.where.intersection", label, bounds);
+        suffix.push_str(&format!("\n  {heading}\n    {clause}"));
+        let variable = Type::Variable(label.into(), object().into());
+        let formal = Solver::apply(&params[0], &[variable]);
+        let detail = msg!("compiler.misc.inconvertible.types", found, clauses.plain_print(classes, &formal, owner));
+        if compact {
+            let mut message = msg!("compiler.err.prob.found.req", detail);
+            message.push_str(&suffix);
+            return Some((message, true));
+        }
+        msg!("compiler.misc.infer.no.conforming.assignment.exists", variable_names(&solver.vars), detail)
     } else {
-        msg!("compiler.misc.inferred.do.not.conform.to.upper.bounds", actual, bounds)
+        let (index, inferred, declared) = conflict?;
+        let actual = clauses.plain_print(classes, inferred, caller);
+        let bounds = format!("{actual},{}", clauses.plain_print(classes, declared, owner));
+        if solver.incompatible_capture_arguments(inferred, declared) {
+            let name = &solver.vars[index].name;
+            let label = clauses.plain_name(name, owner).unwrap_or_else(|| name.clone());
+            msg!("compiler.misc.incompatible.upper.bounds", label, bounds)
+        } else {
+            msg!("compiler.misc.inferred.do.not.conform.to.upper.bounds", actual, bounds)
+        }
     };
     let mut text = msg!(
         "compiler.err.cant.apply.symbol", messages::kind(false, "method"), method.name, required, found,
         messages::kind(false, method.owner.diagnostic_kind()), clauses.plain_print(classes, &owner_type, class),
         reason
     );
-    text.push_str(&clauses.render_plain(classes));
-    Some(text)
+    text.push_str(&suffix);
+    Some((text, false))
 }
 
 pub(in crate::compile) fn plain_reference_failure(
