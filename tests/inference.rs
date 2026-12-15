@@ -8105,6 +8105,53 @@ public class Main {
 }
 
 #[test]
+fn forwarded_interface_factories_widen_inverse_wildcard_callbacks() {
+    let output = compare_program("inverse-wildcard-factories", r#"package demo;
+import java.util.Set;
+import java.util.function.Function;
+public class Main {
+    static <X> X any() { return null; }
+    static <X extends Comparable<? super X>> X comparable() { return null; }
+    static <X extends Set<X>> X set() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<? super V, U> f) { return null; }
+    static <T, U extends T, V extends U> V map(T t, U u, Function<V, ? extends U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "double"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(call(comparable(), any(), x -> { return first(set(), null); }))));
+        System.out.println(pick(map(comparable(), any(), x -> id(set()))));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\n");
+}
+
+#[test]
+fn a_second_forwarder_can_constrain_the_wildcard_result() {
+    let dir = Workspace::new("inverse-wildcard-nested");
+    let file = dir.0.join("Invalid.java");
+    std::fs::write(&file, r#"import java.util.function.Function;
+class Invalid {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends java.util.Set<X>> X set() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X, Z extends Y> X thru(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<V, ? extends U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void test() { pick(id(call(list(), any(), x -> id(thru(set()))))); }
+}"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn raw_callback_target_respects_result_order_and_independent_bounds() {
     let w = Workspace::new("raw-link-bounds");
     let source = w.0.join("Bad.java");

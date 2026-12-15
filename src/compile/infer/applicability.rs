@@ -1063,6 +1063,8 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
 
 enum ChainResult<'a> {
     Nullary,
+    /// Fixed arity, with at most one forwarding call around the factory.
+    FixedNullary,
     Unbounded,
     Identity(&'a str),
     Independent(&'a str),
@@ -1077,6 +1079,16 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
             else { return false };
         let [method] = methods.as_slice() else { return false };
+        // Widening a wildcard callback can change the array component
+        // observed at runtime even when the varargs tail is empty.
+        if matches!(mode, ChainResult::FixedNullary)
+            && (method.flags & VARARGS != 0 || args.iter().any(|arg| {
+                !matches!(arg, Expr::Null)
+                    && !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty())
+            }))
+        {
+            return false;
+        }
         let mut solver = Solver::new(ctx.classes);
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
@@ -1084,7 +1096,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             if matches!(mode, ChainResult::Branch(_) | ChainResult::Unbounded) {
                 return solver.vars.len() == 1 && solver.vars[result].upper.iter().all(is_object);
             }
-            if !matches!(mode, ChainResult::Nullary) { return false; }
+            if !matches!(mode, ChainResult::Nullary | ChainResult::FixedNullary) { return false; }
             return solver.vars[result].upper.iter().all(|bound| {
                 is_object(bound) || bound.declared_name().is_some_and(|name| {
                     solver.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
@@ -1109,7 +1121,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         if matches!(mode, ChainResult::Unbounded) && solver.vars.len() != 1 {
             return false;
         }
-        if !matches!(mode, ChainResult::Nullary) && !method.raw_receiver && !method.fixed_parameters
+        if !matches!(mode, ChainResult::Nullary | ChainResult::FixedNullary) && !method.raw_receiver && !method.fixed_parameters
             && method.flags & VARARGS == 0 && solver.vars.len() == 2
             && let [param] = sig.params.as_slice()
             && let Some(input) = ivar(param)
@@ -1149,7 +1161,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
         expr = arg;
     }
     match mode {
-        ChainResult::Nullary => false,
+        ChainResult::Nullary | ChainResult::FixedNullary => false,
         ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
         ChainResult::Independent(_) | ChainResult::Branch(_) | ChainResult::Unbounded => matches!(expr, Expr::Null),
     }
@@ -1242,6 +1254,7 @@ fn chain_callback(
         // an unconstrained U argument behaves like null when the first
         // call contributes no argument constraints. A different solving
         // order or a dependent P may instead constrain U through V.
+        //
         // For V -> U, a nullary result cannot constrain the input
         // through the lambda parameter. A forwarding invocation also
         // needs the simple signature for which the caller can widen
@@ -1253,12 +1266,27 @@ fn chain_callback(
                 return false;
             }
             let results = specificity::lambda_results(lambda);
-            let simple = solver.vars.len() == 3 && formal.direct_wildcard().is_none()
+            let simple = solver.vars.len() == 3
                 && matches!(results.as_slice(), [e] if sole_non_null_result(e).is_some());
             results.iter().all(|e| {
-                specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
-                    || (simple || matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty()))
-                        && forwarded_chain_result(ctx, part, ChainResult::Nullary))
+                specificity::all_results(e, &mut |part| {
+                    if matches!(part, Expr::Null) { return true; }
+                    let direct = matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty());
+                    if !simple && !direct { return false; }
+                    let mode = if !direct && formal.direct_wildcard().is_some() {
+                        // With wildcard parameters a branch can select its own
+                        // target. Only widen matching interface bounds here.
+                        if !matches!(e, Expr::Call(..))
+                            || !forwarded_chain_result(ctx, &prefix[0], ChainResult::FixedNullary)
+                        {
+                            return false;
+                        }
+                        ChainResult::FixedNullary
+                    } else {
+                        ChainResult::Nullary
+                    };
+                    forwarded_chain_result(ctx, part, mode)
+                })
             })
         };
         if !(input < mid && mid < result)
@@ -2948,14 +2976,18 @@ pub(super) fn argument_target_uncached(
             && input < mid && mid < result && params.first().and_then(ivar) == Some(input)
             && solver.vars[input].upper.iter().take(solver.vars[input].declared_upper_count).all(is_object)
             && solver.vars[mid].declared_upper_count == 1 && solver.vars[result].declared_upper_count == 1
-            && f.direct_wildcard().is_none()
             && (matches!(prefix, [v] | [v, Type::Null] if fresh_interface_bound(ctx, v))
                 || matches!(prefix, [v, u] if v == u && fresh_interface_bound(ctx, v)))
             && let Expr::Lambda(l) = arg
             && let results = specificity::lambda_results(l)
             && let [expr] = results.as_slice()
             && let Some(part) = sole_non_null_result(expr)
-            && forwarded_chain_result(ctx, part, ChainResult::Nullary)
+            && (f.direct_wildcard().is_none() || matches!(expr, Expr::Call(..)))
+            && forwarded_chain_result(ctx, part, if f.direct_wildcard().is_some() {
+                ChainResult::FixedNullary
+            } else {
+                ChainResult::Nullary
+            })
             && ctx.functional_signature(&f).is_ok_and(|(_, inputs, output)| {
                 inputs.as_slice() == std::slice::from_ref(&result_type) && ivar(&output) == Some(mid)
             })
