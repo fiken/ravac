@@ -4163,3 +4163,23 @@ class Bad {
     let errors = compare_diagnostics("independent-callback-return", &[("Bad.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
 }
+
+#[test]
+fn null_argument_can_leave_the_callback_wrapper_with_incompatible_upper_bounds() {
+    let source = r#"import java.util.function.Function;
+class NullWrap {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X extends Number> X narrow(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bounded() { pick(apply(value(), x -> narrow(null))); }
+    void bad() { pick(apply(value(), x -> id(null))); }
+}
+"#;
+    let errors = compare_diagnostics("null-wrap", &[("NullWrap.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,U,T,java.lang.Object"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,java.lang.Object,U,T,java.lang.Number"));
+    assert!(errors.contains("4 errors"), "{errors}");
+}

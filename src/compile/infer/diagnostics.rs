@@ -1430,6 +1430,7 @@ pub(in crate::compile) fn linked_result_failure(
     }
     let direct_factory = fixed_input
         && matches!(body, Expr::Call(None, _, child, None, _) if child.is_empty());
+    let mut null_argument = false;
     let subtype_result = if fixed_input && !direct_factory {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
@@ -1442,8 +1443,10 @@ pub(in crate::compile) fn linked_result_failure(
         let sig = forwarding.method_type(wrapper.owner, site.as_ref(), wrapper)?;
         if sig.params.len() != child.len() { return None; }
         if sig.params.iter().all(|p| *p == sig.result) {
-            // A null sibling adds no lower bound to a forwarded invocation.
-            if !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
+            // A sole null adds neither a lower bound nor a nested inference
+            // variable. The wrapper can still fail on its own upper bounds.
+            null_argument = matches!(child.as_slice(), [Expr::Null]);
+            if !null_argument && !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty()) {
                 return None;
             }
             None
@@ -1516,6 +1519,15 @@ pub(in crate::compile) fn linked_result_failure(
         if direct_factory {
             let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
             if bad < start || !solver.vars[first].lower.is_empty() { return None; }
+        } else if subtype_result.is_some() {
+            if !solver.vars[first].lower.is_empty() { return None; }
+        } else if solver.vars[first].declared_upper_count != 1
+            || (!null_argument && (first + 1 >= solver.vars.len()
+                || !solver.vars[first].upper.first().is_some_and(is_object)))
+        {
+            return None;
+        }
+        if direct_factory || null_argument {
             let var = &solver.vars[first];
             let n = var.declared_upper_count;
             // For a factory result X <: V the bound on the enclosing
@@ -1534,12 +1546,6 @@ pub(in crate::compile) fn linked_result_failure(
                     solver.vars[first].upper = upper.into();
                 }
             }
-        } else if subtype_result.is_some() {
-            if !solver.vars[first].lower.is_empty() { return None; }
-        } else if first + 1 >= solver.vars.len() || solver.vars[first].declared_upper_count != 1
-            || !solver.vars[first].upper.first().is_some_and(is_object)
-        {
-            return None;
         }
         if solver.vars[first].lower.is_empty() {
             // With no lower bound the wrapper fails on its own upper
