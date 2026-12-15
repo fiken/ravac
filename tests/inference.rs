@@ -3,6 +3,32 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn empty_varargs_array_preserves_the_erasure_of_a_fresh_callback_result() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X value(X... xs) { System.out.println(xs.getClass().getName()); return null; }
+    static <X extends Runnable> X task(X... xs) { System.out.println(xs.getClass().getName()); return null; }
+    static <X extends Number> X num(X... xs) { System.out.println(xs.getClass().getName()); return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> f) { f.apply(null); return null; }
+    static void pick(Object o) {}
+    public static void main(String[] args) {
+        pick(call(up(), null, x -> value()));
+        pick(call(up(), null, x -> id(value())));
+        pick(call(up(), null, x -> { task(); return task(); }));
+        pick(call(new Object(), null, x -> num()));
+        pick(call(new Object(), null, x -> task()));
+    }
+}"#;
+    assert_eq!(
+        compare_program("callback-array-erasure", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Runnable;\n[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.lang.Runnable;\n"
+    );
+}
+
+#[test]
 fn recursive_callback_branches_use_the_same_target_during_selection_and_attribution() {
     let source = r#"package demo;
 import java.util.function.Function;

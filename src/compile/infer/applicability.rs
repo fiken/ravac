@@ -1597,6 +1597,61 @@ pub(super) fn parent_callback_variables(
         .then_some((input, mid, r))
 }
 
+// With V <: U <: T and a recursive input, the return target of a V -> U
+// callback is still a fresh variable during incorporation. Its erasure is
+// visible at runtime if the callback returns a generic varargs invocation.
+pub(in crate::compile) fn fresh_array_site(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<std::num::NonZeroUsize> {
+    let [first @ Expr::Call(_, _, inner, None, _), sibling, Expr::Lambda(l)] = args else { return None };
+    if !inner.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
+        || !method.generic() || method.flags & VARARGS != 0
+        || !(matches!(sibling, Expr::Null) || matches!(sibling, Expr::Call(_, _, a, None, _) if a.is_empty()))
+    {
+        return None;
+    }
+    let site = returned_varargs(ctx, l)?;
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() != 3 { return None; }
+    parent_callback_variables(ctx, &solver, &sig, args)?;
+    recursive_factory(ctx, first)?;
+    Some(site)
+}
+
+// A single unqualified <X> X f(X... args) with an empty tail, optionally
+// forwarded through id. A class bound such as X extends Number requires
+// Number[] at the call site, so only Object and interface bounds qualify.
+fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::NonZeroUsize> {
+    let mut results = specificity::lambda_results(lambda).into_iter().filter(|e| !matches!(e, Expr::Null));
+    let mut leaf = sole_non_null_result(results.next()?)?;
+    if results.next().is_some() { return None; }
+    if let Expr::Call(_, _, args, None, _) = leaf
+        && let [child @ Expr::Call(_, _, tail, None, _)] = args.as_slice()
+        && tail.is_empty() && identity_method(ctx, leaf)
+    {
+        leaf = child;
+    }
+    let Expr::Call(None, name, items, None, Some(site)) = leaf else { return None; };
+    if !items.is_empty() { return None; }
+    let (owner, methods) = invoked_methods(ctx, None, name, items)?;
+    let [vararg] = methods.as_slice() else { return None; };
+    if vararg.flags & VARARGS == 0 || !vararg.generic() || vararg.raw_receiver { return None; }
+    let mut returned = Solver::new(ctx.classes);
+    let ret = returned.method_type(vararg.owner, owner.as_ref(), vararg)?;
+    if returned.vars.len() != 1 || ivar(&ret.result) != Some(0)
+        || !matches!(ret.params.as_slice(), [Type::Array(element, _)] if **element == ret.result)
+        || !returned.vars[0].upper.iter().all(|b| is_object(b)
+            || b.declared_name().and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE != 0))
+    {
+        return None;
+    }
+    std::num::NonZeroUsize::new(site.arguments)
+}
+
 // The same test must drive overload resolution and argument attribution.
 // For a V -> U callback, null arms add no bound, and a factory returning
 // an interface-bounded variable can be checked against the fresh U.

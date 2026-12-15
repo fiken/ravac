@@ -1386,6 +1386,16 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
+        self.lambda_with_array(lambda, target, argument, None)
+    }
+
+    pub(super) fn lambda_with_array(
+        &mut self,
+        lambda: &Lambda,
+        target: &Type,
+        argument: bool,
+        site: Option<std::num::NonZeroUsize>,
+    ) -> Result<()> {
         if self.report_functional_target(target, lambda.offset, None)? {
             if !self.classes.erroneous_type(target)? {
                 self.recover_lambda_body(lambda, &[]);
@@ -1819,6 +1829,7 @@ impl<'a> Context<'a, '_> {
         inner.captured_variables = captured_variables;
         inner.captured_names = captured_names;
         inner.lambda_site = Some(lambda.offset);
+        inner.fresh_array_site = site;
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.defer_lambda_accesses();
         inner.lambda_argument = argument;

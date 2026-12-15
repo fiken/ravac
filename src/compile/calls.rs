@@ -3429,7 +3429,15 @@ impl<'a> Context<'a, '_> {
                 }
                 param.clone()
             } else {
-                let attempt = self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument);
+                let attempt = if self.pool.emitting && index == 2
+                    && let Expr::Lambda(l) = arg
+                    && let [method] = &*methods
+                    && let Some(site) = infer::fresh_array_site(self, method, receiver_type, args)
+                {
+                    self.lambda_with_array(l, param, true, Some(site)).map(|_| param.clone())
+                } else {
+                    self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)
+                };
                 if (attempt.is_err() || self.diagnostic_count() > first_error)
                     // Multiple arguments or an enclosing call can contribute
                     // an independent error. Keep their normal recovery.
@@ -6425,7 +6433,12 @@ impl<'a> Context<'a, '_> {
             // An empty tail can then leave Object[] where the method
             // requires Number[]. Use the enclosing inference variable's
             // erasure when it fits. For interfaces javac retains Object[].
-            let descriptor = if args.len() == 0 && element.variable_first()
+            let descriptor = if actual.is_empty()
+                && let Some(site) = self.fresh_array_site
+                && self.call_parens.last() == Some(&Some(site.get()))
+            {
+                "[Ljava/lang/Object;".into()
+            } else if args.len() == 0 && element.variable_first()
                 && let Some((_, Type::Array(formal, _))) = method.method.params.last()
                 && let Type::Object(name) = formal.erased()
                 && name != "java/lang/Object"
