@@ -6683,3 +6683,72 @@ class Proper {
         }
     }
 }
+
+#[test]
+fn a_null_branch_preserves_overload_constraints_on_a_linked_callback() {
+    let output = compare_program(
+        "conditional-linked-callback",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends java.io.Serializable & Comparable<X>> X serialVal() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <T extends java.io.Serializable,U extends T,V extends U> V ser(T t, U u, Function<U,V> f) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(Integer x) { return "integer"; }
+    static String other(Object x) { return "object"; }
+    static String other(Number x) { return "number"; }
+    static String last(Object x) { return "object"; }
+    static String last(java.io.Serializable x) { return "serializable"; }
+    static void test(boolean flag) {
+        System.out.println(pick(flag ? link(val(), null, x -> null) : null));
+        System.out.println(choose(flag ? null : link(val(), null, x -> consume(1))));
+        System.out.println(other(switch (flag ? 1 : 0) {
+            case 1 -> link(num(), null, x -> fwd(val()));
+            default -> null;
+        }));
+        System.out.println(last(flag ? rev(arr(), null, x -> flag ? null : null) : null));
+        System.out.println(last(flag ? ser(serialVal(), null, x -> { return fwd(list()); }) : null));
+    }
+    public static void main(String[] args) {
+        test(true);
+        test(false);
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\nobject\nserializable\nserializable\nobject\nobject\nobject\nserializable\nserializable\n");
+}
+
+#[test]
+fn a_nested_callback_result_can_still_conflict_with_a_conditional_target() {
+    let workspace = Workspace::new("nested-conditional-callback");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, r#"import java.util.function.Function;
+class Test {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void test(boolean flag) {
+        pick(flag ? null : link(num(), null, x -> id(fwd(val()))));
+    }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

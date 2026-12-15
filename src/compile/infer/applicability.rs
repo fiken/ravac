@@ -947,6 +947,9 @@ pub(in crate::compile) fn invoked_methods<'a>(
 /// Can an Object formal target this invocation without prematurely resolving
 /// a nested call that constrains its lambda result?
 pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+        return chain_argument(ctx, arg);
+    }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
     if prefix.is_empty() {
@@ -1157,14 +1160,76 @@ fn chain_callback(
         })
 }
 
+// A second level of argument constraints can fix the callback
+// independently of the target of the conditional or switch.
+fn simple_branch_result(ctx: &Context<'_, '_>, part: &Expr) -> bool {
+    let Expr::Call(None, name, args, None, _) = part else { return matches!(part, Expr::Null) };
+    match args.as_slice() {
+        [Expr::Null | Expr::Name(..) | Expr::Boolean(_) | Expr::Char(_)
+            | Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_)
+            | Expr::String(_)] => return true,
+        [Expr::Call(None, _, inner, None, _)] if inner.is_empty() => {}
+        _ => return false,
+    }
+    let Some((_, methods)) = invoked_methods(ctx, None, name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    let mut forward = Solver::new(ctx.classes);
+    let Some(sig) = forward.method_type(method.owner, None, method) else { return false };
+    let Some(x) = ivar(&sig.result) else { return false };
+    // low(X) or consume(X) introduces a separate output. For an
+    // identity X f(X), allow only direct children of X and their
+    // children. Additional variables may require fresh bounds.
+    if sig.params.as_slice() != std::slice::from_ref(&sig.result) {
+        return forward.vars.len() == 2;
+    }
+    if !forward.vars[x].upper.iter().all(is_object) { return false; }
+    (0..forward.vars.len()).all(|i| {
+        i == x || forward.declared_parent(i).is_some_and(|parent| {
+            parent == x || forward.declared_parent(parent) == Some(x)
+        })
+    })
+}
+
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    // Null arms add no bounds to the one invocation being targeted.
+    let mut call = None;
+    if !specificity::all_results(arg, &mut |part| {
+        matches!(part, Expr::Null) || call.replace(part).is_none()
+    }) {
+        return false;
+    }
+    let Some(Expr::Call(receiver, name, args, None, _)) = call else { return false };
+    let Some(Expr::Lambda(lambda)) = args.last() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
     let [method] = methods.as_slice() else { return false };
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
-    ivar(&sig.result).is_some_and(|r| chain_callback(ctx, args, &solver, &sig, r))
+    let Some(r) = ivar(&sig.result) else { return false };
+    if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+        let Some(mid) = solver.declared_parent(r) else { return false };
+        let Some(input) = solver.declared_parent(mid) else { return false };
+        // The callback must supply the invocation result itself.
+        // Intermediate outputs and reversed declaration order can
+        // change when the bounds on the branch are resolved.
+        if !(input < mid && mid < r) || lambda.params.len() != 1
+            || !solver.vars[input].upper.iter().all(is_object)
+            || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+            || !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
+            || !specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| simple_branch_result(ctx, part))
+            })
+        {
+            return false;
+        }
+        let Some(formal) = sig.params.last() else { return false };
+        let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
+        let [param] = inputs.as_slice() else { return false };
+        if output != sig.result || !ivar(param).is_some_and(|i| i == input || i == mid) {
+            return false;
+        }
+    }
+    chain_callback(ctx, args, &solver, &sig, r)
 }
 
 /// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
@@ -1197,13 +1262,24 @@ pub(in crate::compile) fn applicable(
     args: &[Expr],
     phase: Phase,
 ) -> Option<bool> {
+    candidate_applicable(ctx, method, receiver, args, phase, false)
+}
+
+pub(in crate::compile) fn candidate_applicable(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    phase: Phase,
+    branch: bool,
+) -> Option<bool> {
     if args.is_empty() {
-        return applicable_uncached(ctx, method, receiver, args, phase);
+        return applicable_uncached(ctx, method, receiver, args, phase, branch);
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
         (
-            "applicable",
+            if branch { "applicable-branch" } else { "applicable" },
             std::ptr::from_ref(method.method) as usize,
             phase as u8,
             method.fixed_parameters,
@@ -1215,7 +1291,7 @@ pub(in crate::compile) fn applicable(
     if let Some(&cached) = probes.borrow().applicable.get(&key) {
         return cached;
     }
-    let result = applicable_uncached(ctx, method, receiver, args, phase);
+    let result = applicable_uncached(ctx, method, receiver, args, phase, branch);
     probes.borrow_mut().applicable.insert(key, result);
     result
 }
@@ -1226,6 +1302,7 @@ fn applicable_uncached(
     receiver: Option<&Type>,
     args: &[Expr],
     phase: Phase,
+    branch: bool,
 ) -> Option<bool> {
     let expand = phase == Phase::Varargs;
     let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
@@ -1247,7 +1324,14 @@ fn applicable_uncached(
     } else {
         declared[hidden..].to_vec()
     };
-    arguments_applicable(ctx, solver, args, &params, phase, true)
+    let resolution = if branch { Resolution::FixedBranch } else { Resolution::Method };
+    arguments_applicable(ctx, solver, args, &params, phase, resolution)
+}
+
+pub(super) enum Resolution {
+    Diamond,
+    Method,
+    FixedBranch,
 }
 
 // Array constraints reduce to constraints on the innermost component.
@@ -1268,8 +1352,9 @@ pub(super) fn arguments_applicable<'e>(
     args: &'e [Expr],
     params: &[Type],
     phase: Phase,
-    resolve: bool,
+    resolution: Resolution,
 ) -> Option<bool> {
+    let resolve = !matches!(resolution, Resolution::Diamond);
     let own = solver.vars.len();
     let mut nested_result = None;
     let mut nested_parameter = false;
@@ -1408,8 +1493,9 @@ pub(super) fn arguments_applicable<'e>(
     // Only one argument may contribute to this check. With siblings,
     // their independent variables must not participate in the same glb.
     if reduced && resolve && solver.vars.len() >= 4
-        && let [arg @ Expr::Call(_, _, inner, None, _)] = args
-        && matches!(inner.last(), Some(Expr::Lambda(_)))
+        && let [arg] = args
+        && (matches!(resolution, Resolution::FixedBranch)
+            || matches!(arg, Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_)))))
         && solver.dependent_chain(nested_result)
         && chain_argument(ctx, arg)
         && !fresh::FreshVariables::bounded(

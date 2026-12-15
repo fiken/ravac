@@ -5803,10 +5803,14 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
     ) -> Result<Option<(usize, Vec<usize>, Option<(usize, usize)>)>> {
         use infer::Phase;
+        // A generic sibling can still change the target of a branch.
+        // Check its fresh bounds here only for a fixed overload set.
+        let branch = matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            && methods.iter().all(|m| !m.generic());
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
-                match infer::applicable(self, method, receiver, args, phase) {
+                match infer::candidate_applicable(self, method, receiver, args, phase, branch) {
                     Some(true) => applicable.push(i),
                     Some(false) => {}
                     None => {
