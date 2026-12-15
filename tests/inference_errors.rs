@@ -3227,3 +3227,36 @@ class Nested {
         assert_eq!(result.status.code(), Some(1));
     }
 }
+
+#[test]
+fn recursive_input_conflicts_with_a_fresh_supplier_below_two_dependent_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Chain {
+    static <X extends Comparable<X>> X recursive() { return null; }
+    static <X extends Comparable<X>> X one(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V join(T t, U u, Supplier<V> f) { return null; }
+    static <T,U extends T,V extends U> V chain(T t, Supplier<V> f) { return null; }
+    static void pick(String x) {}
+    static void pick(Object x) {}
+    void test() {
+        pick(join(recursive(), null, () -> id(id(any()))));
+        chain(recursive(), () -> low(any()));
+        pick(join(recursive(), null, () -> null));
+        pick(join(one("s"), null, () -> low(null)));
+        pick(chain(recursive(), () -> id("s")));
+    }
+}"#;
+    let errors = compare_diagnostics("deep-supplier-conflict", &[("Chain.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+    let workspace = common::Workspace::new("deep-supplier-conflict-plain");
+    std::fs::write(workspace.0.join("Chain.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Chain.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

@@ -2877,7 +2877,7 @@ pub(in crate::compile) fn supplier_failure(
     let same_result = parent == t && r == mid;
     let deeper_result = t < parent && parent < mid && solver.declared_parent(parent) == Some(t)
         && (r == mid || r == parent);
-    if !(separate_result || same_result || deeper_result) {
+    if !deeper_result && (ctx.argument_selector.is_none() || !(separate_result || same_result)) {
         return None;
     }
     let own = solver.vars.len();
@@ -2890,10 +2890,25 @@ pub(in crate::compile) fn supplier_failure(
     }
     solver.argument(ctx, args.last()?, supplier)?;
     solver.incorporate_declared(0..own)?;
+    // With X extends F<X> flowing to T and a fresh supplier result
+    // flowing to V extends U extends T, javac cannot instantiate both
+    // chains together. A concrete input or result can break the cycle.
+    // Check this during applicability even for a standalone call.
+    let lowers = &solver.vars[mid].lower;
+    let recursive_chain = deeper_result
+        && solver.vars[t].eq.is_empty() && !solver.vars[t].lower.iter().any(proper)
+        && solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
+            i >= own && i < start && solver.vars[i].recursive_upper(i)
+                && solver.vars[i].lower.is_empty() && solver.vars[i].eq.is_empty()
+        })
+        && lowers.iter().filter_map(ivar).any(|i| i >= start)
+        && !lowers.iter().any(proper);
+    if !recursive_chain && ctx.argument_selector.is_none() {
+        return None;
+    }
     // A call such as <X,Y extends X> Y low(X x) can satisfy the
     // supplier target independently of x. Only its result flows to U.
-    let lowers = &solver.vars[mid].lower;
-    if lowers.iter().filter_map(ivar).any(|output| {
+    if !recursive_chain && lowers.iter().filter_map(ivar).any(|output| {
         output >= start && solver.declared_parent(output).is_some_and(|parent| {
             parent >= start && !lowers.contains(&inference(parent))
                 && solver.vars[parent].lower.iter().any(|b| ivar(b) != Some(output))
@@ -2908,8 +2923,8 @@ pub(in crate::compile) fn supplier_failure(
         i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
     }).max().or_else(|| lowers.iter().filter_map(ivar).filter(|&i| i >= start).max())
         .unwrap_or(mid);
-    if !solver.deferred.is_empty() || solver.clone().solve().is_some()
-        || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()])
+    if !solver.deferred.is_empty() || !recursive_chain && (solver.clone().solve().is_some()
+        || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()]))
     {
         return None;
     }

@@ -2285,9 +2285,6 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
     ) -> Result<bool> {
         let Some(at) = offset else { return Ok(false); };
-        if self.argument_selector.is_none() {
-            return Ok(false);
-        }
         let Some((reason, plain)) = infer::supplier_failure(self, method, receiver.ty(), args)
             else { return Ok(false); };
         if let Some(failure) = plain {
