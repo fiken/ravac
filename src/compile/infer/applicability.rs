@@ -2828,17 +2828,25 @@ pub(super) fn argument_target_uncached(
     // it, rather than the parameter type, which may be a proper supertype. An
     // intersection is no target to type against. Only commit to a target the
     // argument can actually be typed against.
-    let own = lifted
-        .map(|t| Solver::apply(&t, &values))
+    let own = lifted.as_ref()
+        .map(|t| Solver::apply(t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
     let mut values = values;
     restore_array_wildcards(arg, &mut values);
     let formal = Solver::apply(&f, &values);
+    // A declared T extends U in the lifted method contributes one
+    // edge itself. Recheck its applicability even with just one call
+    // below it, for instance id(map(value())) with X extends Comparable<X>.
+    let linked = recursive_result && lifted.as_ref().and_then(ivar).is_some_and(|result| {
+        result >= original_vars && (original_vars..solver.vars.len()).any(|i| {
+            solver.declared_parent(i) == Some(result)
+        })
+    });
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
             && !(recursive_result && args.iter().any(|arg| {
-                ctx.has_nested_callback(arg) || nested_calls(arg, 1)
+                ctx.has_nested_callback(arg) || nested_calls(arg, if linked { 0 } else { 1 })
             }))
             && let Some(lifted) = solver.lifted_method(call)
         {

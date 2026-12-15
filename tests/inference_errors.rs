@@ -3403,8 +3403,10 @@ fn recursive_call_arguments_keep_both_unresolved_upper_bounds() {
     static <X extends Comparable<X>> X value() { return null; }
     static <U,S extends U> U map(S s) { return null; }
     static <U,S extends U> U join(S s, U u) { return u; }
+    static <R> R id(R r) { return r; }
     void test() {
         map(value());
+        id(map(value()));
         join(value(), 1);
     }
 }"#;
