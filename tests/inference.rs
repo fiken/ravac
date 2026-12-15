@@ -5600,3 +5600,26 @@ class Good {
     }
     compare_diagnostics("nested-supplier-concrete-raw", &[("Good.java", source)], &[]);
 }
+
+#[test]
+fn nullary_lambda_keeps_the_overload_target_of_the_lifted_call() {
+    let source = r#"package demo;
+import java.util.ArrayList;
+import java.util.function.Supplier;
+class Main {
+    static <X extends ArrayList<String>> X list() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <T,U extends T,V extends U> V call(T t, Supplier<U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "specific"; }
+    static String number(Object x) { return "object"; }
+    static String number(Integer x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(list(), () -> list())));
+        System.out.println(number(call(nums(), () -> list())));
+    }
+}"#;
+    let output = compare_program("lifted-supplier-overload", source);
+    assert_eq!(output, b"specific\nspecific\n");
+    compare_diagnostics("lifted-supplier-raw", &[("Main.java", source)], &[]);
+}

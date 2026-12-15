@@ -3174,7 +3174,19 @@ impl<'a> Context<'a, '_> {
                 && (declared || guessed)
                 && let Some(target) = match context {
                     CallContext::Target(target) if method.generic() => {
-                        infer_target(Some(target)).or_else(|| infer_target(None))
+                        // The standalone type of the first call may be narrower
+                        // than the type inferred jointly with a supplier. Keep
+                        // the selected overload's target while lifting that call.
+                        infer_target(Some(target)).or_else(|| {
+                            if index == 1 && matches!(arg, Expr::Lambda(l) if l.params.is_empty())
+                                && matches!(args[0], Expr::Call(..))
+                            {
+                                return infer::driver_argument_target(
+                                    self, method, receiver_type, args, target, index,
+                                );
+                            }
+                            None
+                        }).or_else(|| infer_target(None))
                     }
                     _ => joint_target().or_else(|| infer_target(None)),
                 }
