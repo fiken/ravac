@@ -250,12 +250,16 @@ impl FileImports {
 }
 
 impl Imports {
-    pub(crate) fn imported_types<'a>(&'a self, checks: Option<&'a SourceChecks>) -> Vec<&'a str> {
+    fn single_imports<'a>(
+        &'a self,
+        checks: Option<&'a SourceChecks>,
+        select: impl Fn(&'a Single) -> Option<&'a str>,
+    ) -> Vec<(usize, &'a str)> {
         let mut singles: Vec<_> = self
             .file
             .singles
             .iter()
-            .map(|s| (s.offset, &*s.binary))
+            .filter_map(|s| Some((s.offset, select(s)?)))
             .collect();
         if let Some(checks) = checks {
             singles.extend(
@@ -270,6 +274,16 @@ impl Imports {
         }
         singles.sort_by_key(|s| s.0);
         singles
+    }
+
+    pub(super) fn single_owners<'a>(&'a self, checks: &'a SourceChecks) -> impl Iterator<Item = &'a str> {
+        self.single_imports(Some(checks), |s| s.binary.strip_suffix(&*s.name)?.strip_suffix('$'))
+            .into_iter()
+            .map(|s| s.1)
+    }
+
+    pub(crate) fn imported_types<'a>(&'a self, checks: Option<&'a SourceChecks>) -> Vec<&'a str> {
+        self.single_imports(checks, |s| Some(&s.binary))
             .into_iter()
             .map(|s| s.1)
             .chain(self.file.on_demand.iter().filter_map(|i| match i {
