@@ -3718,6 +3718,16 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     } else {
         method.params.clone()
     };
+    // A recursive bound can leave a fresh copy of the outer variable in
+    // the descriptor. Name it separately from the declared type parameter.
+    let named;
+    let (shown, params) = if outer.is_some() {
+        let types = shown.iter().chain(&params).cloned().collect();
+        named = clauses.plain_inference_bounds(classes, types, caller);
+        named.split_at(shown.len())
+    } else {
+        (shown, params.as_slice())
+    };
     for ty in shown {
         clauses.visit(classes, ty, caller);
     }
@@ -3732,11 +3742,18 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
         solver.failure = first.or(solver.failure);
         rejected
     });
+    let actual;
     let formal;
     let why = if let Some((from, to)) = mismatch {
         clauses.visit(classes, from, caller);
         clauses.visit(classes, to, caller);
-        formal = clauses.plain_type(&solver.named(to), scope);
+        formal = if outer.is_some() {
+            clauses.plain_fresh(classes, to, 0, caller)
+        } else {
+            clauses.plain_type(&solver.named(to), scope)
+        };
+        actual = outer.map(|_| clauses.plain_fresh(classes, from, 0, caller));
+        let from = actual.as_ref().unwrap_or(from);
         msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(&formal))
     } else {
         let _ = solver.incorporate_declared(0..solver.vars.len());

@@ -1466,6 +1466,8 @@ class Box<U> {
 }
 class Item {
     <U> void capture(Function<Box<?>, Consumer<U>> fn) {}
+    <U extends Comparable<U>> void bound(Function<Box<U>, Consumer<Integer>> fn) {}
+    <U extends Comparable<U>> void fresh(Function<Box<String>, Consumer<U>> fn) {}
     <U> void assign(Function<Box<U>, Consumer<U>> fn) {}
     void set(String value) {}
     static void label(String value) {}
@@ -1478,6 +1480,8 @@ class Item {
         new Holder<Item>().apply((Item item) -> item::set);
         assign(item -> item::set);
         capture(item -> item::accept);
+        fresh(item -> item::set);
+        bound(item -> item::accept);
     }
 }"#;
     compare_diagnostics("mref-lambda-inference", &[("Plain.java", source)], &[]);
