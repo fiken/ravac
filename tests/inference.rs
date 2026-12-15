@@ -4,9 +4,7 @@ use common::{Workspace, compare_class_files, compare_diagnostics, compare_progra
 
 #[test]
 fn explicit_lambda_inputs_keep_lifted_callback_bounds() {
-    let errors = compare_diagnostics(
-        "explicit-input-lifted-bounds",
-        &[("Bad.java", r#"import java.util.function.*;
+    let source = r#"import java.util.function.*;
 class Bad {
     static <X> X any() { return null; }
     static <X extends java.util.List<X>> X list() { return null; }
@@ -19,10 +17,45 @@ class Bad {
     String recursive() { return pick(sink(list(), () -> low(1), (Integer x) -> {})); }
     String good() { return pick(sink(any(), () -> low(1), (Integer x) -> {})); }
     String wildcard() { return pick(wild(new String[0], () -> low(1), (String x) -> {})); }
+}"#;
+    let errors = compare_diagnostics("explicit-input-lifted-bounds", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+
+    let dir = Workspace::new("explicit-input-plain");
+    std::fs::write(dir.0.join("Bad.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&dir.0).arg("Bad.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::jdk("javac")), run(ravac()));
+}
+
+#[test]
+fn enclosing_inference_preserves_explicit_callback_constraints() {
+    let errors = compare_diagnostics(
+        "explicit-input-enclosing-call",
+        &[("Bad.java", r#"import java.util.function.*;
+class Bad {
+    static <A> A id(A a) { return a; }
+    static <X> X any() { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Comparable<? super X>> X sup(Object x) { return null; }
+    static <T, U extends T> U sink(T t, Supplier<U> f, Consumer<U> g) { return f.get(); }
+    static <T, U extends T> U both(T t, Supplier<? extends U> f, Consumer<? super U> g) { return f.get(); }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "specific"; }
+    Object bad() { return id(sink(any(), () -> low(1), (String[] x) -> {})); }
+    Object good() { return id(sink(any(), () -> low(1), (Integer x) -> {})); }
+    String recursive() { return pick(id(both(null, () -> sup(1), (String x) -> {}))); }
+    String wide() { return pick(id(both(null, () -> sup(1), (Object x) -> {}))); }
+    Object nested() { return id(sink(any(), () -> low(sup(1)), (String x) -> {})); }
+    Object conflict() { return id(sink(list(), () -> sup(1), (String x) -> {})); }
 }"#)],
         &[],
     );
-    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 4);
 }
 
 #[test]

@@ -439,7 +439,7 @@ pub(super) fn delimiter(tokens: &[(usize, &str)], delimiter: &str) -> Option<usi
     None
 }
 
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in crate::syntax::unicode::utf16_units(s) {
         match ch {

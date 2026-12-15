@@ -2850,12 +2850,37 @@ pub(super) fn argument_target_uncached(
     let linked = recursive_result && (lifted_start..lifted_end).any(|i| {
         solver.declared_parent(i).is_some_and(|j| j >= lifted_start)
     });
+    let recheck = |args: &[Expr]| {
+        if recursive_result {
+            // An explicit input can satisfy the recursive bounds itself,
+            // even if the enclosing overload supplies a different target.
+            if linked && args.iter().any(|a| {
+                let Expr::Lambda(l) = a else { return false };
+                let [ty] = l.explicit_types.as_slice() else { return false };
+                proper(ty) && !is_object(ty)
+                    && (original_vars..solver.vars.len()).all(|i| {
+                        !solver.vars[i].recursive_upper(i)
+                            || solver.vars[i].upper.contains(ty)
+                                && !solver.declared_conflict(i, ty, &mut vec![None; solver.vars.len()], false)
+                    })
+            }) {
+                return false;
+            }
+            args.iter().any(|arg| {
+                ctx.has_nested_callback(arg) || nested_calls(arg, if linked { 0 } else { 1 })
+            })
+        } else {
+            // A sibling callback body can introduce further bounds on
+            // an explicitly typed input. Check the lifted invocation
+            // before committing to the enclosing call's solution.
+            args.len() > 1 && args.iter().any(explicit_lambda)
+                && args.iter().any(|arg| matches!(arg, Expr::Lambda(l) if l.explicit_types.is_empty()))
+        }
+    };
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
-            && !(recursive_result && args.iter().any(|arg| {
-                ctx.has_nested_callback(arg) || nested_calls(arg, if linked { 0 } else { 1 })
-            }))
+            && !recheck(args)
             && let Some(lifted) = solver.lifted_method(call)
         {
             let key = covered_key(ctx, lifted.method, args, target);
@@ -3156,7 +3181,17 @@ impl<'e> Solver<'_, '_, 'e> {
                         if lambda && !attempt.vars[i].eq.iter().any(proper) {
                             return None;
                         }
-                        attempt.callback_input_failure(i, self.vars.len(), values.as_deref(), &params, lambda)
+                        let (reason, variable, lower) =
+                            attempt.callback_input_failure(i, self.vars.len(), values.as_deref(), lambda)?;
+                        let actual = attempt.origins.as_ref().and_then(|_| {
+                            if !lambda || lower.is_some() { return None; }
+                            args.iter().enumerate().find_map(|(at, arg)| {
+                                let ty = ctx.diagnostic_standalone_type(arg)?;
+                                matches!(&ty, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+                                    .then_some((at, ty))
+                            })
+                        });
+                        Some((reason, attempt.plain_reference_bounds(variable, lower.as_ref(), &params, actual)))
                     })
                 })
             {

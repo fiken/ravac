@@ -319,11 +319,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             clauses.simple_names = true;
             clauses.variable(self.classes, &self.vars[variable].name, owner);
         }
-        if let Some((index, ty)) = &actual {
+        // The parameter's type variables precede those seen only in
+        // the method declaration, even when declared in reverse order.
+        if let Some((index, _)) = &actual {
             visit(&params[*index], &mut |i| clauses.variable(self.classes, &self.vars[i].name, owner));
+        }
+        if lower.is_none() {
+            clauses.formals(self.classes, owner);
+        }
+        if let Some((_, ty)) = &actual {
             clauses.plain_fresh(self.classes, ty, 0, owner);
         }
-        clauses.formals(self.classes, owner);
+        if lower.is_some() {
+            clauses.formals(self.classes, owner);
+        }
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
         if params.is_empty() { printer = printer.simple(); }
         let var = &self.vars[variable];

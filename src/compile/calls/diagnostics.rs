@@ -2321,9 +2321,18 @@ impl<'a> Context<'a, '_> {
     }
 
     fn supplier_text(lambda: &Lambda) -> Option<String> {
-        let LambdaBody::Value(value) = &lambda.body else { return None; };
-        let mut expr = &value.expr;
-        let mut text = String::from("()->");
+        Self::lambda_text(lambda, String::from("()->"))
+    }
+
+    fn lambda_text(lambda: &Lambda, mut text: String) -> Option<String> {
+        let mut expr = match &lambda.body {
+            LambdaBody::Value(value) => &value.expr,
+            LambdaBody::Block(body) if body.is_empty() => {
+                text.push_str("{ }");
+                return Self::short_expression(text);
+            }
+            _ => return None,
+        };
         let mut stack: Vec<&[Expr]> = Vec::new();
         loop {
             match expr {
@@ -2339,6 +2348,7 @@ impl<'a> Context<'a, '_> {
                 }
                 Expr::Null => text.push_str("null"),
                 Expr::Int(i) => text.push_str(&i.to_string()),
+                Expr::String(s) => text.push_str(&crate::syntax::quoted(s)),
                 Expr::Name(n, _) => text.push_str(n),
                 _ => return None,
             }
@@ -2351,6 +2361,10 @@ impl<'a> Context<'a, '_> {
             stack.push(rest);
             expr = next;
         }
+        Self::short_expression(text)
+    }
+
+    fn short_expression(mut text: String) -> Option<String> {
         // Pretty escapes characters outside Latin-1 before shortening
         // expressions of 20 or more characters.
         if !text.is_ascii() {
@@ -3071,7 +3085,10 @@ impl<'a> Context<'a, '_> {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
                 && method.driver_inapplicable.is_some()
-                && (args.is_empty() || args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..))))
+                && (args.is_empty() || args.iter().any(|a| {
+                    matches!(a, Expr::MethodReference(..) | Expr::Call(..))
+                        || matches!(a, Expr::Lambda(l) if !l.explicit_types.is_empty())
+                }))
                 && let Some(known) = known
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
@@ -3088,6 +3105,17 @@ impl<'a> Context<'a, '_> {
                         && *at == i
                     {
                         return TypePrinter::new(self.classes).plain().print(actual);
+                    }
+                    if let Expr::Lambda(l) = arg {
+                        if l.params.is_empty() && let Some(text) = Self::supplier_text(l) {
+                            return text;
+                        }
+                        if let ([ty], [name]) = (&l.explicit_types[..], &l.params[..]) {
+                            let ty = TypePrinter::new(self.classes).plain().simple().print(ty);
+                            if let Some(text) = Self::lambda_text(l, format!("({ty} {name})->")) {
+                                return text;
+                            }
+                        }
                     }
                     if let Expr::MethodReference(base, name, ..) = arg {
                         let name = if name == "<init>" { "new" } else { name.as_str() };

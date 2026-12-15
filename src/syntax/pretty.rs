@@ -1,5 +1,6 @@
 use super::{Class, Field, Method, Source, Stmt, Type};
 mod expressions;
+pub(crate) use expressions::quoted;
 mod lambdas;
 mod statements;
 use crate::classpath::Classes;

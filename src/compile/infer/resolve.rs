@@ -1635,9 +1635,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         input: usize,
         own: usize,
         values: Option<&[Type]>,
-        params: &[Type],
         lambda: bool,
-    ) -> Option<(String, Option<Box<PlainBounds>>)> {
+    ) -> Option<(String, usize, Option<Type>)> {
         let n = self.vars.len();
         let node = self.merged_node(input, &(0..n).collect::<Vec<_>>());
         // An unrelated sibling can require a fresh type or make the
@@ -1667,7 +1666,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {lower})",
                     self.vars[i].name
                 );
-                return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params, None)));
+                return Some((raw, i, Some(fresh)));
             }
             let variable = failed.0;
             let mut failed = failed;
@@ -1688,7 +1687,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 failed.1 = Some(upper);
             }
             self.uninferred_bounds(failed);
-            return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params, None)));
+            return Some((self.failure_message()?, variable, None));
         }
         None
     }
