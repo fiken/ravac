@@ -6478,3 +6478,24 @@ class Mix {
     assert_eq!(errors.matches("compiler.err.").count(), 1);
     assert!(errors.contains("Mix.Box<java.util.List>, Mix.Box<java.util.List<?>>"));
 }
+
+#[test]
+fn a_class_argument_fixing_an_upper_bound_to_object_leaves_the_result_free() {
+    let output = compare_program(
+        "supplier-input-object",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <X,Y extends X> Y make(Class<X> c) { return null; }
+    static <T,U extends T> U prop(T t, T v, Supplier<U> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(prop(str(), null, () -> make(Object.class))));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"number\n");
+}

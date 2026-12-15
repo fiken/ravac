@@ -169,7 +169,7 @@ impl Solver<'_, '_, '_> {
             let input = &self.vars[x];
             if x < first || !input.upper.iter().all(is_object)
                 || !(input.lower.len() == 2 && input.lower.iter().any(proper)
-                    || supplier && input.eq.is_empty() && input.lower.len() <= 2
+                    || supplier && input.eq.iter().all(is_object) && input.lower.len() <= 2
                         && input.lower.iter().all(|l| ivar(l).is_some_and(|i| self.vars[i].lower.is_empty())) && open()
                         // An earlier bound, e.g. from Class<? super Y>,
                         // constrains Y before it reaches the supplier.
