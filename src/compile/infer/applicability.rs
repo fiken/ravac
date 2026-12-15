@@ -74,9 +74,29 @@ impl Solver<'_, '_, '_> {
                 && let Some(input) = self.declared_parent(mid)
             {
                 return self.vars[input].lower.iter().filter_map(ivar)
-                    .any(|x| self.vars[x].recursive_upper(x));
+                    .any(|x| self.vars[x].recursive_upper(x))
+                    || mid < i && self.recursive_callback_input(mid, i + 1);
             }
             false
+        })
+    }
+
+    // For () -> low(recursive()), the output Y extends X shares X
+    // with the recursive argument. An additional concrete constraint on
+    // X or its input fixes that variable before fresh bounds are needed.
+    fn recursive_callback_input(&self, result: usize, start: usize) -> bool {
+        self.vars[result].lower.iter().filter_map(ivar).any(|output| {
+            if output < start || !self.vars[output].lower.is_empty() {
+                return false;
+            }
+            let Some(parent) = self.declared_parent(output) else { return false; };
+            let bounds = &self.vars[parent];
+            parent >= start && bounds.eq.is_empty() && !bounds.lower.iter().any(proper)
+                && bounds.lower.iter().filter_map(ivar).any(|x| {
+                    let v = &self.vars[x];
+                    x >= start && v.lower.is_empty() && v.eq.is_empty() && v.recursive_upper(x)
+                        && !self.vars[result].lower.contains(&inference(x))
+                })
         })
     }
 

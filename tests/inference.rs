@@ -5623,3 +5623,31 @@ class Main {
     assert_eq!(output, b"specific\nspecific\n");
     compare_diagnostics("lifted-supplier-raw", &[("Main.java", source)], &[]);
 }
+
+#[test]
+fn recursive_supplier_inputs_only_force_fresh_bounds_while_unconstrained() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number & Comparable<X>> X recursive() { return null; }
+    static <X extends Number & Comparable<X>> X constant(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X> Y pair(X x, X y) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Supplier<U> f) { return null; }
+    static <V extends U,U extends T,T> V reverse(T t, Supplier<? extends U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static String serial(Object x) { return "object"; }
+    static String serial(Serializable x) { return "serial"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(1, () -> low(recursive()))));
+        System.out.println(pick(call(1, () -> low(constant(1)))));
+        System.out.println(pick(call(1, () -> pair(recursive(), 1))));
+        System.out.println(serial(reverse(1, () -> low(recursive()))));
+    }
+}"#;
+    let output = compare_program("supplier-recursive-input", source);
+    assert_eq!(output, b"object\ninteger\ninteger\nserial\n");
+    compare_diagnostics("supplier-recursive-input-raw", &[("Main.java", source)], &[]);
+}
