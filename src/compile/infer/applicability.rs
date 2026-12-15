@@ -47,6 +47,17 @@ impl Solver<'_, '_, '_> {
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }
 
+    // A callback may supply the only lower bound for its result U extends T.
+    // The unconstrained variable in that bound must see the overload target
+    // before T is instantiated from an earlier argument.
+    fn unbounded_lower(&self, result: usize, start: usize) -> bool {
+        self.vars[result].lower.iter().filter_map(ivar).any(|i| {
+            let v = &self.vars[i];
+            i >= start && v.lower.is_empty() && v.declared_upper_count > 0
+                && v.upper.iter().take(v.declared_upper_count).all(is_object)
+        })
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
@@ -835,6 +846,7 @@ pub(super) fn arguments_applicable<'e>(
     phase: Phase,
     resolve: bool,
 ) -> Option<bool> {
+    let mut nested_result = None;
     for (arg, formal) in args.iter().zip(params) {
         // javac's error type accepts any argument.
         if ctx.classes.erroneous_type(formal).unwrap_or(false) {
@@ -895,7 +907,13 @@ pub(super) fn arguments_applicable<'e>(
             }
             let mut attempt = solver.clone();
             attempt.unchecked = false;
-            let lifted = poly_argument(ctx, arg).then(|| attempt.argument(ctx, arg, formal));
+            let lifted = poly_argument(ctx, arg).then(|| {
+                let ty = attempt.lifted_argument(ctx, arg, formal)?;
+                if args.len() == 1 {
+                    nested_result = ty.as_ref().and_then(ivar);
+                }
+                Some(())
+            });
             if lifted == Some(None)
                 || lifted.is_some()
                     && (attempt.wildcard_intersection(formal, false).is_some()
@@ -915,6 +933,7 @@ pub(super) fn arguments_applicable<'e>(
                 solver = attempt;
                 !strict || strict_results(ctx, arg, primitive)
             } else {
+                nested_result = None;
                 // An unchecked invocation has its erased standalone type (JLS 15.12.2.6).
                 let actual = ctx.evidence(arg)?;
                 let boxing = actual != Type::Null && actual.reference() == primitive;
@@ -958,6 +977,20 @@ pub(super) fn arguments_applicable<'e>(
         )
     {
         return Some(false);
+    }
+    // A dependent result U extends T participates in overload selection
+    // for a nullary callback. A separate constraint on U, or an intervening
+    // type variable between U and the input, needs ordinary resolution.
+    if reduced && resolve && let Some(r) = nested_result
+        && let [Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.last(), Some(Expr::Lambda(l)) if l.params.is_empty())
+        && solver.vars[r].has_upper_target() && solver.vars[r].lower.len() == 1
+        && let Some(parent) = solver.declared_parent(r)
+        && solver.declared_parent(parent).is_none()
+        && solver.vars[parent].lower.iter().any(proper)
+        && solver.unbounded_lower(r, r + 1)
+    {
+        return Some(solver.solve_all(true).is_some());
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
@@ -1770,11 +1803,7 @@ pub(super) fn argument_target_uncached(
         && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))
         && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
-        && ivar(&result_type).is_some_and(|r| solver.vars[r].lower.iter().filter_map(ivar).any(|i| {
-            let v = &solver.vars[i];
-            i >= original_vars && v.lower.is_empty() && v.declared_upper_count > 0
-                && v.upper.iter().take(v.declared_upper_count).all(is_object)
-        }))
+        && ivar(&result_type).is_some_and(|r| solver.unbounded_lower(r, original_vars))
     {
         solver.solve_all(true)
     } else {

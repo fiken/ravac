@@ -5271,3 +5271,26 @@ class Forward {
         }
     }
 }
+
+#[test]
+fn callback_result_uses_only_its_own_constraints_for_overload_selection() {
+    let output = compare_program(
+        "callback-result-overload",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X, Y> Y consume(X arg) { return null; }
+    static <T, U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <T, U extends T, V extends U> V chain(T t, Supplier<V> f) { return f.get(); }
+    static String pick(String s) { return "string"; }
+    static String pick(Object o) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(feed(1, () -> consume(num()))));
+        System.out.println(pick(chain(1, () -> consume(num()))));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"string\nobject\n");
+}
