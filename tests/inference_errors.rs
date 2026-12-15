@@ -2480,6 +2480,64 @@ fn incompatible_fresh_bounds_in_nested_throws_calls() {
 }
 
 #[test]
+fn dependent_throws_bounds_reject_incompatible_lifted_results() {
+    use common::{Workspace, jdk, ravac};
+    let dir = Workspace::new("dependent-throws");
+    std::fs::write(dir.0.join("Problems.java"), r#"class Problems {
+    static <X extends Error> X error() { return null; }
+    static <Y extends RuntimeException> Y value() { return null; }
+    static <E extends Throwable, F extends E> F take(F x) throws E { return null; }
+    static <E extends Throwable, F extends E> F both(E x, F y) throws E, F { return null; }
+    static Object one() throws Throwable { return take(value()); }
+    static Object two() throws Throwable { return both(null, error()); }
+}"#).unwrap();
+    for mut compiler in [jdk("javac"), ravac()] {
+        let result = compiler.current_dir(&dir.0)
+            .args(["-XDrawDiagnostics", "Problems.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        for name in ["X", "Y"] {
+            assert!(errors.contains(&format!("compiler.misc.incompatible.upper.bounds: {name},")), "{errors}");
+        }
+    }
+}
+
+#[test]
+fn dependent_throws_bounds_keep_external_targets_and_repeated_bounds() {
+    let errors = compare_diagnostics(
+        "dependent-throws-target",
+        &[("V.java", r#"class V {
+    static <A> A x() { return null; }
+    static <X extends Throwable & java.io.Serializable> X serial() { return null; }
+    static <E extends Throwable, F extends E> F thrown(F x) throws F { return x; }
+    static java.io.IOException redundant() throws Throwable { return thrown(serial()); }
+    static <Y extends Exception> Y y() { return null; }
+    static <I> I id(I x) { return x; }
+    static <E extends Throwable, U extends E> U take(U x) throws E { return null; }
+    static <E extends Exception, F extends E> Object two(E x, F y) throws F, E { return null; }
+    static java.io.IOException target() throws Throwable { return take(id(x())); }
+    static Object same() throws Throwable { return two(id(id(x())), y()); }
+}"#)],
+        &[],
+    );
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn dependent_throws_trial_does_not_hide_an_unreported_exception() {
+    let errors = compare_diagnostics(
+        "dependent-throws-unreported",
+        &[("N.java", r#"class N {
+    static <X extends Error> X error() { return null; }
+    static <E extends Throwable, F extends E> F take(E x) throws E, F { return null; }
+    static Object missing() { return take(error()); }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("unreported.exception.need.to.catch.or.throw: java.lang.Throwable"));
+}
+
+#[test]
 fn nested_lambda_failure_keeps_the_most_specific_overload() {
     let errors = compare_diagnostics(
         "selected-nested-lambda",

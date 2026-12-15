@@ -379,6 +379,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .collect()
     }
 
+    // Incorporation copies proper upper bounds along subtype constraints.
+    // Only a bound absent from every parent imposes an independent constraint.
+    fn independent_upper(&self, var: &Var, bound: &Type) -> bool {
+        proper(bound) && !is_object(bound) && !var.upper.iter().filter_map(ivar).any(|i| {
+            let parent = &self.vars[i];
+            parent.upper.iter().take(parent.declared_upper_count)
+                .any(|t| proper(t) && self.assignable(t, bound))
+        })
+    }
+
     // javac chooses the throws default and other upper bounds of an
     // unresolved cycle together. Solving a lower variable first can turn
     // its upper bound into a concrete exception argument. Check whether
@@ -388,7 +398,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         pick: usize,
         remaining: &[usize],
         values: &[Option<Type>],
-    ) -> Option<(Vec<usize>, usize, bool)> {
+    ) -> Option<ThrowsCycle> {
         let v = &self.vars[pick];
         if !v.lower.is_empty() {
             return None;
@@ -410,20 +420,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !set.contains(&i) || set.iter().any(|&a| {
                 let v = &self.vars[a];
                 v.capture.is_some() || !v.eq.is_empty()
-                    || a != i && v.throws
-                    || v.upper.iter().take(v.declared_upper_count).any(|t| ivar(t).is_some())
                     || v.lower.iter().any(|t| ivar(t).is_none())
                     || v.upper.iter().any(|t| !proper(t) && ivar(t).is_none())
+            }) {
+                return None;
+            }
+            let declared = |j: usize| {
+                let v = &self.vars[j];
+                v.upper.iter().take(v.declared_upper_count)
+            };
+            // If the exception has a declared dependency or another exception
+            // shares this node, the default alone cannot determine the cycle.
+            // Check only bounds inherited from declarations; an independent
+            // target might yet fix the variable to a narrower exception type.
+            let coupled = set.iter().any(|&j| {
+                j != i && self.vars[j].throws || declared(j).any(|t| ivar(t).is_some())
+            });
+            if coupled && set.iter().any(|&j| {
+                let v = &self.vars[j];
+                v.upper.iter().skip(v.declared_upper_count).any(|t| self.independent_upper(v, t))
             }) {
                 return None;
             }
             // An intermediate call can acquire an incompatible fresh bound
             // if a nested result needs a narrower type than the exception.
             let upper = types::glb(self.classes, upper).non_error()?;
-            let declared = |j: usize| {
-                let v = &self.vars[j];
-                v.upper.iter().take(v.declared_upper_count)
-            };
             let intermediate = |j: usize| self.vars[j].upper.iter().filter_map(ivar)
                 .filter(|&k| k != i);
             let narrower = set.iter().any(|&j| {
@@ -431,7 +452,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     && (self.vars[j].upper.iter().any(|t| proper(t) && !self.assignable(&upper, t))
                         || intermediate(k).next().is_some() && declared(k).all(is_object)))
             });
-            return Some((set, i, narrower));
+            let check = if narrower { CycleCheck::Merged } else { CycleCheck::BoundsOnly };
+            return Some(ThrowsCycle { set, exception: i, check, coupled });
         }
         None
     }
@@ -559,12 +581,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 ready
             };
             if cyclic
-                && let Some((set, exception, narrower)) =
+                && let Some(ThrowsCycle { set, exception, check, coupled }) =
                     self.conflicting_throws_cycle(batch[0], &remaining, &values)
             {
-                let check = if narrower { CycleCheck::Merged } else { CycleCheck::BoundsOnly };
                 match self.clone().uninferred_cycle(&set, values.clone(), true, check) {
-                    Ok((solver, saved)) if solver.upper_glb_violation(&saved, false).is_none() => {
+                    // A successful trial on a coupled node does not prove that
+                    // its fresh exception types are the final thrown types.
+                    Ok((solver, saved)) if !coupled
+                        && solver.upper_glb_violation(&saved, false).is_none() => {
                         *self = solver;
                         values = saved;
                         remaining.retain(|&i| values[i].is_none());
@@ -572,12 +596,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         started.retain(|(first, _)| !set.contains(first));
                         continue;
                     }
-                    Err(Uninferred::Upper(failed)) => {
+                    // A coupled node can still instantiate an intermediate
+                    // variable whose declared bounds add no new constraint.
+                    Err(Uninferred::Upper(failed)) if !coupled || {
+                        let var = &self.vars[failed.0];
+                        var.upper.iter().take(var.declared_upper_count)
+                            .any(|t| self.independent_upper(var, t))
+                    } => {
                         // A bound inherited from the throws parameter itself
                         // is part of applicability, not a separate call target.
                         let var = &self.vars[failed.0];
                         let outer = &self.vars[exception];
-                        let inherited = var.upper.iter().skip(var.declared_upper_count)
+                        let inherited = coupled || var.upper.iter().skip(var.declared_upper_count)
                             .filter(|t| proper(t) && !is_object(t))
                             .all(|t| outer.upper.iter().take(outer.declared_upper_count).any(|u| t == u));
                         self.uninferred_bounds(failed);
@@ -1454,6 +1484,13 @@ enum CycleCheck {
     Merged,
     /// Exact reference applicability checks lifted inputs in discovery order.
     ExactReference,
+}
+
+struct ThrowsCycle {
+    set: Vec<usize>,
+    exception: usize,
+    check: CycleCheck,
+    coupled: bool,
 }
 
 /// A solver with the instantiations so far and the variables left.
