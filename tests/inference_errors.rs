@@ -3491,3 +3491,26 @@ fn recursive_argument_through_a_dependent_result_retries_the_outer_call() {
         assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.Integer[], U[]").count(), 2);
     }
 }
+
+#[test]
+fn target_equality_rechecks_standalone_arguments_with_raw_lower_bounds() {
+    let source = r#"import java.util.*;
+class Check {
+    static <T> List<T> choose(Class<? extends T> type) { return null; }
+    static <T,U> List<T> copy(List<? extends T> list, U u) { return null; }
+    List<List> valid() { return choose(List.class); }
+    List<List<?>> literal() { return choose(List.class); }
+    List<Collection<String>> variable(List<ArrayList> values) { return copy(values, 1); }
+}
+"#;
+    let errors = compare_diagnostics("raw-lower", &[("Check.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 2);
+    let workspace = common::Workspace::new("raw-lower-plain");
+    std::fs::write(workspace.0.join("Check.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Check.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

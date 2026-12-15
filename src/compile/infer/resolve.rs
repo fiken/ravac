@@ -264,7 +264,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if !lower.is_empty() {
             if let Some(top) = lower
                 .iter()
-                .find(|t| lower.iter().all(|o| self.assignable(o, t)))
+                .find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)))
                 // javac's `lub` of different types orders the bounds of an intersection.
                 && (!matches!(top, Type::Intersection(_))
                     || lower.iter().all(|o| self.assignable(top, o)))

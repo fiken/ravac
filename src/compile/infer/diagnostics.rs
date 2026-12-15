@@ -842,7 +842,7 @@ pub(in crate::compile) fn nested_applicability_failure(
     solver.format_failure(generic, false)
 }
 
-/// javac's check phase for an applicable method whose lifted generic call arguments
+/// javac's check phase for an applicable method whose arguments
 /// instantiate to a type that does not convert to the instantiated formal, as when a raw
 /// lower bound passed an upper bound unchecked.
 pub(in crate::compile) fn check_phase_mismatch(
@@ -850,9 +850,22 @@ pub(in crate::compile) fn check_phase_mismatch(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
+    actual: &[Type],
     target: Option<&Type>,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     if method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0 {
+        return None;
+    }
+    let plain = ctx.diagnostics.is_none();
+    // A raw lower bound may solve an inference variable constrained by
+    // the target. That does not make the enclosing parameterized types
+    // convertible when the argument is checked again (JLS 18.5.2.2).
+    let standalone = target.is_some()
+        && method.driver_inapplicable.is_none()
+        && method.target_error.is_none()
+        && actual.iter().any(|a| !a.direct_arguments().is_empty())
+        && !args.iter().any(functional_result);
+    if plain && !standalone {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
@@ -860,12 +873,13 @@ pub(in crate::compile) fn check_phase_mismatch(
     if params.len() != args.len() {
         return None;
     }
-    let mut lifted = vec![];
+    let own = solver.vars.len();
+    let mut checks = vec![];
     for (arg, formal) in args.iter().zip(&params) {
         if matches!(arg, Expr::Call(_, _, _, None, _)) && poly_argument(ctx, arg) {
             let actual = solver.lift_call(ctx, arg)?;
             solver.return_compatible(&actual, formal).ok()?;
-            lifted.push((actual, formal));
+            checks.push((actual, formal));
         } else {
             solver.argument(ctx, arg, formal)?;
         }
@@ -876,19 +890,45 @@ pub(in crate::compile) fn check_phase_mismatch(
     if let Some(target) = target {
         solver.return_compatible(&result, target).ok()?;
     }
+    if checks.is_empty()
+        && standalone
+        && !proper(&result)
+        && solver.vars.len() == own
+        && solver.vars.iter().any(|var| {
+            var.eq.iter().any(|t| !t.direct_arguments().is_empty())
+                && var.lower.iter().any(|t| matches!(t, Type::Object(_)))
+        })
+    {
+        checks.extend(actual.iter().cloned().zip(&params));
+    } else if plain || checks.is_empty() {
+        return None;
+    }
     let values = solver.clone().solve()?;
-    for (actual, formal) in lifted {
+    for (actual, formal) in checks {
         let from = Solver::apply(&actual, &values);
         let required = Solver::apply(formal, &values);
         if !proper(&from) || !proper(&required) || ctx.convertible(&from, &required, true).ok()? {
             continue;
         }
-        return Some(format!(
+        let raw = format!(
             "(compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.inconvertible.types: {}, {}))",
             variable_names(&solver.vars),
             solver.show(&from),
             solver.show(&required)
-        ));
+        );
+        let message = plain.then(|| {
+            use crate::messages::msg;
+            let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain().simple();
+            let why = msg!("compiler.misc.inconvertible.types", printer.print(&from), printer.print(&required));
+            let why = msg!("compiler.misc.infer.no.conforming.assignment.exists", variable_names(&solver.vars), why);
+            let mut text = msg!("compiler.err.prob.found.req", why);
+            let mut clauses = WhereClauses::default();
+            clauses.simple_names = true;
+            clauses.formals(ctx.classes, Declaration(method.owner, Some(method.method)));
+            text.push_str(&clauses.render_plain(ctx.classes));
+            text
+        });
+        return Some((raw, message));
     }
     None
 }

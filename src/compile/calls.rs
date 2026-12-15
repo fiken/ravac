@@ -4648,25 +4648,29 @@ impl<'a> Context<'a, '_> {
         }
         if let [method] = &*methods
             && let Some(paren) = self.call_parens.last().copied().flatten()
-            && self.diagnostics.is_some()
-            && let Some(reason) = infer::check_phase_mismatch(
+            && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
+            && let Some((reason, plain)) = infer::check_phase_mismatch(
                 self,
                 method,
                 receiver_type,
                 args,
+                actual,
                 match context {
                     CallContext::Target(t) => Some(t),
                     _ => None,
                 },
             )
             .or_else(|| {
-                infer::unsolvable_callbacks(self, method, receiver_type, args).map(|(raw, _)| raw)
+                self.diagnostics.as_ref()?;
+                infer::unsolvable_callbacks(self, method, receiver_type, args).map(|(raw, _)| (raw, None))
             })
         {
-            self.case_error(
-                paren,
-                BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
-            )?;
+            let raw = || format!("compiler.err.prob.found.req: {reason}");
+            if let Some(message) = plain {
+                self.classes.plain_attr_error(paren, message, raw);
+            } else {
+                self.case_error(paren, BodyError::Invocation(raw()))?;
+            }
             return Ok(None);
         }
         if self.report_inapplicable(

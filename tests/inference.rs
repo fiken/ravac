@@ -6452,3 +6452,29 @@ class Guard {
         assert!(errors.contains("3 errors"), "{errors}");
     }
 }
+
+#[test]
+fn a_raw_projection_keeps_the_least_upper_bound_raw() {
+    let source = r#"import java.util.*;
+class Mix {
+    static class Box<T> {}
+    static <T> Box<T> merge(Box<? extends T> left, Box<? extends T> right) { return null; }
+    static void check(Box<ArrayList> raw, Box<List<?>> wild, Box<List> same, Box<List<String>> strings) {
+        var first = merge(raw, wild);
+        var second = merge(wild, raw);
+        var third = merge(wild, same);
+        var generic = merge(wild, strings);
+        Box<List> a = first, b = second, c = third;
+        Box<List<?>> d = generic;
+        Box<List<?>> invalid = third;
+    }
+    static void add(boolean flag, LinkedList<?> left, ArrayList right) {
+        var common = flag ? left : right;
+        common.add("x");
+    }
+}
+"#;
+    let errors = compare_diagnostics("lub-raw", &[("Mix.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 1);
+    assert!(errors.contains("Mix.Box<java.util.List>, Mix.Box<java.util.List<?>>"));
+}

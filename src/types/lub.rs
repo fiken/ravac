@@ -1,5 +1,11 @@
 use super::*;
 
+/// JLS 4.10.4 compares supertypes, not assignment conversions. A raw
+/// projection makes the merged type raw, even for an unbounded wildcard.
+pub(crate) fn lub_subtype(classes: &Classes<'_>, actual: &Type, bound: &Type) -> bool {
+    subtype_check(classes, actual, bound, None, false, true).unwrap_or(false)
+}
+
 pub(crate) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
     // javac takes no `lub` of a single type.
     if let [first, rest @ ..] = inputs
@@ -205,7 +211,7 @@ pub(crate) fn common_type(
             .collect::<Option<Vec<_>>>()?;
         if inputs
             .iter()
-            .all(|t| assignable(classes, t, &projections[0]).unwrap_or(false))
+            .all(|t| lub_subtype(classes, t, &projections[0]))
         {
             minimal.push(projections[0].clone());
             continue;
