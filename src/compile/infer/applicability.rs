@@ -948,7 +948,7 @@ pub(in crate::compile) fn invoked_methods<'a>(
 /// a nested call that constrains its lambda result?
 pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
-        return chain_argument(ctx, arg, ChainSite::Ordinary);
+        return chain_argument(ctx, arg, ChainSite::Branch);
     }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
@@ -1006,7 +1006,21 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
                 })
             });
         }
-        let [arg] = args.as_slice() else { return false };
+        // For <X> X first(X, X), a null sibling supplies no
+        // additional bound. Follow the remaining argument as for id.
+        let arg = match args.as_slice() {
+            [arg] => arg,
+            [arg, Expr::Null] | [Expr::Null, arg]
+                if solver.vars.len() == 1 && method.flags & VARARGS == 0
+                    && !method.raw_receiver && !method.fixed_parameters
+                    && sig.params.len() == 2 && sig.params.iter().all(|p| *p == sig.result)
+                    && solver.vars[result].upper.iter().all(is_object) =>
+            {
+                expr = arg;
+                continue;
+            }
+            _ => return false,
+        };
         if !matches!(mode, ChainResult::Nullary) && !method.raw_receiver && !method.fixed_parameters
             && method.flags & VARARGS == 0 && solver.vars.len() == 2
             && let [param] = sig.params.as_slice()
@@ -1300,6 +1314,7 @@ fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
 enum ChainSite<'a> {
     Ordinary,
     Identity,
+    Branch,
     Argument(&'a Type),
 }
 
@@ -1347,6 +1362,23 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let Some(formal) = sig.params.last() else { return false };
         let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
         let [param] = inputs.as_slice() else { return false };
+        // With a V -> U callback the input is the invocation result.
+        // Resolve its dependency cycle before accepting a non-array target.
+        if matches!(mode, ChainSite::Branch) && solver.vars.len() == 3 && ivar(param) == Some(r)
+            && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
+            && sig.params.first().and_then(ivar) == Some(input)
+            && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+            && specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    forwarded_chain_result(ctx, part, ChainResult::Identity(&lambda.params[0]))
+                        || forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                        || forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                })
+            })
+            && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
+        {
+            return chain_callback(ctx, args, &solver, &sig, r);
+        }
         if output != sig.result || !ivar(param).is_some_and(|i| i == input || i == mid) {
             return false;
         }
@@ -1373,6 +1405,10 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if !specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| {
                 simple_branch_result(ctx, part)
+                    || matches!(part, Expr::Call(_, _, args, None, _)
+                        if matches!(args.as_slice(), [_, Expr::Null] | [Expr::Null, _]))
+                        && (forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                            || forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0])))
                     || !ctx.generic_overload && solver.vars.len() == 3
                         && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
                         && fixed_factory(ctx, part, FactoryUse::Direct)
@@ -1658,7 +1694,10 @@ pub(super) fn arguments_applicable<'e>(
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             _ => matches!(resolution, Resolution::FixedBranch)
-                && solver.dependent_chain(nested_result) && chain_argument(ctx, arg, ChainSite::Ordinary),
+                && solver.dependent_chain(nested_result) && chain_argument(ctx, arg,
+                    if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) {
+                        ChainSite::Branch
+                    } else { ChainSite::Ordinary }),
         }
         && !fresh::FreshVariables::bounded(
             solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],

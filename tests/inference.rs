@@ -7308,3 +7308,50 @@ class Main {
 }
 "#);
 }
+
+#[test]
+fn a_switch_arm_with_a_callback_from_the_result_to_its_parent_constrains_overloads() {
+    let output = compare_program("inverse-branch-overload", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V inverse(T t, U u, Function<V,U> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(java.io.Serializable s) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(switch (flag ? 1 : 0) {
+            case 1 -> inverse(value(), null, x -> id(id(null)));
+            default -> null;
+        });
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+    assert_eq!(output, b"objectobject\n");
+}
+
+#[test]
+fn a_null_sibling_does_not_change_the_forwarded_lambda_result() {
+    let output = compare_program("forwarded-null-sibling", r#"package demo;
+import java.util.List;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object o) { return "object"; }
+    static String pick(List<?> s) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(link(value(), null, x -> flag ? first(text(), null) : null));
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false));
+    }
+}
+"#);
+    assert_eq!(output, b"objectobject\n");
+}
