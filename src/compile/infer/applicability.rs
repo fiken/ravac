@@ -1881,7 +1881,15 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // Resolve its dependency cycle before accepting a non-array target.
         // An identity wrapper carries that same constraint to the overload.
         if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ObjectPair { .. } | ChainSite::Identity)
-            && solver.vars.len() == 3
+            // With an extra unused variable, only carry this dependency
+            // through id when the sibling contributes its own fresh
+            // variable. A literal null can change overload applicability.
+            && (solver.vars.len() == 3 || wrapped && !ctx.generic_overload
+                && matches!(args.as_slice(), [_, Expr::Call(..), _])
+                && parent_callback_variables(ctx, &solver, &sig, args).is_some()
+                && matches!(specificity::lambda_results(lambda).as_slice(), [expr]
+                    if matches!(sole_non_null_result(expr), Some(part @ Expr::Call(_, _, items, None, _))
+                        if items.is_empty() && forwarded_chain_result(ctx, part, ChainResult::FixedNullary))))
             && ivar(param) == Some(r)
             && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
             && sig.params.first().and_then(ivar) == Some(input)

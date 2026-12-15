@@ -3,6 +3,42 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn identity_preserves_fresh_sibling_bounds_with_an_unused_variable() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(id(call(num(), any(), x -> flag ? sup() : null))));
+    }
+}"#;
+    assert_eq!(compare_program("identity-fresh-sibling", source), b"object\n");
+
+    let bad = r#"import java.util.function.Function;
+class Guard {
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static <X extends Comparable<? super X>> X a() { return null; }
+    static <X> X id(X x) { return x; }
+    static String pick(Object x) { return "object"; }
+    static String pick(int[] x) { return "array"; }
+    static String test() { return pick(id(call(a(), null, x -> a()))); }
+}"#;
+    let w = Workspace::new("identity-null-sibling");
+    std::fs::write(w.0.join("Guard.java"), bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).arg("Guard.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn a_free_fourth_variable_preserves_the_direct_callback_overload() {
     let source = r#"package demo;
 import java.util.List;
