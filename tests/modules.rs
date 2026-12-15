@@ -2759,3 +2759,31 @@ fn extra_module_declarations_suppress_warning_keys() {
         ],
     );
 }
+
+#[test]
+fn implicit_module_name_warnings_share_the_readers_warning_budget() {
+    let w = Workspace::new("implicit-module-warnings");
+    write(&w.0, "src/old1/module-info.java", "@Deprecated module old1 {}");
+    write(&w.0, "src/app2/module-info.java", "module app2 { requires old1; }");
+    let check = |label: &str, flags: &[&str]| {
+        let args = [&["--module-source-path", "src", "-m", "app2"][..], flags].concat();
+        compare(&w, label, &args)
+    };
+    let (ok, raw) = check("strict", &["-Werror"]);
+    assert!(!ok);
+    assert!(raw.contains("2 warnings"));
+    let (ok, raw) = check("limited", &["-Xmaxwarns", "1", "-Xlint:deprecation"]);
+    assert!(ok && raw.contains("poor.choice.for.module.name: old1"));
+    let (_, raw) = check("no-implicit", &["-implicit:none"]);
+    assert!(!raw.contains("poor.choice.for.module.name: old1"));
+
+    write(&w.0, "src/old1/module-info.java", r#"@SuppressWarnings("module") module old1 {}"#);
+    let (ok, raw) = check("suppressed", &[]);
+    assert!(ok && !raw.contains("poor.choice.for.module.name: old1"));
+
+    write(&w.0, "src/old1/module-info.java", "@Deprecated module old1 {}");
+    write(&w.0, "src/lib3/module-info.java", "module lib3 { requires old1; }");
+    write(&w.0, "src/app2/module-info.java", "module app2 { requires lib3; }");
+    let (ok, raw) = check("chain", &["-Xlint:deprecation", "-Xmaxwarns", "1"]);
+    assert!(ok && raw.contains("compiler.note.deprecated.filename"));
+}

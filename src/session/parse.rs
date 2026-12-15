@@ -754,7 +754,7 @@ impl ParseState {
             return Err(errors.join("\n"));
         }
         let siblings = module
-            .map(|m| m.deprecated_siblings(lookup, release, names, draw_diagnostics))
+            .map(|m| m.sibling_annotations(lookup, release, names, draw_diagnostics))
             .transpose()?.unwrap_or_default();
         let annotations = module
             .filter(|m| m.unit.declaration.annotated || m.unit.declaration.has_imports)

@@ -181,7 +181,7 @@ pub(crate) struct Report {
     pub deferred: Option<crate::lint::ModuleNotes>,
     dependency_warning: bool,
     /// Set when `-Werror` turns the warnings into a failure.
-    warnings_error: Option<String>,
+    warnings_error: Option<(usize, String)>,
 }
 
 impl Report {
@@ -219,22 +219,22 @@ impl Report {
     /// Prints the diagnostics and adds them to the counts of `lint`.
     pub fn print(&self, lint: &mut crate::lint::Lint) -> ExitCode {
         self.report_keys(&lint.expected);
-        for message in self
-            .errors
-            .iter()
-            .take(lint.error_limit.0.saturating_sub(lint.error_count))
-            .chain(
-                self.warnings
-                    .iter()
-                    .take(lint.warning_limit.0.saturating_sub(lint.warning_count)),
-            )
-        {
+        let errors = lint.error_limit.0.saturating_sub(lint.error_count);
+        for message in self.errors.iter().take(errors) {
             diagnosticln!("{message}");
         }
-        if let Some(message) = &self.warnings_error {
+        let limit = lint.warning_limit.0.saturating_sub(lint.warning_count);
+        let mut warnings = self.warnings.iter().take(limit);
+        if let Some((after, message)) = &self.warnings_error {
+            for warning in warnings.by_ref().take(*after) {
+                diagnosticln!("{warning}");
+            }
             lint.expected
                 .report(Some("compiler.err.warnings.and.werror"));
             diagnosticln!("{message}");
+        }
+        for warning in warnings {
+            diagnosticln!("{warning}");
         }
         lint.error_count += self.error_count();
         lint.warning_count += self.warnings.len();
@@ -254,6 +254,7 @@ pub(crate) struct Compilation<'a> {
     pub version: Option<&'a str>,
     pub source_roots: &'a [PathBuf],
     pub siblings: &'a [source_path::Selection],
+    pub emit_implicit: bool,
     pub graph: &'a Report,
 }
 
@@ -266,8 +267,25 @@ pub(crate) struct Checked<'a> {
 }
 
 impl<'a> Compilation<'a> {
+    // The explicit reader is run before its implicit dependencies. javac
+    // attributes their module declarations in dependency order, before
+    // the reader's members, and checks -Werror between declarations.
+    // Only combine names when the single reader itself will warn. A
+    // later dependency may otherwise have errors of its own which must
+    // precede its name warning, even with -Werror.
+    fn name_group(&self) -> Option<(&source_path::Selection, &[source_path::Selection])> {
+        let (root, dependencies) = self.siblings.split_last()?;
+        let unit = root.unit.as_ref()?;
+        (self.emit_implicit
+            && !root.implicit
+            && !unit.declaration.annotated
+            && unit.has_name_warning()
+            && dependencies.iter().all(|job| job.implicit))
+            .then_some((root, dependencies))
+    }
+
     /// An implicit dependency may not have a binary descriptor yet.
-    pub fn deprecated_siblings(
+    pub fn sibling_annotations(
         &self,
         lookup: &syntax::Lookup<'_>,
         release: u8,
@@ -275,17 +293,61 @@ impl<'a> Compilation<'a> {
         raw: bool,
     ) -> syntax::Result<HashMap<String, Box<syntax::Class>>> {
         let mut result = HashMap::default();
+        let collect_names = self.name_group().is_some_and(|(root, _)| root.name == self.unit.name());
         for job in self.siblings {
             let Some(unit) = job.unit.as_ref().filter(|u| u.declaration.annotated) else { continue };
-            if !self.unit.declaration.requires.iter().any(|r| r.module.name == job.name) {
+            if !(collect_names && job.implicit && unit.has_name_warning())
+                && !self.unit.declaration.requires.iter().any(|r| r.module.name == job.name)
+            {
                 continue;
             }
             let Ok(data) = unit.annotations(lookup, release, names, raw)? else { continue };
-            if data.host.annotations.iter().any(crate::annotation::Annotation::is_deprecated) {
-                result.insert(job.name.clone(), Box::new(data.host));
-            }
+            result.insert(job.name.clone(), Box::new(data.host));
         }
         Ok(result)
+    }
+
+    /// Return the position of the first -Werror check, if any dependency warns,
+    /// and how many name warnings the reader already counted for this descriptor.
+    fn check_names(
+        &self,
+        siblings: &HashMap<String, Box<syntax::Class>>,
+        suppressions: &crate::lint::SourceWarnings,
+        classes: &Classes<'_>,
+        lint: &crate::lint::Lint,
+        raw: bool,
+        report: &mut Report,
+    ) -> (Option<usize>, usize) {
+        if !lint.enabled(Category::Module, true) {
+            return (None, 0);
+        }
+        let mut first = None;
+        let mut names = Vec::new();
+        if let Some((root, dependencies)) = self.name_group() {
+            if root.name != self.unit.name() {
+                // Reserve the same slots for -Xmaxwarns without printing them twice.
+                let reserved = self.unit.poor_names(suppressions).count();
+                return (None, reserved);
+            }
+            for job in dependencies {
+                let Some(unit) = job.unit.as_deref().filter(|u| u.has_name_warning()) else {
+                    continue;
+                };
+                let scope = siblings.get(&job.name)
+                    .map(|host| crate::lint::SourceWarnings::descriptor_scope(host, classes))
+                    .unwrap_or_default();
+                unit.name_warnings(&scope, raw, &mut names);
+                if !names.is_empty() {
+                    first.get_or_insert(names.len());
+                }
+            }
+        }
+        self.unit.name_warnings(suppressions, raw, &mut names);
+        if lint.expected.active() {
+            report.keys.extend(names.iter().map(|_| "compiler.warn.poor.choice.for.module.name".into()));
+        }
+        report.warnings.splice(0..0, names);
+        (first, 0)
     }
 
     pub fn check(
@@ -359,6 +421,9 @@ impl<'a> Compilation<'a> {
             lint,
             raw,
         )?;
+        let (first_warning, reserved) =
+            self.check_names(&siblings, &suppressions, classes, lint, raw, &mut report);
+        let warning_count = lint.warning_count + reserved;
         let before_requires = report.warnings.len();
         let mut deferred = [false; 2];
         let mut reported = [false; 2];
@@ -370,6 +435,7 @@ impl<'a> Compilation<'a> {
             let name = &req.module.name;
             let offset = req.module.offset;
             let Some(removal) = siblings.get(name)
+                .filter(|host| host.annotations.iter().any(crate::annotation::Annotation::is_deprecated))
                 .map(|host| crate::lint::api::Deprecation::for_removal(&host.annotations, host, classes))
                 .or_else(|| modules.module(name).and_then(|m| m.deprecated))
             else { continue };
@@ -387,7 +453,7 @@ impl<'a> Compilation<'a> {
                 continue;
             }
             let k = usize::from(removal);
-            if enabled[k] && lint.warning_count + report.warnings.len() < lint.warning_limit.0 {
+            if enabled[k] && warning_count + report.warnings.len() < lint.warning_limit.0 {
                 let text = crate::lint::warn(raw, Some(category.name()), message, &[name]);
                 report.warnings.push(self.unit.located(offset, &text, raw));
                 report.keys.push(message.into());
@@ -409,7 +475,7 @@ impl<'a> Compilation<'a> {
                 && lint.report_reflective_preview(
                     &self.unit.path,
                     classes.source_level,
-                    lint.warning_count + report.warnings.len() < lint.warning_limit.0,
+                    warning_count + report.warnings.len() < lint.warning_limit.0,
                 )
             {
                 let msg = crate::lint::preview::reflective_message(&symbol, raw);
@@ -430,7 +496,8 @@ impl<'a> Compilation<'a> {
             report.dependency_warning = dependency_warnings > 0
                 && dependency_warnings == report.warnings.len()
                 && self.graph.warnings.is_empty();
-            report.warnings_error = Some(crate::lint::warnings_error(raw));
+            let after = first_warning.unwrap_or(report.warnings.len());
+            report.warnings_error = Some((after, crate::lint::warnings_error(raw)));
         }
         Ok(Checked {
             compilation: self,
@@ -562,6 +629,26 @@ pub(crate) fn located(path: &Path, text: &Translated, offset: usize, message: &s
 }
 
 impl ModuleUnit {
+    fn has_name_warning(&self) -> bool {
+        self.name().split('.').any(|name| name.ends_with(|c: char| c.is_ascii_digit()))
+    }
+
+    fn poor_names(&self, scope: &crate::lint::SourceWarnings) -> impl Iterator<Item = (&str, usize)> {
+        // javac's checkModuleName goes from the last component to the first.
+        let offsets = self.declaration.name_positions.iter().rev().copied();
+        self.name().rsplit('.').zip(offsets).filter(move |(name, offset)| {
+            name.ends_with(|c: char| c.is_ascii_digit())
+                && !scope.is_suppressed(Category::Module, *offset)
+        })
+    }
+
+    fn name_warnings(&self, scope: &crate::lint::SourceWarnings, raw: bool, out: &mut Vec<String>) {
+        for (name, offset) in self.poor_names(scope) {
+            let issue = Issue::PoorName(name.to_owned());
+            out.push(self.located(offset, &issue.warning("module", raw), raw));
+        }
+    }
+
     /// Finds the module declaration among `inputs` and takes it out of them.
     /// Without one, a `module-info.java` on an explicit source path is compiled too.
     pub fn locate(
@@ -949,30 +1036,6 @@ impl ModuleUnit {
         }
         let mut report = findings.report(lint.expected.active(), false);
         report.warnings.extend(service_warnings);
-        // javac's `checkModuleName` goes from the last name component to the first.
-        let components: Vec<_> = declaration
-            .name
-            .split('.')
-            .zip(&declaration.name_positions)
-            .collect();
-        let poor = components.iter().rev().filter(|(name, offset)| {
-            name.ends_with(|c: char| c.is_ascii_digit())
-                && lint.enabled(Category::Module, true)
-                && !suppressions.is_suppressed(Category::Module, **offset)
-        });
-        let poor: Vec<_> = poor
-            .map(|(name, offset)| {
-                let issue = Issue::PoorName((*name).to_owned());
-                if lint.expected.active() {
-                    let raw = issue.warning("module", true);
-                    if let Some(key) = crate::diagnostics::keys::Message::raw_key(&raw) {
-                        report.keys.push(key.into());
-                    }
-                }
-                self.located(**offset, &issue.warning("module", raw), raw)
-            })
-            .collect();
-        report.warnings.splice(0..0, poor);
         for (offset, issue) in misplaced {
             report
                 .errors
