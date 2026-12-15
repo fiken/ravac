@@ -3367,6 +3367,22 @@ impl<'a> Context<'a, '_> {
                 )
             });
         let param = recovered.as_ref().unwrap_or(param);
+        if matches!(check, ArgumentCheck::Invocation { .. })
+            && args.len() == 1
+            && !self.probing_types
+            && (self.pool.emitting || self.diagnostics.is_some())
+            && self.classes.missing_type(param)
+            && let [method] = &*methods
+            && !method.generic() && method.flags & VARARGS == 0 && method.name != "<init>"
+            && let Some(pos) = offset
+            // Overload pruning may already have discarded another viable
+            // descriptor, e.g. when the alternative is a varargs method.
+            && self.lookup_candidates(owner, receiver_type, &method.name, Some(1))
+                .is_ok_and(|all| all.len() == 1)
+            && self.report_missing_functional_target(method, param, arg, pos)?
+        {
+            return Ok(TypedArgument::Abort);
+        }
         Ok(TypedArgument::Type(
             if deferred && matches!(check, ArgumentCheck::Applicability) {
                 let compatible = match arg {

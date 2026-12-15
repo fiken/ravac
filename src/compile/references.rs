@@ -1326,8 +1326,13 @@ impl<'a> Context<'a, '_> {
         if self.probing_types || self.diagnostics.is_none() {
             return;
         }
+        self.check_untyped_lambda_body(lambda, inputs);
+    }
+
+    pub(super) fn check_untyped_lambda_body(&mut self, lambda: &Lambda, inputs: &[Type]) {
         let mut errors = vec![];
-        let mut pool = Pool::default();
+        let plain = self.diagnostics.is_none();
+        let mut pool = if plain { Pool::emitting() } else { Pool::default() };
         // A recovery descriptor has no return constraint and permits any thrown exception.
         let mut method = lambda_method(
             "<lambda>".into(),
@@ -1341,7 +1346,9 @@ impl<'a> Context<'a, '_> {
         probe.trace_resolution = self.trace_resolution;
         probe.lexical_method = self.lexical_method;
         probe.probing_types = false;
-        probe.diagnostics = Some(&mut errors);
+        if !plain {
+            probe.diagnostics = Some(&mut errors);
+        }
         probe.capture_context = CaptureKind::Lambda;
         probe.lambda_site = Some(lambda.offset);
         let inputs = if lambda.explicit_types.is_empty() {
@@ -1373,7 +1380,9 @@ impl<'a> Context<'a, '_> {
                 let _ = probe.block(stmts);
             }
         }
-        self.diagnostics.as_deref_mut().unwrap().append(&mut errors);
+        if let Some(out) = self.diagnostics.as_deref_mut() {
+            out.append(&mut errors);
+        }
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {

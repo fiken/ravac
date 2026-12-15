@@ -1411,3 +1411,39 @@ fn missing_argument_types_do_not_hide_later_errors() {
         &[],
     );
 }
+
+#[test]
+fn missing_functional_targets_preserve_lambda_body_diagnostics() {
+    let source = r#"class Test {
+    void f(p.Unknown x) {}
+    void g(Missing<String> x) {}
+    void overloaded(p.Unknown x) {}
+    void overloaded(Runnable... x) {}
+    void call() {
+        f(() -> 42);
+        g(() -> 42);
+        f(x -> x);
+        f(x -> { absent(); });
+        f(Integer::valueOf);
+        f(() -> absent());
+        overloaded(() -> { class Local {} new Local(); });
+    }
+}
+"#;
+    compare_diagnostics("missing-functional-target", &[("Test.java", source)], &[]);
+    let w = Workspace::new("plain-missing-functional-target");
+    fs::write(w.0.join("Test.java"), source).unwrap();
+    for flags in [&[][..], &["-Xdiags:verbose"]] {
+        let check = |mut compiler: std::process::Command| {
+            let output = compiler
+                .current_dir(&w.0)
+                .args(flags)
+                .arg("Test.java")
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(check(ravac()), check(jdk("javac")));
+    }
+}

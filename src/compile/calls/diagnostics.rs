@@ -2260,6 +2260,66 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_missing_functional_target(
+        &mut self,
+        method: &Candidate<'_>,
+        target: &Type,
+        arg: &Expr,
+        at: usize,
+    ) -> Result<bool> {
+        let Expr::Lambda(lambda) = arg else {
+            if !matches!(arg, Expr::MethodReference(..) | Expr::ArrayConstructor(..)) {
+                return Ok(false);
+            }
+            if self.classes.compiler_level < 25 {
+                self.report_reference_argument_errors(arg);
+            }
+            return Ok(true);
+        };
+        // The missing declaration prevents descriptor checks on a deferred
+        // lambda. A lambda with explicit inputs is checked at applicability.
+        if lambda.params.is_empty() || !lambda.explicit_types.is_empty() {
+            let name = if self.classes.compiler_level < 25 && matches!(target, Type::Parameterized(..)) {
+                "<any>"
+            } else {
+                let Some(name) = target.declared_name() else { return Ok(false); };
+                name
+            };
+            let simple = name.rsplit('/').next().unwrap();
+            if self.diagnostics.is_some() {
+                let Some(arg) = self.argument_display_position(at)(lambda.offset) else { return Ok(false); };
+                let symbol = name.replace('/', ".");
+                let reason = Inapplicable::deferred_argument(
+                    format!("(compiler.misc.not.a.functional.intf: {symbol})"), false,
+                );
+                let owner = method.symbol_owner();
+                let ty = TypePrinter::new(self.classes).print(&types::instance_type(self.classes, owner)?);
+                let kind = owner.diagnostic_kind();
+                let message = format!(
+                    "compiler.err.cant.apply.symbol: kindname.method, {}, {simple}, {arg}, kindname.{kind}, {ty}, {}",
+                    method.name, reason.reason,
+                );
+                self.case_error(at, BodyError::Invocation(message))?;
+            } else {
+                let reason = msg!("compiler.misc.not.a.functional.intf", simple);
+                if self.classes.compact_method_diagnostics {
+                    self.plain_call_error(at, msg!("compiler.err.prob.found.req", reason), "compiler.err.prob.found.req")?;
+                } else {
+                    let Some(found) = Self::supplier_text(lambda).filter(|_| lambda.params.is_empty())
+                        else { return Ok(false); };
+                    let owner = method.symbol_owner();
+                    let message = msg!("compiler.err.cant.apply.symbol", messages::kind(false, "method"),
+                        method.name, simple, found, messages::kind(false, owner.diagnostic_kind()),
+                        TypePrinter::new(self.classes).plain().class_name(&owner.name),
+                        msg!("compiler.misc.no.conforming.assignment.exists", reason));
+                    self.plain_call_error(at, message, "compiler.err.cant.apply.symbol")?;
+                }
+            }
+        }
+        self.check_untyped_lambda_body(lambda, &[]);
+        Ok(true)
+    }
+
     fn supplier_text(lambda: &Lambda) -> Option<String> {
         let LambdaBody::Value(value) = &lambda.body else { return None; };
         let mut expr = &value.expr;
