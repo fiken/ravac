@@ -3369,13 +3369,18 @@ fn array_targets_retry_the_dependent_input_unless_an_equality_fixes_it() {
     static <T,U extends T,V extends U> V pick(T t, U u) { return null; }
     static <T,U extends T,V extends U> V element(T t, U[] u) { return null; }
     static <T,U extends T,V extends U> V fixed(T t, U u, Class<U> type) { return null; }
+    static <T,U extends T,V extends U,W extends V,X extends W> X deep(T t, U u) { return null; }
+    static <T,U extends T,V extends U,W extends V> W middle(T t, U u, Class<V> type) { return null; }
+    Integer[] third() { return deep(null, new String[0]); }
+    Object[] pinned() { return middle(null, new String[0], Object.class); }
     Object[] first() { return pick(get(), new int[0]); }
     Integer[] second() { return element(null, new String[0][]); }
     String[][] valid() { return fixed(null, new String[0], Object.class); }
 }"#;
     let errors = compare_diagnostics("array-chain-target", &[("Bounds.java", source)], &[]);
-    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 2);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 3);
     assert!(errors.contains("compiler.misc.inconvertible.types: int[], U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[], U"));
     assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[]"));
     let workspace = common::Workspace::new("array-chain-plain");
     std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();

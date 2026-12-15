@@ -181,9 +181,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if !matches!(target, Type::Array(..)) { return None; }
         let r = ivar(result)?;
         if !self.vars[r].lower.is_empty() || !self.vars[r].eq.is_empty() { return None; }
-        let u = self.declared_parent(r)?;
+        let mut u = self.declared_parent(r)?;
+        // A deeper return chain may have unbound intermediates between
+        // the target and the variable fixed by the argument.
+        let mut chain = vec![false; self.vars.len()];
+        chain[r] = true;
+        loop {
+            let var = &self.vars[u];
+            if !var.eq.is_empty() || chain[u] { return None; }
+            if var.lower.iter().any(|b| ivar(b).and_then(|v| chain.get(v)) != Some(&true)) {
+                break;
+            }
+            chain[u] = true;
+            u = self.declared_parent(u)?;
+        }
         let t = self.declared_parent(u)?;
-        if !self.vars[u].eq.is_empty() { return None; }
         let mut lowers = self.vars[u].lower.iter().filter(|b| proper(b));
         let actual = lowers.next()?;
         if lowers.next().is_some() || !actual.reference() || *actual == Type::Null { return None; }
