@@ -1484,6 +1484,7 @@ pub(in crate::compile) fn linked_result_failure(
         && matches!(body, Expr::Call(None, _, child, None, _) if child.is_empty());
     let mut null_argument = false;
     let mut fixed_argument = None;
+    let mut forwarded_subtype = false;
     let subtype_result = if fixed_input && !direct_factory {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
@@ -1505,8 +1506,24 @@ pub(in crate::compile) fn linked_result_failure(
                 {
                     return None;
                 }
-                let scope = Declaration(wrapper.owner, Some(wrapper.method));
-                fixed_argument = Some((arg, forwarding.vars[0].name.clone(), scope));
+                if let Expr::Call(None, name, args, None, _) = arg {
+                    let (site, methods) = applicability::invoked_methods(ctx, None, name, args)?;
+                    let [inner] = methods.as_slice() else { return None };
+                    let mut nested = Solver::new(ctx.classes);
+                    let sig = nested.method_type(inner.owner, site.as_ref(), inner)?;
+                    let [parent] = sig.params.as_slice() else { return None };
+                    if nested.vars.len() != 2 || args.len() != 1
+                        || ivar(parent) != Some(0) || ivar(&sig.result) != Some(1)
+                        || nested.declared_parent(1) != Some(0)
+                        || !nested.vars[0].upper.iter().all(is_object)
+                    {
+                        return None;
+                    }
+                    forwarded_subtype = true;
+                } else {
+                    let scope = Declaration(wrapper.owner, Some(wrapper.method));
+                    fixed_argument = Some((arg, forwarding.vars[0].name.clone(), scope));
+                }
             }
             None
         } else {
@@ -1704,7 +1721,7 @@ pub(in crate::compile) fn linked_result_failure(
             return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
         for i in start..solver.vars.len() {
-            if !solver.vars[r].lower.contains(&inference(i)) {
+            if !forwarded_subtype && !solver.vars[r].lower.contains(&inference(i)) {
                 solver.vars[i].name.clear();
             }
         }

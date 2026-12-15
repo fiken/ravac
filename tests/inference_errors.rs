@@ -4269,3 +4269,21 @@ class Specific {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn forwarding_a_fresh_subtype_keeps_the_nested_parent_in_the_lambda_error() {
+    let source = r#"import java.util.function.Function;
+class Chain {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X t) { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> id(low(x)))); }
+}
+"#;
+    let errors = compare_diagnostics("forwarded-subtype-parent", &[("Chain.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.infer.no.conforming.assignment.exists: T,U,V,X,X,X,Y"));
+    assert!(errors.contains("2 errors"), "{errors}");
+}
