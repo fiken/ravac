@@ -3325,6 +3325,79 @@ pub(in crate::compile) fn supplier_target(
     if proper(&formal) && ctx.accepts_target(&args[1], &formal) { Some(formal) } else { None }
 }
 
+// A concrete input can fix T and U before checking a lambda that
+// returns <X,Y extends X> Y low(X x). Choosing X from x first can
+// conflict with V even though Y has no lower bounds. Recheck the
+// lambda against the driver's proper formal, without guessing T.
+pub(in crate::compile) fn proper_callback_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    prefix: &[Type],
+) -> Option<Type> {
+    let index = prefix.len();
+    let first = prefix.first()?;
+    if method.flags & VARARGS != 0 || index + 1 != args.len()
+        || !matches!(&args[..index], [_] | [_, Expr::Null])
+        || !implicit_lambda(&args[index])
+        // Array and parameterized bounds can conflict independently
+        // of the lambda (e.g. List<String> and Collection<? super Integer>).
+        || !(first.numeric() || matches!(first, Type::Object(_) | Type::Null | Type::Boolean))
+        || !target.direct_arguments().iter().all(Type::unbounded_wildcard)
+        || matches!(&args[0], Expr::Call(..)) || poly_argument(ctx, &args[0])
+    {
+        return None;
+    }
+    let Expr::Lambda(lambda) = &args[index] else { return None };
+    let results = specificity::lambda_results(lambda);
+    let [result] = results.as_slice() else { return None };
+    let Expr::Call(None, name, inner, None, _) = sole_non_null_result(result)? else { return None };
+    let [arg] = inner.as_slice() else { return None };
+    match arg {
+        Expr::Call(_, _, a, None, _) if a.is_empty() => (),
+        Expr::Call(..) => return None,
+        _ if poly_argument(ctx, arg) => return None,
+        _ => (),
+    }
+    let mut outer = Solver::new(ctx.classes);
+    let sig = outer.method_type(method.owner, receiver, method)?;
+    let r = ivar(&sig.result)?;
+    let u = outer.declared_parent(r)?;
+    let t = outer.declared_parent(u)?;
+    let (_, inputs, output) = ctx.functional_signature(sig.params.last()?).ok()?;
+    if outer.vars.len() != 3 || ivar(sig.params.first()?) != Some(t)
+        || index == 2 && sig.params.get(1).and_then(ivar) != Some(u)
+        || !outer.vars[t].upper.iter().all(is_object)
+        || !matches!(inputs.as_slice(), [input] if ivar(input) == Some(t) || ivar(input) == Some(u))
+        || output != sig.result
+    {
+        return None;
+    }
+    let (site, methods) = invoked_methods(ctx, None, name, inner)?;
+    let [callee] = methods.as_slice() else { return None };
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(callee.owner, site.as_ref(), callee)?;
+    let x = ivar(sig.params.first()?)?;
+    let y = ivar(&sig.result)?;
+    if callee.flags & VARARGS != 0 || solver.vars.len() != 2 || x == y
+        || !solver.vars[x].upper.iter().all(is_object)
+        || !solver.vars[y].upper.iter().all(|b| is_object(b) || ivar(b) == Some(x))
+    {
+        return None;
+    }
+    // Different inherited instantiations of the same generic type
+    // still require joint inference for the input and result.
+    if outer.generic_supertypes(first).iter().any(|name| {
+        outer.supertype(target, name).is_some_and(|t| outer.supertype(first, name).as_ref() != Some(&t))
+    }) {
+        return None;
+    }
+    let formal = driver_argument_target(ctx, method, receiver, args, target, index)?;
+    ctx.accepts_target(&args[index], &formal).then_some(formal)
+}
+
 /// The formal of `args[index]` instantiated by the driver (JLS 18.5.2), or by the equality
 /// bounds it reached when invocation type inference fails.
 pub(in crate::compile) fn driver_argument_target(

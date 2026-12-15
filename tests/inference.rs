@@ -6898,6 +6898,79 @@ class Main {
 }
 
 #[test]
+fn fixed_lambda_inputs_allow_independent_result_inference() {
+    let output = compare_program(
+        "fixed-lambda-inputs",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return f.apply(t); }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(1, null, x -> low("s"))));
+        System.out.println(pick(deep("s", null, x -> low(2L))));
+        for (boolean flag : new boolean[] {true, false}) {
+            System.out.println(pick(flag ? link(1, null, x -> consume(num())) : null));
+            System.out.println(pick(deep(1, null, x -> { return flag ? low("s") : null; })));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"integer\nobject\ninteger\ninteger\ninteger\ninteger\n");
+}
+
+#[test]
+fn fixed_lambda_inputs_reject_unrelated_array_bounds() {
+    let workspace = Workspace::new("fixed-lambda-inputs-array");
+    let source = workspace.0.join("Test.java");
+    std::fs::write(&source, r#"import java.util.function.Function;
+class Test {
+    static <T,U extends T,V extends U> V deep(T t, U u, Function<T,V> f) { return f.apply(t); }
+    static <X,Y extends X> Y low(X x) { return null; }
+    Runnable invalid() { return deep(new int[0], null, x -> low("s")); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn fixed_lambda_inputs_reject_conflicting_collection_bounds() {
+    let workspace = Workspace::new("fixed-lambda-inputs-wildcard");
+    let source = workspace.0.join("W.java");
+    std::fs::write(&source, r#"import java.util.*;
+import java.util.function.Function;
+class W {
+    interface S extends List<String> {}
+    interface I extends List<Integer> {}
+    static <T> T id(T x) { return x; }
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V apply(T t, U u, Function<U,V> f) { return null; }
+    I inherited() { return id(apply((S)null, null, x -> low(rec()))); }
+    static <T,U extends T,V extends U> V link(T t,U u,Function<? super U,? extends V> f) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    Collection<? super Integer> invalid() { return link((Set<?>)null, null, x -> consume(num())); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(errors.matches("upper.bounds:").count(), 2, "{errors}");
+    }
+}
+
+#[test]
 fn recursive_interface_results_keep_the_object_overload_across_branches() {
     let output = compare_program(
         "recursive-interface-branches",

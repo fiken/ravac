@@ -3197,7 +3197,7 @@ impl<'a> Context<'a, '_> {
                                     self, method, receiver_type, args, target, index,
                                 ).or_else(|| infer::supplier_target(self, method, receiver_type, args, target));
                             }
-                            None
+                            infer::proper_callback_target(self, method, receiver_type, args, target, &actual)
                         }).or_else(|| infer_target(None))
                     }
                     _ => joint_target().or_else(|| infer_target(None)),
