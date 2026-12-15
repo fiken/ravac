@@ -1078,6 +1078,67 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 }
 
+// For <T, U extends T, V extends U>, resolving an implicit callback
+// from U or V to U can lose the target on V. Check the fresh bounds
+// in declaration order before using a standalone argument type.
+pub(in crate::compile) fn chain_target_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<(Type, String)> {
+    // An argument of the input call, including a deferred lambda, may
+    // supply a lower bound through another lifted variable.
+    if !matches!(args, [Expr::Call(_, _, inner, None, _), lambda]
+        if inner.is_empty() && implicit_lambda(lambda))
+        || !method.generic() || method.fixed_parameters || is_object(target)
+        || !proper(target) || target.contains_variable(&|_| true)
+    {
+        return None;
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let r = ivar(&result)?;
+    let own = solver.vars.len();
+    let [first, last] = params.as_slice() else { return None; };
+    let mid = solver.declared_parent(r)?;
+    let input = solver.declared_parent(mid)?;
+    if ivar(first) != Some(input) || !(input < mid && mid < r)
+        || !solver.vars[input].upper.iter().all(is_object)
+        || solver.vars[mid].upper.len() != 1 || solver.vars[r].upper.len() != 1
+    {
+        return None;
+    }
+    let (_, inputs, output) = ctx.functional_signature(last).ok()?;
+    if ivar(&output) != Some(mid)
+        || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r))
+    {
+        return None;
+    }
+    // A concrete lower bound fixes the input before the callback is
+    // attributed. Only an unresolved recursive input needs fresh bounds.
+    solver.argument(ctx, &args[0], first)?;
+    if !solver.deferred.is_empty() {
+        return None;
+    }
+    if !solver.vars[input].lower.iter().filter_map(ivar).any(|x| {
+        let v = &solver.vars[x];
+        x >= own && v.recursive_upper(x) && v.lower.is_empty() && v.eq.is_empty()
+    }) {
+        return None;
+    }
+    solver.incorporate_declared(0..own)?;
+    solver.return_compatible(&result, target).ok()?;
+    if !solver.vars[r].has_upper_target()
+        || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()])
+    {
+        return None;
+    }
+    solver.failure = Some((r, Bound::Upper, Bound::Upper));
+    Some((solver.named(&result), solver.format_failure(false, ctx.diagnostics.is_none())?))
+}
+
 pub(in crate::compile) fn unresolved_lambda_error(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,

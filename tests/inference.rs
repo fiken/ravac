@@ -5497,3 +5497,60 @@ class Nested {
     assert_eq!(errors.matches("compiler.misc.infer.varargs.argument.mismatch").count(), 1);
     assert_eq!(errors.matches("compiler.err.cant.apply.symbol").count(), 1);
 }
+
+#[test]
+fn recursive_callback_bounds_are_checked_against_fixed_targets() {
+    let source = r#"import java.util.function.*;
+class T {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<V,U> f) { return null; }
+    static <T,U extends T,V extends U> V both(T t, BiFunction<U,V,U> f) { return null; }
+    static void pick(CharSequence s) {}
+    void test(boolean flag) {
+        CharSequence x = call(num(), v -> flag ? consume("s") : null);
+        pick(call(num(), v -> flag ? consume("s") : null));
+        String y = both(num(), (u,v) -> u);
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-callback-targets", &[("T.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 3);
+    let workspace = Workspace::new("recursive-callback-targets-plain");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    let compile = |mut compiler: std::process::Command| {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(compile(ravac()), compile(common::jdk("javac")));
+}
+
+#[test]
+fn callback_targets_respect_constrained_inputs_and_reversed_bounds() {
+    let output = compare_program(
+        "constrained-callback-inputs",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Number & Comparable<X>> X value(X x) { return x; }
+    static <X extends Comparable<X>> X from(Function<String,X> f) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<V,U> f) { return null; }
+    static <T extends Number,U extends T,V extends U> V bounded(T t, Function<U,U> f) { return null; }
+    static <V extends U,U extends T,T> V reverse(T t, Function<V,U> f) { return null; }
+    static <X extends CharSequence & Comparable<X>> X str() { return null; }
+    static <A> A first(A a, A b) { return a; }
+    static void pick(Integer v) { System.out.println(v); }
+    public static void main(String[] args) {
+        pick(call(value(1), x -> null));
+        Integer a = call(from(x -> 1), x -> null);
+        Number b = bounded(num(), x -> null);
+        java.io.Serializable c = reverse(num(), x -> null);
+        Runnable d = call(first(str(), "s"), x -> x);
+        System.out.println(a + ":" + b + ":" + c + ":" + d);
+    }
+}"#,
+    );
+    assert_eq!(output, b"null\nnull:null:null:null\n");
+}

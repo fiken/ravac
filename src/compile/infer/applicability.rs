@@ -42,7 +42,7 @@ pub(in crate::compile) fn more_specific(
 }
 
 impl Solver<'_, '_, '_> {
-    fn declared_parent(&self, i: usize) -> Option<usize> {
+    pub(super) fn declared_parent(&self, i: usize) -> Option<usize> {
         let var = &self.vars[i];
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }

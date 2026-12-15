@@ -2226,6 +2226,68 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_chain_target_failure(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+    ) -> Result<bool> {
+        // A single fixed parameter supplies the target directly. Report
+        // the failure at the enclosing selector, as for other stuck lambdas.
+        if let [arg @ Expr::Call(site, name, inner, None, _)] = args
+            && matches!(inner.as_slice(), [Expr::Call(_, _, input, None, _), Expr::Lambda(_)] if input.is_empty())
+            && let Some(at) = offset
+            && !method.generic() && method.flags & VARARGS == 0
+            && let [target] = method.params.as_slice()
+            && !infer::is_object(target)
+            && let Some((ty, methods)) = infer::invoked_methods(self, site.as_deref(), name, inner)
+            && let [callee] = methods.as_slice()
+            && let Some((actual, reason)) =
+                infer::chain_target_failure(self, callee, ty.as_ref(), inner, target)
+        {
+            if self.diagnostics.is_none() {
+                if self.classes.compact_method_diagnostics {
+                    let text = messages::text("compiler.err.prob.found.req", &[&reason]);
+                    self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                } else {
+                    self.report_plain_callback_result(method, args, 0, target, &actual, &reason, "")?;
+                }
+            } else {
+                let argument = Argument {
+                    expr: Some(arg),
+                    ty: Some(actual),
+                    nested_error: Some(Inapplicable::deferred_argument(reason, false)),
+                    ..Default::default()
+                };
+                let Some(message) = self.inapplicable_message(
+                    owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+                )? else { return Ok(false) };
+                self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+            }
+            return Ok(true);
+        }
+        // An argument to a generic method may still acquire new bounds
+        // from its siblings. Leave it to enclosing inference.
+        if self.argument_selector.is_none()
+            && let CallContext::Target(target) = context
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && let Some((_, reason)) =
+                infer::chain_target_failure(self, method, receiver.ty(), args, target)
+        {
+            if self.diagnostics.is_none() {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason]);
+                self.classes.plain_attr_error(paren, text, || "compiler.err.prob.found.req".into());
+            } else {
+                self.case_error(paren, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(super) fn report_nested_callback_bounds(
         &mut self,
         owner: &'a Class,

@@ -4317,6 +4317,12 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(None);
         }
+        if self.pool.emitting && !self.probing_types
+            && let [method] = &*methods
+            && self.report_chain_target_failure(owner, receiver, method, original, context, offset)?
+        {
+            return Ok(None);
+        }
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check)?;
         Ok(selected.map(|call| call.attach(methods)))
     }
