@@ -3990,7 +3990,10 @@ class Test {
     let identity = source.replace("<X,Y extends X> X extra", "<X> X extra");
     let errors = compare_diagnostics("proper-input-identity", &[("Test.java", &identity)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
-    for source in [source, identity.as_str()] {
+    let direct = source.replace("flag ? call", "call").replace(" : null);", ");");
+    let errors = compare_diagnostics("proper-input-direct", &[("Test.java", &direct)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
+    for source in [source, identity.as_str(), direct.as_str()] {
         let workspace = common::Workspace::new("proper-input-branch-plain");
         std::fs::write(workspace.0.join("Test.java"), source).unwrap();
         let run = |mut compiler: std::process::Command| {
