@@ -3,6 +3,34 @@ mod common;
 use common::{Workspace, compare_diagnostics, compare_program, ravac, success};
 
 #[test]
+fn unchecked_invocations_include_plain_null_and_declared_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+    static <X,Y extends X> void use(List<Y> values, X x) {}
+    static <T> void copy(List<T> list, List<T> other) {}
+    static Comparable test(List raw, List<?> unknown) {
+        use(raw, null);
+        copy(raw, unknown);
+        return call(fixed(), null, x -> id(num()));
+    }
+}"#;
+    let dir = Workspace::new("unchecked-plain-null");
+    std::fs::write(dir.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = success(compiler.current_dir(&dir.0).args(["-Xlint:unchecked", "Test.java"]));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let expected = run(common::jdk("javac"));
+    assert!(expected.contains("<null>") && expected.contains("where Y,X"));
+    assert_eq!(run(ravac()), expected);
+}
+
+#[test]
 fn unchecked_intersection_casts_follow_the_last_bound() {
     let source = r#"class C {
         static class S {}

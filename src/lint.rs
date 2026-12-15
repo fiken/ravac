@@ -214,7 +214,7 @@ impl Warning {
             WarningKind::RawCall { order, .. } | WarningKind::InexactVarargs(_, order) => {
                 (*order, *order, 0)
             }
-            WarningKind::Assignment(_, _, end)
+            WarningKind::Assignment(_, _, end, _)
             | WarningKind::Array(_, end)
             | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
             WarningKind::Cast(_, _, end) | WarningKind::RedundantCast(_, end) => {
@@ -301,7 +301,7 @@ pub(crate) enum WarningKind {
     RawType(String, Vec<RawAnnotation>),
     Cast(Type, Type, usize),
     RedundantCast(Type, usize),
-    Assignment(Type, Type, usize),
+    Assignment(Type, Type, usize, Option<WarningMethod>),
     /// Element type and the offset whose lint scope applies (javac checks the method's).
     Varargs(Type, usize),
     Array(Type, usize),
@@ -326,6 +326,7 @@ pub(crate) enum WarningKind {
     },
     UncheckedCall {
         end: usize,
+        declaration: Option<WarningMethod>,
         name: String,
         formals: Vec<Type>,
         actuals: Vec<Type>,
@@ -667,6 +668,35 @@ impl Category {
     }
 }
 
+/// The called declaration, shared with unchecked conversions of its arguments.
+#[derive(Clone)]
+pub(crate) struct WarningMethod(std::rc::Rc<(String, usize)>);
+
+impl WarningMethod {
+    pub(crate) fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
+        let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
+        Some(Self(std::rc::Rc::new((owner.name.clone(), index))))
+    }
+
+    fn clauses<'a>(
+        &self,
+        classes: &'a Classes<'_>,
+        types: impl Iterator<Item = &'a Type>,
+        simplify: bool,
+    ) -> String {
+        use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+        let (name, index) = &*self.0;
+        let Some(owner) = classes.find(name).ok().flatten() else { return String::new() };
+        let Some(method) = owner.methods.get(*index) else { return String::new() };
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = simplify;
+        for ty in types {
+            clauses.visit(classes, ty, Declaration(owner, Some(method)));
+        }
+        clauses.render_plain(classes)
+    }
+}
+
 impl WarningKind {
     /// The classes of the message's arguments, as javac's rich formatter collects them.
     pub(crate) fn names(&self, classes: &Classes<'_>) -> crate::diagnostics::names::SimpleNames {
@@ -678,7 +708,7 @@ impl WarningKind {
             | Self::RedundantSafeVarargs(ty)
             | Self::Array(ty, _)
             | Self::Varargs(ty, _) => names.add(classes, ty),
-            Self::Cast(source, target, _) | Self::Assignment(source, target, _) => {
+            Self::Cast(source, target, _) | Self::Assignment(source, target, _, _) => {
                 names.add(classes, source);
                 names.add(classes, target);
             }
@@ -1064,12 +1094,20 @@ impl WarningKind {
             }
             Self::UncheckedCall {
                 name,
+                declaration,
                 formals,
                 actuals,
                 owner,
                 kind: owner_kind,
                 ..
             } => {
+                let mut suffix = String::new();
+                if !raw {
+                    printer = printer.plain();
+                    if let Some(method) = declaration {
+                        suffix = method.clauses(classes, formals.iter().chain(actuals), simplify);
+                    }
+                }
                 let [formals, actuals] = [formals, actuals].map(|types| {
                     if types.is_empty() {
                         return crate::messages::diag!(raw, "compiler.misc.no.args").into();
@@ -1095,7 +1133,7 @@ impl WarningKind {
                 } else {
                     class_name(owner)
                 };
-                return Some(warn(
+                let mut message = warn(
                     raw,
                     Some("unchecked"),
                     "compiler.warn.unchecked.meth.invocation.applied",
@@ -1107,7 +1145,9 @@ impl WarningKind {
                         &crate::messages::kind(raw, owner_kind),
                         &owner,
                     ],
-                ));
+                );
+                message.push_str(&suffix);
+                return Some(message);
             }
             Self::Varargs(ty, _) => {
                 let ty = printer.print(ty);
@@ -1119,17 +1159,21 @@ impl WarningKind {
                 ));
             }
             Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type"),
-            Self::Assignment(source, target, _) => (source, target, "unchecked.assign"),
+            Self::Assignment(source, target, _, _) => (source, target, "unchecked.assign"),
         };
         let from = printer.print(source);
         let to = printer.print(target);
         let reason = frag!(raw, &format!("compiler.misc.{key}"));
-        Some(warn(
+        let mut message = warn(
             raw,
             Some("unchecked"),
             "compiler.warn.prob.found.req",
             &[&reason, &from, &to],
-        ))
+        );
+        if !raw && let Self::Assignment(_, _, _, Some(method)) = self {
+            message.push_str(&method.clauses(classes, [target, source].into_iter(), simplify));
+        }
+        Some(message)
     }
 }
 

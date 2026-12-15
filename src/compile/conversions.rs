@@ -178,7 +178,7 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order),
+                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order, None),
                 });
         }
         Ok(())

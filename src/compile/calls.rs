@@ -845,11 +845,13 @@ impl<'a> Candidate<'a> {
                     .map(|(_, t)| t.clone())
                     .collect()
             });
+        let declaration = crate::lint::WarningMethod::new(method.owner, method.method);
         let mut warnings = classes.warnings.borrow_mut();
         warnings.push(Warning {
             offset,
             kind: WarningKind::UncheckedCall {
                 end,
+                declaration: declaration.clone(),
                 name: method.name.clone(),
                 formals: declared.clone(),
                 actuals: actual.iter().map(shown_argument).collect(),
@@ -877,7 +879,7 @@ impl<'a> Candidate<'a> {
             if types::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end),
+                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end, declaration.clone()),
                 });
             }
         }
