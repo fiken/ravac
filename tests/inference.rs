@@ -3,6 +3,26 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn empty_varargs_callback_preserves_fresh_bounds_during_overload_resolution() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<S> {}
+    static <X extends Comparable<X> & Runnable> X up() { return null; }
+    static <X> X any() { return null; }
+    static <X> X value(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Self<?> x) { return "specific"; }
+    static String pick(Object x) { return "base"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(up(), any(), x -> { return value(); })));
+        System.out.println(pick(call(up(), any(), x -> value())));
+    }
+}"#;
+    assert_eq!(compare_program("callback-array-selection", source), b"base\nbase\n");
+}
+
+#[test]
 fn empty_varargs_array_preserves_the_erasure_of_a_fresh_callback_result() {
     let source = r#"package demo;
 import java.util.function.Function;

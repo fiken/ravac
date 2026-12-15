@@ -1629,7 +1629,7 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
     let mut results = specificity::lambda_results(lambda).into_iter().filter(|e| !matches!(e, Expr::Null));
     let mut leaf = sole_non_null_result(results.next()?)?;
     if results.next().is_some() { return None; }
-    if let Expr::Call(_, _, args, None, _) = leaf
+    if let Expr::Call(None, _, args, None, _) = leaf
         && let [child @ Expr::Call(_, _, tail, None, _)] = args.as_slice()
         && tail.is_empty() && identity_method(ctx, leaf)
     {
@@ -1665,6 +1665,18 @@ fn independent_parent_callback(
         || recursive_factory(ctx, first).is_none()
     {
         return false;
+    }
+    // For a single returned invocation the variable cannot influence
+    // the result through another statement in the lambda.
+    let direct = match &lambda.body {
+        LambdaBody::Value(value) => Some(&value.expr),
+        LambdaBody::Block(body) => match body.as_slice() {
+            [Statement { kind: Stmt::Return { value: Some(value), .. }, .. }] => Some(&value.expr),
+            _ => None,
+        },
+    };
+    if let Some(Expr::Call(..)) = direct && returned_varargs(ctx, lambda).is_some() {
+        return true;
     }
     let mut seen = false;
     specificity::lambda_results(lambda).iter().all(|result| {
