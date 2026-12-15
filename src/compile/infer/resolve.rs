@@ -406,6 +406,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<Vec<Type>> {
+        self.solve_with_trace(resolve_lower_dependencies, lower.map(ResolutionTrace::Lower))
+    }
+
+    // Retain a conflict on a lifted array bound when diagnosing a fixed
+    // invocation. The arguments themselves still get their recovery types.
+    pub(super) fn solve_for_target(
+        &mut self,
+        method: &calls::Candidate<'_>,
+        target: &Type,
+        pending: &mut bool,
+    ) -> Option<Vec<Type>> {
+        let array = method.flags & VARARGS == 0 && target.direct_arguments().iter().any(|t| {
+            matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
+        });
+        self.solve_with_trace(false, array.then_some(ResolutionTrace::PendingArray(pending)))
+    }
+
+    fn solve_with_trace(
+        &mut self,
+        resolve_lower_dependencies: bool,
+        trace: Option<ResolutionTrace<'_>>,
+    ) -> Option<Vec<Type>> {
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
@@ -419,7 +441,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         let all = (0..self.vars.len()).collect();
-        self.solve_set_with_lower(all, resolve_lower_dependencies, lower)?
+        self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?
             .into_iter()
             .collect()
     }
@@ -617,18 +639,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
     ) -> Option<Vec<Option<Type>>> {
-        self.solve_set_with_lower(remaining, resolve_lower_dependencies, None)
+        self.solve_set_with_trace(remaining, resolve_lower_dependencies, None)
     }
 
     /// A nested callback can contribute a lower bound to a node that
     /// javac rolls back when it cannot solve a recursive upper bound.
     /// Keep the failed conversion for the invocation check.
-    fn solve_set_with_lower(
+    fn solve_set_with_trace(
         &mut self,
         mut remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
-        mut lower: Option<&mut Option<LowerConflict>>,
+        trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Option<Type>>> {
+        let (mut lower, pending) = match trace {
+            Some(ResolutionTrace::Lower(lower)) => (Some(lower), None),
+            Some(ResolutionTrace::PendingArray(pending)) => (None, Some(pending)),
+            None => (None, None),
+        };
         // Check the original bounds before substitution makes a resolved
         // variable indistinguishable from a concrete exception argument.
         let mut throws_parents = Vec::new();
@@ -923,7 +950,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, rest)) = &before {
                     let set = solver.cycle(batch[0], rest);
-                    if solver.applicability_only && solver.pending_array_bound(bad, batch[0], &set) {
+                    if (solver.applicability_only || pending.is_some())
+                        && let Some(i) = solver.pending_array_bound(bad, batch[0], &set)
+                    {
+                        if let Some(failed) = pending {
+                            *failed = true;
+                            *self = solver.clone();
+                            self.report_pending_array(i, bad);
+                        }
                         return None;
                     }
                     if let Ok((solver, saved)) = solver.clone().uninferred_cycle(
@@ -1155,18 +1189,34 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // variables satisfy X <: A <: Y. If instantiating Y conflicts with
     // an array target on A, javac retries the node in reverse discovery
     // order. A still pending when X is bounded has no glb with the array.
-    fn pending_array_bound(&self, a: usize, y: usize, set: &[usize]) -> bool {
+    fn pending_array_bound(&self, a: usize, y: usize, set: &[usize]) -> Option<usize> {
         let array = |var: &Var| var.upper.iter().any(|t| matches!(t, Type::Array(..)) && proper(t));
         let var = &self.vars[a];
         if !array(var) || var.lower.is_empty() || !set.contains(&a)
             || !var.upper.iter().skip(var.declared_upper_count).any(|t| ivar(t) == Some(y))
         {
-            return false;
+            return None;
         }
-        self.node_order(set).into_iter().rev().take_while(|&i| i != a).any(|x| {
+        self.node_order(set).into_iter().rev().take_while(|&i| i != a).find(|&x| {
             let input = &self.vars[x];
             input.upper.contains(&inference(a)) && input.upper.contains(&inference(y)) && array(input)
         })
+    }
+
+    // javac lists the pending variable before its other inferred
+    // variable bounds, directly after the conflicting array.
+    fn report_pending_array(&mut self, i: usize, parent: usize) {
+        let var = &mut self.vars[i];
+        let mut bounds = var.upper.to_vec();
+        if let Some(inferred) = bounds.get_mut(var.declared_upper_count..)
+            && let Some(start) = inferred.iter().position(|u| ivar(u) == Some(parent))
+        {
+            let vars = &mut inferred[start..];
+            let n = vars.iter().take_while(|u| ivar(u).is_some()).count();
+            vars[..n].rotate_left(1);
+            var.upper = bounds.into();
+        }
+        self.failure = Some((i, Bound::Upper, Bound::Upper));
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {
@@ -1688,6 +1738,11 @@ type NoGlb = (usize, Option<Vec<Type>>);
 
 /// Variable index, proper lower bound and incompatible fresh instantiation.
 type LowerConflict = (usize, Type, Type);
+
+enum ResolutionTrace<'a> {
+    Lower(&'a mut Option<LowerConflict>),
+    PendingArray(&'a mut bool),
+}
 
 /// Why `uninferred_cycle` failed.
 enum Uninferred {

@@ -485,7 +485,16 @@ impl Context<'_, '_> {
                 && let Some(offset) = offset.filter(|o| self.target_errors.contains_key(o))
                 && let Some(Expr::Call(base, name, args, None, _)) = expr
                 && let Some((site, methods)) = infer::invoked_methods(self, base.as_deref(), name, args)
-                && let [method] = methods.as_slice()
+                && let Some(method) = (match methods.as_slice() {
+                    [method] => Some(method),
+                    [_, _, ..] if forced && to.direct_arguments().iter().any(|t| {
+                        matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
+                    }) => match self.applicable_overload(site.as_ref(), &methods, args) {
+                        Ok(Some((index, _, None))) => Some(&methods[index]),
+                        _ => None,
+                    },
+                    _ => None,
+                })
                 && method.flags & VARARGS == 0
                 && let Some((reason, suffix)) = infer::nested_target_error(
                     self, method, site.as_ref(), args, to, infer::InvocationPhase::Selected { expanded: false },

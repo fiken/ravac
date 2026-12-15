@@ -6220,3 +6220,26 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nbox\nbox\nbox\n");
 }
+
+#[test]
+fn pending_array_upper_bound_reports_original_variables() {
+    let source = r#"class T {
+    static class Box<A> {}
+    static <A> Box<A> take(A a, Box<? super A> b) { return null; }
+    static <A> Box<A> take(A[] a, Number b) { return null; }
+    static <X> X any() { return null; }
+    static <X> Box<X> box(X x) { return null; }
+    Box<? extends String[]> test() { return take(any(), box(1)); }
+}"#;
+    let errors = compare_diagnostics("pending-array-upper", &[("T.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+    let workspace = Workspace::new("pending-array-upper-plain");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source).unwrap();
+    let compile = |mut compiler: std::process::Command| {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(compile(ravac()), compile(common::jdk("javac")));
+}

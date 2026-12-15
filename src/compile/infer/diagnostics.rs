@@ -1866,12 +1866,13 @@ pub(in crate::compile) fn nested_target_error(
     {
         return Some((reason, String::new()));
     }
+    let mut pending = false;
     if solver.return_compatible(&result, target).is_ok() {
         if matches!(phase, InvocationPhase::BeforeDeferred) {
             return None;
         }
         solver.reduce_deferred(ctx);
-        if solver.solve().is_some() {
+        if solver.solve_for_target(method, target, &mut pending).is_some() {
             return None;
         }
     } else if let Some((i, kind, Bound::Lower)) = solver.failure {
@@ -1911,8 +1912,8 @@ pub(in crate::compile) fn nested_target_error(
         }
     }
     if ctx.diagnostics.is_none() {
-        let (a, _, Bound::Lower) = solver.failure? else { return None };
-        if a >= own {
+        let (a, _, second) = solver.failure?;
+        if !pending && (a >= own || second != Bound::Lower) {
             return None;
         }
         solver.trace.as_mut()?.methods = solver.origins.take()?;
@@ -3288,7 +3289,10 @@ fn invocation_failure_reason(
         return Ok(Some(reason));
     }
     let retry = solver.clone();
-    if solver.solve().is_some() || retry.clone().solve_all(true).is_some() {
+    let mut pending = false;
+    if solver.solve_for_target(method, target, &mut pending).is_some()
+        || !pending && retry.clone().solve_all(true).is_some()
+    {
         return Ok(None);
     }
     // javac reports a failed resolution through the arguments it rechecks.
