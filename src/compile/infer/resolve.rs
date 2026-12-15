@@ -449,7 +449,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return None;
         }
         let mut values = self.proper_lowers();
-        let bad = self.upper_glb_violation(&values, false).or_else(|| {
+        let bad = self.upper_glb_violation(&values, true).or_else(|| {
             // For X <: A with X extends Comparable<X>, the proper bounds
             // alone need not conflict. Check the recursive bound with the
             // value imposed on A by the sibling before committing to it.

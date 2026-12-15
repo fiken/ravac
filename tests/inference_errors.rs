@@ -3105,3 +3105,20 @@ class Bounds {
     );
     assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds"));
 }
+
+#[test]
+fn dependent_array_lower_bound_must_satisfy_its_siblings_upper_bound() {
+    let errors = compare_diagnostics(
+        "dependent-array-sibling",
+        &[("Arrays.java", r#"class Arrays {
+    static <T,U extends T> U pick(T x, U y) { return y; }
+    static <X extends CharSequence> X text() { return null; }
+    static <X extends Cloneable> X cloneable() { return null; }
+    Object a = pick(cloneable(), new Object[0]);
+    Object b = pick(text(), new Object[0]);
+    Object c = pick(text(), new int[0]);
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types").count(), 2);
+}
