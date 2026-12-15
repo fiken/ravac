@@ -15,6 +15,7 @@ class Main {
     static String pick(Object x) { return "object"; }
     static String pick(Number x) { return "number"; }
     static String array(Object x) { return "object"; }
+    static String array(String x) { return "string"; }
     static String array(String[] x) { return "array"; }
     static String text(Object x) { return "object"; }
     static String text(CharSequence x) { return "text"; }

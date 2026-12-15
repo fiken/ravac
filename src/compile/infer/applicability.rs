@@ -1190,15 +1190,38 @@ fn simple_branch_result(ctx: &Context<'_, '_>, part: &Expr) -> bool {
     })
 }
 
+// For id(call(..., lambda)), Object supplies no bounds of its own.
+// A class or array target can conflict with a fresh class bound.
+// An interface may participate in the glb, so keep ordinary resolution.
+pub(in crate::compile) fn identity_overloads(
+    ctx: &Context<'_, '_>,
+    methods: &[calls::Candidate<'_>],
+    arg: &Expr,
+) -> bool {
+    let Expr::Call(_, _, args, None, _) = arg else { return false };
+    let [Expr::Call(_, _, inner, None, _)] = args.as_slice() else { return false };
+    if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
+    let mut fallback = false;
+    for m in methods {
+        let [param] = m.params.as_slice() else { return false };
+        if m.generic() || m.flags & VARARGS != 0 { return false; }
+        if is_object(param) {
+            fallback = true;
+        } else if !matches!(param, Type::Array(..)) {
+            let Some(name) = param.declared_name() else { return false };
+            if !proper_class(param) || !ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0) {
+                return false;
+            }
+        }
+    }
+    fallback
+}
+
 // A non-overloaded <X> X id(X) lifts the inner result into the lower
-// bounds of X. A class or array target can still conflict with a fresh
-// class bound on that result. Interfaces may participate in the glb.
-fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> bool {
+// bounds of X without adding any constraints on the callback.
+fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
-    let [inner @ Expr::Call(..)] = args.as_slice() else { return false };
-    let class = || proper_class(target) && target.declared_name()
-        .and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE == 0);
-    if !matches!(target, Type::Array(..)) && !class() { return false; }
+    let [inner] = args.as_slice() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
     let [method] = methods.as_slice() else { return false };
@@ -1257,9 +1280,11 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, wrapped: bool) -> bool {
                 && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
                 && specificity::lambda_results(lambda).iter().all(|e| {
                     specificity::all_results(e, &mut |part| {
-                        (simple_branch_result(ctx, part)
-                            || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()
-                                || matches!(args.as_slice(), [Expr::New(..)])))
+                        if matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()) {
+                            return forwarded_chain_result(ctx, part, ChainResult::Nullary);
+                        }
+                        (simple_branch_result(ctx, part) || matches!(part,
+                            Expr::Call(_, _, args, None, _) if matches!(args.as_slice(), [Expr::New(..)])))
                             && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
                                 || forwarded_chain_result(ctx, part, ChainResult::Nullary))
                     })
@@ -1540,7 +1565,7 @@ pub(super) fn arguments_applicable<'e>(
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
                 solver.dependent_chain(nested_result) && chain_argument(ctx, arg, false),
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch) =>
-                solver.dependent_chain(None) && identity_chain(ctx, arg, &params[0]),
+                !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             _ => matches!(resolution, Resolution::FixedBranch)
                 && solver.dependent_chain(nested_result) && chain_argument(ctx, arg, false),
         }
