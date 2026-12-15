@@ -1431,6 +1431,7 @@ impl ForwardConflict {
 }
 
 pub(in crate::compile) enum LinkedFailure {
+    Input(usize, String),
     Argument(String, String, bool),
     // Compact and verbose forms share the reason and the where-clause.
     PlainFixed { reason: String, suffix: String, conflict: Option<(String, String)> },
@@ -1604,6 +1605,56 @@ fn conflicting_operand(
     Some((actual, ty, recursive))
 }
 
+// With V <: U <: T, V still extends only the fresh U, not the standalone
+// first argument. Check the bound on <X extends C> X f(X) before erasure.
+fn bounded_lambda_input(
+    ctx: &Context<'_, '_>, body: &Expr, v: &str, u: &str,
+) -> Option<LinkedFailure> {
+    let Expr::Call(None, name, params, None, Some(call)) = body else { return None; };
+    let (site, methods) = applicability::invoked_methods(ctx, None, name, params)?;
+    let [m] = methods.as_slice() else { return None; };
+    if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return None; }
+    let mut probe = Solver::new(ctx.classes);
+    let signature = probe.method_type(m.owner, site.as_ref(), m)?;
+    let [ty] = signature.params.as_slice() else { return None; };
+    let id = ivar(ty)?;
+    if probe.vars.len() != 1 || signature.result != *ty || probe.vars[id].upper.iter().all(is_object) {
+        return None;
+    }
+    let plain = ctx.diagnostics.is_none();
+    let mut clauses = WhereClauses::default();
+    let name = if plain {
+        let owner = Declaration(m.owner, Some(m.method));
+        clauses.formals(ctx.classes, owner);
+        let [shown, _] = clauses.plain_fresh_pair(owner, [
+            (v.to_owned(), Type::Variable(u.to_owned().into(), object().into())),
+            (u.to_owned(), object()),
+        ]);
+        if let Some(label) = clauses.plain_name(&probe.vars[id].name, owner) {
+            probe.vars[id].name = label;
+        }
+        shown
+    } else { v.to_owned() };
+    let actual = Type::Variable(name.clone().into(), object().into());
+    probe.argument_compatible(&actual, ty).err()?;
+    let reason = probe.format_failure(false, plain)?;
+    let x = &probe.vars[id].name;
+    let text = if plain {
+        use crate::messages::{kind, message};
+        let owner = crate::diagnostics::TypePrinter::new(ctx.classes).plain().class_name(&m.owner.name);
+        let mut text = message("compiler.err.cant.apply.symbol", &[
+            &kind(false, "method"), &m.name, x, &name, &kind(false, m.owner.diagnostic_kind()), &owner,
+            &reason.replace('\n', "\n  "),
+        ]);
+        text.push_str(&clauses.render_plain(ctx.classes));
+        text
+    } else {
+        format!("compiler.err.cant.apply.symbol: kindname.method, {}, {x}, {name}, kindname.{}, {}, {reason}",
+            m.name, m.owner.diagnostic_kind(), ctx.classes.qualified_name(&m.owner.name))
+    };
+    Some(LinkedFailure::Input(call.selector, text))
+}
+
 // A recursive input to T can leave U and V fresh in
 // <T, U extends T, V extends U> V link(T, U, Function<U,V>).
 // Check a callback independent of U before substituting its bound.
@@ -1631,7 +1682,9 @@ pub(in crate::compile) fn linked_result_failure(
     let [expr] = results.as_slice() else { return None };
     let body = applicability::sole_non_null_result(expr)?;
     let direct_operand = fixed_input && !matches!(body, Expr::Call(..)) && std::ptr::eq(*expr, body);
-    if !direct_operand {
+    let parameter = !fixed_input && matches!(body, Expr::Call(None, _, params, None, _)
+        if matches!(params.as_slice(), [Expr::Name(n, _)] if l.params.contains(n)));
+    if !direct_operand && !parameter {
         let mut leaf = body;
         loop {
             let Expr::Call(None, _, args, None, _) = leaf else { return None };
@@ -1719,7 +1772,12 @@ pub(in crate::compile) fn linked_result_failure(
     let parent = if !fixed_input
         && matches!(body, Expr::Call(None, _, _, None, _))
     {
-        applicability::parent_callback_variables(ctx, &solver, &sig, args)
+        applicability::parent_callback_variables(ctx, &solver, &sig, args).or_else(|| {
+            if !matches!(rest, [Expr::Null]) || !matches!(body, Expr::Call(None, _, a, None, _) if a.len() == 1) {
+                return None;
+            }
+            applicability::ordered_parent_chain(ctx, &solver, &sig, args, true)
+        })
     } else { None };
     if sibling && parent.is_none() { return None; }
     let (t, mid, r) = if let Some(chain) = parent {
@@ -1822,6 +1880,11 @@ pub(in crate::compile) fn linked_result_failure(
     });
     if !recursive_input && !(fixed_input && alternate.is_some() && subtype_result.is_none() && !null_argument) {
         return None;
+    }
+    if parameter {
+        let (_, _, v) = parent?;
+        if !matches!(rest, [Expr::Null]) || own != 3 { return None; }
+        return bounded_lambda_input(ctx, body, &solver.vars[v].name, &solver.vars[mid].name);
     }
     if fixed_input {
         solver.argument(ctx, args.last()?, sig.params.last()?)?;
@@ -1963,6 +2026,12 @@ pub(in crate::compile) fn linked_result_failure(
         let mut standalone = Solver::for_callback_error(ctx.classes, true, false);
         standalone.lift_call(ctx, body)?;
         standalone.reduce_deferred(ctx)?;
+        // A single factory may need a fresh variable to satisfy the
+        // wrapper's class bound together with its recursive interface.
+        // Keep independent errors in more complex forwarding chains.
+        if standalone.vars.len() == 2 && standalone.vars[0].lower.contains(&inference(1)) {
+            standalone.fresh_prefix = Some(super::fresh_prefix("standalone."));
+        }
         standalone.solve()?;
     }
     // Keep the original bounds of the supplier invocation and the

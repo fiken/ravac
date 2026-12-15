@@ -4219,6 +4219,29 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
 }
 
 #[test]
+fn recursive_input_keeps_the_callback_parameter_and_result_fresh() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t,U u,Function<V,U> f) { return null; }
+    static <V extends U,U extends T,T> V rev(T t,U u,Function<V,U> f) { return null; }
+    static void pick(Object o) {}
+    Object good() { return bounded(value()); }
+    void bad(boolean flag) {
+        pick(call(num(), null, x -> bounded(x)));
+        pick(flag ? call(num(), null, x -> bounded(value())) : null);
+        pick(rev(num(), null, x -> bounded(value())));
+    }
+}
+"#;
+    let errors = compare_diagnostics("bounded-callback-input", &[("Test.java", source)], &[]);
+    assert!(errors.contains("5 errors"), "{errors}");
+    compare_plain_callback_error(source);
+}
+
+#[test]
 fn recursive_input_and_forwarded_result_conflict_before_the_branch_overload_is_chosen() {
     let source = r#"import java.util.function.Function;
 class Test {

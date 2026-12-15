@@ -1591,12 +1591,27 @@ fn parent_callback_chain(
     sig: &MethodType,
     args: &[Expr],
 ) -> Option<(usize, usize, usize)> {
+    ordered_parent_chain(ctx, solver, sig, args, false)
+}
+
+pub(super) fn ordered_parent_chain(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+    reversed: bool,
+) -> Option<(usize, usize, usize)> {
     let [first, middle @ .., formal] = sig.params.as_slice() else { return None };
     let [_, siblings @ .., _] = args else { return None };
     let r = ivar(&sig.result)?;
     let mid = solver.declared_parent(r)?;
     let input = solver.declared_parent(mid)?;
-    if !(input < mid && mid < r)
+    let ordered = if reversed {
+        solver.vars.len() == 3 && (input, mid, r) == (2, 1, 0)
+    } else {
+        input < mid && mid < r
+    };
+    if !ordered
         || !solver.vars[input].upper.iter().all(is_object)
         || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
         || !simple_callback_vars(solver, solver.vars.len(), r, &sig.params)

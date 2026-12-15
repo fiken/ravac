@@ -2545,7 +2545,9 @@ impl<'a> Context<'a, '_> {
                     // Selection stops here, so still attribute the branch for
                     // independent errors in the condition, labels or callback.
                     let before = self.diagnostic_count();
-                    self.diagnose_argument_expressions(args, false);
+                    if !matches!(errors, infer::LinkedFailure::Input(..)) {
+                        self.diagnose_argument_expressions(args, false);
+                    }
                     if let Some(list) = self.diagnostics.as_deref_mut() {
                         // Replace the standalone error on this call with the
                         // inference error under its actual target below.
@@ -2556,6 +2558,25 @@ impl<'a> Context<'a, '_> {
                     return Ok(false);
                 };
                 match failure {
+                    infer::LinkedFailure::Input(offset, message) => {
+                        // Preserve unrelated diagnostics in the condition or block,
+                        // replacing only the speculative error on this invocation.
+                        let raw_start = self.diagnostic_count();
+                        let plain_start = self.classes.plain_attr.borrow().len();
+                        self.diagnose_argument_expressions(args, false);
+                        if let Some(errors) = self.diagnostics.as_deref_mut() {
+                            errors.extract_if(raw_start.., |e| e.offset == offset).count();
+                        } else {
+                            self.classes.plain_attr.borrow_mut()
+                                .extract_if(plain_start.., |(_, at, _)| *at == Some(offset)).count();
+                        }
+                        if self.diagnostics.is_none() {
+                            self.plain_call_error(offset, message, "compiler.err.cant.apply.symbol")?;
+                        } else {
+                            self.case_error(offset, BodyError::Invocation(message))?;
+                        }
+                        return Ok(true);
+                    }
                     infer::LinkedFailure::Argument(reason, lambda, reversed) => (reason, lambda, reversed),
                     infer::LinkedFailure::Specific { reason, suffix, conflict } => {
                         method = alternate.unwrap_or(method);
