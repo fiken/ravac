@@ -6569,10 +6569,14 @@ fn pending_array_upper_bound_reports_original_variables() {
     static <A> Box<A> take(A[] a, Number b) { return null; }
     static <X> X any() { return null; }
     static <X> Box<X> box(X x) { return null; }
+    static <A> Box<A> collect(A a, Box<? super A>... rest) { return null; }
+    static <Y> Box<Y>[] boxes(Y value) { return null; }
     Box<? extends String[]> test() { return take(any(), box(1)); }
+    Box<? extends String[]> fixed() { return collect(any(), boxes(1)); }
+    Box<? extends String[]> compatible() { return collect(any(), boxes(new String[0])); }
 }"#;
     let errors = compare_diagnostics("pending-array-upper", &[("T.java", source)], &[]);
-    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
     let workspace = Workspace::new("pending-array-upper-plain");
     let file = workspace.0.join("T.java");
     std::fs::write(&file, source).unwrap();

@@ -2323,7 +2323,8 @@ pub(in crate::compile) fn nested_target_error(
             return None;
         }
         solver.reduce_deferred(ctx);
-        if solver.solve_for_target(method, target, &mut pending).is_some() {
+        let expanded = matches!(phase, InvocationPhase::Selected { expanded: true });
+        if solver.solve_for_target(expanded, target, &mut pending).is_some() {
             return None;
         }
     } else if let Some((i, kind, Bound::Lower)) = solver.failure {
@@ -4238,7 +4239,7 @@ fn invocation_failure_reason(
     }
     let retry = solver.clone();
     let mut pending = false;
-    if solver.solve_for_target(method, target, &mut pending).is_some()
+    if solver.solve_for_target(expanded, target, &mut pending).is_some()
         || !pending && retry.clone().solve_all(true).is_some()
     {
         return Ok(None);

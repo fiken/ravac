@@ -479,6 +479,9 @@ impl Context<'_, '_> {
                 )),
                 result => result,
             };
+            let forced_array = || forced && to.direct_arguments().iter().any(|t| {
+                matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
+            });
             // Replay the lifted bounds for the plain diagnostic only when
             // neither overload selection nor varargs expansion is ambiguous.
             if result.is_err() && !self.probing_types && !crate::console::raw()
@@ -487,15 +490,14 @@ impl Context<'_, '_> {
                 && let Some((site, methods)) = infer::invoked_methods(self, base.as_deref(), name, args)
                 && let Some(method) = (match methods.as_slice() {
                     [method] => Some(method),
-                    [_, _, ..] if forced && to.direct_arguments().iter().any(|t| {
-                        matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
-                    }) => match self.applicable_overload(site.as_ref(), &methods, args) {
+                    [_, _, ..] if forced_array() => match self.applicable_overload(site.as_ref(), &methods, args) {
                         Ok(Some((index, _, None))) => Some(&methods[index]),
                         _ => None,
                     },
                     _ => None,
                 })
-                && method.flags & VARARGS == 0
+                && (method.flags & VARARGS == 0 || forced_array()
+                    && infer::applicable(self, method, site.as_ref(), args, infer::Phase::Loose) == Some(true))
                 && let Some((reason, suffix)) = infer::nested_target_error(
                     self, method, site.as_ref(), args, to, infer::InvocationPhase::Selected { expanded: false },
                 )

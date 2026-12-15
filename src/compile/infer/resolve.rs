@@ -660,14 +660,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // invocation. The arguments themselves still get their recovery types.
     pub(super) fn solve_for_target(
         &mut self,
-        method: &calls::Candidate<'_>,
+        expanded: bool,
         target: &Type,
         pending: &mut bool,
     ) -> Option<Vec<Type>> {
         if let Some(t) = self.common_lower() {
             return Some(vec![t.clone(); self.vars.len()]);
         }
-        let array = method.flags & VARARGS == 0 && target.direct_arguments().iter().any(|t| {
+        let array = !expanded && target.direct_arguments().iter().any(|t| {
             matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
         });
         self.solve_with_trace(false, array.then_some(ResolutionTrace::PendingArray(pending)))
