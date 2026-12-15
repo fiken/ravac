@@ -1217,7 +1217,10 @@ fn compile_inputs(
     let mut qualified_parents = crate::hash::HashMap::default();
     let mut scanned_files = 0;
     let mut source_names = crate::hash::HashSet::default();
-    let mut defer_allowed = header_names.is_none() && !(full_headers && header_dir.is_some());
+    // Without the Unix output-path checks a deferred header build
+    // would always restart in generation order.
+    let mut defer_allowed = header_names.is_none()
+        && (header_dir.is_none() || cfg!(unix) && !full_headers);
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;

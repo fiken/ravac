@@ -564,6 +564,32 @@ fn this_escape_with_werror_replays_ordered_outputs_only_on_failure() {
     }
 }
 
+#[test]
+fn failed_header_keeps_preceding_classes_in_generation_order() {
+    let workspace = Workspace::new("partial_headers");
+    let files = ["First.java", "Outer.java", "Last.java"];
+    for name in ["First", "Outer", "Last"] {
+        let inner = if name == "Outer" { "static class Inner { native int f(); }" } else { "" };
+        fs::write(workspace.0.join(format!("{name}.java")), format!(
+            "public class {name} {{ {inner} public native int g(); }}"
+        )).unwrap();
+    }
+    for jobs in ["1", "3"] {
+        let mut compiler = ravac_with(&[("RAVAC_JOBS", jobs)]);
+        let headers = format!("headers-{jobs}");
+        let dir = workspace.0.join(&headers);
+        fs::create_dir_all(dir.join("Outer.h")).unwrap();
+        compiler.args(["-h", &headers, "-Werror", "-Xlint:-this-escape"]);
+        let failed = build(&workspace, compiler, &format!("out-{jobs}"), &files);
+        assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+        assert!(failed.stderr.contains("Outer.h"), "{}", failed.stderr);
+        assert_eq!(failed.classes.keys().collect::<Vec<_>>(), ["First.class", "Outer$Inner.class"]);
+        assert!(dir.join("First.h").is_file());
+        assert!(dir.join("Outer_Inner.h").is_file());
+        assert!(!dir.join("Last.h").exists());
+    }
+}
+
 /// Token lists of this size are unmapped by a separate thread. Debug builds check that no such
 /// thread is alive at fork, since a child could inherit a lock it holds.
 #[test]

@@ -1020,7 +1020,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
         if session.ordered_output && schedule.is_none()
             && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
                 || !erasure_errors.is_empty() || !pending.is_empty()
-                || classes.this_escape.is_some() && lint.werror
+                // The fast path publishes headers before classes. An
+                // obstructed path requires interleaving them in source order.
+                || (session.header_dir.is_some() || classes.this_escape.is_some() && lint.werror)
                     && super::native_headers::obstructed(session, units, origins, classes))
         {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));

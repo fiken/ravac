@@ -514,10 +514,19 @@ impl<'a> Schedule<'a> {
                     }
                     let mut files = Vec::with_capacity(unit.lowered.len());
                     for (class, bytes) in std::mem::take(&mut unit.lowered) {
-                        if let Some(error) = write_header(unit.file, class)? {
-                            crate::output::write_files(&files)?;
-                            self.entered(vec![error]);
-                            continue 'generate;
+                        match write_header(unit.file, class) {
+                            Ok(None) => {}
+                            Ok(Some(error)) => {
+                                crate::output::write_files(&files)?;
+                                self.entered(vec![error]);
+                                continue 'generate;
+                            }
+                            Err(error) => {
+                                // Earlier nested classes precede a failed
+                                // header write on the enclosing class.
+                                crate::output::write_files(&files)?;
+                                return Err(error);
+                            }
                         }
                         if self.policy.verbose {
                             diagnosticln!("[generate code {}]", display_name(class, classes)?);
