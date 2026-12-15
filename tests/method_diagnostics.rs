@@ -1356,6 +1356,14 @@ fn plain_missing_receiver_keeps_the_argument_diagnostics() {
         this.e.m.get(size);
         this.x.call(first(), second);
         missing.field.call(index);
+        while (size >= 0) {
+            this.e.m.get(size);
+        }
+        do {
+            this.y.z.get(other);
+        } while (super.unknown);
+        int a = this.missing + 1;
+        int b = this.other + 1;
     }
 }"#).unwrap();
     let check = |mut compiler: std::process::Command| {

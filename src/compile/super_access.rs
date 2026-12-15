@@ -266,16 +266,13 @@ impl<'a> Context<'a, '_> {
             return self.inaccessible_field(declaring, field, offset, usage, Some(&actual));
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
-            let message = self.missing_variable(
+            self.report_missing_field(
                 name,
                 target.owner,
                 Some(&Expr::Super(None, target.site.unwrap_or_default())),
                 Some(&actual),
-                true,
-            );
-            self.case_error(
-                offset.ok_or_else(|| message.clone())?,
-                BodyError::Invocation(message),
+                offset.ok_or_else(|| format!("unknown field '{}.{name}'", target.owner.name))?,
+                usage,
             )?;
             self.code.op(0x57, -1);
             return Ok(Member::Missing);

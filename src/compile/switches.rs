@@ -1762,10 +1762,7 @@ impl Context<'_, '_> {
     /// its own type, so an erased read is cast to that type and not to the switch's.
     fn yielded_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         let expr = &value.expr;
-        let saved = std::mem::replace(&mut self.assignment_value_site, expr.member_offset());
-        let actual = self.target_expr(expr, ty);
-        self.assignment_value_site = saved;
-        let actual = actual?;
+        let actual = self.target_expr(expr, ty)?;
         self.coerce_own_read(expr)?;
         let actual = types::capture_value(self.classes, actual, expr);
         self.convert_assignment_at(&actual, ty, expr, value.offset)

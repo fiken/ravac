@@ -731,7 +731,6 @@ struct Context<'a, 'p> {
     class_path_value: Option<ClassPathValue>,
     /// javac resolves an inaccessible field to its symbol, so an assignment checks its value.
     inaccessible_write: Option<Type>,
-    assignment_value_site: Option<usize>,
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
@@ -929,7 +928,6 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             class_path_value: None,
             inaccessible_write: None,
-            assignment_value_site: None,
             own_result: false,
             super_leak: false,
             captured_calls: vec![],
@@ -2472,10 +2470,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         erased_target: &Type,
     ) -> Result<Type> {
-        let saved = std::mem::replace(&mut self.assignment_value_site, value.expr.member_offset());
-        let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty));
-        self.assignment_value_site = saved;
-        let actual = actual?;
+        let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty))?;
         let stacked = match self.take_erased_read(&value.expr) {
             Some(read) => self.coerce_read(&read, erased_target)?,
             None if actual == Type::Null => erased_target.clone(),
@@ -3207,6 +3202,31 @@ impl<'a, 'p> Context<'a, 'p> {
                 .map(|scoped| &scoped.field.ty),
             _ => None,
         }
+    }
+
+    fn report_missing_field(
+        &mut self,
+        name: &str,
+        owner: &Class,
+        receiver: Option<&Expr>,
+        actual: Option<&Type>,
+        offset: usize,
+        usage: FieldUse,
+    ) -> Result<()> {
+        let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
+        let message = self.missing_variable(name, owner, receiver, actual, raw);
+        if !raw {
+            let key = || self.missing_variable(name, owner, receiver, actual, true);
+            // A missing read has an error type. Keep attributing the consuming
+            // expression and the rest of the body, as in raw diagnostics.
+            if usage == FieldUse::Write {
+                return Err(self.classes.plain_error(offset, message, key));
+            }
+            self.classes.plain_attr_error(offset, message, key);
+        } else {
+            self.case_error(offset, BodyError::Invocation(message))?;
+        }
+        Ok(())
     }
 
     fn missing_variable(
@@ -4001,20 +4021,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
-            let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
-            let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref(), raw);
-            if !raw {
-                let key =
-                    || self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true);
-                if !matches!(usage, FieldUse::Qualifier(..))
-                    && (usage == FieldUse::Write || self.assignment_value_site != Some(offset))
-                {
-                    return Err(self.classes.plain_error(offset, message, key));
-                }
-                self.classes.plain_attr_error(offset, message, key);
-            } else {
-                self.case_error(offset, BodyError::Invocation(message))?;
-            }
+            self.report_missing_field(name, owner, receiver, receiver_type.as_ref(), offset, usage)?;
             if loaded {
                 self.code.op(0x57, -1);
             }
