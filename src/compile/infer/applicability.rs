@@ -1426,6 +1426,18 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let Some(formal) = sig.params.last() else { return false };
         let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
         let [param] = inputs.as_slice() else { return false };
+        // A proper parameter type cannot constrain the invocation
+        // result through an implicit lambda that only returns null.
+        if !reverse && !wrapped && proper(param) && output == sig.result
+            && lambda.explicit_types.is_empty() && solver.vars.len() == 3
+            && sig.params.first().and_then(ivar) == Some(input)
+            && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+            && specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| matches!(part, Expr::Null))
+            })
+        {
+            return chain_callback(ctx, args, &solver, &sig, r);
+        }
         // With a V -> U callback the input is the invocation result.
         // Resolve its dependency cycle before accepting a non-array target.
         if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ClassPair) && solver.vars.len() == 3

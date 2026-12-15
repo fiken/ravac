@@ -96,6 +96,23 @@ class Main {
 }
 
 #[test]
+fn null_lambda_with_a_fixed_input_preserves_conditional_overload_selection() {
+    let output = compare_program("null-lambda-fixed-input", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T, U extends T, V extends U> V link(T t, Function<Integer, V> f) { return f.apply(1); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(args.length == 0 ? link(value(), x -> null) : null));
+        System.out.println(pick(args.length == 0 ? link((Runnable) null, x -> null) : null));
+    }
+}"#);
+    assert_eq!(output, b"object\nrunnable\n");
+}
+
+#[test]
 fn identity_call_preserves_fresh_callback_constraints() {
     let output = compare_program("identity-callback-bounds", r#"package demo;
 import java.util.function.Function;
