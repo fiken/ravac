@@ -69,7 +69,10 @@ impl Entry {
 pub(super) struct Bounds {
     chunks: Vec<std::rc::Rc<Vec<Entry>>>,
     len: usize,
-    variables: Vec<u64>,
+    // Most methods infer fewer than 64 variables. Keep their membership
+    // bits inline, including when a shared bound list is copied.
+    first: u64,
+    rest: Box<[u64]>,
 }
 
 impl Bounds {
@@ -91,23 +94,42 @@ impl Bounds {
         self.len += 1;
     }
 
+    #[inline]
+    fn word(&self, i: usize) -> u64 {
+        if i == 0 { self.first } else { self.rest.get(i - 1).copied().unwrap_or_default() }
+    }
+
+    #[inline]
     fn index(&mut self, i: usize) {
-        if self.variables.len() <= i / 64 {
-            self.variables.resize(i / 64 + 1, 0);
+        let word = i / 64;
+        let bit = 1 << (i % 64);
+        if word == 0 {
+            self.first |= bit;
+        } else {
+            if self.rest.len() < word {
+                self.grow(word);
+            }
+            self.rest[word - 1] |= bit;
         }
-        self.variables[i / 64] |= 1 << (i % 64);
+    }
+
+    fn grow(&mut self, words: usize) {
+        let mut bits = vec![0; words.max(2 * self.rest.len())];
+        bits[..self.rest.len()].copy_from_slice(&self.rest);
+        self.rest = bits.into_boxed_slice();
     }
 
     /// Rebuild a lifted list at a different variable offset. Preserve chunk
     /// boundaries, so indexing and the next push see the same layout.
     pub(super) fn remap(&self, shift: impl Fn(usize) -> usize, map: impl Fn(&Type) -> Type) -> Self {
-        if self.variables.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
+        if self.first == 0 && self.rest.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
             return self.clone();
         }
         let mut result = Self {
             chunks: Vec::with_capacity(self.chunks.len()),
             len: self.len,
-            variables: Vec::with_capacity(self.variables.len()),
+            first: 0,
+            rest: vec![0; self.rest.len()].into_boxed_slice(),
         };
         for chunk in &self.chunks {
             let copy: Vec<_> = chunk.iter().map(|t| {
@@ -129,9 +151,7 @@ impl Bounds {
     #[inline]
     pub(super) fn contains(&self, t: &Type) -> bool {
         if let Some(i) = ivar(t) {
-            self.variables
-                .get(i / 64)
-                .is_some_and(|w| w & (1 << (i % 64)) != 0)
+            self.word(i / 64) & (1 << (i % 64)) != 0
         } else {
             self.contains_other(t)
         }
@@ -162,13 +182,13 @@ impl Bounds {
         other_skip: Option<usize>,
     ) -> bool {
         let word = |bounds: &Self, i: usize, except: Option<usize>| {
-            let mut bits = bounds.variables.get(i).copied().unwrap_or(0);
+            let mut bits = bounds.word(i);
             if let Some(n) = except && n / 64 == i {
                 bits &= !(1 << (n % 64));
             }
             bits
         };
-        (0..self.variables.len().max(other.variables.len()))
+        (0..=self.rest.len().max(other.rest.len()))
             .all(|i| word(self, i, skip) == word(other, i, other_skip))
             && self.iter().all(|t| ivar(t).is_some() || other.contains(t))
             && other.iter().all(|t| ivar(t).is_some() || self.contains(t))
@@ -681,14 +701,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.bound_subtype(a, e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
-        let lower: &mut dyn Iterator<Item = &Type> = if self.trace.is_some() {
-            &mut var.lower.iter().rev()
-        } else {
-            &mut var.lower.iter()
-        };
-        for l in lower {
+        let traced = self.trace.is_some();
+        let check = |l: &Type| {
             self.bound_subtype(a, l, &t)
-                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))
+        };
+        if traced {
+            var.lower.iter().rev().try_for_each(check)?;
+        } else {
+            var.lower.iter().try_for_each(check)?;
         }
         if let Some(b) = ivar(&t) {
             let me = inference(a);
@@ -841,5 +862,22 @@ fn renumbering_bounds_across_the_shared_variable_range() {
     for n in start..end + 2 {
         assert!(restored.contains(&inference(n)));
         assert!(shifted.contains(&inference(n + CHUNK)));
+    }
+}
+
+#[test]
+fn bound_indices_follow_shifts_between_inline_and_extra_words() {
+    let mut b: Bounds = [0, 3, 63].into_iter().map(inference).collect();
+    let shifted = b.remap(|i| i + 65, Clone::clone);
+    assert!(!shifted.contains(&inference(63)));
+    assert!(shifted.contains(&inference(65)));
+    assert!(shifted.contains(&inference(128)));
+    let restored = shifted.remap(|i| i - 65, Clone::clone);
+    assert!(restored.same_except(&b, None, None));
+    b.push(inference(64));
+    b.push(inference(129));
+    b.push(inference(270));
+    for i in 0..310 {
+        assert_eq!(b.contains(&inference(i)), matches!(i, 0 | 3 | 63 | 64 | 129 | 270));
     }
 }
