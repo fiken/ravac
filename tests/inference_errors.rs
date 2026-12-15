@@ -4142,3 +4142,24 @@ class Bad {
     assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
     assert_eq!(errors.matches("compiler.err.cant.apply.symbol").count(), 4);
 }
+
+#[test]
+fn an_independent_return_variable_still_has_to_fit_the_callback_result() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X, Y> Y consume(X x) { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T, V extends U> V call(T t, Function<Integer, V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String s) {}
+    void test(boolean flag) {
+        pick(call(value(), x -> consume(x)));
+        pick(call(value(), x -> consume(new Object())));
+        pick(flag ? call(value(), x -> consume("s")) : null);
+        pick(call(value(), x -> low(x)));
+    }
+}"#;
+    let errors = compare_diagnostics("independent-callback-return", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
+}

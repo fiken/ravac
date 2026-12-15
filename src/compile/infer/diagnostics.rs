@@ -1385,6 +1385,8 @@ pub(in crate::compile) fn linked_result_failure(
         let Expr::Call(None, _, args, None, _) = leaf else { return None };
         match args.as_slice() {
             [] | [Expr::Null | Expr::Int(_) | Expr::String(_)] => break,
+            [Expr::Name(n, _)] if fixed_input && l.params.contains(n) => break,
+            [Expr::New(ty, a, false, _)] if fixed_input && is_object(ty) && a.values.is_empty() => break,
             [arg] => leaf = arg,
             [arg, Expr::Null] | [Expr::Null, arg] if fixed_input => leaf = arg,
             _ => return None,
@@ -1410,12 +1412,13 @@ pub(in crate::compile) fn linked_result_failure(
             }
             None
         } else {
-            // In <X,Y extends X> Y low(X), the argument constrains X
-            // but leaves the returned subtype Y without a lower bound.
+            // In <X,Y extends X> Y low(X) and <X,Y> Y consume(X),
+            // the argument constrains X but leaves Y without a lower bound.
             let [param] = sig.params.as_slice() else { return None; };
             let x = ivar(param)?;
             let y = ivar(&sig.result)?;
-            if forwarding.vars.len() != 2 || forwarding.declared_parent(y) != Some(x)
+            if forwarding.vars.len() != 2 || x == y
+                || !forwarding.vars[y].upper.iter().all(|b| is_object(b) || ivar(b) == Some(x))
                 || !forwarding.vars[x].upper.iter().all(is_object)
                 || forwarding.vars[y].declared_upper_count != 1
             {
