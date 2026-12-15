@@ -5766,10 +5766,12 @@ class Main {
     public static void main(String[] args) {
         System.out.println(pick(call(num(), x -> consume(x))));
         System.out.println(pick(call(num(), x -> low(x))));
+        System.out.println(pick(call(num(), x -> consume(1))));
+        System.out.println(pick(call(num(), x -> consume("s"))));
     }
 }"#,
     );
-    assert_eq!(output, b"object\nobject\n");
+    assert_eq!(output, b"object\nobject\nobject\nobject\n");
 }
 
 #[test]
