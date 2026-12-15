@@ -2977,17 +2977,25 @@ pub(in crate::compile) fn linked_callback_target(
             // In W extends Z extends Y extends X, resolving Z before
             // W can conflict with the recursive input to X. Substituting
             // the outer target first would erase that dependency.
-            if let [Expr::Call(None, leaf, a, None, _)] = values.as_slice()
-                && (0..probe.vars.len()).any(|w| {
-                    let Some(z) = probe.declared_parent(w) else { return false };
-                    z < w && probe.declared_parent(z).and_then(|y| probe.declared_parent(y)) == Some(x)
-                })
+            let deeper = (0..probe.vars.len()).any(|w| {
+                let Some(z) = probe.declared_parent(w) else { return false };
+                z < w && probe.declared_parent(z).and_then(|y| probe.declared_parent(y)) == Some(x)
+            });
+            // An unrelated W also leaves the input unresolved, but a
+            // compatible target (including unchecked conversion) can
+            // still instantiate its recursive bound.
+            let separate = (0..probe.vars.len())
+                .any(|w| w != x && probe.vars[w].upper.iter().all(is_object));
+            if (deeper || separate)
+                && let [Expr::Call(None, leaf, a, None, _)] = values.as_slice()
                 && let Some((_, leaves)) = invoked_methods(ctx, None, leaf, a)
                 && let [leaf] = leaves.as_slice()
             {
                 let mut solver = Solver::new(ctx.classes);
                 if let Some(ty) = solver.method_type(leaf.owner, None, leaf)
-                    && ivar(&ty.result).is_some_and(|i| solver.vars[i].recursive_upper(i))
+                    && let Some(i) = ivar(&ty.result)
+                    && solver.vars[i].recursive_upper(i)
+                    && (deeper || solver.declared_conflict(i, target, &mut vec![None; solver.vars.len()], true))
                 {
                     return None;
                 }

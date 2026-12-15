@@ -6833,3 +6833,33 @@ class Test {
         assert!(errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
     }
 }
+
+#[test]
+fn unrelated_type_parameter_preserves_recursive_and_unchecked_bounds() {
+    let workspace = Workspace::new("recursive-unchecked-bound");
+    let file = workspace.0.join("Test.java");
+    let source = r#"import java.util.function.Function;
+import java.util.List;
+class Test {
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X,Y extends X,Z extends Y,W> X forward(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void valid() { pick(call(fixed(), null, x -> forward(num()))); }
+    static abstract class Raw extends Number implements Comparable {}
+    Raw validRaw() { return call(fixed(), null, x -> forward(num())); }
+}
+"#;
+    for (argument, status) in [("num", 0), ("list", 1)] {
+        let input = source.replace("pick(call(fixed(), null, x -> forward(num())))",
+            &format!("pick(call(fixed(), null, x -> forward({argument}())))"));
+        std::fs::write(&file, input).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(status), "{output:?}");
+        }
+    }
+}
