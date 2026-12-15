@@ -3787,3 +3787,26 @@ class Scope {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn reversed_callback_bounds_conflict_in_conditional_switch_and_block_results() {
+    let errors = compare_diagnostics(
+        "reversed-callback-result-bounds",
+        &[("Reject.java", r#"import java.util.function.Function;
+class Reject {
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object o) {}
+    static void pick(Runnable r) {}
+    void run(boolean flag) {
+        pick(rev(var(), null, x -> flag ? num() : null));
+        pick(rev(var(), null, x -> { return num(); }));
+        pick(rev(var(), null, x -> switch (1) { case 0 -> null; default -> num(); }));
+    }
+}
+"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 3);
+}

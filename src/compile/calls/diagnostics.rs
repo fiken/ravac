@@ -2383,10 +2383,19 @@ impl<'a> Context<'a, '_> {
         }
         let Some(method) = methods.iter().find(|m| matches!(m.params.as_slice(), [p] if infer::is_object(p)))
             else { return Ok(false); };
-        let Some((ty, methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
-        let [callee] = methods.as_slice() else { return Ok(false) };
-        let Some((reason, lambda)) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
+        let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
+        let [callee] = inner_methods.as_slice() else { return Ok(false) };
+        let Some((reason, lambda, reversed)) = infer::linked_result_failure(self, callee, ty.as_ref(), inner)
             else { return Ok(false) };
+        // When V resolves before U and T, a second interface bound
+        // does not force Object during overload selection.
+        let method = if reversed && methods.len() == 2 {
+            methods.iter().find(|m| matches!(m.params.as_slice(), [p] if p.declared_name()
+                .and_then(|name| self.classes.get(name).ok()).is_some_and(|c| c.flags & INTERFACE != 0)))
+                .unwrap_or(method)
+        } else {
+            method
+        };
         if self.diagnostics.is_none() {
             self.plain_call_error(call.arguments, lambda, "compiler.err.prob.found.req")?;
         } else {

@@ -1235,7 +1235,7 @@ fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         && chain_argument(ctx, inner, ChainSite::Identity)
 }
 
-fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
+pub(super) fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
     let mut result = None;
     if !specificity::all_results(expr, &mut |part| {
         matches!(part, Expr::Null) || result.replace(part).is_none()
@@ -1247,7 +1247,7 @@ fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
 
 // V extends U extends T with a single U -> V callback. Both target
 // typing and overload selection need the declaration order of T, U, V.
-fn linked_variables(
+pub(super) fn linked_variables(
     ctx: &Context<'_, '_>,
     solver: &Solver<'_, '_, '_>,
     sig: &MethodType,

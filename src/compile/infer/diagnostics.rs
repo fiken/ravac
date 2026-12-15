@@ -1305,15 +1305,17 @@ pub(in crate::compile) fn linked_result_failure(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-) -> Option<(String, String)> {
+) -> Option<(String, String, bool)> {
     let [input @ Expr::Call(_, _, inner, None, _), Expr::Null, Expr::Lambda(l)] = args else { return None; };
     if !inner.is_empty() || !method.generic() || method.fixed_parameters || method.flags & VARARGS != 0
         || l.params.len() != 1 || !l.explicit_types.is_empty()
     {
         return None;
     }
-    let LambdaBody::Value(body) = &l.body else { return None };
-    let mut leaf = &body.expr;
+    let results = specificity::lambda_results(l);
+    let [expr] = results.as_slice() else { return None };
+    let body = applicability::sole_non_null_result(expr)?;
+    let mut leaf = body;
     loop {
         let Expr::Call(None, _, args, None, _) = leaf else { return None };
         match args.as_slice() {
@@ -1323,19 +1325,12 @@ pub(in crate::compile) fn linked_result_failure(
         }
     }
     let mut solver = Solver::for_callback_error(ctx.classes, true, false);
-    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
-    let [first, other, last] = params.as_slice() else { return None; };
-    let r = ivar(&result)?;
-    let mid = solver.declared_parent(r)?;
-    let t = solver.declared_parent(mid)?;
-    let (_, inputs, output) = ctx.functional_signature(last).ok()?;
-    if !(t < mid && mid < r) || ivar(first) != Some(t) || ivar(other) != Some(mid)
-        || inputs.as_slice() != std::slice::from_ref(other) || output != result
-        || !solver.vars[t].upper.iter().all(is_object)
-        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
-    {
-        return None;
-    }
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let (t, mid, r) = applicability::linked_variables(ctx, &solver, &sig)?;
+    let reversed = solver.vars.len() == 3 && r < mid && mid < t;
+    if !(reversed || t < mid && mid < r) { return None; }
+    let first = &sig.params[0];
+    let result = sig.result;
     let own = solver.vars.len();
     solver.argument(ctx, input, first)?;
     let start = solver.vars.len();
@@ -1344,7 +1339,7 @@ pub(in crate::compile) fn linked_result_failure(
     }) {
         return None;
     }
-    solver.argument(ctx, &body.expr, &result)?;
+    solver.argument(ctx, body, &result)?;
     solver.incorporate_declared(0..own)?;
     if !solver.deferred.is_empty() || solver.vars[r].lower.iter().any(proper) {
         return None;
@@ -1386,7 +1381,7 @@ pub(in crate::compile) fn linked_result_failure(
     } else {
         incompatible_lambda(&mut solver)?
     };
-    Some((reason, lambda))
+    Some((reason, lambda, reversed))
 }
 
 // For <T, U extends T, V extends U>, resolving an implicit callback
