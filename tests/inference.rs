@@ -6578,8 +6578,12 @@ fn member_wildcard_bounds_follow_the_order_of_enclosing_formals() {
         class Middle<T extends CharSequence> { class Leaf<U> {} }
     }
     static <T> Box<T> same(Box<T> a, Box<T> b) { return a; }
-    void captured(Box<Outer<?>.Middle<String>.Leaf<?>> a) {
+    void captured(Box<Outer<?>.Middle<String>.Leaf<?>> a,
+                  Box<Outer<?>.Middle<String>.Leaf<? super Object>> b,
+                  Box<Outer<? extends Integer>.Inner<?, ?>> c) {
         Box<Outer<?>.Middle<String>.Leaf<? extends Number>> invalid = a;
+        Box<Outer<?>.Middle<String>.Leaf<Object>> concrete = b;
+        Box<Outer<? extends Integer>.Inner<? extends CharSequence, ?>> bounded = c;
     }
     void compare(Box<Outer<Integer>.Inner<?, ?>> a,
                  Box<Outer<Integer>.Inner<? extends Number, ?>> b,
@@ -6620,11 +6624,12 @@ class Main {
         System.out.println(pick(link(arr(), null, x -> thru(str()))));
         System.out.println(choose(link(nums(), null, x -> fwd(null))));
         System.out.println(other(link(nums(), null, x -> bounded(list()))));
+        System.out.println(other(link(1, null, x -> bounded(list()))));
     }
 }
 "#,
     );
-    assert_eq!(output, b"object\nstring\nserializable\n");
+    assert_eq!(output, b"object\nstring\nserializable\nserializable\n");
 }
 
 #[test]
@@ -6646,5 +6651,35 @@ class Reject {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let errors = String::from_utf8(output.stderr).unwrap();
         assert!(errors.contains("Reject.java:8:41: compiler.err."), "{errors}");
+    }
+}
+
+#[test]
+fn proper_inputs_constrain_the_full_chain_of_a_forwarded_result() {
+    let workspace = Workspace::new("linked-callback-proper");
+    let file = workspace.0.join("Proper.java");
+    std::fs::write(&file, r#"import java.util.List;
+import java.util.function.Function;
+class Proper {
+    static int one() { return 1; }
+    static Integer boxed() { return 1; }
+    static <X extends List<X>> X list() { return null; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    Cloneable primitive() { return link(one(), null, x -> thru(list())); }
+    Cloneable wrapper() { return link(boxed(), null, x -> thru(list())); }
+    Cloneable literal() { return link(1, null, x -> thru(list())); }
+    java.io.Serializable valid() { return link(1, null, x -> bounded(list())); }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("3 errors"), "{errors}");
+        for pos in ["10:40", "11:38", "12:38"] {
+            assert!(errors.contains(&format!("Proper.java:{pos}: compiler.err.prob.found.req")), "{errors}");
+        }
     }
 }

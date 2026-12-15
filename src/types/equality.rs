@@ -34,10 +34,15 @@ pub(crate) fn same_argument(classes: &Classes<'_>, left: &Type, right: &Type) ->
 fn member_upper(classes: &Classes<'_>, mut member: &Type, mut index: usize) -> Option<Type> {
     let mut owners = vec![member];
     while let Type::Member(parent, _) = member {
-        // A wildcard qualifier introduces a capture. Its declared
-        // bound cannot be substituted for that capture.
+        // Capturing a qualifier rebuilds the member with its own
+        // formals (javac Types.capture). Use the declaration's bound,
+        // without substituting a wildcard for an enclosing variable.
         if parent.direct_wildcard().is_some() {
-            return None;
+            let class = classes.get(owners[0].declared_name()?).ok()?;
+            let scope = crate::diagnostics::where_clauses::Declaration(class, None);
+            let declared = instance_type_in(classes, class, Some(scope)).ok()?;
+            let formal = declared.direct_arguments().get(index)?;
+            return Some((*formal.variable_bound()?.resolved()).clone());
         }
         member = parent;
         owners.push(member);

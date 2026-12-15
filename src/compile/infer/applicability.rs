@@ -2781,13 +2781,17 @@ pub(in crate::compile) fn linked_callback_target(
     args: &[Expr],
     target: &Type,
 ) -> Option<Type> {
-    let [Expr::Call(_, _, first_args, None, _), Expr::Null, Expr::Lambda(lambda)] = args else {
+    let [first_arg, Expr::Null, Expr::Lambda(lambda)] = args else { return None; };
+    let numeric = matches!(first_arg, Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_));
+    if !matches!(first_arg, Expr::Call(_, _, a, None, _) if a.is_empty())
+        && !(numeric && !is_object(target))
+    {
         return None;
-    };
+    }
     let Type::Object(name) = target else { return None; };
     let LambdaBody::Value(body) = &lambda.body else { return None; };
     let Expr::Call(None, call, values, None, _) = &body.expr else { return None; };
-    if !first_args.is_empty() || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+    if lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
         || method.flags & VARARGS != 0
         || !(matches!(values.as_slice(), [Expr::Null])
             || matches!(values.as_slice(), [Expr::Call(None, _, a, None, _)] if a.is_empty()))
@@ -2809,6 +2813,14 @@ pub(in crate::compile) fn linked_callback_target(
     {
         return None;
     }
+    // A concrete or array result already constrains T. Only a lifted
+    // result variable can be solved jointly with the callback here.
+    if let Expr::Call(receiver, name, args, None, _) = first_arg {
+        let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+        let [input] = methods.as_slice() else { return None; };
+        let mut first = Solver::new(ctx.classes);
+        ivar(&first.method_type(input.owner, site.as_ref(), input)?.result)?;
+    }
     if !is_object(target) {
         // Parameterized bounds on X in <X> X f(X) can constrain the
         // inner call independently, even when the enclosing target fits.
@@ -2821,6 +2833,15 @@ pub(in crate::compile) fn linked_callback_target(
             || !probe.vars[x].upper.iter().all(|ty| matches!(ty, Type::Object(_)))
         {
             return None;
+        }
+        // A proper first argument contributes a lower bound that can
+        // conflict with Z extends Y extends X in the forwarding call.
+        // Keep ordinary inference unless that input is itself lifted.
+        if (0..probe.vars.len()).any(|i| {
+            probe.declared_parent(i).and_then(|j| probe.declared_parent(j)) == Some(x)
+        }) {
+            if !probe.vars[x].upper.iter().all(is_object) { return None; }
+            if numeric { return None; }
         }
         return driver_argument_target(ctx, method, receiver, args, target, 2);
     }
