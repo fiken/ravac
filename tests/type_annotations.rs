@@ -789,3 +789,40 @@ public class X {
         &[],
     );
 }
+
+#[test]
+fn method_invocation_type_arguments_follow_erased_reads() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface B {}
+class Main {
+    static <X> X id(X x) { return x; }
+    <X> X inst(X x) { return x; }
+    static Main receiver() { return null; }
+
+    Object raw() { return Main.<@A String>id("s"); }
+    String cast() { return receiver().<@A String>inst("s"); }
+    String nested() { return Main.<@A String>id(Main.<@A String>id("s")); }
+    Object mixed() { return Main.<@A @B Main>id(receiver()).<@A String>inst("s"); }
+}"#;
+    check_main_annotations("invocation-type-arguments", source, 7);
+}
+
+#[test]
+fn copied_finally_uses_the_last_instruction_and_catch_sites() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void sink(Object x) {}
+    static void method(boolean early) {
+        try {
+            if (early) return;
+            sink(new @A Object());
+        } finally {
+            try { sink(new @A Object()); }
+            catch (@A RuntimeException ex) {}
+        }
+    }
+}"#;
+    check_main_annotations("finally-annotation-sites", source, 3);
+}

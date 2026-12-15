@@ -486,8 +486,31 @@ impl super::Code {
         Ok(())
     }
 
+    /// The synthetic cast inserted by TransTypes shares the invocation's
+    /// source position, so javac overwrites its type argument offsets here.
+    pub fn reposition_invocation(&mut self, ranges: &[std::ops::Range<usize>; 2]) -> Result<()> {
+        let offset = u16::try_from(self.position())
+            .map_err(|_| "instruction exceeds JVM code limit")?;
+        for (entries, range) in self.type_annotations.iter_mut().zip(ranges) {
+            let end = entries.len();
+            for entry in &mut entries[end - range.end..end - range.start] {
+                debug_assert_eq!(entry[0], 0x49);
+                entry[1..3].copy_from_slice(&offset.to_be_bytes());
+            }
+        }
+        Ok(())
+    }
+
     pub fn annotation_counts(&self) -> [usize; 2] {
         self.type_annotations.each_ref().map(Vec::len)
+    }
+
+    /// Repeated copies of finally share the same type annotations. javac
+    /// keeps the last instruction offset and catch index, but all local ranges.
+    pub fn discard_finally_copy_sites(&mut self, counts: [usize; 2]) {
+        for (annotations, from) in self.type_annotations.iter_mut().zip(counts) {
+            annotations.extract_if(from.., |a| matches!(a[0], 0x42..=0x4b)).count();
+        }
     }
 
     pub fn truncate_annotations(&mut self, counts: [usize; 2]) {

@@ -1917,7 +1917,6 @@ impl<'a> Context<'a, '_> {
         method: &Candidate<'_>,
         args: &[Expr],
         site: Option<CallSite>,
-        types: Option<&InvocationTypes>,
         context: CallContext<'_>,
     ) -> Result<Type> {
         let polymorphic_result = matches!(&method.ret, Type::Object(n) if n == "java/lang/Object");
@@ -1989,9 +1988,6 @@ impl<'a> Context<'a, '_> {
                 Type::Object(name.clone().into()),
                 site.map(|s| s.arguments),
             ))?;
-        }
-        if let Some(types) = types {
-            self.instruction_annotations(&types.annotations)?;
         }
         let index = self
             .pool

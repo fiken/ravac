@@ -4472,7 +4472,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
-            self.read_cast(&result, &field.ty, offset)?;
+            self.read_cast(&result, &field.ty, offset, None)?;
         }
         Ok(result)
     }
@@ -5216,6 +5216,16 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return self.bootstrap_println(args);
         }
+        // javac's Gen.visitApply sets the offset before generating the receiver
+        // and arguments. A synthetic checkcast may update it after the call.
+        let annotations = if let Some(types) = types.filter(|t| !t.annotations.is_empty()) {
+            let start = self.code.annotation_counts();
+            self.instruction_annotations(&types.annotations)?;
+            let end = self.code.annotation_counts();
+            Some(Box::new(std::array::from_fn(|i| start[i]..end[i])))
+        } else {
+            None
+        };
         let qualifier = match receiver {
             None | Some(Expr::Super(..)) => None,
             Some(expr) => {
@@ -5239,6 +5249,7 @@ impl<'a, 'p> Context<'a, 'p> {
             site,
             context,
             (access_frames, own_result),
+            annotations,
         )
     }
     #[inline(never)]
@@ -5287,6 +5298,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
         (access_frames, own_result): (usize, bool),
+        annotations: Option<erasure::InvocationAnnotations>,
     ) -> Result<Type> {
         let class_path_receiver = self.class_path_value.as_ref()
             .filter(|v| receiver.and_then(value_site) == Some(v.site))
@@ -5391,12 +5403,6 @@ impl<'a, 'p> Context<'a, 'p> {
                                 for arg in &types.args {
                                     check_type(arg, self.classes)?;
                                 }
-                                self.code.annotate_instruction(
-                                    &types.annotations,
-                                    self.pool,
-                                    AnnotationScope::new(self.class, self.method.flags),
-                                    self.classes,
-                                )?;
                             }
                             // TransTypes casts the erased `Object` result to the array type
                             // only where the target needs it.
@@ -5406,7 +5412,12 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             if matches!(result, Type::Array(..)) {
                                 let object = Type::Object("java/lang/Object".into());
-                                self.read_cast(&result, &object, site.map(|s| s.arguments))?;
+                                self.read_cast(
+                                    &result,
+                                    &object,
+                                    site.map(|s| s.arguments),
+                                    annotations,
+                                )?;
                             }
                             return Ok(result);
                         }
@@ -5551,7 +5562,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     check_type(arg, self.classes)?;
                 }
             }
-            return self.polymorphic_call(method, args, site, types, context);
+            return self.polymorphic_call(method, args, site, context);
         }
         let selection_receiver = match receiver {
             None | Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => {
@@ -6064,14 +6075,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.pool
                 .method(&binary_owner.name, name, &method.descriptor())
         };
-        if let Some(types) = types {
-            self.code.annotate_instruction(
-                &types.annotations,
-                self.pool,
-                AnnotationScope::new(self.class, self.method.flags),
-                self.classes,
-            )?;
-        }
         // Like javac's `visitApply`, assign the line of the opening `(` immediately before invoke.
         self.source_line(site.map(|s| s.arguments));
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
@@ -6118,11 +6121,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 && types::assignable(self.classes, &result, target)?
             {
                 if !types::assignable(self.classes, &method.ret.erased(), &target.erased())? {
-                    self.read_cast(target, &method.ret, site.map(|s| s.arguments))?;
+                    self.read_cast(target, &method.ret, site.map(|s| s.arguments), annotations)?;
                 }
                 return Ok(target.clone());
             }
-            self.read_cast(&result, &method.ret, site.map(|s| s.arguments))?;
+            self.read_cast(&result, &method.ret, site.map(|s| s.arguments), annotations)?;
         }
         if own_result && result.reference() && self.code.read_type().is_none() {
             self.code.set_read_type(result.erased());
@@ -8488,7 +8491,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = value_type.read_type();
         if keep && result.descriptor() != field.ty.descriptor() {
-            self.read_cast(&result, &field.ty, site)?;
+            self.read_cast(&result, &field.ty, site, None)?;
             if !bridged
                 && let Some(read) = self.erased_read.as_mut().filter(|r| Some(r.offset) == site)
             {

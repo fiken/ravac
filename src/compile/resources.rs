@@ -293,7 +293,9 @@ impl Context<'_, '_> {
             let erasure = classes.erasure_errors.borrow().len();
             let preview = classes.preview_errors.borrow().len();
             let notes = classes.lambda_notes.borrow().len();
+            let annotations = self.code.annotation_counts();
             let result = self.block(body);
+            self.code.discard_finally_copy_sites(annotations);
             classes.lambda_notes.borrow_mut().truncate(notes);
             classes.preview_errors.borrow_mut().truncate(preview);
             classes.erasure_errors.borrow_mut().truncate(erasure);
