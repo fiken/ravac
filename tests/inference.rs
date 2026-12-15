@@ -6173,3 +6173,25 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\narray\n");
 }
+
+#[test]
+fn an_isolated_fresh_array_argument_supplies_its_component_type() {
+    let output = compare_program(
+        "fresh-array-bound",
+        r#"package demo;
+class Main {
+    static <X extends CharSequence> X text() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U first(T[] xs, U u) { return u; }
+    static <T,U extends T> String pick(T t, U[][] v, U[] y) { return "specific"; }
+    static String pick(Object x, Object z, java.io.Serializable y) { return "fallback"; }
+    public static void main(String[] args) {
+        Object result = first(low(text()), new int[0][]);
+        System.out.println(result.getClass().getName());
+        System.out.println(pick(list(), new String[0][], low(new short[0])));
+    }
+}"#,
+    );
+    assert_eq!(output, b"[[I\nfallback\n");
+}

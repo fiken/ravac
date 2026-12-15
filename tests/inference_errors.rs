@@ -3345,3 +3345,19 @@ fn dependent_array_arguments_restore_their_dimensions_in_bound_errors() {
     assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.String[], U[]").count(), 2);
     assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[][]"));
 }
+
+#[test]
+fn a_fresh_array_projection_must_not_drop_the_target_of_the_sibling() {
+    let workspace = common::Workspace::new("fresh-array-projection-conflict");
+    let file = workspace.0.join("Conflict.java");
+    std::fs::write(&file, r#"class Conflict {
+    static <A> A take(Class<A> c) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U pick(T t, U[] u) { return null; }
+    String test(Class<?> any) { return pick(take(any), low(new Number[0])); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

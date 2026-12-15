@@ -378,11 +378,31 @@ fn invocation(
     let mut applicable = None;
     if actual.len() == params.len() {
         let mut attempt = solver.clone();
-        if actual
-            .iter()
-            .zip(&params)
-            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
-        {
+        if actual.iter().zip(&params).all(|(a, p)| {
+            // The typed argument of low(x) may be a fresh Y whose upper
+            // bound is already an array. Use its component for T[] only
+            // when no other argument still depends on a fresh variable.
+            // Projecting separate fresh bounds loses their constraints.
+            let fresh = |ty: &Type| {
+                matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+            };
+            if let Type::Variable(name, bound) = a
+                && name.starts_with(crate::syntax::FRESH_VARIABLE)
+                && matches!(array_variable(p), Some((_, 1..)))
+                && (proper(&result_type)
+                    || !matches!(context, CallContext::Infer)
+                        && target.is_none_or(|t| *t == Type::Void || is_object(t)))
+                && let upper = bound.resolved()
+                && matches!(&*upper, Type::Array(..))
+                && !upper.contains_variable(&fresh)
+                && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
+                && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
+            {
+                attempt.argument_compatible(&upper, p).is_ok()
+            } else {
+                attempt.argument_compatible(a, p).is_ok()
+            }
+        }) {
             applicable = Some((attempt, false));
         }
     }
