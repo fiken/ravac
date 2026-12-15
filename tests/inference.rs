@@ -4866,7 +4866,7 @@ fn nested_recursive_bounds_keep_concrete_targets_and_sibling_constraints() {
 }
 
 #[test]
-fn empty_varargs_array_in_a_forwarded_lambda_uses_the_inferred_component() {
+fn varargs_array_in_a_forwarded_lambda_uses_the_inferred_component() {
     let output = compare_program("forwarded-varargs-component", r#"package demo;
 import java.util.function.Function;
 public class Main {
@@ -4890,6 +4890,21 @@ public class Main {
     static String test(boolean flag) {
         return pick(flag ? call(1, any(), x -> flag ? id(numbers()) : null) : null);
     }
+    static String select(Object x) { return "object"; }
+    static String select(java.util.List<?> x) { return "specific"; }
+    static String direct(boolean flag) {
+        return pick(call(1, null, x -> flag ? id(numbers(null, null)) : null));
+    }
+    static String branch(boolean flag) {
+        return select(flag ? call(1, null, x -> flag ? id(numbers(null, flag ? null : null)) : null) : null);
+    }
+    static <X extends Number & Comparable<X>> X rows(X[]... xs) {
+        System.out.println(xs.getClass().getComponentType());
+        return null;
+    }
+    static String matrix(boolean flag) {
+        return pick(call(1, null, x -> flag ? id(rows(null, flag ? null : null)) : null));
+    }
     static String withInterface(boolean flag) {
         return pick(flag ? call(value(), null, x -> flag ? id(elements()) : null) : null);
     }
@@ -4897,9 +4912,16 @@ public class Main {
         System.out.println(test(false));
         System.out.println(test(true));
         System.out.println(withInterface(true));
+        System.out.println(direct(true));
+        System.out.println(branch(true));
+        System.out.println(matrix(true));
     }
 }"#);
-    assert_eq!(output, b"specific\nclass java.lang.Integer\nspecific\nclass java.lang.Object\nobject\n");
+    assert_eq!(output, concat!(
+        "specific\nclass java.lang.Integer\nspecific\nclass java.lang.Object\nobject\n",
+        "class java.lang.Integer\nspecific\nclass java.lang.Integer\nspecific\n",
+        "class [Ljava.lang.Integer;\nspecific\n",
+    ).as_bytes());
 }
 
 #[test]

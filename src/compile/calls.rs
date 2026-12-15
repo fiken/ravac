@@ -6454,34 +6454,18 @@ impl<'a> Context<'a, '_> {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);
-            // An intersection starting with a variable erases to Object.
-            // An empty tail can then leave Object[] where the method
-            // requires Number[]. Use the enclosing inference variable's
-            // erasure when it fits. For interfaces javac retains Object[].
-            let descriptor = if actual.is_empty()
+            let allocated = if actual.is_empty()
                 && let Some(site) = self.fresh_array_site
                 && self.call_parens.last() == Some(&Some(site.get()))
             {
-                "[Ljava/lang/Object;".into()
-            } else if args.len() == 0 && element.variable_first()
-                && let Some((_, Type::Array(formal, _))) = method.method.params.last()
-                && let Type::Object(name) = formal.erased()
-                && name != "java/lang/Object"
-                && let Some(class) = self.classes.find(&name)?
-                && class.flags & INTERFACE == 0
-            {
-                let bound = Type::Object(name);
-                let first = element.intersection_bounds().unwrap()[0].erased();
-                let component = if types::assignable(self.classes, &first, &bound)? {
-                    first
-                } else {
-                    bound
-                };
-                component.array_of(1).descriptor()
+                Some(Type::Object("java/lang/Object".into()).array_of(1))
+            } else if let Some((_, formal)) = method.method.params.last() {
+                self.varargs_intersection_array(array, formal)?
             } else {
-                array.descriptor()
+                None
             };
-            self.code.new_array(&descriptor, self.pool)?;
+            let array = allocated.as_ref().unwrap_or(array);
+            self.code.new_array(&array.descriptor(), self.pool)?;
             for (i, (arg, ty)) in args.enumerate() {
                 self.code.op(0x59, 1);
                 self.code.integer(i as i32, self.pool);
@@ -6505,6 +6489,38 @@ impl<'a> Context<'a, '_> {
             self.code.release(self.code.held_count() - held);
         }
         Ok(())
+    }
+
+    // A variable-first intersection erases to Object, but a class bound on X
+    // can require Number[] (or Number[][] for X[]...). Use the same array
+    // for allocation and stack maps. Interface bounds retain Object.
+    fn varargs_intersection_array(
+        &self,
+        mut actual: &Type,
+        mut formal: &Type,
+    ) -> Result<Option<Type>> {
+        let mut rank = 0;
+        while let (Type::Array(a, _), Type::Array(f, _)) = (actual, formal) {
+            actual = a;
+            formal = f;
+            rank += 1;
+        }
+        if actual.variable_first()
+            && let Type::Object(name) = formal.erased()
+            && name != "java/lang/Object"
+            && let Some(class) = self.classes.find(&name)?
+            && class.flags & INTERFACE == 0
+        {
+            let bound = Type::Object(name);
+            let first = actual.intersection_bounds().unwrap()[0].erased();
+            let component = if types::assignable(self.classes, &first, &bound)? {
+                first
+            } else {
+                bound
+            };
+            return Ok(Some(component.array_of(rank)));
+        }
+        Ok(None)
     }
 }
 
