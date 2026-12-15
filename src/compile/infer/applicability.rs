@@ -53,6 +53,15 @@ fn simple_supplier(ctx: &Context<'_, '_>, lambda: &crate::syntax::Lambda) -> boo
     })
 }
 
+fn applicability_solver<'c, 'l, 'e>(classes: &'c Classes<'l>) -> Solver<'c, 'l, 'e> {
+    let mut solver = Solver::new(classes);
+    solver.jls = true;
+    solver.applicability_only = true;
+    solver.infer_captures = true;
+    solver.fresh_prefix = Some(super::fresh_prefix("applicable."));
+    solver
+}
+
 impl Solver<'_, '_, '_> {
     pub(super) fn declared_parent(&self, i: usize) -> Option<usize> {
         let var = &self.vars[i];
@@ -102,6 +111,16 @@ impl Solver<'_, '_, '_> {
             || !self.vars[t].upper.iter().all(is_object)
         {
             return None;
+        }
+        // Existing upper bounds may coincide with the new target.
+        // Inspect the cached lifted call before the target was added.
+        if matches!(target, Type::Array(..)) {
+            let mut probe = applicability_solver(ctx.classes);
+            let i = ivar(&probe.lift_call(ctx, arg)?)?;
+            let var = &probe.vars[i];
+            if var.upper.len() != var.declared_upper_count {
+                return None;
+            }
         }
         // With a conditional argument, a nested callback can still
         // constrain the arm's result when its body is checked.
@@ -1215,11 +1234,7 @@ fn applicable_uncached(
     // An enum constructor's name and ordinal precede the arguments.
     let hidden = types::hidden_parameters(method.owner, method);
     let args = args.get(hidden..)?;
-    let mut solver = Solver::new(ctx.classes);
-    solver.jls = true;
-    solver.applicability_only = true;
-    solver.infer_captures = true;
-    solver.fresh_prefix = Some(super::fresh_prefix("applicable."));
+    let mut solver = applicability_solver(ctx.classes);
     let params = if method.generic() && !method.fixed_parameters {
         let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
         if params.len() + hidden != method.params.len() {
@@ -1412,6 +1427,32 @@ pub(super) fn arguments_applicable<'e>(
         && solver.open_lower_with_sibling(0, 1)
     {
         return Some(solver.solution().is_some() || ctx.accepts_target(arg, formal));
+    }
+    // For feed(T, Supplier<U>) with U extends T, the array target
+    // constrains the result Y of low(X) with Y extends X. Check
+    // both inputs before a retry can widen them to Object. An array
+    // cannot implement a recursive bound such as Comparable<A>.
+    if reduced && resolve && own == 0 && solver.vars.len() >= 3
+        && let [formal @ Type::Array(..)] = params
+        && let [arg] = args
+        && let Some((t, y)) = solver.supplier_output(ctx, arg, nested_result, formal)
+    {
+        let conflict = |p: usize| {
+            let var = &solver.vars[p];
+            let mut concrete = var.lower.iter().filter(|l| proper(l));
+            if let Some(bound) = concrete.next() {
+                return concrete.next().is_none() && !matches!(bound, Type::Array(..))
+                    && types::glb(solver.classes, vec![bound.clone(), formal.clone()])
+                        .non_error().is_none();
+            }
+            var.lower.iter().filter_map(ivar).any(|i| {
+                let input = &solver.vars[i];
+                input.lower.is_empty() && input.eq.is_empty() && input.recursive_upper(i)
+            })
+        };
+        if conflict(t) || solver.declared_parent(y).is_some_and(conflict) {
+            return Some(false);
+        }
     }
     // A target on U must reach Y before X is fixed by the argument
     // of low(X). A second functional argument may also constrain U.

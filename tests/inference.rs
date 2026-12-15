@@ -6541,3 +6541,30 @@ class Clash {
     let errors = compare_diagnostics("wildcard-equality", &[("Clash.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.").count(), 2);
 }
+
+#[test]
+fn array_overloads_check_both_inputs_of_a_dependent_supplier() {
+    let result = compare_program(
+        "supplier-array-overloads",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X extends Number & Comparable<X>> X rec() { return null; }
+    static <X> X any() { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String[] s) { return "array"; }
+    static String second() { return pick(feed(new Object(), () -> low(rec()))); }
+    public static void main(String[] args) {
+        System.out.println(pick(feed("s", () -> low(any()))));
+        System.out.println(second());
+        System.out.println(pick(feed(new Object(), () -> low(any()))));
+        System.out.println(pick(feed(new String[0], () -> low(new String[0]))));
+        System.out.println(pick(feed("s", () -> null)));
+    }
+}
+"#,
+    );
+    assert_eq!(result, b"object\nobject\narray\narray\narray\n");
+}
