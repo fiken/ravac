@@ -400,10 +400,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if var.throws || thrown.next() != Some(index) || thrown.next().is_some() {
             return None;
         }
+        // Incorporation also propagates the bound of a nested invocation:
+        // in q(x()) the result of x may be constrained by Q extends RuntimeException.
+        let unchecked = |arg: &Var| arg.upper.iter().take(arg.declared_upper_count).any(|u| {
+            proper(u) && self.assignable(u, &Type::Object("java/lang/RuntimeException".into()))
+        });
         for t in child.lower.iter() {
             let arg = &self.vars[ivar(t)?];
-            if !arg.lower.is_empty() || !arg.upper.iter().take(arg.declared_upper_count).any(|u| {
-                proper(u) && self.assignable(u, &Type::Object("java/lang/RuntimeException".into()))
+            if !unchecked(arg) && !arg.upper.iter().filter_map(ivar).any(|i| {
+                child.lower.contains(&inference(i)) && unchecked(&self.vars[i])
             }) {
                 return None;
             }

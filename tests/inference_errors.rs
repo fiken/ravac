@@ -2544,9 +2544,12 @@ fn defaulted_exception_does_not_fix_the_parent_before_its_other_lower_bounds() {
         &[("Lower.java", r#"class Lower {
     static <X extends java.io.IOException> X io() { return null; }
     static <Y extends RuntimeException> Y run() { return null; }
+    static <X extends Exception> X exception() { return null; }
+    static <Q extends RuntimeException> Q unchecked(Q x) { return x; }
     static <I> I id(I x) { return x; }
     static <E extends Throwable, F extends E> F m(E x, F y) throws F { return y; }
     static Object test() { return m(id(io()), run()); }
+    static Object nested() { return m(id(io()), unchecked(exception())); }
 }"#)],
         &[],
     );
