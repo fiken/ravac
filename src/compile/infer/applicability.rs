@@ -58,6 +58,33 @@ impl Solver<'_, '_, '_> {
         })
     }
 
+    // In <X, Y extends X, Z extends Y> X thru(X x), both dependent
+    // variables reach the callback result through X. Require a single
+    // result with this shape: two arms of a conditional may contribute
+    // unrelated variables with dependent bounds.
+    fn dependent_output(&self, r: usize) -> bool {
+        let lower = &self.vars[r].lower;
+        if lower.len() < 3 {
+            return false;
+        }
+        let root = lower.iter().filter_map(ivar).find(|&i| {
+            self.vars[i].lower.len() + 1 == lower.len()
+        });
+        let Some(root) = root else { return false };
+        let mut children = 0;
+        for ty in lower.iter() {
+            let Some(i) = ivar(ty).filter(|&i| i > r) else { return false };
+            if let Some(parent) = self.declared_parent(i) {
+                if parent == root || self.declared_parent(parent) == Some(root) {
+                    children += 1;
+                }
+            } else if !self.vars[i].upper.iter().take(self.vars[i].declared_upper_count).all(is_object) {
+                return false;
+            }
+        }
+        children >= 2
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
@@ -1158,13 +1185,26 @@ pub(super) fn arguments_applicable<'e>(
     if reduced && resolve && let Some(r) = nested_result
         && let [Expr::Call(_, _, inner, None, _)] = args
         && matches!(inner.last(), Some(Expr::Lambda(l)) if l.params.is_empty())
-        && solver.vars[r].has_upper_target() && solver.vars[r].lower.len() == 1
+        && solver.vars[r].has_upper_target()
         && let Some(parent) = solver.declared_parent(r)
         && solver.declared_parent(parent).is_none()
         && solver.vars[parent].lower.iter().any(proper)
-        && solver.unbounded_lower(r, r + 1)
     {
-        return Some(solver.solve_all(true).is_some());
+        if solver.vars[r].lower.len() == 1 && solver.unbounded_lower(r, r + 1) {
+            return Some(solver.solve_all(true).is_some());
+        }
+        // With dependent outputs javac resolves the input before U.
+        // A single proper lower bound fixes T. For multiple inputs or
+        // conditional arms their common supertype may be wider.
+        if inner.len() == 2 && solver.dependent_output(r)
+            && solver.vars[parent].lower.iter().filter(|t| proper(t)).nth(1).is_none()
+        {
+            let bounds = solver.vars[r].upper.iter().chain(solver.vars[parent].lower.iter())
+                .filter(|t| proper(t)).cloned().collect();
+            if types::glb(solver.classes, bounds).non_error().is_none() {
+                return Some(false);
+            }
+        }
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }

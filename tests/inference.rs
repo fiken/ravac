@@ -5975,3 +5975,31 @@ class Main {
     );
     assert_eq!(output, b"specific\nspecific\n");
 }
+
+#[test]
+fn dependent_supplier_outputs_use_the_single_input_bound() {
+    let output = compare_program(
+        "supplier-output-bounds",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T> U pair(T t, T other, Supplier<U> f) { return f.get(); }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X,Y extends X,Z extends X> X fork(X x) { return x; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static String pick(Object x) { return "O"; }
+    static String pick(Number x) { return "N"; }
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        System.out.print(pick(feed("s", () -> thru(null)))
+            + pick(feed(new int[0], () -> fork(null)))
+            + pick(feed(1, () -> thru(null)))
+            + pick(feed("s", () -> b ? fwd(null) : fwd(null)))
+            + pick(pair("s", new Object(), () -> thru(null)))
+            + pick(feed(b ? "s" : new Object(), () -> thru(null))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"OONNNN");
+}
