@@ -1367,3 +1367,66 @@ class Main {
         assert_eq!(caught, [("1", "demo.A"), ("2", "demo.B")]);
     }
 }
+
+#[test]
+fn local_annotation_ranges_follow_switch_padding_and_constructor_edits() {
+    let w = Workspace::new("local-range-relocation");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Visible {}
+@Target(ElementType.TYPE_USE) @interface Hidden {}
+class Main {
+    static int add(int a, int b) { return a + b; }
+    static long add(long a, long b) { return a + b; }
+    static int calc(int n) {
+        return add(3, switch (n) {
+            case 1 -> { @Hidden String word = "abc"; yield word.length(); }
+            case 2 -> 20;
+            default -> 30;
+        });
+    }
+    class Inner {
+        Inner(boolean b) {
+            @Visible String msg;
+            if (b) msg = "foo"; else msg = "bar";
+            System.out.println(msg);
+        }
+    }
+    public static void main(String[] args) {
+        new Main().new Inner(calc(1) == 6);
+    }
+}
+"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"foo\n");
+        for (class, local, count) in [("demo.Main", "word", 1), ("demo.Main$Inner", "msg", 2)] {
+            let dump = String::from_utf8(
+                success(jdk("javap").args(["-v", "-cp"]).arg(&out).arg(class)).stdout,
+            )
+            .unwrap();
+            let ranges: Vec<_> = dump
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let (start, length, slot) = (fields.next()?, fields.next()?, fields.next()?);
+                    (fields.next()? == local && fields.next()? == "Ljava/lang/String;")
+                        .then(|| format!("start_pc={start}, length={length}, index={slot}"))
+                })
+                .collect();
+            assert_eq!(ranges.len(), count, "{dump}");
+            let expected = format!("LOCAL_VARIABLE, {{{}}}", ranges.join("; "));
+            assert!(dump.contains(&expected), "{dump}");
+        }
+    }
+}
