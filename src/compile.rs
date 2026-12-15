@@ -4006,7 +4006,9 @@ impl<'a, 'p> Context<'a, 'p> {
             if !raw {
                 let key =
                     || self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true);
-                if usage == FieldUse::Write || self.assignment_value_site != Some(offset) {
+                if !matches!(usage, FieldUse::Qualifier(..))
+                    && (usage == FieldUse::Write || self.assignment_value_site != Some(offset))
+                {
                     return Err(self.classes.plain_error(offset, message, key));
                 }
                 self.classes.plain_attr_error(offset, message, key);
@@ -4963,7 +4965,7 @@ impl<'a, 'p> Context<'a, 'p> {
     // Record calls inside out, once both receiver and argument errors
     // are known. The body loop merges these with missing-type diagnostics.
     fn failed_receiver_order(&self, expr: &Expr, site: Option<CallSite>, args: &[Expr]) {
-        if self.probing_types || self.diagnostics.is_none() || args.is_empty() {
+        if self.probing_types || (self.diagnostics.is_none() && !self.pool.emitting) || args.is_empty() {
             return;
         }
         let Some(site) = site else { return };
@@ -4986,6 +4988,13 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn unresolved_call_receiver(&mut self, error: BodyDiagnostic, args: &[Expr]) -> Result<()> {
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && matches!(error.kind, BodyError::MissingQualifier(_))
+        {
+            self.attribution_error(error.offset, error.kind);
+            self.diagnose_argument_expressions(args, false);
+            return Ok(());
+        }
         if args.is_empty() || self.diagnostics.is_none() {
             return self.case_error(error.offset, error.kind);
         }

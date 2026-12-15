@@ -1346,3 +1346,26 @@ fn failed_receiver_diagnostics_keep_their_order_with_warnings() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn plain_missing_receiver_keeps_the_argument_diagnostics() {
+    let workspace = Workspace::new("plain-missing-receiver");
+    fs::write(workspace.0.join("T.java"), r#"class T {
+    void test() {
+        x.call(a);
+        this.e.m.get(size);
+        this.x.call(first(), second);
+        missing.field.call(index);
+    }
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "T.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(jdk("javac")));
+}
