@@ -5749,3 +5749,47 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nspecific\n");
 }
+
+#[test]
+fn callback_result_forwarded_to_a_fresh_subtype_preserves_overload_selection() {
+    let output = compare_program(
+        "forwarded-subtype-callback",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<U,U> fn) { return null; }
+    static String pick(Integer x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(num(), x -> consume(x))));
+        System.out.println(pick(call(num(), x -> low(x))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\n");
+}
+
+#[test]
+fn independent_return_type_does_not_hide_an_invalid_callback_argument() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<U,U> fn) { return null; }
+    static void pick(Integer x) {}
+    static void pick(Object x) {}
+    void test() { pick(call(num(), x -> consume(x.intValue()))); }
+}"#;
+    let workspace = Workspace::new("invalid-callback-argument");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("cant.resolve") && message.contains("intValue"), "{message}");
+    }
+}

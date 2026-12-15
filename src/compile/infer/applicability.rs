@@ -754,6 +754,20 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
             });
         }
         let [arg] = args.as_slice() else { return false };
+        if identity.is_some() && !method.raw_receiver && !method.fixed_parameters
+            && method.flags & VARARGS == 0 && solver.vars.len() == 2
+            && let [param] = sig.params.as_slice()
+            && let Some(input) = ivar(param)
+            && input != result && solver.vars[input].upper.iter().all(is_object)
+        {
+            // With <X,Y> Y consume(X) or <X,Y extends X> Y low(X),
+            // require the original lambda parameter as input. An arbitrary
+            // expression may impose additional constraints on its type.
+            if solver.vars[result].upper.iter().all(|ty| is_object(ty) || ivar(ty) == Some(input)) {
+                expr = arg;
+                continue;
+            }
+        }
         if sig.params != [sig.result] || !solver.vars[result].upper.iter().all(is_object) {
             return false;
         }
