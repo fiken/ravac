@@ -1175,7 +1175,9 @@ impl<'a, 'p> Context<'a, 'p> {
         initializer_annotations: &mut Option<([usize; 2], [usize; 2])>,
     ) -> Result<Option<&'p [Statement]>> {
         let method = self.method;
-        let parent = self.class.parent.as_deref().unwrap_or(&self.class.name);
+        // A hidden java.lang.Object declaration also has no superclass.
+        // Do not treat a recovered super() as delegation to this().
+        let parent = self.class.parent.as_deref().unwrap_or("java/lang/Object");
         let invocation = body
             .iter()
             .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
@@ -1414,11 +1416,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.instruction_annotations(&types.annotations)?;
             }
             let invalid_parent = !delegating
-                && self
-                    .class
-                    .hierarchy_sites
-                    .as_ref()
-                    .is_some_and(|s| s.invalid_parent);
+                && (self.class.parent.is_none()
+                    || self.class.hierarchy_sites.as_ref().is_some_and(|s| s.invalid_parent));
             let (args, qualifier) = if invalid_parent {
                 for arg in args.iter().filter(|arg| !calls::deferred_argument(arg)) {
                     self.diagnose_argument_expressions(std::slice::from_ref(arg), false);

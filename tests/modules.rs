@@ -1635,6 +1635,32 @@ public class Object {
 }
 
 #[test]
+fn hidden_class_constructor_and_enum_constants_use_their_own_declaration() {
+    let w = Workspace::new("hidden-enum-ctor");
+    write(&w.0, "Object.java", r#"package java.lang;
+public class Object {
+    public Object() { super(); }
+}"#);
+    let errors = rejected(&w, "super", &["Object.java"]);
+    assert_eq!(errors.matches("compiler.err.").count(), 1);
+
+    write(&w.0, "Object.java", r#"package java.lang;
+public class Object {
+    public Object() { this(); }
+}"#);
+    let errors = rejected(&w, "this", &["Object.java"]);
+    assert!(errors.contains("compiler.err.recursive.ctor.invocation"));
+
+    write(&w.0, "ElementType.java", r#"package java.lang.annotation;
+public enum ElementType {
+    CUSTOM;
+    ElementType method() { return CUSTOM; }
+}"#);
+    let errors = rejected(&w, "enum", &["ElementType.java"]);
+    assert!(errors.contains("compiler.misc.inconvertible.types"));
+}
+
+#[test]
 fn openjdk_system_none_can_compile_java_base_from_source() {
     let w = Workspace::new("jdk-system-none");
     write(&w.0, "module-info.java", "module java.base { exports java.lang; }");
