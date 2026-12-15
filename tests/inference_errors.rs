@@ -4088,3 +4088,33 @@ class Main {
     let errors = compare_diagnostics("recursive-input-no-overload", &[("Main.java", &only)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
 }
+
+#[test]
+fn branch_checks_the_callback_before_discarding_the_object_overload() {
+    let source = r#"import java.util.function.Function;
+class Branches {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Number> X n(Integer i) { return null; }
+    static <X, Y extends X> X forward(X x) { return x; }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<U, V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Runnable x) {}
+    void test(boolean flag) {
+        pick(flag ? link(number(), null, x -> n(1)) : null);
+        pick(flag ? link(number(), null, x -> {
+            if (flag) return null;
+            return forward(n(1));
+        }) : null);
+        pick(missing ? link(number(), null, x -> n(1)) : null);
+        pick(flag ? link(number(), null, x -> { missing(); return n(1); }) : null);
+        pick(1 ? link(number(), null, x -> n(1)) : null);
+        final boolean fixed = true;
+        pick((fixed = flag) ? link(number(), null, x -> n(1)) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("branch-linked-result", &[("Branches.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 6);
+    assert!(errors.contains("compiler.err.cant.assign.val.to.var"));
+    assert_eq!(errors.matches("compiler.err.cant.resolve.location").count(), 2);
+}

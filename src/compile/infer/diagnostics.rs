@@ -1374,7 +1374,10 @@ pub(in crate::compile) fn linked_result_failure(
     {
         return None;
     }
-    let results = specificity::lambda_results(l);
+    let mut results = specificity::lambda_results(l);
+    if branch.is_some() && !fixed_input {
+        results.retain(|e| !matches!(e, Expr::Null));
+    }
     let [expr] = results.as_slice() else { return None };
     let body = applicability::sole_non_null_result(expr)?;
     let mut leaf = body;

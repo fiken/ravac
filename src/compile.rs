@@ -2760,7 +2760,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
         let alive = self.code.alive();
-        let otherwise = self.condition_jumps(condition, reverse)?;
+        let otherwise = self.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))?;
         let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
@@ -7213,6 +7213,7 @@ impl<'a, 'p> Context<'a, 'p> {
             pool.emitting = !raw;
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = probing_types;
+            if !probing_types { probe.final_locals.clone_from(&self.final_locals); }
             probe.argument_warnings = self.pool.emitting && !self.probing_types;
             probe.diagnostics = raw.then_some(&mut diagnostics);
             if raw {

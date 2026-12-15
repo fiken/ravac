@@ -2498,9 +2498,28 @@ impl<'a> Context<'a, '_> {
         let [callee] = inner_methods.as_slice() else { return Ok(false) };
         let (reason, lambda, reversed) = match check {
             LinkedCheck::Input | LinkedCheck::Fixed => {
-                let Some(errors) = infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, matches!(check, LinkedCheck::Fixed))
-                    else { return Ok(false); };
-                errors
+                // Before saving branch arguments the Object overload can
+                // still be present. Selection may otherwise discard it before
+                // checking a callback whose input is an inference variable.
+                let failure = |fixed| infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, fixed);
+                let fixed = matches!(check, LinkedCheck::Fixed);
+                if let Some(errors) = failure(fixed) {
+                    errors
+                } else if fixed && branch.is_some() && methods.len() > 1 {
+                    let Some(errors) = failure(false) else { return Ok(false); };
+                    // Selection stops here, so still attribute the branch for
+                    // independent errors in the condition, labels or callback.
+                    let before = self.diagnostic_count();
+                    self.diagnose_argument_expressions(args, false);
+                    if let Some(list) = self.diagnostics.as_deref_mut() {
+                        // Replace the standalone error on this call with the
+                        // inference error under its actual target below.
+                        list.extract_if(before.., |e| e.offset == call.arguments).count();
+                    }
+                    errors
+                } else {
+                    return Ok(false);
+                }
             }
             LinkedCheck::Result { reported } => {
                 // After failure, a single concrete parameter supplies the
