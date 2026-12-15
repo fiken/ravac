@@ -2780,6 +2780,14 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            if declared.is_empty() && let Some((failed, i)) = attempt.declared_node_failure() {
+                rejection = Rejection {
+                    reason: failed.failure_message(),
+                    plain: failed.plain_reference_bounds(i, None, &params, None),
+                    unsolvable: true,
+                };
+                continue;
+            }
             if !ctx.probing_types
                 && let Some((i, actual, fresh)) = attempt.dependent_lower_conflict(self.vars.len())
                 && let Some((index, rank)) = params.iter().zip(args)

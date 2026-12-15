@@ -2443,6 +2443,15 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
+            // A zero-argument generic declaration may itself have an
+            // unsolvable dependency between its recursive upper bounds.
+            // Keep the failed candidate for the reference diagnostic.
+            if args.is_empty() && method.params.is_empty() && !constructor
+                && !method.fixed_parameters && method.generic()
+            {
+                method.driver_inapplicable =
+                    infer::unsolvable_bounds(self, &method, Some(receiver), &[]);
+            }
             if constructor && method.result == Type::Void {
                 method.result = owner_type.clone();
             }
@@ -2451,7 +2460,8 @@ impl<'a> Context<'a, '_> {
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in &candidates {
-                if let Some(params) = method.parameters_for(args.len(), expand)?
+                if method.driver_inapplicable.is_none()
+                    && let Some(params) = method.parameters_for(args.len(), expand)?
                     && self.compatible(args, &params, loose)?
                     && (super_target.is_some()
                         || constructor
@@ -2588,6 +2598,22 @@ impl<'a> Context<'a, '_> {
             ReferenceSearch::Inaccessible(reason) => return ReferenceError::Invalid(reason),
             ReferenceSearch::Failed(candidates) => candidates,
         };
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && args.is_empty() && let [method] = candidates.as_slice()
+            && method.driver_inapplicable.is_some()
+            && let Some(bounds) = infer::plain_reference_failure(self, method, Some(receiver), &[])
+        {
+            let kind = crate::messages::kind(false, "method");
+            let empty = msg!("compiler.misc.no.args");
+            let owner = crate::diagnostics::TypePrinter::new(self.classes).simple()
+                .class_name(&method.owner.name);
+            let detail = msg!("compiler.misc.cant.apply.symbol", kind, method.name, empty, empty,
+                crate::messages::kind(false, method.owner.diagnostic_kind()), owner, bounds.reason);
+            let reference = msg!("compiler.misc.invalid.mref", kind, detail);
+            let mut text = msg!("compiler.err.prob.found.req", reference);
+            text.push_str(&bounds.suffix);
+            return ReferenceError::Plain(text);
+        }
         // Build diagnostics only where they can be reported. Skip probes.
         if self.diagnostics.is_none()
             && (explicit.is_none() || self.probing_types || !self.pool.emitting)

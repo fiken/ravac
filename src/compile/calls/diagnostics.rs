@@ -2923,7 +2923,7 @@ impl<'a> Context<'a, '_> {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
                 && method.driver_inapplicable.is_some()
-                && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
+                && (args.is_empty() || args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..))))
                 && let Some(known) = known
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
@@ -2966,8 +2966,8 @@ impl<'a> Context<'a, '_> {
                     "compiler.err.cant.apply.symbol",
                     messages::kind(false, "method"),
                     method.name,
-                    failure.required,
-                    found,
+                    if failure.required.is_empty() { messages::text("compiler.misc.no.args", &[]) } else { failure.required },
+                    if found.is_empty() { messages::text("compiler.misc.no.args", &[]) } else { found },
                     messages::kind(false, method.owner.diagnostic_kind()),
                     printer.class_name(&method.owner.name),
                     failure.reason.replace('\n', "\n  ")

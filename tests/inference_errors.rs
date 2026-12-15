@@ -3,6 +3,95 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nullary_calls_check_recursive_bounds_before_invocation_targets() {
+    let source = r#"class Pending {
+    static class A<X> {}
+    static <X extends A<X>, Y extends X> X factory() { return null; }
+    static <Y extends X, X extends A<X>> X reversed() { return null; }
+    static <X extends Comparable<X>, Y extends X> X byInterface() { return null; }
+    static <X extends Number & Comparable<X>, Y extends X> Y bounded() { return null; }
+    static Object bad() { return factory(); }
+    static Object good1() { return reversed(); }
+    static Object good2() { return byInterface(); }
+    static Object good3() { return bounded(); }
+}
+"#;
+    let errors = compare_diagnostics("nullary-recursive", &[("Pending.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, Pending.A<X>,X"));
+    let workspace = common::Workspace::new("nullary-recursive-plain");
+    std::fs::write(workspace.0.join("Pending.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Pending.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn nullary_calls_check_each_recursive_dependency_group() {
+    let source = r#"class Distinct {
+    static class C<X,Y> {}
+    static <Z extends C<Y,Y>, X extends C<X,Y>, Y extends X> Object ordered() { return null; }
+    static Object good() { return ordered(); }
+    static class A<W> {}
+    static <X extends Comparable<X>, Y extends X, W extends A<W>, Z extends W>
+        W factory() { return null; }
+    static void bad() { factory(); }
+}
+"#;
+    let errors = compare_diagnostics("nullary-distinct", &[("Distinct.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Z, Distinct.A<W>,W"));
+}
+
+#[test]
+fn nullary_references_skip_unsolvable_recursive_declarations() {
+    let output = compare_program("nullary-reference-overload", r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    static class A<X> {}
+    static class C extends A<C> {}
+    static <X extends A<X>, Y extends X> X f() { return null; }
+    static Object f(Object... args) { return "static"; }
+    <X extends A<X>, Y extends X> X g() { return null; }
+    Object g(Object... args) { return "instance"; }
+    public static void main(String[] args) {
+        Supplier<Object> a = Main::f;
+        Supplier<Object> b = new Main()::g;
+        Function<Main, Object> c = Main::g;
+        Supplier<C> d = Main::<C, C>f;
+        Supplier<C> e = new Main()::<C, C>g;
+        Function<Main, C> h = Main::<C, C>g;
+        System.out.println(a.get() + ":" + b.get() + ":" + c.apply(new Main()));
+        System.out.println(d.get() + ":" + e.get() + ":" + h.apply(new Main()));
+    }
+}
+"#);
+    assert_eq!(output, b"static:instance:instance\nnull:null:null\n");
+}
+
+#[test]
+fn nullary_references_report_the_unsolvable_declaration() {
+    let source = r#"class Ref {
+    static class A<X> {}
+    static <X extends A<X>, Y extends X> X f() { return null; }
+    static java.util.function.Supplier<Object> s = Ref::f;
+}
+"#;
+    let errors = compare_diagnostics("nullary-reference", &[("Ref.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, Ref.A<X>,X"));
+    let workspace = common::Workspace::new("nullary-reference-plain");
+    std::fs::write(workspace.0.join("Ref.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Ref.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
 fn nested_recursive_callback_results_conflict_with_fresh_class_bounds() {
     let source = r#"import java.util.function.Function;
 class Linked {

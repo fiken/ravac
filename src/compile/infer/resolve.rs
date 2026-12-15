@@ -508,6 +508,50 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         conflict
     }
 
+    // With no argument constraints, X extends A<X>, Y extends X may
+    // need fresh bounds together, even before checking the call target.
+    // When Y is completed before X, the pending X and the inherited
+    // class A<X> have no glb. An independent proper class bound on X
+    // can break that cycle, so leave it to ordinary resolution.
+    pub(super) fn declared_node_failure(&self) -> Option<(Self, usize)> {
+        let own = self.vars.len();
+        if own < 2 { return None; }
+        let mut parents = (0..own).filter_map(|i| self.declared_parent(i)).filter(|&p| {
+            let v = &self.vars[p];
+            v.recursive_upper(p) && !v.upper.iter().any(|t| {
+                proper(t) && !is_object(t) && t.declared_name().is_some_and(|n| {
+                    self.classes.get(n).is_ok_and(|c| c.flags & crate::syntax::INTERFACE == 0)
+                })
+            })
+        }).peekable();
+        parents.peek()?;
+        let mut trial = self.clone();
+        trial.incorporate_declared(0..own)?;
+        let all: Vec<_> = (0..own).collect();
+        // A predecessor outside the merged node can determine which
+        // of its variables javac visits first. Discover over the whole
+        // signature, then keep only this node's variables.
+        let mut rank = vec![0; own];
+        for (index, i) in trial.node_order(&all).into_iter().enumerate() {
+            rank[i] = index;
+        }
+        let mut checked = vec![false; own];
+        for p in parents {
+            if checked[p] { continue; }
+            let mut node = trial.merged_node(p, &all);
+            node.sort_unstable_by_key(|&i| rank[i]);
+            for &i in &node { checked[i] = true; }
+            if let Err(Uninferred::Upper(failed)) = trial.clone()
+                .uninferred_cycle(&node, vec![None; own], true, CycleCheck::Declared)
+            {
+                let index = failed.0;
+                trial.uninferred_bounds(failed);
+                return Some((trial, index));
+            }
+        }
+        None
+    }
+
     pub(super) fn dependent_conflict(&self, own: usize) -> Option<Uninferred> {
         self.dependent_argument_conflict(own, None)
     }
@@ -1434,7 +1478,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let fresh = if node {
-                let mut order = self.node_order(set);
+                let mut order = if check == CycleCheck::Declared {
+                    set.to_vec()
+                } else {
+                    self.node_order(set)
+                };
                 order.retain(|a| mentioning.contains(a));
                 self.fresh_variables_checked(&order, true)
             } else {
@@ -1775,6 +1823,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 enum CycleCheck {
     BoundsOnly,
     Merged,
+    /// Declaration-only applicability supplies the full discovery order.
+    Declared,
     /// Exact reference applicability checks lifted inputs in discovery order.
     ExactReference,
 }

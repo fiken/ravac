@@ -315,12 +315,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let origins = self.origins.as_ref()?;
         let owner = origins.first()?.1;
         let mut clauses = WhereClauses::default();
+        if params.is_empty() {
+            clauses.simple_names = true;
+            clauses.variable(self.classes, &self.vars[variable].name, owner);
+        }
         if let Some((index, ty)) = &actual {
             visit(&params[*index], &mut |i| clauses.variable(self.classes, &self.vars[i].name, owner));
             clauses.plain_fresh(self.classes, ty, 0, owner);
         }
         clauses.formals(self.classes, owner);
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+        if params.is_empty() { printer = printer.simple(); }
         let var = &self.vars[variable];
         let scope = |i| origins.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s);
         let declare = |clauses: &mut WhereClauses<'c>, i: usize| {
@@ -3081,6 +3086,7 @@ pub(super) fn nested_calls(arg: &Expr, depth: usize) -> bool {
 /// The reason `method` is inapplicable to `args`, which fit it, as javac finds no glb for the
 /// bounds of a variable. A declared T extends U contributes one edge of
 /// the dependency chain, so one nested generic call can be enough.
+/// A recursive declared bound may suffice even without arguments.
 pub(in crate::compile) fn unsolvable_bounds(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -3089,7 +3095,7 @@ pub(in crate::compile) fn unsolvable_bounds(
 ) -> Option<String> {
     if !args.iter().any(|arg| nested_calls(arg, 1))
         && !(method.binary_signature.as_deref().is_some_and(|sig| sig.contains(":T"))
-            && args.iter().any(|arg| nested_calls(arg, 0)))
+            && (args.is_empty() || args.iter().any(|arg| nested_calls(arg, 0))))
     {
         return None;
     }
