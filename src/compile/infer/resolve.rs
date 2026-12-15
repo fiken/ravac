@@ -363,18 +363,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // Two wildcarded parameterizations need not produce an equality
     // constraint during incorporation. Their inferred instantiation can
     // still violate the other upper bound at the end of applicability.
-    pub(super) fn wildcard_upper_conflict(&self) -> Option<(&Type, &Type)> {
-        if self.vars.len() == 0 { return None; }
-        let v = &self.vars[0];
-        if !v.lower.is_empty() || !v.eq.is_empty() || v.declared_upper_count != 1
-            || v.upper.len() != 2 || !v.upper.iter().all(proper)
-        {
+    pub(super) fn wildcard_upper_conflict(&self) -> Option<(usize, &Type, &Type)> {
+        self.vars.iter().enumerate().find_map(|(i, v)| {
+            if v.upper.len() != 2 || v.declared_upper_count != 1 || !v.eq.is_empty()
+                || !matches!(v.upper[0], Type::Parameterized(..))
+            {
+                return None;
+            }
+            self.wildcard_upper_pair(i, v).map(|(a, b)| (i, a, b))
+        })
+    }
+
+    fn wildcard_upper_pair<'v>(&self, i: usize, v: &'v Var) -> Option<(&'v Type, &'v Type)> {
+        // A declared child X extends T is not itself a concrete
+        // argument of T. Wait for any actual arguments of X.
+        if !v.lower.iter().all(|t| ivar(t).is_some_and(|j| {
+            j < self.vars.len() && self.declared_parent(j) == Some(i)
+                && self.vars[j].declared_upper_count == 1
+                && self.vars[j].lower.is_empty() && self.vars[j].eq.is_empty()
+        })) || !v.upper.iter().all(proper) {
             return None;
         }
         let (declared, inferred) = (&v.upper[0], &v.upper[1]);
         let Type::Parameterized(parent, _) = declared else { return None; };
         let upper = match inferred {
-            Type::Capture(c) if matches!(c.wildcard, Type::Extends(_)) => &c.upper,
+            Type::Capture(c) if matches!(c.wildcard, Type::Wildcard | Type::Extends(_)) => &c.upper,
             Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
             _ => return None,
         };

@@ -2589,11 +2589,11 @@ impl Solver<'_, '_, '_> {
     }
 
     fn wildcard_upper_error(&self) -> Option<String> {
-        let (inferred, declared) = self.wildcard_upper_conflict()?;
+        let (index, inferred, declared) = self.wildcard_upper_conflict()?;
         let actual = self.show(inferred);
         if self.incompatible_capture_arguments(inferred, declared) {
             return Some(format!("(compiler.misc.incompatible.upper.bounds: {}, {actual},{})",
-                self.vars[0].name, self.show(declared)));
+                self.vars[index].name, self.show(declared)));
         }
         Some(format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {actual}, {actual},{})",
             self.show(declared)))
@@ -3749,7 +3749,7 @@ pub(in crate::compile) fn plain_wildcard_failure(
     for (actual, formal) in known.iter().zip(&params) {
         solver.argument_compatible(actual, formal).ok()?;
     }
-    let (inferred, declared) = solver.wildcard_upper_conflict()?;
+    let (index, inferred, declared) = solver.wildcard_upper_conflict()?;
     let caller = Declaration(ctx.class, Some(ctx.lexical_method));
     let owner = Declaration(method.owner, Some(method.method));
     let mut clauses = WhereClauses::default();
@@ -3767,7 +3767,7 @@ pub(in crate::compile) fn plain_wildcard_failure(
     let actual = clauses.plain_print(classes, inferred, caller);
     let bounds = format!("{actual},{}", clauses.plain_print(classes, declared, owner));
     let reason = if solver.incompatible_capture_arguments(inferred, declared) {
-        let name = &solver.vars[0].name;
+        let name = &solver.vars[index].name;
         let label = clauses.plain_name(name, owner).unwrap_or_else(|| name.clone());
         msg!("compiler.misc.incompatible.upper.bounds", label, bounds)
     } else {

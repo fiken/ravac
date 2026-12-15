@@ -7148,3 +7148,30 @@ class Main {
 "#);
     assert_eq!(output, b"object\nobject\nbox\n");
 }
+
+#[test]
+fn captured_bounds_apply_to_nonleading_variables_and_declared_children() {
+    let output = compare_program("captured-upper-declarations", r#"package demo;
+class Main {
+    interface Box<T> {}
+    interface I<T> {}
+    interface J<T> extends I<T> {}
+    interface Z<X extends J<? extends Number>> {}
+    static <X, T extends I<Integer>> String second(Box<? super T> a) { return "box"; }
+    static String second(Object a) { return "object"; }
+    static <T extends I<Integer>, X extends T> String child(Box<? super T> a) { return "box"; }
+    static String child(Object a) { return "object"; }
+    static <T extends I<Number>> String bounded(Z<? super T> a) { return "z"; }
+    static String bounded(Object a) { return "object"; }
+    public static void main(String[] args) {
+        Box<? extends J<?>> a = null;
+        Box<? extends J<Integer>> b = null;
+        Z<?> z = null;
+        System.out.println(second(a) + second(b));
+        System.out.println(child(a) + child(b));
+        System.out.println(bounded(z));
+    }
+}
+"#);
+    assert_eq!(output, b"objectbox\nobjectbox\nobject\n");
+}
