@@ -208,6 +208,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 &[&printer.print(&inferred), &printer.print_types(&bounds)])
         } else {
             declare(&mut clauses, variable);
+            for bound in var.upper.iter() {
+                visit(bound, &mut |i| declare(&mut clauses, i));
+            }
             let bounds = var.diagnostic_bounds(Bound::Upper, false)
                 .map(|b| named(&clauses, b)).collect();
             let bounds = clauses.plain_inference_bounds(self.classes, bounds, owner);
@@ -2700,6 +2703,72 @@ pub(in crate::compile) fn callback_failure(
         None
     };
     Some((raw, plain))
+}
+
+// A nullary lambda can introduce a second chain of bounds during
+// applicability. Reproduce the conflict when the selected parameter
+// cannot be checked using the standalone types alone.
+pub(in crate::compile) fn supplier_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    actual: &[Type],
+) -> Option<(String, Option<PlainBounds>)> {
+    let [input @ Expr::Call(..), Expr::Lambda(l)] = args else { return None; };
+    if !l.params.is_empty() || !method.generic() || method.fixed_parameters {
+        return None;
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let [first, second] = params.as_slice() else { return None; };
+    let r = ivar(&result)?;
+    let mid = solver.declared_parent(r)?;
+    let t = solver.declared_parent(mid)?;
+    if !solver.vars[t].upper.iter().all(is_object) || !(t < mid && mid < r)
+        || ivar(first) != Some(t) || ivar(&ctx.functional_signature(second).ok()?.2) != Some(mid)
+    {
+        return None;
+    }
+    let own = solver.vars.len();
+    solver.argument(ctx, input, first)?;
+    if !solver.vars[t].lower.iter().filter_map(ivar)
+        .any(|i| i >= own && solver.vars[i].recursive_upper(i)) {
+        return None;
+    }
+    let start = solver.vars.len();
+    solver.argument(ctx, &args[1], second)?;
+    solver.incorporate_declared(0..own)?;
+    // The argument that supplied the bound need not be the outermost
+    // call. Follow the lifted variables back to the innermost result
+    // with a proper upper bound flowing to the supplier's return type.
+    let conflict = solver.vars[mid].lower.iter().filter_map(ivar).filter(|&i| {
+        i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
+    }).max()?;
+    if !solver.deferred.is_empty() || solver.clone().solve().is_some()
+        || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()])
+    {
+        return None;
+    }
+    solver.failure = Some((conflict, Bound::Upper, Bound::Upper));
+    let reason = solver.format_failure(false, false)?;
+    let plain = if ctx.diagnostics.is_none() {
+        let ty = ctx.diagnostic_standalone_type(input).or_else(|| actual.first().cloned());
+        let plain = solver.plain_reference_bounds(conflict, None, &params, ty.map(|t| (0, t)));
+        Some(match plain {
+            Some(bounds) => *bounds,
+            None => PlainBounds {
+                required: crate::diagnostics::TypePrinter::new(ctx.classes).plain()
+                    .print_types(&params.iter().map(|p| solver.named(p)).collect::<Vec<_>>()),
+                standalone: None,
+                reason: solver.format_failure(false, true)?,
+                suffix: String::new(),
+            },
+        })
+    } else {
+        None
+    };
+    Some((reason, plain))
 }
 
 pub(in crate::compile) fn plain_reference_failure(

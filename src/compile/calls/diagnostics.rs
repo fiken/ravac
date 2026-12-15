@@ -2740,13 +2740,36 @@ impl<'a> Context<'a, '_> {
                 return Ok(true);
             }
         }
+        // A failed nested supplier must reject the enclosing call in both
+        // diagnostic modes, even if another overload accepts its erasure.
+        let (supplier, plain_supplier) = if self.pool.emitting && self.argument_selector.is_some()
+            && let Some(actual) = known
+            && let RejectedCandidates::Overloads([method]) = &candidates
+            && let Some((reason, plain)) = infer::supplier_failure(self, method, receiver.ty(), args, actual)
+        {
+            let mut rejected = method.clone();
+            rejected.driver_inapplicable = Some(reason);
+            (Some(rejected), plain)
+        } else {
+            (None, None)
+        };
+        let candidates = match &supplier {
+            Some(method) => RejectedCandidates::Overloads(std::slice::from_ref(method)),
+            None => candidates,
+        };
         if self.diagnostics.is_none() {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
-                && method.driver_inapplicable.is_some()
-                && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
                 && let Some(known) = known
-                && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
+                && let Some(failure) = if plain_supplier.is_some() {
+                    plain_supplier
+                } else if method.driver_inapplicable.is_some()
+                    && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
+                {
+                    infer::plain_reference_failure(self, method, receiver.ty(), args)
+                } else {
+                    None
+                }
             {
                 let mut printer = TypePrinter::new(self.classes).plain();
                 let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {

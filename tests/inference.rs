@@ -5554,3 +5554,49 @@ class Main {
     );
     assert_eq!(output, b"null\nnull:null:null:null\n");
 }
+
+#[test]
+fn nested_supplier_rejection_is_independent_of_diagnostic_mode() {
+    let source = r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, Supplier<U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void test() { pick(call(num(), () -> id(id(nums())))); }
+}"#;
+    let workspace = Workspace::new("nested-supplier-rejection");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8(output.stderr).unwrap();
+            assert!(message.contains("call") && message.contains("upper"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn concrete_input_bound_preserves_a_valid_nested_supplier() {
+    let source = r#"import java.util.function.Supplier;
+class Good {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T extends Number,U extends T,V extends U> V call(T t, Supplier<? extends U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void test() { pick(call(num(), () -> bounded(nums()))); }
+}"#;
+    let workspace = Workspace::new("nested-supplier-concrete-bound");
+    let file = workspace.0.join("Good.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        success(compiler.arg(&file));
+    }
+    compare_diagnostics("nested-supplier-concrete-raw", &[("Good.java", source)], &[]);
+}
