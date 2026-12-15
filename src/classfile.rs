@@ -2408,7 +2408,7 @@ pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
     if class.source.as_ref().is_some_and(|source| source.preview)
         || classes.preview
             && classes
-                .primitive_pattern_classes
+                .preview_uses
                 .borrow()
                 .contains(&class.name)
     {

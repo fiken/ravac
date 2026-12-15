@@ -425,8 +425,8 @@ impl<'a> Schedule<'a> {
     }
 
     pub fn mark_preview_classes(&self, classes: &Classes<'_>) {
-        let uses = classes.primitive_pattern_classes.take();
-        let mut marked = classes.primitive_pattern_classes.borrow_mut();
+        let uses = classes.preview_uses.take();
+        let mut marked = classes.preview_uses.borrow_mut();
         let mut files = crate::hash::HashSet::default();
         let mut attributed = vec![false; self.units.len()];
         for batch in self.batches() {

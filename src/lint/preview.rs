@@ -12,9 +12,18 @@ pub(crate) fn reflective(
     annotations: &[crate::annotation::Annotation],
     owner: &str,
 ) -> Option<bool> {
+    api_marker(classes, annotations, owner, false)
+}
+
+pub(super) fn api_marker(
+    classes: &crate::classpath::Classes<'_>,
+    annotations: &[crate::annotation::Annotation],
+    owner: &str,
+    include_enabled: bool,
+) -> Option<bool> {
     let annotation = annotations.iter().find(|a| {
         a.name == SIGNATURE_ANNOTATION
-            || a.name == PREVIEW_ANNOTATION && a.offset.is_none() && !classes.preview
+            || a.name == PREVIEW_ANNOTATION && a.offset.is_none() && (include_enabled || !classes.preview)
     })?;
     if classes
         .system_modules()
@@ -46,10 +55,14 @@ pub(super) fn historical_api(
     symbol: impl FnOnce() -> String,
 ) {
     let Some(offset) = offset else { return };
-    match reflective(classes, annotations, owner) {
+    match api_marker(classes, annotations, owner, true) {
         Some(true) => classes.warnings.borrow_mut().push(super::Warning {
             offset,
             kind: super::WarningKind::ReflectivePreview(symbol(), false),
+        }),
+        Some(false) if classes.preview => classes.warnings.borrow_mut().push(super::Warning {
+            offset,
+            kind: super::WarningKind::PreviewApi(symbol(), false),
         }),
         Some(false) => classes.preview_errors.borrow_mut().push((offset, symbol())),
         None => {}
@@ -63,10 +76,14 @@ pub(super) fn historical_class(
     offset: Option<usize>,
 ) {
     let Some(offset) = offset else { return };
-    match reflective(classes, &class.annotations, &class.name) {
+    match api_marker(classes, &class.annotations, &class.name, true) {
         Some(true) => classes.warnings.borrow_mut().push(super::Warning {
             offset,
             kind: super::WarningKind::ReflectivePreview(class.name.clone(), true),
+        }),
+        Some(false) if classes.preview => classes.warnings.borrow_mut().push(super::Warning {
+            offset,
+            kind: super::WarningKind::PreviewApi(class.name.clone(), true),
         }),
         Some(false) => {
             let symbol = classes.qualified_name(&class.name);
@@ -181,6 +198,45 @@ impl ClassFile {
 }
 
 impl super::Lint {
+    // Header types are resolved before any top-level class is generated.
+    // A use in a body affects the current and later compilation batches.
+    pub(crate) fn preview_api_uses(
+        &mut self,
+        sources: &mut [super::SourceWarnings],
+        classes: &crate::classpath::Classes<'_>,
+        paths: &[PathBuf],
+        raw: bool,
+        locate: impl Fn(usize, usize, String) -> super::Located,
+    ) {
+        let verbose = self.enabled(super::Category::Preview, false);
+        let mut marked = classes.preview_uses.borrow_mut();
+        for (file, source) in sources.iter_mut().enumerate() {
+            let mut headers: Vec<_> = source.events.extract_if(.., |event| {
+                if !matches!(event.kind, super::WarningKind::PreviewApi(..)) { return false; }
+                let pos = event.offset;
+                let header = !source.top_levels.iter().any(|(_, span)| span.contains(&pos))
+                    || source.deferred_type_uses.iter().any(|d| !d.in_body && d.contains(pos));
+                for (name, span) in &source.top_levels {
+                    if header || span.contains(&event.offset) { marked.insert(name.clone()); }
+                }
+                // JDK 25 reports member types at Enter, before local suppressions.
+                header && classes.compiler_level >= 25
+            }).collect();
+            headers.sort_by_key(|e| e.offset);
+            headers.dedup_by_key(|e| e.offset);
+            for event in headers {
+                let visible = verbose && self.warning_count < self.warning_limit.0;
+                self.preview.record(&paths[file], visible, verbose);
+                if visible && let Some(message) = event.kind.message(classes, raw) {
+                    self.expected.report(Some("compiler.warn.is.preview"));
+                    let slot = self.preview.imports.last().map_or(0, |(slot, _)| *slot);
+                    self.preview.imports.push((slot, locate(file, event.offset, message).2.text));
+                    self.warning_count += 1;
+                }
+            }
+        }
+    }
+
     pub(crate) fn report_reflective_preview(
         &mut self,
         path: &Path,

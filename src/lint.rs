@@ -260,6 +260,7 @@ pub(crate) enum WarningKind {
     },
     /// A reflective preview API as printed, or with the flag the binary name of a class.
     ReflectivePreview(String, bool),
+    PreviewApi(String, bool),
     PrimitivePattern {
         order: usize,
         conversion: bool,
@@ -343,6 +344,8 @@ pub(crate) enum WarningKind {
 /// Signature types precede annotations and parameters follow the method. Order by (`anchor`,
 /// `group`, position).
 pub(crate) struct Deferral {
+    /// Locals and their members are resolved during attribution of the enclosing body.
+    pub in_body: bool,
     start: u32,
     end: u32,
     anchor: u32,
@@ -354,6 +357,7 @@ impl Deferral {
         // Positions above 4 GiB saturate. They only order warnings.
         let short = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
+            in_body: false,
             start: short(span.start),
             end: short(span.end),
             anchor: short(anchor),
@@ -742,6 +746,10 @@ impl WarningKind {
                 let owner = classes.get(owner).ok()?;
                 let method = owner.methods.get(*method)?;
                 return Some(api::restricted_message(classes, owner, method, raw));
+            }
+            Self::PreviewApi(symbol, class) => {
+                let symbol = if *class { &class_name(symbol) } else { symbol };
+                return Some(warn(raw, Some("preview"), "compiler.warn.is.preview", &[&symbol]));
             }
             Self::ReflectivePreview(symbol, class) => {
                 let symbol = if *class {
@@ -1402,9 +1410,9 @@ impl Lint {
                     }
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
-                    WarningKind::ReflectivePreview(..) | WarningKind::PrimitivePattern { .. } => {
-                        Category::Preview
-                    }
+                    WarningKind::ReflectivePreview(..)
+                    | WarningKind::PreviewApi(..)
+                    | WarningKind::PrimitivePattern { .. } => Category::Preview,
                     WarningKind::RestrictedMethod { .. } => Category::Restricted,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
@@ -1460,12 +1468,23 @@ impl Lint {
                                     && span.contains(&event.offset)
                             })
                         }
+                        WarningKind::PreviewApi(..) if classes.compiler_level >= 25 => {
+                            // Resolve the local type before applying its own suppression.
+                            let declaration = source.deferred_type_uses.iter()
+                                .find(|d| d.in_body && d.contains(scope_offset));
+                            source.suppressed.iter().any(|(span, kind)| {
+                                *kind == category && span.contains(&scope_offset)
+                                    && declaration.is_none_or(|d| {
+                                        span.start != d.start as usize && span.start != d.anchor as usize
+                                    })
+                            })
+                        }
                         _ => source.is_suppressed(category, scope_offset),
                     }
                 {
                     continue;
                 }
-                if matches!(event.kind, WarningKind::PrimitivePattern { .. }) {
+                if matches!(event.kind, WarningKind::PrimitivePattern { .. } | WarningKind::PreviewApi(..)) {
                     let verbose = self.enabled(Category::Preview, false);
                     let visible =
                         verbose && (scheduled || self.warning_count < self.warning_limit.0);

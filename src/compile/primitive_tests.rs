@@ -25,7 +25,7 @@ impl Context<'_, '_> {
 
     fn record_primitive_pattern(&self, site: usize, order: usize, conversion: bool) {
         if self.pool.emitting {
-            let mut classes = self.classes.primitive_pattern_classes.borrow_mut();
+            let mut classes = self.classes.preview_uses.borrow_mut();
             if !classes.contains(&self.class.name) {
                 classes.insert(self.class.name.clone());
             }

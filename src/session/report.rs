@@ -145,7 +145,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 },
             );
         }
-        if !classes.primitive_pattern_classes.borrow().is_empty() {
+        if classes.preview {
+            lint.preview_api_uses(&mut warnings, &classes, inputs, draw_diagnostics, &located);
+        }
+        if !classes.preview_uses.borrow().is_empty() {
             if let Some(schedule) = &schedule {
                 schedule.mark_preview_classes(&classes);
             } else {

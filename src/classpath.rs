@@ -1644,7 +1644,7 @@ impl ClassNoise {
 pub struct ClassNoise {
     libraries: LibraryNoise,
     reported_pattern_features: u8,
-    primitive_pattern_classes: usize,
+    preview_uses: usize,
     generate_failed: bool,
     compressed_diagnostics: bool,
     qualified_parents: usize,
@@ -1725,7 +1725,7 @@ pub struct Classes<'a> {
     /// Annotation values had errors; their class files are never written.
     pub annotation_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
-    pub primitive_pattern_classes: RefCell<crate::hash::HashSet<String>>,
+    pub preview_uses: RefCell<crate::hash::HashSet<String>>,
     /// Like `nerrs` in javac's `Gen`, suppress further string limit diagnostics after the first
     /// limit error.
     pub generate_failed: std::cell::Cell<bool>,
@@ -1878,7 +1878,7 @@ impl<'a> Classes<'a> {
         let Self {
             libraries,
             reported_pattern_features,
-            primitive_pattern_classes,
+            preview_uses,
             generate_failed,
             compressed_diagnostics,
             qualified_parents,
@@ -1963,7 +1963,7 @@ impl<'a> Classes<'a> {
         ClassNoise {
             libraries: libraries.noise(),
             reported_pattern_features: reported_pattern_features.get(),
-            primitive_pattern_classes: primitive_pattern_classes.borrow().len(),
+            preview_uses: preview_uses.borrow().len(),
             generate_failed: generate_failed.get(),
             compressed_diagnostics: compressed_diagnostics.get(),
             qualified_parents: qualified_parents.as_ref().map_or(0, |p| p.borrow().len()),
@@ -2011,7 +2011,7 @@ impl<'a> Classes<'a> {
             entered_with_errors: false,
             annotation_errors: false,
             reported_pattern_features: Default::default(),
-            primitive_pattern_classes: Default::default(),
+            preview_uses: Default::default(),
             generate_failed: Default::default(),
             track_keys: false,
             plain_failure: Default::default(),
@@ -4025,11 +4025,15 @@ fn decode(
                 if attr == "RuntimeVisibleAnnotations" {
                     visible = Some(data);
                 }
-                if historical_signature && attr == "RuntimeInvisibleAnnotations" {
+                if attr == "RuntimeInvisibleAnnotations" {
                     annotations.extend(marker_annotation(
                         data,
                         &pool,
-                        crate::lint::preview::SIGNATURE_ANNOTATION,
+                        if historical_signature {
+                            crate::lint::preview::SIGNATURE_ANNOTATION
+                        } else {
+                            crate::lint::preview::PREVIEW_ANNOTATION
+                        },
                         "reflective",
                     )?);
                 }

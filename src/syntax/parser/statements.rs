@@ -1540,10 +1540,11 @@ impl<'a> Parser<'a> {
         if let Some(first) = annotations.iter().filter_map(|a| a.offset).min()
             && first < type_start
         {
-            self.warnings.deferred_type_uses.extend([
-                Deferral::new(type_start..name_offset, first, 0),
-                Deferral::new(first..type_start, first, 1),
-            ]);
+            let mut ty = Deferral::new(type_start..name_offset, first, 0);
+            ty.in_body = true;
+            let mut modifiers = Deferral::new(first..type_start, first, 1);
+            modifiers.in_body = true;
+            self.warnings.deferred_type_uses.extend([ty, modifiers]);
         }
         // javac warns about these type names at the local variable's name.
         for (offset, warning) in &mut self.checks.parse_warnings[warnings..] {

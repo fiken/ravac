@@ -486,6 +486,15 @@ impl SourceWarnings {
             if proprietary(classes, &name) {
                 self.events.push(proprietary_use(classes, &name, offset, None));
             }
+            if classes.preview
+                && let Ok(Some(class)) = classes.find(&name)
+                && super::preview::api_marker(classes, &class.annotations, &class.name, true) == Some(false)
+            {
+                let mut marked = classes.preview_uses.borrow_mut();
+                for (name, _) in &self.top_levels {
+                    marked.insert(name.clone());
+                }
+            }
             // javac suppresses the preview lint in imports. The error remains.
             if classes.historical_signatures()
                 && let Ok(Some(class)) = classes.find(&name)

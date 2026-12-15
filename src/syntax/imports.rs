@@ -575,7 +575,7 @@ impl Parser<'_> {
             }
             if self.release < 9 || wildcard || is_static {
                 self.warnings.use_type(&binary, self.words[last_dot].0);
-            } else if self.lookup.historical_signatures
+            } else if self.source.preview || self.lookup.historical_signatures
                 || crate::lint::api::maybe_proprietary(&binary)
             {
                 self.warnings
