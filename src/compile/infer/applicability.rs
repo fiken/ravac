@@ -1620,7 +1620,7 @@ pub(in crate::compile) fn fresh_array_site(
 ) -> Option<std::num::NonZeroUsize> {
     let [first @ Expr::Call(_, _, inner, None, _), siblings @ .., Expr::Lambda(l)] = args else { return None };
     if !inner.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
-        || !method.generic() || method.flags & VARARGS != 0
+        || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
         || !matches!(siblings, [] | [Expr::Null]) && !matches!(siblings, [Expr::Call(_, _, a, None, _)] if a.is_empty())
     {
         return None;
@@ -1628,9 +1628,10 @@ pub(in crate::compile) fn fresh_array_site(
     let site = returned_varargs(ctx, l)?;
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    if solver.vars.len() != 3 { return None; }
+    // parent_callback_chain checks that any extra type variables
+    // are unconstrained and absent from the parameter types.
     parent_callback_chain(ctx, &solver, &sig, args).or_else(|| {
-        if !matches!(siblings, [] | [Expr::Null]) { return None; }
+        if solver.vars.len() != 3 || !matches!(siblings, [] | [Expr::Null]) { return None; }
         linked_callback_variables(ctx, &solver, &sig).filter(|&(t, u, v)| t < u && u < v)
     })?;
     recursive_factory(ctx, first)?;

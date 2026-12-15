@@ -252,6 +252,35 @@ public class Main {
 }
 
 #[test]
+fn unused_callback_variables_preserve_the_fresh_varargs_component() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X input() { return null; }
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X values(X... xs) { System.out.println(xs.getClass()); return null; }
+    static <T,U extends T,V extends U> V three(T a, U b, Function<V,U> f) { f.apply(null); return null; }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Function<V,U> f) { f.apply(null); return null; }
+    static <T,U extends T,V extends U,W,Z> V repeat(T a, T b, Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Double d) { return "double"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(num(), any(), x -> flag ? values() : null)));
+        System.out.println(pick(repeat(num(), any(), x -> values())));
+        Main.<String,String,String>three(input(), null, x -> values());
+        Main.<String,String,String,Void>call(input(), null, x -> values());
+    }
+}"#;
+    let output = compare_program("fresh-array-extra-variables", source);
+    assert_eq!(output, concat!(
+        "class [Ljava.lang.Object;\nobject\nclass [Ljava.lang.Object;\nobject\n",
+        "class [Ljava.lang.String;\nclass [Ljava.lang.String;\n",
+    ).as_bytes());
+}
+
+#[test]
 fn empty_varargs_array_preserves_the_erasure_of_a_fresh_callback_result() {
     let source = r#"package demo;
 import java.util.function.Function;
