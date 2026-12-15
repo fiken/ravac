@@ -6195,3 +6195,28 @@ class Main {
     );
     assert_eq!(output, b"[[I\nfallback\n");
 }
+
+#[test]
+fn pending_array_upper_bound_affects_overload_selection() {
+    let output = compare_program(
+        "pending-array-overloads",
+        r#"package demo;
+class Main {
+    static class Box<T> {}
+    static <A> Box<A> take(A a, Box<? super A> b) { return null; }
+    static <X> X any() { return null; }
+    static <Y> Box<Y> box(Y y) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Box<? extends String[]> x) { return "box"; }
+    public static void main(String[] args) {
+        System.out.println(pick(take(any(), box(1))));
+        System.out.println(pick(take(any(), box(new int[0]))));
+        System.out.println(pick(take(any(), box(new Object[0]))));
+        System.out.println(pick(take(any(), box((Cloneable) null))));
+        System.out.println(pick(take(null, box(1))));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\nbox\nbox\nbox\n");
+}

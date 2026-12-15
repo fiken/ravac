@@ -904,14 +904,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if let Some(bad) = self.upper_glb_violation(&values, cyclic) {
                 // javac's GraphSolver rolls a failed dependency cycle back and instantiates it
                 // with `instantiateAsUninferredVars`.
-                if let Some((solver, saved, rest)) = &before
-                    && let set = solver.cycle(batch[0], rest)
-                    && let Ok((solver, saved)) = solver.clone().uninferred_cycle(&set, saved.clone(), true, CycleCheck::BoundsOnly)
-                {
-                    *self = solver;
-                    values = saved;
-                    remaining = rest.iter().copied().filter(|&r| values[r].is_none()).collect();
-                    continue;
+                if let Some((solver, saved, rest)) = &before {
+                    let set = solver.cycle(batch[0], rest);
+                    if solver.applicability_only && solver.pending_array_bound(bad, batch[0], &set) {
+                        return None;
+                    }
+                    if let Ok((solver, saved)) = solver.clone().uninferred_cycle(
+                        &set, saved.clone(), true, CycleCheck::BoundsOnly,
+                    ) {
+                        *self = solver;
+                        values = saved;
+                        remaining = rest.iter().copied().filter(|&r| values[r].is_none()).collect();
+                        continue;
+                    }
                 }
                 // Array conflicts can trigger a retry, but if that fails
                 // leave them to subtype reduction for argument diagnostics.
@@ -1127,6 +1132,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         false
+    }
+
+    // In take(any(), box(1)) with take(A, Box<? super A>) the lifted
+    // variables satisfy X <: A <: Y. If instantiating Y conflicts with
+    // an array target on A, javac retries the node in reverse discovery
+    // order. A still pending when X is bounded has no glb with the array.
+    fn pending_array_bound(&self, a: usize, y: usize, set: &[usize]) -> bool {
+        let array = |var: &Var| var.upper.iter().any(|t| matches!(t, Type::Array(..)) && proper(t));
+        let var = &self.vars[a];
+        if !array(var) || var.lower.is_empty() || !set.contains(&a)
+            || !var.upper.iter().skip(var.declared_upper_count).any(|t| ivar(t) == Some(y))
+        {
+            return false;
+        }
+        self.node_order(set).into_iter().rev().take_while(|&i| i != a).any(|x| {
+            let input = &self.vars[x];
+            input.upper.contains(&inference(a)) && input.upper.contains(&inference(y)) && array(input)
+        })
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {
