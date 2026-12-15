@@ -180,6 +180,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
 
 struct LiftedCall {
     site: usize,
+    thrown: Box<[Type]>,
     method: usize,
     next: Option<std::rc::Rc<LiftedCall>>,
 }

@@ -996,10 +996,11 @@ impl<'e> Solver<'_, '_, 'e> {
     /// method invocation, returning its return type in terms of those variables.
     pub(super) fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
         let first = self.captured_calls.as_ref().map_or(0, Vec::len);
-        let (declared, method) = self.lift_call_cached(ctx, call)?;
+        let (declared, method, thrown) = self.lift_call_cached(ctx, call)?;
         self.lifted_calls = Some(std::rc::Rc::new(LiftedCall {
             site: std::ptr::from_ref(call) as usize,
             method,
+            thrown,
             next: self.lifted_calls.take(),
         }));
         let capture = wildcarded(&declared) && (!self.infer_captures || !proper(&declared));
@@ -1026,12 +1027,12 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(actual)
     }
 
-    pub(super) fn lifted_method(&self, call: &Expr) -> Option<usize> {
+    pub(super) fn lifted_method(&self, call: &Expr) -> Option<&LiftedCall> {
         let site = std::ptr::from_ref(call) as usize;
         let mut link = self.lifted_calls.as_deref();
         while let Some(lifted) = link {
             if lifted.site == site {
-                return Some(lifted.method);
+                return Some(lifted);
             }
             link = lifted.next.as_deref();
         }
@@ -1094,16 +1095,16 @@ impl<'e> Solver<'_, '_, 'e> {
         accepts: impl FnOnce(&Type) -> bool,
     ) -> Option<Type> {
         self.lift_call_method(ctx, call, accepts)
-            .map(|(result, _)| result)
+            .map(|(result, ..)| result)
     }
 
-    /// `lift_call_result`, also returning the address of the invoked method.
+    /// `lift_call_result`, also returning the invoked method and its thrown types.
     pub(super) fn lift_call_method(
         &mut self,
         ctx: &Context<'_, '_>,
         call: &'e Expr,
         accepts: impl FnOnce(&Type) -> bool,
-    ) -> Option<(Type, usize)> {
+    ) -> Option<(Type, usize, Box<[Type]>)> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
@@ -1146,7 +1147,7 @@ impl<'e> Solver<'_, '_, 'e> {
             other => other,
         };
         let first = self.vars.len();
-        let MethodType { params, result, .. } =
+        let MethodType { params, result, thrown } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
         let end = self.vars.len();
         if !accepts(&result) {
@@ -1168,6 +1169,16 @@ impl<'e> Solver<'_, '_, 'e> {
         if result == Type::Void {
             return None;
         }
+        // A proper result does not participate in enclosing inference.
+        // Keep standalone exception attribution also when an argument's
+        // upper bound needs narrowing or the variables have linked bounds.
+        let thrown = if !thrown.is_empty() && !proper(&result)
+            && (first..end).all(|i| self.independent_bounds(i))
+        {
+            thrown.into_boxed_slice()
+        } else {
+            Box::default()
+        };
         let mut roots = vec![];
         let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
         root(&result);
@@ -1182,7 +1193,18 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
         self.minimize(first, roots);
-        Some((result, std::ptr::from_ref(method.method) as usize))
+        Some((result, std::ptr::from_ref(method.method) as usize, thrown))
+    }
+
+    fn independent_bounds(&self, i: usize) -> bool {
+        let var = &self.vars[i];
+        var.upper.iter().take(var.declared_upper_count).all(|bound| {
+            proper(bound) && var.lower.iter().filter_map(ivar).all(|j| {
+                let arg = &self.vars[j];
+                arg.upper.iter().take(arg.declared_upper_count)
+                    .any(|t| proper(t) && self.assignable(t, bound))
+            })
+        })
     }
 
     /// javac's `InferenceContext.min`: of the variables from `first` on, which a nested

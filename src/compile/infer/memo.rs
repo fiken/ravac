@@ -17,6 +17,7 @@ struct LiftStart {
 pub(in crate::compile) struct LiftRecord {
     first: usize,
     method: usize,
+    thrown: Box<[Type]>,
     vars: Vec<SharedVar>,
     deferred: Vec<DeferredRecord>,
     captured: Vec<CapturedCall>,
@@ -101,7 +102,7 @@ pub(super) fn covered_key(ctx: &Context<'_, '_>, method: usize, args: &[Expr], t
     ctx.memo_key(args.as_ptr() as usize, ("covered", method), &[Some(target)])
 }
 
-/// Whether the invocation type of the call with `args` was inferred against `target` as
+/// The instantiated exceptions, if the invocation type of the call with `args` was inferred against `target` as
 /// part of the enclosing invocation: javac checks a nested generic call only within the
 /// enclosing inference context, so its own inference cannot fail against that target.
 pub(in crate::compile) fn inferred_by_enclosing(
@@ -109,16 +110,13 @@ pub(in crate::compile) fn inferred_by_enclosing(
     method: &calls::Candidate<'_>,
     args: &[Expr],
     target: &Type,
-) -> bool {
-    !args.is_empty()
-        && ctx.probes.get().is_some_and(|probes| {
-            probes.borrow().covered.contains(&covered_key(
-                ctx,
-                std::ptr::from_ref(method.method) as usize,
-                args,
-                target,
-            ))
-        })
+) -> Option<Box<[Type]>> {
+    if args.is_empty() {
+        return None;
+    }
+    let probes = ctx.probes.get()?;
+    let key = covered_key(ctx, std::ptr::from_ref(method.method) as usize, args, target);
+    probes.borrow().covered.get(&key).cloned()
 }
 
 impl Context<'_, '_> {
@@ -162,7 +160,7 @@ impl<'e> Solver<'_, '_, 'e> {
     /// `lift_call_result` for a call whose lifted variables, as javac's argument cache
     /// keeps a nested call's partially inferred type, are reused by later lifts of the
     /// same call in the same scope; renumbered when other variables precede them.
-    pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize)> {
+    pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize, Box<[Type]>)> {
         let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
         // A replayed lift does not record the origins of its variables.
         if scoped_variables || self.origins.is_some() {
@@ -196,7 +194,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(record) = cached
             && self.steps + record.steps <= MAX_STEPS
         {
-            return Some((self.replay(&record), record.method));
+            return Some(self.replay(&record));
         }
         let held = self.vars.clone();
         let start = LiftStart {
@@ -209,14 +207,14 @@ impl<'e> Solver<'_, '_, 'e> {
             node_failure: self.node_failure.is_some(),
             lifted_from: self.lifted_from,
         };
-        let (result, method) = self.lift_call_method(ctx, call, |_| true)?;
-        if let Some(record) = self.record_lift(held, &start, &result, method) {
+        let (result, method, thrown) = self.lift_call_method(ctx, call, |_| true)?;
+        if let Some(record) = self.record_lift(held, &start, &result, method, &thrown) {
             probes
                 .borrow_mut()
                 .lifts
                 .insert(key, std::rc::Rc::new(record));
         }
-        Some((result, method))
+        Some((result, method, thrown))
     }
 
     fn record_lift(
@@ -225,6 +223,7 @@ impl<'e> Solver<'_, '_, 'e> {
         start: &LiftStart,
         result: &Type,
         method: usize,
+        thrown: &[Type],
     ) -> Option<LiftRecord> {
         let first = held.len();
         let unchanged = self.vars.extends(&held);
@@ -249,6 +248,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 .lifted_from
                 .is_none_or(|a| a >= first || start.lifted_from.is_some())
             && own(result)
+            && thrown.iter().all(own)
             && self.vars.iter_from(first).all(|v| {
                 v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
             })
@@ -261,6 +261,7 @@ impl<'e> Solver<'_, '_, 'e> {
         closed.then(|| LiftRecord {
             first,
             method,
+            thrown: thrown.into(),
             vars: self.vars.iter_from(first).cloned().collect(),
             deferred: self.deferred[start.deferred..]
                 .iter()
@@ -290,7 +291,7 @@ impl<'e> Solver<'_, '_, 'e> {
         })
     }
 
-    fn replay(&mut self, record: &LiftRecord) -> Type {
+    fn replay(&mut self, record: &LiftRecord) -> (Type, usize, Box<[Type]>) {
         let first = self.vars.len();
         let shift = |i: usize| i + first - record.first;
         let moved = first != record.first;
@@ -346,6 +347,6 @@ impl<'e> Solver<'_, '_, 'e> {
         if self.lifted_from.is_none() {
             self.lifted_from = record.lifted_from.map(shift);
         }
-        map(&record.result)
+        (map(&record.result), record.method, record.thrown.iter().map(map).collect())
     }
 }

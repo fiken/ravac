@@ -5094,7 +5094,7 @@ impl<'a> Context<'a, '_> {
                     offset.is_some() && offset == self.argument_call,
                 )
             };
-            let inferred = match context {
+            let mut inferred = match context {
                 // Object gives an unbounded variable no constraint beyond its
                 // declared upper bound. Resolve nested calls together here too,
                 // or a standalone argument can force an extra cast or a narrower
@@ -5149,7 +5149,12 @@ impl<'a> Context<'a, '_> {
                         } => originals,
                         _ => args,
                     };
-                    if infer::inferred_by_enclosing(self, method, args, target) {
+                    if let Some(thrown) = infer::inferred_by_enclosing(self, method, args, target) {
+                        if let Some(call) = &mut inferred
+                            && !call.unchecked && !thrown.is_empty()
+                        {
+                            call.exceptions = Some(thrown.into_vec());
+                        }
                         None
                     } else if check_callback
                         && callback_failure.is_none()

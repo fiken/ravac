@@ -1916,11 +1916,14 @@ pub(super) fn argument_target_uncached(
             && !(recursive_result && args.iter().any(|arg| {
                 ctx.has_nested_callback(arg) || nested_calls(arg, 1)
             }))
-            && let Some(method) = solver.lifted_method(call)
+            && let Some(lifted) = solver.lifted_method(call)
         {
-            let key = covered_key(ctx, method, args, target);
+            let key = covered_key(ctx, lifted.method, args, target);
+            // Minimizing the lifted bounds can default a throws variable to
+            // RuntimeException even if the call on its own would not.
+            let thrown = lifted.thrown.iter().map(|t| Solver::apply(t, &values)).collect();
             let probes = ctx.probes.get_or_init(Default::default);
-            probes.borrow_mut().covered.insert(key);
+            probes.borrow_mut().covered.insert(key, thrown);
         }
     };
     for target in own.iter().chain([&formal]) {

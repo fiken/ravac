@@ -3,6 +3,76 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_generic_throws_use_the_enclosing_inference() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Exception> X checked() { return null; }
+    static <T> T id(T t) { return t; }
+    static <E extends Exception, F extends Exception> F both(E a, F b) throws E, F { return b; }
+    static <E extends Exception, F extends Exception> E second(E a, F b) throws F { return a; }
+    public static void main(String[] args) {
+        Object x = id(both(checked(), null));
+        Object y = id(second(null, checked()));
+        System.out.println(x);
+        System.out.println(y);
+    }
+}
+"#;
+    assert_eq!(compare_program("nested-independent-throws", source), b"null\nnull\n");
+}
+
+#[test]
+fn nested_generic_throws_keep_standalone_and_distinct_bounds() {
+    let source = r#"class Norm {
+    static <X extends Exception> X checked() { return null; }
+    static <X extends Error> X error() { return null; }
+    static <T> T id(T t) { return t; }
+    static Object fixed(Object o) { return o; }
+    static <E extends Exception, F extends Exception> F both(E a, F b) throws E, F { return b; }
+    static <E extends Throwable, F extends Throwable> F first(E a, F b) throws E { return b; }
+    static Object direct() { return both(checked(), null); }
+    static Object nested() { return id(both(checked(), null)); }
+    static Object standalone() { return fixed(both(checked(), null)); }
+    static Object distinct() { return id(first(error(), null)); }
+    static <E extends Exception> Object simple(E e) throws E { return null; }
+    static Object proper() { return id(simple(checked())); }
+}
+"#;
+    let errors = compare_diagnostics("standalone-throws", &[("Norm.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.unreported.exception").count(), 4);
+}
+
+#[test]
+fn nested_dependent_exception_bound_cannot_be_defaulted_independently() {
+    let dir = common::Workspace::new("nested-dependent-throws");
+    std::fs::write(dir.0.join("Linked.java"), r#"class Linked {
+    static <T> T id(T x) { return x; }
+    static <X extends Exception> X checked() { return null; }
+    static <E extends Exception, F extends Exception, Q extends F>
+            F both(E x, F y) throws E, Q { return y; }
+    static Object test() { return id(both(checked(), null)); }
+}"#).unwrap();
+    std::fs::write(dir.0.join("Narrow.java"), r#"class Narrow {
+    static <T> T id(T x) { return x; }
+    static <X extends Throwable> X checked() { return null; }
+    static <E extends Exception, F extends Throwable>
+            E both(E x, F y) throws E, F { return x; }
+    static Object test() throws Exception { return id(both(checked(), checked())); }
+}"#).unwrap();
+    for file in ["Linked.java", "Narrow.java"] {
+        for raw in [false, true] {
+            for mut compiler in [common::jdk("javac"), common::ravac()] {
+                if raw {
+                    compiler.arg("-XDrawDiagnostics");
+                }
+                let output = compiler.current_dir(&dir.0).arg(file).output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{file}: {output:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn nested_invocation_arguments_keep_their_type_variables_in_bound_errors() {
     let source = r#"class T {
     interface A {} interface B {}

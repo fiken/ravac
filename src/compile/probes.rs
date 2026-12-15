@@ -85,7 +85,7 @@ pub(super) struct LambdaProbes {
     pub(super) evidence: HashMap<(usize, u64), Option<Type>>,
     pub(super) overloads: HashMap<(usize, u64), Option<usize>>,
     pub(super) lifts: HashMap<(usize, u64), Rc<infer::LiftRecord>>,
-    pub(super) covered: HashSet<(usize, u64)>,
+    pub(super) covered: HashMap<(usize, u64), Box<[Type]>>,
     pub(super) applicable: HashMap<(usize, u64), Option<bool>>,
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
     pub(super) operations: memo::Operations,
