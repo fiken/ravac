@@ -6964,3 +6964,29 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nobject\nobject\nobject\n");
 }
+
+#[test]
+fn a_forwarding_call_keeps_the_fixed_input_independent() {
+    let output = compare_program(
+        "forwarded-fixed-factory",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X val(int i) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(num(), null, x -> low(val(1)))));
+        for (boolean flag : new boolean[]{true, false}) {
+            System.out.println(pick(flag ? link(num(), null, x -> consume(val(1))) : null));
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"object\nobject\nobject\n");
+}

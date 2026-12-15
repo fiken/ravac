@@ -1028,6 +1028,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             if matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
                 | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
                 || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty())
+                || !ctx.generic_overload && fixed_factory(ctx, arg, false)
             {
                 return true;
             }
@@ -1171,7 +1172,8 @@ fn simple_branch_result(ctx: &Context<'_, '_>, part: &Expr) -> bool {
         [Expr::Null | Expr::Name(..) | Expr::Boolean(_) | Expr::Char(_)
             | Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_)
             | Expr::String(_)] => return true,
-        [Expr::Call(None, _, inner, None, _)] if inner.is_empty() => {}
+        [arg @ Expr::Call(None, _, inner, None, _)]
+            if inner.is_empty() || !ctx.generic_overload && fixed_factory(ctx, arg, false) => {}
         _ => return false,
     }
     let Some((_, methods)) = invoked_methods(ctx, None, name, args) else { return false };
