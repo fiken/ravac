@@ -7745,3 +7745,46 @@ class Main {
 }"#);
     assert_eq!(output, b"specific\n");
 }
+
+#[test]
+fn captured_upper_bound_projects_through_nested_type_arguments() {
+    let output = compare_program("project-captured-argument", r#"package demo;
+import java.util.List;
+class Main {
+    interface A<T> {}
+    interface I<T> {}
+    interface M<T> extends I<List<T>> {}
+    static <T extends I<List<?>>, U extends T> String pick(A<? super T> x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        A<? extends M<?>> a = null;
+        A<M<?>> b = null;
+        System.out.println(pick(a));
+        System.out.println(pick(args.length == 0 ? a : null));
+        System.out.println(pick(b));
+    }
+}"#);
+    assert_eq!(output, b"specific\nspecific\nobject\n");
+}
+
+#[test]
+fn captured_result_still_has_to_meet_the_outer_bound() {
+    let w = Workspace::new("project-captured-result");
+    let source = w.0.join("Bad.java");
+    std::fs::write(&source, r#"import java.util.List;
+class Bad {
+    interface A<T> {}
+    interface I<T> {}
+    interface M<T extends Number> extends I<List<T>> {}
+    static <X extends T,T extends I<List<?>>> T pick(A<? super T> a) { return null; }
+    static <X extends I<List<?>>> String want(X x) { return "specific"; }
+    static String want(Object x) { return "object"; }
+    String test(A<? extends M<? extends Object>> a) { return want(pick(a)); }
+}"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

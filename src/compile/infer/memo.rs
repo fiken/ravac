@@ -313,6 +313,7 @@ impl<'e> Solver<'_, '_, 'e> {
             } else {
                 self.vars.push(Var {
                     diamond_parameter: var.diamond_parameter,
+                    projected_capture: var.projected_capture,
                     binary: var.binary,
                     name: var.name.clone(),
                     eq: var.eq.remap(renumber, map),

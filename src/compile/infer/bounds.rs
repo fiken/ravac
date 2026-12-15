@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Var {
     pub(super) diamond_parameter: bool,
+    /// The method's only formal is A<? super T> and no result depends on T.
+    pub(super) projected_capture: bool,
     /// Declared in a class file.
     pub(super) binary: bool,
     pub(super) name: String,
@@ -399,8 +401,21 @@ pub(super) enum Bound {
 impl<'c, 'l> Solver<'c, 'l, '_> {
     // Incorporation (JLS 18.3.1).
 
-    fn bound_subtype(&mut self, from: &Type, to: &Type) -> Outcome {
+    fn bound_subtype(&mut self, i: usize, from: &Type, to: &Type) -> Outcome {
         self.subtype(from, to).or_else(|()| {
+            // The argument has already been captured. Project its upper
+            // bound by substitution for this declared bound, without
+            // capturing M<?> again before projecting it to I<List<?>>.
+            if self.vars[i].projected_capture
+                && self.vars[i].upper.first() == Some(to)
+                && let Type::Capture(c) = from
+                && matches!(to, Type::Parameterized(..))
+                && wildcarded(&c.upper)
+                && proper(from) && proper(to)
+                && types::cast_assignable(self.classes, &c.upper, to).unwrap_or(false)
+            {
+                return Ok(());
+            }
             if proper(from)
                 && proper(to)
                 && let Some(warn) = types::unchecked_bound(self.classes, from, to)
@@ -485,11 +500,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             for l in ordered(&var.lower) {
-                self.bound_subtype(&l, &t)
+                self.bound_subtype(a, &l, &t)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in ordered(&var.upper) {
-                self.bound_subtype(upper_source(&u), &u)
+                self.bound_subtype(a, upper_source(&u), &u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
@@ -501,11 +516,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             for l in &var.lower {
-                self.bound_subtype(l, &t)
+                self.bound_subtype(a, l, &t)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in &var.upper {
-                self.bound_subtype(upper_source(u), u)
+                self.bound_subtype(a, upper_source(u), u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
@@ -601,7 +616,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars[a].upper.push(t.clone());
         let var = self.vars[a].clone();
         for e in &var.eq {
-            self.bound_subtype(e, &t)
+            self.bound_subtype(a, e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         let lower: &mut dyn Iterator<Item = &Type> = if self.trace.is_some() {
@@ -610,7 +625,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             &mut var.lower.iter()
         };
         for l in lower {
-            self.bound_subtype(l, &t)
+            self.bound_subtype(a, l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
         if let Some(b) = ivar(&t) {
@@ -701,11 +716,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         for &pass in passes {
             let included = |b: &Type| pass.is_none_or(|p| proper(b) == p);
             for e in var.eq.iter().filter(|b| included(b)) {
-                self.bound_subtype(&t, e)
+                self.bound_subtype(a, &t, e)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in var.upper.iter().filter(|b| included(b)) {
-                self.bound_subtype(&t, u)
+                self.bound_subtype(a, &t, u)
                     .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
             }
         }

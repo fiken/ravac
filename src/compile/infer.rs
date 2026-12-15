@@ -388,6 +388,14 @@ impl<'e> Solver<'_, '_, 'e> {
             &mut params,
             &mut result,
         );
+        if let [Type::Parameterized(_, args)] = params.as_slice()
+            && proper(&result)
+            && let [Type::Super(t)] = args.as_slice()
+            && let Some(i) = ivar(t)
+            && i >= first && self.vars[i].declared_upper_count == 1
+        {
+            self.vars[i].projected_capture = true;
+        }
         let thrown = parts
             .map(|mut t| ty(&mut t, &vars))
             .collect::<Option<Vec<_>>>()?;
