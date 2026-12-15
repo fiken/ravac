@@ -113,10 +113,15 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
         | Type::Member(..)
         | Type::Capture(_) => {
             table.push(7);
-            u2(
-                table,
-                pool.class(&ty.class_name().ok_or("invalid variable bound")?),
-            );
+            // Intersections headed by a variable erase to Object in
+            // method descriptors. The verifier sees that same erasure
+            // at a branch, even if the variable has a narrower bound.
+            let name = if ty.variable_first() {
+                "java/lang/Object".into()
+            } else {
+                ty.class_name().ok_or("invalid variable bound")?
+            };
+            u2(table, pool.class(&name));
         }
         Type::Object(name) | Type::Parameterized(name, _) => {
             table.push(7);

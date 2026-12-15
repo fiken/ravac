@@ -5337,3 +5337,57 @@ class T {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn stack_map_uses_the_lambda_descriptor_erasure_for_variable_first_intersections() {
+    let output = compare_program(
+        "lambda-variable-first-verification",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X,Y> Y consume(X arg) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<V,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(CharSequence x) {}
+    static void test(boolean flag) {
+        pick(call(num(), x -> flag ? consume("s") : null));
+    }
+    public static void main(String[] args) {
+        test(false);
+        System.out.println("ok");
+    }
+}"#,
+    );
+    assert_eq!(output, b"ok\n");
+}
+
+#[test]
+fn stack_map_uses_the_erasure_of_a_capture_with_a_variable_first_bound() {
+    let output = compare_program(
+        "capture-variable-first-verification",
+        r#"package demo;
+class Main {
+    static class Base {}
+    interface Named { String name(); }
+    static class Impl extends Base implements Named {
+        public String name() { return "ok"; }
+    }
+    static class Box<X extends Named> {
+        X x;
+        Box(X x) { this.x = x; }
+        X get() { return x; }
+    }
+    static <M extends Base> String read(Box<? extends M> box, boolean flag) {
+        var value = box.x;
+        if (flag) value = box.get();
+        return value.name();
+    }
+    public static void main(String[] args) {
+        Box<Impl> box = new Box<>(new Impl());
+        System.out.println(read(box, false) + read(box, true));
+    }
+}"#,
+    );
+    assert_eq!(output, b"okok\n");
+}
