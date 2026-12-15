@@ -8455,3 +8455,24 @@ public class Main {
     let out = compare_program("forwarded-null-cast", source);
     assert_eq!(out, b"object\nobject\n");
 }
+
+#[test]
+fn nested_callbacks_with_uniform_class_bounds_keep_the_specific_target() {
+    let output = compare_program(
+        "uniform-callback-bounds",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,U> f) { return null; }
+    static String pick(String value) { return "string"; }
+    static String pick(Object value) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(low(1), null, x ->
+            low(call(low(1), null, y ->
+                low(call(low(1), null, z -> low(1))))))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"string\n");
+}

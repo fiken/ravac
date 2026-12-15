@@ -985,6 +985,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.solve_set_with_trace(remaining, resolve_lower_dependencies, None)
     }
 
+    // With only direct dependencies, Object and a single class K, both
+    // lub and glb choose either Object or K. Incorporation can only pass
+    // these bounds to another variable. No two upper bounds can clash.
+    fn uniform_bounds(&self) -> bool {
+        if self.incomplete_bounds.is_some() {
+            return false;
+        }
+        let mut class = None;
+        self.vars.iter().all(|v| {
+            !v.throws && v.capture.is_none()
+                && v.upper.iter().chain(&v.lower).chain(&v.eq).all(|t| match t {
+                    Type::Inference(_) => true,
+                    Type::Object(n) => is_object(t) || *class.get_or_insert(n) == n,
+                    _ => false,
+                })
+        })
+    }
+
     /// A nested callback can contribute a lower bound to a node that
     /// javac rolls back when it cannot solve a recursive upper bound.
     /// Keep the failed conversion for the invocation check.
@@ -1029,7 +1047,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // The dependency graph node to solve next, when the one picked depends on it.
         let mut node: Vec<usize> = vec![];
         let mut started: Vec<Started<Self>> = vec![];
+        let mut uniform = remaining.len() >= 8 && self.uniform_bounds();
         'nodes: while !remaining.is_empty() {
+            // Retain the shortcut only for ordinary resolutions, not after
+            // retrying a cycle, rolling back or introducing fresh variables.
+            let mut simple = std::mem::take(&mut uniform);
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
             // that the first one depends on transitively).
@@ -1204,7 +1226,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     self.vars[a].eq.push(value);
                 } else {
                     let mut attempt = self.clone();
-                    if attempt.add_eq(a, value).is_ok() {
+                    let success = attempt.add_eq(a, value).is_ok();
+                    simple &= success;
+                    if success {
                         *self = attempt;
                     } else if let Some(node) = self.roll_back(a, &started, &remaining, lower.as_deref_mut()) {
                         (*self, values, remaining) = match node {
@@ -1288,7 +1312,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             // javac's `SubstBounds` checks that the proper upper bounds of every variable have a
             // glb once another variable is instantiated.
-            if let Some(bad) = self.upper_glb_violation(&values, cyclic) {
+            uniform = simple;
+            debug_assert!(!uniform || self.upper_glb_violation(&values, cyclic).is_none());
+            if !uniform && let Some(bad) = self.upper_glb_violation(&values, cyclic) {
                 // javac's GraphSolver rolls a failed dependency cycle back and instantiates it
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, rest)) = &before {
