@@ -4435,7 +4435,7 @@ impl<'a> Context<'a, '_> {
         let before = self.diagnostic_count();
         let plain = self.classes.plain_attr.borrow().len();
         let previous = self.generic_overload;
-        // An unbounded fallback beside an array imposes no additional
+        // An unbounded fallback beside a fixed overload imposes no additional
         // constraint on this branch when its result is independent.
         self.generic_overload = self.has_generic_overload(methods)
             && !(methods.len() == 2 && self.generic_branch_target(methods, args)
@@ -5694,7 +5694,7 @@ impl<'a> Context<'a, '_> {
     // For <W extends I> R pick(W), where R is independent of W, the
     // bound I suffices to type the branch once the generic overload
     // wins. A fixed pick(I) would impose I during applicability instead.
-    // For <W> R pick(W) beside an array, Object plays the same role
+    // For <W> R pick(W) beside one fixed overload, Object plays the same role
     // if the callback can be checked independently of W.
     fn generic_branch_target(
         &self,
@@ -5704,12 +5704,16 @@ impl<'a> Context<'a, '_> {
         let [arg @ (Expr::Conditional(..) | Expr::Switch(_))] = args else { return None; };
         let mut selected = None;
         let mut fallback = false;
+        let mut fixed = None;
         for (index, m) in methods.iter().enumerate() {
             let [param] = m.params.as_slice() else { return None; };
             if !m.generic() {
+                fixed = Some((m, param));
                 if infer::is_object(param) {
                     fallback = true;
-                } else if !matches!(param, Type::Array(..)) {
+                } else if !matches!(param, Type::Array(..))
+                    && !(methods.len() == 2 && matches!(param, Type::Object(_) | Type::Parameterized(..)))
+                {
                     return None;
                 }
                 continue;
@@ -5730,9 +5734,10 @@ impl<'a> Context<'a, '_> {
         }
         selected.filter(|(_, bound)| {
             if infer::is_object(bound) {
-                methods.len() == 2 && !fallback && methods.iter().any(|m| m.flags & VARARGS == 0
-                    && matches!(m.params.as_slice(), [Type::Array(..)]))
-                    && infer::unbounded_callback_branch(self, arg)
+                methods.len() == 2 && !fallback && fixed.is_some_and(|(m, param)| {
+                    m.flags & VARARGS == 0
+                        && infer::unbounded_callback_branch(self, arg, matches!(param, Type::Array(..)))
+                })
             } else {
                 fallback && infer::independent_callback_result(self, arg, false)
             }
@@ -6031,10 +6036,14 @@ impl<'a> Context<'a, '_> {
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
-                // An array (also a fixed-arity use of varargs) imposes
-                // its component constraints even with a generic sibling.
-                let resolution = if !branch && matches!(method.params.as_slice(), [Type::Array(..)])
+                // The fixed candidate contributes its bounds during applicability.
+                // Only arrays can also compete with a bounded generic sibling here.
+                let array = matches!(method.params.as_slice(), [Type::Array(..)]);
+                let resolution = if !branch && (array
+                    || methods.len() == 2 && !method.generic()
+                        && matches!(method.params.as_slice(), [Type::Object(_) | Type::Parameterized(..)]))
                     && let Some((_, bound)) = self.generic_branch_target(methods, args)
+                    && (array || infer::is_object(&bound))
                 {
                     infer::Resolution::FixedBranch(if infer::is_object(&bound) {
                         infer::BranchPair::Other

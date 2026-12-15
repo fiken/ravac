@@ -3,6 +3,38 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn unbounded_fallback_competes_with_fixed_reference_types_in_a_branch() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V nested(T t, U u, Function<V,U> fn) { return null; }
+    static <A> String select(A x) { return "generic"; }
+    static String select(Enum<?> x) { return "specific"; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V call(T t, T u, Function<V,U> fn) { return null; }
+    static <A> String pick(A x) { return "generic"; }
+    static String pick(Runnable a) { return "specific"; }
+    static <A> String read(A x) { return "generic"; }
+    static String read(Comparable<?> a) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? call(val(), any(), x -> any()) : null));
+        System.out.println(read(switch (args.length) { case 0 -> call(val(), null, x -> null); default -> null; }));
+        // A forwarded call inside a switch can contribute another bound.
+        System.out.println(select(flag ? nested(text(), any(), x -> switch (args.length) {
+            case 0 -> id(low(1));
+            default -> null;
+        }) : null));
+    }
+}"#;
+    assert_eq!(compare_program("fixed-branch-fallback", source), b"generic\ngeneric\ngeneric\n");
+}
+
+#[test]
 fn nested_array_overload_keeps_an_unbounded_generic_fallback() {
     let source = r#"package demo;
 import java.util.function.Function;

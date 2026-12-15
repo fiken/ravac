@@ -1503,7 +1503,7 @@ pub(in crate::compile) fn plain_interface_target(ctx: &Context<'_, '_>, name: &s
 
 enum ChainSite<'a> {
     Ordinary,
-    Unbounded,
+    Unbounded { array: bool },
     Identity,
     // None denotes the implicit Object target during argument typing.
     Branch(Option<&'a Type>),
@@ -1744,8 +1744,8 @@ fn independent_parent_callback(
     }) && seen
 }
 
-pub(in crate::compile) fn unbounded_callback_branch(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    chain_argument(ctx, arg, ChainSite::Unbounded)
+pub(in crate::compile) fn unbounded_callback_branch(ctx: &Context<'_, '_>, arg: &Expr, array: bool) -> bool {
+    chain_argument(ctx, arg, ChainSite::Unbounded { array })
 }
 
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
@@ -1760,10 +1760,24 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let Some(r) = ivar(&sig.result) else { return false };
     // A free fourth variable changes the inference order for a generic
     // fallback. Other statements in a block can constrain the input.
-    let mode = if matches!(mode, ChainSite::Unbounded) {
+    let mode = if let ChainSite::Unbounded { array } = mode {
         if solver.vars.len() != 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
             || matches!(&lambda.body, LambdaBody::Block(body) if !isolated_returns(body, &lambda.params[0]))
         { return false; }
+        // Class and interface targets can share bounds with the input.
+        // A nested invocation in a return arm can constrain that input
+        // even through an identity wrapper or a switch expression.
+        if !array {
+            return independent_parent_callback(ctx, &solver, &sig, args)
+                && specificity::lambda_results(lambda).iter().all(|expr| {
+                    specificity::all_results(expr, &mut |part| match part {
+                        Expr::Null | Expr::Name(..) => true,
+                        Expr::Call(None, _, args, None, _) => unconstrained_chain_input(ctx, part)
+                            || matches!(args.as_slice(), [Expr::Null | Expr::Name(..)]) && identity_method(ctx, part),
+                        _ => false,
+                    })
+                });
+        }
         ChainSite::Branch(None)
     } else { mode };
     // If V is resolved first, a simple interface target need not
