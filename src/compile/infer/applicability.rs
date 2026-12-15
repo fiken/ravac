@@ -2327,7 +2327,15 @@ pub(super) fn argument_target_uncached(
         // A callback with no non-null result adds no lower bound. Keep recursive
         // inputs fresh even in a top-level probe, or its standalone
         // Object result can discard a valid overload.
-        && direct_results(!top_level || ctx.pool.emitting);
+        && (direct_results(!top_level || ctx.pool.emitting)
+            // The independent output may also be a standalone value. Resolve each
+            // arm of a conditional or switch without forwarding the input variable.
+            || matches!(prefix, [Type::Variable(n, b)]
+                if n.starts_with(crate::syntax::FRESH_VARIABLE)
+                    && matches!(&**b, Type::Parameterized(..) | Type::Intersection(..)))
+                && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e|
+                    specificity::all_results(e, &mut |r| !poly_argument(ctx, r)
+                        && !matches!(r, Expr::Name(n, _) if l.params.contains(n))))));
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.

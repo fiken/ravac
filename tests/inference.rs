@@ -6971,6 +6971,35 @@ class W {
 }
 
 #[test]
+fn recursive_inputs_keep_independent_lambda_results_in_branches() {
+    let output = compare_program(
+        "recursive-standalone-branch",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static <T> T first(T a, T b) { return a; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "string:" + s; }
+    public static void main(String[] args) {
+        Object o = "ok";
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? map(value(), x -> "a") : null));
+        System.out.println(pick(first(o instanceof String s ? map(value(), x -> s) : null, null)));
+        System.out.println(pick(switch (o) {
+            case String s -> map(num(), x -> flag ? s : null);
+            default -> null;
+        }));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"string:a\nstring:ok\nstring:ok\n");
+}
+
+#[test]
 fn recursive_interface_results_keep_the_object_overload_across_branches() {
     let output = compare_program(
         "recursive-interface-branches",
