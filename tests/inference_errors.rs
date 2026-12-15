@@ -4432,3 +4432,37 @@ class Bounds {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn direct_callback_result_checks_both_the_factory_and_the_assignment() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Assignment {
+    interface H<S> {}
+    static class Raw implements H {}
+    static <X extends Comparable<String>> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <T,U extends T,V extends U> V raw(T t, Function<Raw,V> fn) { return null; }
+    void test() {
+        H value = raw(list(), x -> x);
+        H<?> wildcard = raw(list(), x -> (Raw)null);
+        Object block = raw(text(), x -> { missing(x); return 1; });
+        String incompatible = raw(list(), x -> x);
+    }
+}"#;
+    let errors = compare_diagnostics("direct-assignment", &[("Assignment.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: Assignment.Raw, V"));
+    assert!(errors.contains("compiler.misc.upper.bounds: java.lang.String,T,java.lang.Object,U"));
+    assert!(errors.contains("compiler.err.cant.resolve.location.args: kindname.method, missing"));
+    assert!(errors.contains("5 errors"), "{errors}");
+
+    let plain = source.replace("missing(x);", r#"int n="string";"#);
+    let w = common::Workspace::new("direct-assignment-plain");
+    std::fs::write(w.0.join("Assignment.java"), plain).unwrap();
+    let output = common::ravac().current_dir(&w.0).arg("Assignment.java").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    let body = text.find("String cannot be converted to int").unwrap();
+    assert!(text[body..].contains("cannot infer type-variable(s)"), "{text}");
+    assert!(text.contains("5 errors"), "{text}");
+}

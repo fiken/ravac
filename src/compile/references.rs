@@ -1329,7 +1329,7 @@ impl<'a> Context<'a, '_> {
         self.check_untyped_lambda_body(lambda, inputs);
     }
 
-    pub(super) fn check_untyped_lambda_body(&mut self, lambda: &Lambda, inputs: &[Type]) {
+    pub(super) fn check_untyped_lambda_body(&mut self, lambda: &Lambda, inputs: &[Type]) -> bool {
         let mut errors = vec![];
         let plain = self.diagnostics.is_none();
         let mut pool = if plain { Pool::emitting() } else { Pool::default() };
@@ -1372,17 +1372,17 @@ impl<'a> Context<'a, '_> {
                 probe.mark_erroneous_local(index);
             }
         }
-        match &lambda.body {
+        let checked = match &lambda.body {
             LambdaBody::Value(body) => {
                 let _ = probe.check_erroneous_initializer(&body.expr);
+                true
             }
-            LambdaBody::Block(stmts) => {
-                let _ = probe.block(stmts);
-            }
-        }
+            LambdaBody::Block(stmts) => probe.block(stmts).is_ok(),
+        };
         if let Some(out) = self.diagnostics.as_deref_mut() {
             out.append(&mut errors);
         }
+        checked
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {

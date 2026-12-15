@@ -1554,6 +1554,56 @@ fn fixed_target_conflict(
     (reason, clauses.render_plain(ctx.classes))
 }
 
+fn direct_result_error(ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, r: usize, actual: &Type) -> String {
+    let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(actual);
+    let to = &solver.vars[r].name;
+    let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
+    argument_inference_error(&solver.vars, false,
+        format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"))
+}
+
+fn conflicting_operand(
+    ctx: &Context<'_, '_>,
+    input: &Expr,
+    params: &[String],
+    parameter: &Type,
+    arg: &Expr,
+) -> Option<(Type, Type, bool)> {
+    let actual = match arg {
+        Expr::Name(n, _) if params.contains(n) => Some(parameter.clone()),
+        Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
+        | Expr::Char(_) | Expr::Boolean(_) => ctx.evidence(arg),
+        Expr::New(ty, a, false, _) if is_object(ty) && a.values.is_empty() => Some(object()),
+        Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null) => ctx.evidence(arg),
+        _ => None,
+    }?;
+    // A direct or forwarded result has to meet
+    // the input bounds. An unchecked conversion still admits a
+    // solution. Diagnose the original operand before boxing.
+    let factory = applicability::single_variable_factory(ctx, input)?;
+    let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
+    if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
+        return None;
+    }
+    let recursive = factory.vars[0].recursive_upper(0);
+    if !recursive {
+        // An intersection cannot contain two unrelated classes or
+        // two incompatible parameterizations of the same supertype.
+        let class = |t: &Type| t.declared_name().and_then(|n| ctx.classes.get(n).ok())
+            .is_some_and(|c| c.flags & INTERFACE == 0);
+        let upper = factory.vars[0].upper.first()?;
+        let different_arguments = matches!(upper, Type::Parameterized(name, _) if
+            matches!(types::as_super(ctx.classes, &ty, name).ok()?, Some(Type::Parameterized(..)))
+            && !factory.assignable(&ty, upper));
+        if !different_arguments && (!class(&ty) || !class(upper) || factory.assignable(&ty, upper)
+            || factory.assignable(upper, &ty))
+        {
+            return None;
+        }
+    }
+    Some((actual, ty, recursive))
+}
+
 // A recursive input to T can leave U and V fresh in
 // <T, U extends T, V extends U> V link(T, U, Function<U,V>).
 // Check a callback independent of U before substituting its bound.
@@ -1687,39 +1737,7 @@ pub(in crate::compile) fn linked_result_failure(
         {
             return None;
         }
-        let operand = |arg: &Expr| match arg {
-            Expr::Name(n, _) if l.params.contains(n) => Some(inputs[0].clone()),
-            Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
-            | Expr::Char(_) | Expr::Boolean(_) => ctx.evidence(arg),
-            Expr::New(ty, a, false, _) if is_object(ty) && a.values.is_empty() => Some(object()),
-            Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null) => ctx.evidence(arg),
-            _ => None,
-        };
-        let incompatible_operand = |arg: &Expr| {
-            let actual = operand(arg)?;
-            // A direct or forwarded result has to meet
-            // the input bounds. An unchecked conversion still admits a
-            // solution. Diagnose the original operand before boxing.
-            let factory = applicability::single_variable_factory(ctx, input)?;
-            let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
-            if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
-                return None;
-            }
-            let recursive = factory.vars[0].recursive_upper(0);
-            if !recursive {
-                // Non-recursive bounds can meet at an intersection unless
-                // two unrelated classes would both have to be superclasses.
-                let class = |t: &Type| t.declared_name().and_then(|n| ctx.classes.get(n).ok())
-                    .is_some_and(|c| c.flags & INTERFACE == 0);
-                let upper = factory.vars[0].upper.first()?;
-                if !class(&ty) || !class(upper) || factory.assignable(&ty, upper)
-                    || factory.assignable(upper, &ty)
-                {
-                    return None;
-                }
-            }
-            Some((actual, ty, recursive))
-        };
+        let incompatible_operand = |arg| conflicting_operand(ctx, input, &l.params, &inputs[0], arg);
         if direct_operand {
             let (actual, ty, recursive) = incompatible_operand(body)?;
             let specific = alternate.filter(|t| !recursive && t.reference() && proper(t));
@@ -1729,18 +1747,14 @@ pub(in crate::compile) fn linked_result_failure(
             });
             solver.argument(ctx, input, &sig.params[0])?;
             if ctx.diagnostics.is_none() {
-                let mismatch = LambdaMismatch::Direct(&actual, r, mid);
+                let mismatch = LambdaMismatch::Direct(&actual, r, mid, object());
                 let (reason, suffix) = plain_lambda_failure(&mut solver, branch, Some(mismatch))?;
                 if specific.is_some() {
                     return Some(LinkedFailure::Specific { reason, suffix, conflict });
                 }
                 return Some(LinkedFailure::PlainFixed { reason, suffix, conflict: None });
             }
-            let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
-            let to = &solver.vars[r].name;
-            let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
-            let reason = argument_inference_error(&solver.vars, false,
-                format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})"));
+            let reason = direct_result_error(ctx, &solver, r, &actual);
             if specific.is_some() {
                 return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict });
             }
@@ -1973,7 +1987,7 @@ pub(in crate::compile) fn linked_result_failure(
 // from U or V to U can lose the target on V. Check the fresh bounds
 // in declaration order before using a standalone argument type.
 pub(in crate::compile) fn chain_target_failure(
-    ctx: &Context<'_, '_>,
+    ctx: &mut Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
@@ -2002,20 +2016,68 @@ pub(in crate::compile) fn chain_target_failure(
         return None;
     }
     let (_, inputs, output) = ctx.functional_signature(last).ok()?;
+    let fixed_result = ivar(&output) == Some(r) && own == 3 && method.flags & VARARGS == 0
+        && matches!(inputs.as_slice(), [p] if proper(p)) && l.params.len() == 1
+        && siblings.len() == rest.len() && siblings.iter().all(|p| ivar(p).is_some());
+    let results = if fixed_result { specificity::lambda_results(l) } else { vec![] };
+    if target.reference()
+        && let [arg] = results.as_slice()
+        && let Some((actual, boxed, _)) = conflicting_operand(ctx, &args[0], &l.params, &inputs[0], arg)
+    {
+        // Check independent errors in a block before reporting its
+        // return constraint, just as for the ordinary callback path.
+        if let LambdaBody::Block(body) = &l.body
+            && !matches!(body.as_slice(), [stmt] if matches!(stmt.kind, crate::syntax::Stmt::Return { .. }))
+        {
+            if ctx.diagnostics.is_some() {
+                ctx.recover_lambda_body(l, &inputs);
+            } else {
+                let before = ctx.classes.plain_attr.borrow().len();
+                let saved = ctx.classes.plain_failure.take();
+                let checked = ctx.check_untyped_lambda_body(l, &inputs);
+                let failed = ctx.classes.plain_failure.replace(saved);
+                let mut errors = ctx.classes.plain_attr.borrow_mut();
+                if let Some((offset, error)) = failed {
+                    errors.push((offset, Some(offset), error));
+                } else if !checked {
+                    // Let ordinary attribution propagate the unlocated error.
+                    errors.truncate(before);
+                    return None;
+                }
+                // Body errors are attributed before the enclosing constraint.
+                for (order, _, _) in &mut errors[before..] {
+                    *order = ctx.call_parens.last().copied().flatten().unwrap_or(*order);
+                }
+            }
+        }
+        let named = solver.named(&result);
+        if !solver.assignable(&boxed, target)
+            && !types::unchecked_conversion(ctx.classes, &boxed, target).unwrap_or(true)
+        {
+            let owner = Declaration(method.owner, Some(method.method));
+            let (reason, suffix) = fixed_target_conflict(ctx, &solver, [input, mid, r], owner,
+                (&[], 0, owner), &boxed, target, None);
+            return Some((named, reason + &suffix));
+        }
+        solver.argument(ctx, &args[0], first)?;
+        let reason = if ctx.diagnostics.is_some() {
+            direct_result_error(ctx, &solver, r, &actual)
+        } else {
+            let bound = if matches!(target, Type::Parameterized(n, _) if
+                matches!(types::as_super(ctx.classes, &boxed, n).ok()?, Some(Type::Object(_)))) {
+                object()
+            } else { target.clone() };
+            let mismatch = LambdaMismatch::Direct(&actual, r, mid, bound);
+            let (reason, suffix) = plain_lambda_failure(&mut solver, None, Some(mismatch))?;
+            reason.replace('\n', "\n  ") + &suffix
+        };
+        return Some((named, reason));
+    }
     // A null result supplies no lower bound on V, even when the
     // callback input is proper. A null sibling leaves the same cycle.
-    let mut forwarded = false;
-    let null_result = ivar(&output) == Some(r) && own == 3 && method.flags & VARARGS == 0
-        && matches!(inputs.as_slice(), [p] if proper(p)) && l.params.len() == 1
-        && siblings.len() == rest.len() && siblings.iter().all(|p| ivar(p).is_some())
-        && match specificity::lambda_results(l).as_slice() {
-            [Expr::Null] => true,
-            [expr @ Expr::Call(_, _, args, None, _)] if matches!(args.as_slice(), [Expr::Null]) => {
-                forwarded = applicability::identity_method(ctx, expr);
-                forwarded
-            }
-            _ => false,
-        };
+    let forwarded = matches!(results.as_slice(), [expr @ Expr::Call(_, _, args, None, _)]
+        if matches!(args.as_slice(), [Expr::Null]) && applicability::identity_method(ctx, expr));
+    let null_result = forwarded || matches!(results.as_slice(), [Expr::Null]);
     if !forwarded && is_object(target) { return None; }
     if !null_result && (!rest.is_empty() || !siblings.is_empty() || ivar(&output) != Some(mid)
         || !inputs.iter().any(|p| matches!(ivar(p), Some(i) if i == mid || i == r)))
@@ -2136,7 +2198,7 @@ fn incompatible_lambda_in(solver: &mut Solver<'_, '_, '_>, branch: Option<&str>)
 }
 
 enum LambdaMismatch<'a> {
-    Direct(&'a Type, usize, usize),
+    Direct(&'a Type, usize, usize, Type),
     Forwarded(usize, usize, bool),
 }
 
@@ -2159,9 +2221,17 @@ fn plain_lambda_failure(
         }
     }
     use crate::messages::message;
-    let why = if let Some(LambdaMismatch::Direct(actual, r, mid)) = mismatch {
+    let why = if let Some(LambdaMismatch::Direct(actual, r, mid, target)) = mismatch {
         let owner = origins.first()?.1;
-        let to = clauses.plain_fresh_chain(solver.classes, owner, &solver.vars[r].name, &solver.vars[mid].name, [object()]);
+        clauses.simple_names = true;
+        let to = if is_object(&target) {
+            clauses.plain_fresh_chain(solver.classes, owner, &solver.vars[r].name, &solver.vars[mid].name, [target])
+        } else {
+            let name = format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, r, solver.vars[r].name);
+            let fresh = Type::Variable(name.into(), target.into());
+            let ty = clauses.plain_fresh(solver.classes, &fresh, 0, owner);
+            clauses.plain_print(solver.classes, &ty, owner)
+        };
         let from = clauses.plain_print(solver.classes, actual, owner);
         let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
         message("compiler.misc.incompatible.ret.type.in.lambda", &[&detail])
