@@ -5763,16 +5763,19 @@ class Main {
     static <T,U extends T,V extends U> V call(T t, Function<U,U> fn) { return null; }
     static String pick(Integer x) { return "specific"; }
     static String pick(Object x) { return "object"; }
+    static String other(String x) { return "specific"; }
+    static String other(Object x) { return "object"; }
     public static void main(String[] args) {
         System.out.println(pick(call(num(), x -> consume(x))));
         System.out.println(pick(call(num(), x -> low(x))));
         System.out.println(pick(call(num(), x -> consume(1))));
         System.out.println(pick(call(num(), x -> consume("s"))));
         System.out.println(pick(call(num(), x -> consume(num()))));
+        System.out.println(other(call(num(), x -> low(num()))));
     }
 }"#,
     );
-    assert_eq!(output, b"object\nobject\nobject\nobject\nobject\n");
+    assert_eq!(output, b"object\nobject\nobject\nobject\nobject\nobject\n");
 }
 
 #[test]

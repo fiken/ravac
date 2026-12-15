@@ -759,21 +759,19 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, identity: Opti
             && let [param] = sig.params.as_slice()
             && let Some(input) = ivar(param)
             && input != result && solver.vars[input].upper.iter().all(is_object)
+            && solver.vars[result].upper.iter().all(|ty| is_object(ty) || ivar(ty) == Some(input))
         {
-            if solver.vars[result].upper.iter().all(is_object)
-                && (matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
-                    | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
-                    || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty()))
+            // For <X,Y> Y consume(X) or <X,Y extends X> Y low(X), literals
+            // and nullary calls cannot constrain the lambda parameter.
+            // Otherwise follow only calls forwarding the original parameter.
+            if matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
+                | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
+                || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty())
             {
                 return true;
             }
-            // With <X,Y> Y consume(X) or <X,Y extends X> Y low(X),
-            // require the original lambda parameter as input. An arbitrary
-            // expression may impose additional constraints on its type.
-            if solver.vars[result].upper.iter().all(|ty| is_object(ty) || ivar(ty) == Some(input)) {
-                expr = arg;
-                continue;
-            }
+            expr = arg;
+            continue;
         }
         if sig.params != [sig.result] || !solver.vars[result].upper.iter().all(is_object) {
             return false;
