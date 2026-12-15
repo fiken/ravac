@@ -6568,3 +6568,29 @@ class Main {
     );
     assert_eq!(result, b"object\nobject\narray\narray\narray\n");
 }
+
+#[test]
+fn member_wildcard_bounds_follow_the_order_of_enclosing_formals() {
+    let source = r#"class Member {
+    static class Box<T> {}
+    static class Outer<X extends Number> {
+        class Inner<Y extends CharSequence, Z> {}
+        class Middle<T extends CharSequence> { class Leaf<U> {} }
+    }
+    static <T> Box<T> same(Box<T> a, Box<T> b) { return a; }
+    void captured(Box<Outer<?>.Middle<String>.Leaf<?>> a) {
+        Box<Outer<?>.Middle<String>.Leaf<? extends Number>> invalid = a;
+    }
+    void compare(Box<Outer<Integer>.Inner<?, ?>> a,
+                 Box<Outer<Integer>.Inner<? extends Number, ?>> b,
+                 Box<Outer<Integer>.Inner<?, ? extends CharSequence>> c,
+                 Box<Outer<Integer>.Inner<? extends CharSequence, ?>> d) {
+        var inferred = same(a, b);
+        Box<Outer<Integer>.Inner<?, ?>> valid = c;
+        Box<Outer<Integer>.Inner<?, ?>> invalid = d;
+    }
+}
+"#;
+    let errors = compare_diagnostics("member-wildcard", &[("Member.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 2);
+}
