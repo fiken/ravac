@@ -1110,6 +1110,7 @@ pub(super) fn arguments_applicable<'e>(
     resolve: bool,
 ) -> Option<bool> {
     let mut nested_result = None;
+    let mut nested_parameter = false;
     for (arg, formal) in args.iter().zip(params) {
         // javac's error type accepts any argument.
         if ctx.classes.erroneous_type(formal).unwrap_or(false) {
@@ -1174,6 +1175,9 @@ pub(super) fn arguments_applicable<'e>(
                 let ty = attempt.lifted_argument(ctx, arg, formal)?;
                 if args.len() == 1 {
                     nested_result = ty.as_ref().and_then(ivar);
+                    nested_parameter = solver.vars.len() == 0
+                        && matches!(formal.direct_arguments(), [Type::Extends(_)])
+                        && matches!(ty.as_ref().map(Type::direct_arguments), Some([Type::Inference(0)]));
                 }
                 Some(())
             });
@@ -1197,6 +1201,7 @@ pub(super) fn arguments_applicable<'e>(
                 !strict || strict_results(ctx, arg, primitive)
             } else {
                 nested_result = None;
+                nested_parameter = false;
                 // An unchecked invocation has its erased standalone type (JLS 15.12.2.6).
                 let actual = ctx.evidence(arg)?;
                 let boxing = actual != Type::Null && actual.reference() == primitive;
@@ -1240,6 +1245,16 @@ pub(super) fn arguments_applicable<'e>(
         )
     {
         return Some(false);
+    }
+    // Check an overloaded consumer against the same target as an
+    // assignment, before discarding its more specific candidate.
+    if reduced && resolve && nested_parameter
+        && let [arg @ Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..)])
+        && let [formal] = params
+        && solver.open_lower_with_sibling(0, 1)
+    {
+        return Some(solver.solution().is_some() || ctx.accepts_target(arg, formal));
     }
     // A dependent result U extends T participates in overload selection
     // for a nullary callback. A separate constraint on U, or an intervening

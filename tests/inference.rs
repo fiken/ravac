@@ -6130,3 +6130,24 @@ fn a_second_pair_argument_can_also_constrain_the_consumer() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn an_overloaded_consumer_uses_the_same_nested_target_as_an_assignment() {
+    let output = compare_program(
+        "consumer-overload-target",
+        r#"package demo;
+class Main {
+    static class Field<A> {}
+    static <X> X any() { return null; }
+    static <X> Field<X> field(X x) { return null; }
+    static <A> Field<A> sup(A a, Field<? super A> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Field<? extends Integer> x) { return "field"; }
+    public static void main(String[] args) {
+        System.out.println(pick(sup(any(), field("s"))));
+        System.out.println(pick(sup("s", field("s"))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"field\nobject\n");
+}
