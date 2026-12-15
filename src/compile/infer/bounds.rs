@@ -52,6 +52,28 @@ impl Bounds {
         self.variables[i / 64] |= 1 << (i % 64);
     }
 
+    /// Rebuild a lifted list at a different variable offset. Preserve chunk
+    /// boundaries, so indexing and the next push see the same layout.
+    pub(super) fn remap(&self, map: impl Fn(&Type) -> Type) -> Self {
+        let mut result = Self {
+            chunks: Vec::with_capacity(self.chunks.len()),
+            len: self.len,
+            variables: Vec::with_capacity(self.variables.len()),
+        };
+        for chunk in &self.chunks {
+            let mut copy = Vec::with_capacity(chunk.len());
+            for t in chunk.iter() {
+                let t = map(t);
+                if let Some(i) = ivar(&t) {
+                    result.index(i);
+                }
+                copy.push(t);
+            }
+            result.chunks.push(copy.into());
+        }
+        result
+    }
+
     pub(super) fn contains(&self, t: &Type) -> bool {
         if let Some(i) = ivar(t) {
             self.variables

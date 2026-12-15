@@ -298,23 +298,28 @@ impl<'e> Solver<'_, '_, 'e> {
         let moved = first != record.first;
         let own = record.first..record.first + record.vars.len();
         let map = |t: &Type| {
-            if moved {
-                crate::syntax::map_inference(t, &mut |i| {
-                    own.contains(&(i as usize)).then(|| inference(shift(i as usize)))
-                })
-            } else {
-                t.clone()
+            let mut replace = |i: u32| own.contains(&(i as usize)).then(|| inference(shift(i as usize)));
+            match t {
+                _ if !moved => t.clone(),
+                Type::Inference(i) => replace(*i).unwrap_or_else(|| t.clone()),
+                _ => crate::syntax::map_inference(t, &mut replace),
             }
         };
         for var in &record.vars {
             if !moved {
                 self.vars.push(var.clone());
             } else {
-                let mut var = (**var).clone();
-                for list in [&mut var.eq, &mut var.upper, &mut var.lower] {
-                    *list = list.iter().map(map).collect();
-                }
-                self.vars.push(var.into());
+                self.vars.push(Var {
+                    diamond_parameter: var.diamond_parameter,
+                    binary: var.binary,
+                    name: var.name.clone(),
+                    eq: var.eq.remap(map),
+                    upper: var.upper.remap(map),
+                    declared_upper_count: var.declared_upper_count,
+                    lower: var.lower.remap(map),
+                    throws: var.throws,
+                    capture: var.capture.clone(),
+                }.into());
             }
         }
         for d in &record.deferred {
