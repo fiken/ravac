@@ -786,7 +786,7 @@ impl Code {
         }
         for group in &mut self.type_annotations {
             group
-                .retain_mut(|a| relocate_annotation(a, &offsets, &live, &handler_indices, &ranges));
+                .retain_mut(|a| relocate_annotation(&mut a.bytes, &offsets, &live, &handler_indices, &ranges));
         }
         self.bytes = bytes;
         self.wide = false;
@@ -947,7 +947,8 @@ impl Code {
         }
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
-        for annotation in self.type_annotations.iter_mut().flatten() {
+        for entry in self.type_annotations.iter_mut().flatten() {
+            let annotation = &mut entry.bytes;
             if let 0x40 | 0x41 = annotation[0] {
                 let word = |i| u16::from_be_bytes([annotation[i], annotation[i + 1]]);
                 let start = usize::from(word(3));
@@ -1201,7 +1202,7 @@ impl Code {
         let live = vec![true; len + 1];
         let handlers: Vec<_> = (0..self.handlers.len() as u16).map(Some).collect();
         for group in &mut self.type_annotations {
-            group.retain_mut(|a| relocate_annotation(a, &offsets, &live, &handlers, &ranges));
+            group.retain_mut(|a| relocate_annotation(&mut a.bytes, &offsets, &live, &handlers, &ranges));
         }
         self.bytes = out;
         Ok(())
@@ -1391,7 +1392,8 @@ impl Code {
             *from = map(*from);
             *to = map(*to);
         }
-        for annotation in self.type_annotations.iter_mut().flatten() {
+        for entry in self.type_annotations.iter_mut().flatten() {
+            let annotation = &mut entry.bytes;
             if let 0x40 | 0x41 = annotation[0] {
                 map_local_ranges(annotation, map);
             } else if let 0x43..=0x4b = annotation[0] {

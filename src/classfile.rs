@@ -301,7 +301,7 @@ pub struct Code {
     /// The offset of the `try` whose handlers come next.
     pub try_site: usize,
     blanks: branches::BlankLocals,
-    type_annotations: [Vec<Vec<u8>>; 2],
+    type_annotations: [Vec<annotations::CodeAnnotation>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
@@ -424,7 +424,8 @@ impl Code {
             .iter_mut()
             .zip(expression.type_annotations)
         {
-            for mut annotation in batch {
+            for mut entry in batch {
+                let annotation = &mut entry.bytes;
                 let (at, origin) = match annotation[0] {
                     0x43..=0x4b => (1, base),
                     0x40 | 0x41 if annotation[1..3] == [0, 1] => (3, base),
@@ -436,7 +437,7 @@ impl Code {
                 let offset = u16::try_from(origin + usize::from(relative))
                     .map_err(|_| "instruction exceeds JVM code limit")?;
                 annotation[at..at + 2].copy_from_slice(&offset.to_be_bytes());
-                attrs.push(annotation);
+                attrs.push(entry);
             }
         }
         let below = if expression.attached { 0 } else { self.held_width };
@@ -1290,7 +1291,7 @@ impl Code {
         if self
             .type_annotations
             .iter()
-            .all(|batch| batch.iter().all(|a| a[0] != 0x42))
+            .all(|batch| batch.iter().all(|a| a.bytes[0] != 0x42))
         {
             self.handlers.retain(|h| {
                 h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))

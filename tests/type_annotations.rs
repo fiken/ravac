@@ -826,3 +826,27 @@ class Main {
 }"#;
     check_main_annotations("finally-annotation-sites", source, 3);
 }
+
+#[test]
+fn finally_locals_combine_ranges_and_retain_declaration_order() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void sink(Object x) {}
+    { @A String s = ""; sink(s); sink(new @A Object()); }
+    Main() { @A String s = ""; sink(s); sink(new @A Object()); }
+
+    static void method() {
+        try {
+            sink(new @A Object());
+        } catch (@A RuntimeException e) {
+            sink(e);
+        } finally {
+            @A String s = "", t = "";
+            @A String @A [] array = null;
+            sink(s); sink(t); sink(array);
+        }
+    }
+}"#;
+    check_main_annotations("finally-local-ranges", source, 10);
+}
