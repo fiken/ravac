@@ -5699,3 +5699,28 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn unconstrained_middle_argument_respects_declaration_order_in_callback_overloads() {
+    let output = compare_program(
+        "unconstrained-middle-argument",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<String,U> f) { return null; }
+    static <V extends U,U extends T,T> V reverse(T t, U u, Function<String,U> f) { return null; }
+    static String pick(String x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    static String choose(Comparable<?> x) { return "specific"; }
+    static String choose(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), any(), x -> 1)));
+        System.out.println(choose(reverse(list(), any(), x -> null)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nspecific\n");
+}

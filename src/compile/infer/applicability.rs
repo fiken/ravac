@@ -761,6 +761,25 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
     false
 }
 
+// A nullary <X> X factory supplies no proper lower bound to the middle
+// variable. A raw receiver or explicit instantiation loses that freedom.
+fn unconstrained_chain_input(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = expr else { return false };
+    if !args.is_empty() { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
+        else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters
+        || !generic_result(method) || method.flags & VARARGS != 0
+    {
+        return false;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    ivar(&sig.result).is_some_and(|r| solver.vars.len() == 1
+        && solver.vars[r].upper.iter().all(is_object))
+}
+
 fn chain_callback(
     ctx: &Context<'_, '_>,
     args: &[Expr],
@@ -770,10 +789,9 @@ fn chain_callback(
 ) -> bool {
     let Some((Expr::Lambda(lambda), prefix)) = args.split_last() else { return false };
     let Some((formal, params)) = sig.params.split_last() else { return false };
-    let Some(input) = solver.declared_parent(result).and_then(|i| solver.declared_parent(i))
-        else { return false };
+    let Some(mid) = solver.declared_parent(result) else { return false };
+    let Some(input) = solver.declared_parent(mid) else { return false };
     if prefix.len() != params.len() || params.first().and_then(ivar) != Some(input)
-        || !prefix.iter().skip(1).all(|arg| matches!(arg, Expr::Null))
         || params.iter().any(|p| {
             let mut linked = false;
             visit(p, &mut |i| linked |= i == result);
@@ -783,7 +801,24 @@ fn chain_callback(
         return false;
     }
     let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
-    (ivar(&output) == solver.declared_parent(result)
+    if prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null)) {
+        // For <T,U extends T,V extends U> V call(T,U,Function<P,U>),
+        // an unconstrained U argument behaves like null when the first
+        // call contributes no argument constraints. A different solving
+        // order or a dependent P may instead constrain U through V.
+        if !(input < mid && mid < result)
+            || ivar(&output) != Some(mid)
+            || !inputs.iter().all(proper)
+            || !matches!(prefix.first(), Some(Expr::Call(_, _, args, None, _)) if args.is_empty())
+            || !prefix.iter().zip(params).skip(1).all(|(arg, param)| {
+                matches!(arg, Expr::Null)
+                    || ivar(param) == Some(mid) && unconstrained_chain_input(ctx, arg)
+            })
+        {
+            return false;
+        }
+    }
+    (ivar(&output) == Some(mid)
         && (inputs.is_empty() || ivar(&output).is_some_and(|mid| {
             // A callback may constrain the middle variable independently
             // of the narrower invocation result. Preserve declaration
