@@ -2614,6 +2614,16 @@ impl<'a> Context<'a, '_> {
             text.push_str(&bounds.suffix);
             return ReferenceError::Plain(text);
         }
+        let raw_qualifier = owner_type != receiver && matches!(owner_type, Type::Object(_));
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && !args.is_empty() && explicit.is_none()
+            && let [method] = candidates.as_slice()
+            && let Some(message) = infer::plain_descriptor_failure(
+                self, method, receiver, raw_qualifier, args, shown,
+            )
+        {
+            return ReferenceError::Plain(message);
+        }
         // Build diagnostics only where they can be reported. Skip probes.
         if self.diagnostics.is_none()
             && (explicit.is_none() || self.probing_types || !self.pool.emitting)
@@ -2659,7 +2669,7 @@ impl<'a> Context<'a, '_> {
             .collect();
         match self.reference_inapplicable(
             (owner, receiver),
-            owner_type != receiver && matches!(owner_type, Type::Object(_)),
+            raw_qualifier,
             &candidates,
             (name, explicit),
             &captured,

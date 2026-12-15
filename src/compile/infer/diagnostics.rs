@@ -3597,6 +3597,102 @@ pub(in crate::compile) fn supplier_failure(
     Some((reason, plain, compact))
 }
 
+/// A single fixed-arity candidate can fail on the descriptor's captured
+/// arguments. The "found" list still uses the original descriptor types.
+pub(in crate::compile) fn plain_descriptor_failure<'a>(
+    ctx: &Context<'a, '_>,
+    method: &calls::Candidate<'a>,
+    receiver: &Type,
+    raw_qualifier: bool,
+    args: &[Type],
+    shown: &[Type],
+) -> Option<String> {
+    if args.len() != method.params.len() || method.flags & VARARGS != 0 {
+        return None;
+    }
+    let classes = ctx.classes;
+    let generic = method.generic();
+    let scope = Declaration(method.owner, Some(method.method));
+    let caller = Declaration(ctx.class, Some(ctx.lexical_method));
+    let owner = Declaration(method.owner, None);
+    let owner_type = types::instance_type(classes, method.owner).ok()?;
+    let mut clauses = WhereClauses::default();
+    clauses.simple_names = true;
+    let captured: Vec<_> = args.iter()
+        .map(|ty| types::capture_at(classes, ty.clone(), CaptureSite::of(ty)))
+        .collect();
+    let mut solver = Solver::new(classes);
+    solver.trace = Some(Box::default());
+    solver.proper_first = true;
+    let params = if generic && shown.len() == args.len() {
+        let params = solver.method_type(method.owner, Some(receiver), method)?.params;
+        for (ty, p) in captured.iter().zip(&params) {
+            if solver.argument_compatible(ty, p).is_err() && solver.failure.is_none() {
+                return None;
+            }
+        }
+        let _ = solver.incorporate_declared(0..solver.vars.len());
+        let params: Vec<_> = params.iter().map(|p| solver.named(p)).collect();
+        for p in &params {
+            clauses.visit(classes, p, scope);
+        }
+        params
+    } else if !generic && shown.len() > args.len() {
+        if raw_qualifier {
+            method.declared_params()
+        } else {
+            method.params.clone()
+        }
+    } else {
+        return None;
+    };
+    for ty in shown {
+        clauses.visit(classes, ty, caller);
+    }
+    clauses.visit(classes, &owner_type, owner);
+    let mut printer = crate::diagnostics::TypePrinter::new(classes).simple();
+    let why = if generic {
+        let (i, first, second) = solver.failure?;
+        for kind in [first, second] {
+            for bound in solver.vars[i].diagnostic_bounds(kind, false) {
+                clauses.visit(classes, bound, caller);
+            }
+        }
+        for j in 0..solver.vars.len() {
+            if let Some(name) = clauses.plain_name(&solver.vars[j].name, scope) {
+                solver.vars[j].name = name;
+            }
+        }
+        solver.format_failure_in(false, true, Some((&clauses, caller)))?.replace('\n', "\n  ")
+    } else {
+        let (from, to) = captured.iter().zip(&method.params)
+            .find(|(from, to)| solver.argument_compatible(from, to).is_err())?;
+        clauses.visit(classes, from, caller);
+        clauses.visit(classes, to, caller);
+        msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(to))
+    };
+    let kind = crate::messages::kind(false, "method");
+    let detail = if !generic && classes.compact_method_diagnostics {
+        msg!("compiler.err.prob.found.req", why)
+    } else {
+        let why = if generic {
+            why
+        } else {
+            msg!("compiler.misc.no.conforming.assignment.exists", why)
+        };
+        let required: Vec<_> = params.iter().map(|t| clauses.plain_type(t, scope)).collect();
+        let found: Vec<_> = shown.iter().map(|t| clauses.caller_type(classes, t, caller)).collect();
+        msg!("compiler.misc.cant.apply.symbol", kind, method.name,
+            printer.print_types(&required), printer.print_types(&found),
+            crate::messages::kind(false, method.owner.diagnostic_kind()),
+            printer.print(&clauses.plain_type(&owner_type, owner)), why)
+    };
+    let reference = msg!("compiler.misc.invalid.mref", kind, detail);
+    let mut text = msg!("compiler.err.prob.found.req", reference);
+    text.push_str(&clauses.render_plain_in(classes, Some(caller)));
+    Some(text)
+}
+
 pub(in crate::compile) fn plain_reference_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,

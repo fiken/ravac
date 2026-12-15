@@ -510,6 +510,10 @@ impl<'a> WhereClauses<'a> {
     }
 
     pub(crate) fn render_plain(&self, classes: &Classes<'_>) -> String {
+        self.render_plain_in(classes, None)
+    }
+
+    pub(crate) fn render_plain_in(&self, classes: &Classes<'_>, caller: Option<Declaration<'_>>) -> String {
         let mut text = String::new();
         if !self.variables.is_empty() {
             let name = |index: usize| {
@@ -569,15 +573,19 @@ impl<'a> WhereClauses<'a> {
             let key = format!("compiler.misc.where.description.captured{plural}");
             write!(text, "\n  {}", messages::text(&key, &[&names])).unwrap();
             for (i, capture) in self.captures.iter().enumerate() {
-                let upper = self.plain_printed(classes, &capture.upper);
+                let print = |ty: &Type| match caller {
+                    Some(scope) => self.plain_print(classes, ty, scope),
+                    None => self.plain_printed(classes, ty),
+                };
+                let upper = print(&capture.upper);
                 let (key, lower) = match &capture.wildcard {
                     Type::Super(lower) => (
                         "compiler.misc.where.captured",
-                        self.plain_printed(classes, lower),
+                        print(lower),
                     ),
                     _ => ("compiler.misc.where.captured.1", String::new()),
                 };
-                let wildcard = self.plain_printed(classes, &capture.wildcard);
+                let wildcard = print(&capture.wildcard);
                 let name = format!("CAP#{}", i + 1);
                 let args: [&dyn std::fmt::Display; 4] = [&name, &upper, &lower, &wildcard];
                 write!(text, "\n    {}", messages::text(key, &args)).unwrap();

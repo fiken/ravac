@@ -1425,3 +1425,35 @@ class Main {
         &[],
     );
 }
+
+#[test]
+fn plain_method_reference_errors_show_descriptor_and_capture_origins() {
+    let source = r#"import java.util.function.*;
+interface Join<T> {
+    default Join<T> next(Join<? super T> other) { return this; }
+    static <U> Join<U> pair(Join<U> a, Join<? super U> b) { return a; }
+    static <S extends U, U> Join<S> link(Join<S> a, Join<U> b) { return a; }
+}
+class Plain {
+    <T extends P, P> void test() {
+        BinaryOperator<Consumer<? super T>> a = Consumer::andThen;
+        BinaryOperator<Join<? super T>> b = Join::next;
+        BinaryOperator<Join<? super T>> c = Join::pair;
+        BinaryOperator<Join<? super T>> d = Join::link;
+        BinaryOperator<Join<T>> ok = Join::link;
+        BiConsumer<Join<Integer>, Join<String>> raw = Join::next;
+        BiConsumer<Join<Integer>, Join<String>> typed = Join<Integer>::next;
+    }
+}"#;
+    let workspace = Workspace::new("mref-descriptor-captures");
+    fs::write(workspace.0.join("Plain.java"), source).unwrap();
+    for flags in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(flags)
+                .arg("Plain.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(ravac()), run(jdk("javac")));
+    }
+}
