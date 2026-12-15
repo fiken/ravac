@@ -3692,7 +3692,18 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     let formals = if generic && shown.len() == args.len() {
         solver.method_type(method.owner, Some(receiver), method)?.params
     } else if !generic && (outer.is_some() || shown.len() > args.len()) {
-        method.params.clone()
+        // The required parameter list shows the uncaptured receiver,
+        // but the conversion failure uses its captured member type.
+        if outer.is_some() && method.binary_signature.is_some()
+            && let captured = types::capture_at(classes, receiver.clone(), CaptureSite::of(receiver))
+            && captured != *receiver
+            && let Ok(Some((params, _))) =
+                generics::member_signature(classes, method.owner, &captured, method)
+        {
+            params
+        } else {
+            method.params.clone()
+        }
     } else {
         return None;
     };
@@ -3764,7 +3775,10 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
             printer.print(&clauses.plain_type(&owner_type, owner)), why)
     };
     let reference = msg!("compiler.misc.invalid.mref", kind, detail);
-    let reason = if let Some((_, variables)) = outer {
+    let reason = if let Some((scope, variables)) = outer {
+        let variables = variables.split(',')
+            .map(|name| clauses.plain_name(name, scope).unwrap_or_else(|| name.to_string()))
+            .collect::<Vec<_>>().join(",");
         let why = msg!("compiler.misc.incompatible.ret.type.in.lambda", reference);
         msg!("compiler.misc.infer.no.conforming.assignment.exists", variables, why)
     } else {

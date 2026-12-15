@@ -1460,7 +1460,13 @@ fn implicit_lambda_reference_failure_is_reported_at_the_generic_call() {
 class Holder<T> {
     <U> void apply(Function<T, Consumer<U>> fn) {}
 }
+class Box<U> {
+    void set(String value) {}
+    void accept(U value) {}
+}
 class Item {
+    <U> void capture(Function<Box<?>, Consumer<U>> fn) {}
+    <U> void assign(Function<Box<U>, Consumer<U>> fn) {}
     void set(String value) {}
     static void label(String value) {}
     void all(Object value) {}
@@ -1470,6 +1476,8 @@ class Item {
         new Holder<Item>().apply(item -> Item::label);
         new Holder<Item>().apply(item -> item::all);
         new Holder<Item>().apply((Item item) -> item::set);
+        assign(item -> item::set);
+        capture(item -> item::accept);
     }
 }"#;
     compare_diagnostics("mref-lambda-inference", &[("Plain.java", source)], &[]);
