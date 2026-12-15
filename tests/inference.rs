@@ -53,6 +53,49 @@ class Main {
 }
 
 #[test]
+fn fresh_callback_output_can_share_an_unbounded_input() {
+    let output = compare_program("fresh-callback-output", r#"package demo;
+import java.util.function.*;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> U feed(T t, Supplier<U> s) { return s.get(); }
+    static <T, U extends T, V extends U> V link(T t, Function<U, U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static Object direct() { return feed(value(), () -> low(1)); }
+    static Object scoped() { return link(num(), x -> low(x.toString())); }
+    public static void main(String[] args) {
+        System.out.println(direct());
+        System.out.println(scoped());
+        System.out.println(pick(link(num(), x -> low("s"))));
+    }
+}"#);
+    assert_eq!(output, b"null\nnull\nobject\n");
+}
+
+#[test]
+fn fresh_callback_output_retains_a_nested_input_constraint() {
+    let w = Workspace::new("fresh-callback-constraint");
+    let source = w.0.join("Bad.java");
+    std::fs::write(&source, r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X, Y extends X> X fwd(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T> U feed(T t, Supplier<U> s) { return s.get(); }
+    Object m() { return feed(fwd(value()), () -> low(1)); }
+}"#).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn nested_callback_bounds_can_constrain_the_identity_result() {
     let w = Workspace::new("identity-callback-conflicts");
     let source = w.0.join("Bad.java");

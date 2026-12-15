@@ -3480,19 +3480,34 @@ pub(in crate::compile) fn supplier_target(
     target: &Type,
 ) -> Option<Type> {
     let [Expr::Call(_, _, first, None, _), Expr::Lambda(l)] = args else { return None };
-    if !first.is_empty() || !l.params.is_empty() || method.flags & VARARGS != 0
-        || !matches!(target, Type::Object(_)) || is_object(target)
+    if !first.is_empty() || !l.explicit_types.is_empty() || method.flags & VARARGS != 0
+        || !matches!(target, Type::Object(_))
+        || !is_object(target) && !l.params.is_empty()
+        // A branch of an argument may see Object before its enclosing
+        // overload is known. Only use the final target for this fallback.
+        || is_object(target) && ctx.argument_call.is_some() && ctx.argument_selector.is_none()
     {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let [input, formal] = sig.params.as_slice() else { return None };
-    let r = ivar(&sig.result)?;
+    let (sam, mut inputs, output) = ctx.functional_signature(formal).ok()?;
+    if inputs.len() != l.params.len() { return None; }
+    let r = ivar(&output)?;
+    // For V extends U and U -> U, the callback constrains U directly.
+    if !l.params.is_empty() {
+        if inputs.as_slice() != std::slice::from_ref(&output)
+            || ivar(&sig.result).and_then(|i| solver.declared_parent(i)) != Some(r)
+        {
+            return None;
+        }
+    } else if output != sig.result {
+        return None;
+    }
     let parent = solver.declared_parent(r)?;
     if parent >= r || ivar(input) != Some(parent) || !solver.vars[parent].upper.iter().all(is_object)
         || solver.vars[r].declared_upper_count != 1
-        || ivar(&ctx.functional_signature(formal).ok()?.2) != Some(r)
     {
         return None;
     }
@@ -3502,8 +3517,19 @@ pub(in crate::compile) fn supplier_target(
         return None;
     }
     let start = solver.vars.len();
-    for e in specificity::lambda_results(l) {
-        solver.branch_operands(ctx, e, &sig.result)?;
+    if is_object(target) {
+        // Replay the body with the proposed SAM inputs in scope, including
+        // when a lambda parameter shadows a field of the enclosing class.
+        inputs.fill(object());
+        solver.lambda_results(ctx, l, &inputs, sam, &output)?;
+        // Y extends X from low(X) also flows to U extends T. A fresh
+        // T and a proper lower bound on X do not fix Y. Let both
+        // inputs widen before checking the callback against Object.
+        solver.shared_output(r, start, true, || false)?;
+    } else {
+        for e in specificity::lambda_results(l) {
+            solver.branch_operands(ctx, e, &output)?;
+        }
     }
     // An unbounded factory or a separate subtype Y in <X,Y extends X>
     // Y low(X) can take that target. An extra lower bound from a nested
@@ -3522,7 +3548,7 @@ pub(in crate::compile) fn supplier_target(
     for i in start..solver.vars.len() {
         let var = &solver.vars[i];
         if let Some(p) = solver.declared_parent(i) {
-            if !solver.separate_output(r, i) || solver.vars[p].upper.contains(&sig.result)
+            if !solver.separate_output(r, i) || solver.vars[p].upper.contains(&output)
                 || input != Some(p)
             {
                 return None;

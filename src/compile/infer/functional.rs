@@ -51,7 +51,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     /// ‹e → R› for each result expression e of a lambda body, in its scope (JLS 18.2.1).
-    fn lambda_results(
+    pub(super) fn lambda_results(
         &mut self,
         ctx: &Context<'_, '_>,
         lambda: &'e Lambda,
