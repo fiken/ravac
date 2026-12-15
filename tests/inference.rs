@@ -5908,3 +5908,25 @@ class Main {
     );
     assert_eq!(output, b"object\nobject\nspecific\n");
 }
+
+#[test]
+fn a_fresh_subtype_result_can_take_a_lambda_parameter_or_a_constructor_call() {
+    let output = compare_program(
+        "fresh-subtype-input",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V one(T t, Function<U,V> f) { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static String pick(Runnable x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(link(value(), null, x -> low(x))));
+        System.out.println(pick(one(value(), x -> low(new Object()))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\n");
+}

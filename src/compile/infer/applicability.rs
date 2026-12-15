@@ -738,7 +738,7 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
 enum ChainResult<'a> {
     Nullary,
     Identity(&'a str),
-    Independent,
+    Independent(&'a str),
 }
 
 // A call with signature <X> X id(X) passes the same constraint on to
@@ -768,6 +768,14 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
             && input != result && solver.vars[input].upper.iter().all(is_object)
             && solver.vars[result].upper.iter().all(|ty| is_object(ty) || ivar(ty) == Some(input))
         {
+            // low(x) can return a fresh subtype of x. An identity call
+            // id(x) returns x itself and never enters this branch.
+            if let ChainResult::Independent(param) = mode
+                && (matches!(arg, Expr::Name(n, _) if n == param)
+                    || matches!(arg, Expr::New(_, args, false, _) if args.values.is_empty()))
+            {
+                return true;
+            }
             // For <X,Y> Y consume(X) or <X,Y extends X> Y low(X), literals
             // and nullary calls cannot constrain the lambda parameter.
             // Otherwise follow only calls forwarding the original parameter.
@@ -788,7 +796,7 @@ fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainRes
     match mode {
         ChainResult::Nullary => false,
         ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
-        ChainResult::Independent => matches!(expr, Expr::Null),
+        ChainResult::Independent(_) => matches!(expr, Expr::Null),
     }
 }
 
@@ -860,7 +868,7 @@ fn chain_callback(
         && lambda.explicit_types.is_empty() && lambda.params.len() == 1
         && specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| {
-                forwarded_chain_result(ctx, part, ChainResult::Independent)
+                forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
             })
         })
     {
