@@ -127,17 +127,10 @@ public class Main<{params}> {{
     assert_eq!(expected.len(), 8);
 }
 
-#[test]
-fn intersection_bounds_can_exceed_a_byte() {
-    let interfaces: String = (0..258).map(|i| format!("interface I{i} {{}}\n")).collect();
-    let mut bounds: Vec<_> = (0..258).map(|i| format!("I{i}")).collect();
-    bounds[257] = "@A I257".into();
-    let bounds = bounds.join(" & ");
-    let source = format!(r#"import java.lang.annotation.*;
-@Target(ElementType.TYPE_USE) @interface A {{}}
-{interfaces}
-class Main<T extends {bounds}> {{}}"#);
-    let workspace = Workspace::new("wide-bound-indices");
+// Compare offsets as well as type indices, inspecting only Main even when
+// the bounds introduce hundreds of other class files.
+fn check_main_annotations(name: &str, source: &str, count: usize) {
+    let workspace = Workspace::new(name);
     let file = workspace.0.join("Main.java");
     std::fs::write(&file, source).unwrap();
     let annotations = |name: &str, mut compiler: std::process::Command| {
@@ -150,7 +143,40 @@ class Main<T extends {bounds}> {{}}"#);
     };
     let expected = annotations("javac", jdk("javac"));
     assert_eq!(annotations("ravac", ravac()), expected);
-    assert_eq!(expected.len(), 1);
+    assert_eq!(expected.len(), count);
+}
+
+#[test]
+fn intersection_bounds_can_exceed_a_byte() {
+    let interfaces: String = (0..258).map(|i| format!("interface I{i} {{}}\n")).collect();
+    let mut bounds: Vec<_> = (0..258).map(|i| format!("I{i}")).collect();
+    bounds[257] = "@A I257".into();
+    let bounds = bounds.join(" & ");
+    let source = format!(r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {{}}
+{interfaces}
+class Main<T extends {bounds}> {{
+    static Object cast(Object value) {{ return ({bounds}) value; }}
+}}"#);
+    check_main_annotations("wide-bound-indices", &source, 2);
+}
+
+#[test]
+fn intersection_annotations_share_the_outer_cast_offset() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+interface I {}
+interface J {}
+interface K extends I {}
+class Main {
+    static Object ordinary(Object x) { return (@A I & @A J) x; }
+    static J converted(Object x) { return (@A I & @A J) x; }
+    static Object redundant(Object x) { return (@A I & @A K) x; }
+    static Object lambda() { return (@A Runnable & @A I) () -> {}; }
+    static Object reference() { return (@A Runnable & @A I) Main::run; }
+    static void run() {}
+}"#;
+    check_main_annotations("intersection-cast-offset", source, 10);
 }
 
 #[test]

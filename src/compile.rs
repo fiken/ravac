@@ -6164,6 +6164,7 @@ impl<'a, 'p> Context<'a, 'p> {
         from: &Type,
         bounds: &[Type],
         target: Option<&Type>,
+        annotations: &[Annotation],
     ) -> Result<()> {
         let head = bounds[0].erased();
         let mut current = from.erased();
@@ -6177,8 +6178,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 current = bound;
             }
         }
+        // All components share the position of the outermost cast.
+        // When the consumer needs a different erasure, its checkcast
+        // follows the cast to the head of the intersection.
+        let outer = match target {
+            Some(t) if !annotations.is_empty() && t.reference() => !self.needless_checkcast(&head, t)?,
+            _ => false,
+        };
+        if !outer {
+            self.instruction_annotations(annotations)?;
+        }
         if !self.needless_checkcast(&current, &head)? {
             self.checkcast(&head)?;
+        }
+        if outer {
+            self.instruction_annotations(annotations)?;
         }
         Ok(())
     }
