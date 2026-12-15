@@ -1752,7 +1752,9 @@ fn forwards_parameter(ctx: &Context<'_, '_>, expr: &Expr, param: &str) -> bool {
 // At most one independent factory may constrain U. During attribution
 // only specialize the Object target when a forwarded result and a
 // factory meet. Returning V directly just repeats the declared V <: U.
-fn simple_parent_result(ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, attribution: bool) -> bool {
+fn simple_parent_result(
+    ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, first: &Expr, attribution: bool,
+) -> bool {
     let param = &lambda.params[0];
     let isolated = match &lambda.body {
         LambdaBody::Value(_) => isolated_result(result, param),
@@ -1767,8 +1769,24 @@ fn simple_parent_result(ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, a
         }
         if factory { return false; }
         factory = true;
-        matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
-            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+        let leaf = if let Expr::Call(None, _, args, None, _) = part
+            && let [arg @ Expr::Call(None, _, inner, None, _)] = args.as_slice()
+            && inner.is_empty() && identity_method(ctx, part)
+        {
+            // An identity on a factory result can introduce a separate
+            // chain of bounds. Only lift a single independent variable
+            // when neither factory supplies a concrete class bound.
+            if sole_non_null_result(result).is_none()
+                || single_variable_factory(ctx, arg).is_none()
+                || !forwarded_chain_result(ctx, first, ChainResult::FixedNullary)
+            {
+                return false;
+            }
+            identity = true;
+            arg
+        } else { part };
+        matches!(leaf, Expr::Call(None, _, a, None, _) if a.is_empty())
+            && forwarded_chain_result(ctx, leaf, ChainResult::FixedNullary)
     }) && (!attribution || identity && factory)
 }
 
@@ -1910,7 +1928,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // the target, so only propagate through it for a fresh U.
         // Multiple factories in separate arms can jointly constrain U.
         let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
-            && simple_parent_result(ctx, lambda, result, false);
+            && simple_parent_result(ctx, lambda, result, &args[0], false);
         let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {
             forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
                 || !wrapped && recursive_factory(ctx, part).is_some_and(|factory| {
@@ -3948,7 +3966,7 @@ fn linked_target(
         if solver.vars.len() > 3 && is_object(target)
             && matches!(&args[1], Expr::Call(..))
             && let [result] = specificity::lambda_results(l).as_slice()
-            && simple_parent_result(ctx, l, result, true)
+            && simple_parent_result(ctx, l, result, first, true)
             && parent_callback_variables(ctx, &solver, &sig, args).is_some()
             && recursive_factory(ctx, first).is_some()
         {

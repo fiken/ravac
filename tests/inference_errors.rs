@@ -4219,7 +4219,7 @@ fn captured_parent_conflicts_report_incompatible_upper_bounds() {
 }
 
 #[test]
-fn identity_on_callback_parameter_does_not_constrain_the_overload() {
+fn identity_on_callback_parameter_or_factory_preserves_the_overload() {
     let source = r#"package demo;
 import java.util.function.Function;
 public class Main {
@@ -4240,10 +4240,11 @@ public class Main {
             System.out.println(pick(flag ? many(key(), any(), x -> flag ? id(x) : null) : null));
             System.out.println(pick(many(key(), any(), x -> id(null))));
             System.out.println(choose(flag ? null : many(up(), any(), x -> flag ? id(x) : val())));
+            System.out.println(pick(flag ? many(key(), any(), x -> flag ? id(up()) : null) : null));
         }
     }
 }"#;
-    assert_eq!(compare_program("callback-identity-parameter", source), b"object\n".repeat(8));
+    assert_eq!(compare_program("callback-identity-parameter", source), b"object\n".repeat(10));
 }
 
 #[test]
