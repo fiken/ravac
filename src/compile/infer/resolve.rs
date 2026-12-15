@@ -472,6 +472,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// a proper argument of B may no longer fit. Check the original node
     /// before resolving individual variables loses that dependency.
     pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type, Type)> {
+        match self.dependent_conflict(own)? {
+            Uninferred::Lower(i, actual, fresh) if i < own => Some((i, actual, fresh)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn dependent_conflict(&self, own: usize) -> Option<Uninferred> {
         if own < 2 || self.vars.len() <= own
             || !(0..own).any(|i| {
                 let child = &self.vars[i];
@@ -538,14 +545,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             CycleCheck::BoundsOnly
         };
         let empty = vec![None; self.vars.len()];
-        if let Err(Uninferred::Lower(i, actual, fresh)) =
-            self.clone().uninferred_cycle(&node, empty, true, check)
-            && i < own
-        {
-            Some((i, actual, fresh))
-        } else {
-            None
-        }
+        self.clone().uninferred_cycle(&node, empty, true, check).err()
+    }
+
+    // Without a proper lower bound there is no candidate to substitute
+    // first. Check the unresolved node in its original discovery order.
+    pub(super) fn merged_conflict(&self, result: usize) -> Option<Uninferred> {
+        let node = self.merged_node(result, &(0..self.vars.len()).collect::<Vec<_>>());
+        let empty = vec![None; self.vars.len()];
+        self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged).err()
     }
 
     // A defaulted F extends E must not fix E before its other lower bounds
@@ -1756,7 +1764,7 @@ enum ResolutionTrace<'a> {
 }
 
 /// Why `uninferred_cycle` failed.
-enum Uninferred {
+pub(super) enum Uninferred {
     Other,
     /// An instantiation that fails an equality bound.
     Eq(Type, Type),

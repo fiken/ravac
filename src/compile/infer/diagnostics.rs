@@ -3115,19 +3115,44 @@ pub(in crate::compile) fn supplier_failure(
     if same_result && start == own {
         return None;
     }
+    let open_input = !solver.vars[t].lower.iter().any(proper) && solver.vars[t].eq.is_empty();
     solver.argument(ctx, args.last()?, supplier)?;
     solver.incorporate_declared(0..own)?;
+    // With X extends F<X> flowing to T and a fresh supplier result
+    // flowing to V extends U extends T, javac cannot instantiate both
+    // chains together. A concrete input or result can break the cycle.
+    // Check this during applicability even for a standalone call.
+    let lowers = &solver.vars[mid].lower;
+    let recursive_input = solver.vars[t].eq.is_empty() && !solver.vars[t].lower.iter().any(proper)
+        && solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
+            i >= own && i < start && solver.vars[i].recursive_upper(i)
+                && solver.vars[i].lower.is_empty() && solver.vars[i].eq.is_empty()
+        });
+    let lifted = lowers.iter().filter_map(ivar).any(|i| i >= start);
+    let proper_result = lowers.iter().any(proper);
     // A proper result for U (including one lifted through id) constrains
-    // T too. If a sibling cannot satisfy that bound, javac rolls back the
-    // whole node and checks the supplier result against a fresh U.
-    let lower = if same_result && solver.deferred.is_empty() {
-        solver.dependent_lower_conflict(own).filter(|(i, _, _)| *i == mid)
+    // T too. Otherwise, when X still needs a fresh bound, check the
+    // entire unresolved node for conflicting upper bounds in the result.
+    let failure = if !same_result || !solver.deferred.is_empty() {
+        None
+    } else if proper_result {
+        solver.dependent_conflict(own)
+    } else if lifted && recursive_input {
+        solver.merged_conflict(mid)
     } else {
         None
     };
-    if let Some((_, _, fresh)) = &lower
-        && solver.vars[mid].lower.iter().filter_map(ivar).any(|i| i >= start)
-    {
+    let (lower, upper) = match failure {
+        Some(resolve::Uninferred::Lower(i, _, fresh)) if i == mid => (Some(fresh), None),
+        // A recursive variable inside the supplier can fail independently.
+        // Leave that diagnostic to the inner call.
+        Some(resolve::Uninferred::Upper((i, _))) if open_input && i >= start
+            && !solver.vars.iter_from(start).enumerate().any(|(n, v)| v.recursive_upper(start + n)) => {
+            (None, Some(i))
+        }
+        _ => (None, None),
+    };
+    if let Some(fresh) = &lower && lifted {
         let reason = solver.lifted_lower_error(mid, own);
         let plain = if ctx.diagnostics.is_none() {
             let ty = ctx.diagnostic_standalone_type(input).or_else(|| ctx.evidence(input));
@@ -3139,23 +3164,11 @@ pub(in crate::compile) fn supplier_failure(
         };
         return Some((reason, plain));
     }
-    // With X extends F<X> flowing to T and a fresh supplier result
-    // flowing to V extends U extends T, javac cannot instantiate both
-    // chains together. A concrete input or result can break the cycle.
-    // Check this during applicability even for a standalone call.
-    let lowers = &solver.vars[mid].lower;
-    let recursive_input = solver.vars[t].eq.is_empty() && !solver.vars[t].lower.iter().any(proper)
-        && solver.vars[t].lower.iter().filter_map(ivar).any(|i| {
-            i >= own && i < start && solver.vars[i].recursive_upper(i)
-                && solver.vars[i].lower.is_empty() && solver.vars[i].eq.is_empty()
-        });
     // A callback like () -> low(recursive()) can introduce the same
     // cycle through the parent of its result even when T is fixed.
-    let recursive_chain = deeper_result
-        && lowers.iter().filter_map(ivar).any(|i| i >= start)
-        && !lowers.iter().any(proper)
+    let recursive_chain = deeper_result && lifted && !proper_result
         && (recursive_input || solver.recursive_callback_input(mid, start));
-    let rollback = recursive_chain || lower.is_some();
+    let rollback = recursive_chain || lower.is_some() || upper.is_some();
     if !rollback && (!selected || deeper_result && start == own) {
         return None;
     }
@@ -3172,9 +3185,11 @@ pub(in crate::compile) fn supplier_failure(
     // The argument that supplied the bound need not be the outermost
     // call. Follow the lifted variables back to the innermost result
     // with a proper upper bound flowing to the supplier's return type.
-    let conflict = solver.vars[mid].lower.iter().filter_map(ivar).filter(|&i| {
-        i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
-    }).max().or_else(|| lowers.iter().filter_map(ivar).filter(|&i| i >= start).max())
+    let conflict = upper.filter(|&i| solver.vars[i].upper.contains(&inference(mid)))
+        .or_else(|| lowers.iter().filter_map(ivar).filter(|&i| {
+            i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
+        }).max())
+        .or_else(|| lowers.iter().filter_map(ivar).filter(|&i| i >= start).max())
         .unwrap_or(mid);
     if !solver.deferred.is_empty() || !rollback && (solver.clone().solve().is_some()
         || fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()]))
@@ -3244,7 +3259,7 @@ pub(in crate::compile) fn supplier_failure(
         use crate::messages::message;
         let found = crate::diagnostics::TypePrinter::new(ctx.classes).plain().print(&ty);
         let mut why = message("compiler.misc.inconvertible.types", &[&found, &solver.vars[mid].name]);
-        if let Some((_, _, fresh)) = &lower && ctx.classes.compact_method_diagnostics {
+        if let Some(fresh) = &lower && ctx.classes.compact_method_diagnostics {
             let mut clauses = WhereClauses::default();
             clauses.simple_names = true;
             clauses.plain_fresh(ctx.classes, fresh, 0, solver.origins.as_ref()?.first()?.1);

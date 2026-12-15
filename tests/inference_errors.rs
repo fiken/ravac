@@ -9,17 +9,27 @@ class Fresh {
     static <X extends CharSequence & Comparable<X>> X value() { return null; }
     static <T,U extends T> U feed(T first, Supplier<U> supplier) { return null; }
     static <U extends T,T> U rev(T first, Supplier<? extends U> supplier) { return null; }
+    static <X,Y extends X> X forward(X x) { return x; }
+    static <X extends Number> X number() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <X extends Comparable<X>> X other() { return null; }
     static <X> X id(X value) { return value; }
     static void pick(Object value) {}
     static void pick(Integer value) {}
     void direct() { pick(feed(value(), () -> 1)); }
     Object lifted() { return feed(value(), () -> id(1)); }
     Object nullable(boolean b) { return rev(value(), () -> b ? 1 : null); }
+    void forwarded() { pick(feed(value(), () -> forward(1))); }
+    Object upper() { return feed(value(), () -> number()); }
+    Object works() { return feed(value(), () -> forward("s")); }
+    Object sibling() { return feed(first(1, 1), () -> first(other(), id(2L))); }
+    Object local() { return feed(id(1), () -> first(other(), 2L)); }
     Object valid() { return rev(value(), () -> id("s")); }
 }
 "#;
     let errors = compare_diagnostics("fresh-supplier-bounds", &[("Fresh.java", source)], &[]);
-    assert!(errors.contains("3 errors"), "{errors}");
+    assert!(errors.contains("5 errors"), "{errors}");
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds:").count(), 2);
     assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: U"));
     let workspace = common::Workspace::new("fresh-supplier-plain");
     std::fs::write(workspace.0.join("Fresh.java"), source).unwrap();
