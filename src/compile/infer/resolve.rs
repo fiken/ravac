@@ -478,9 +478,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // The node is checked in reverse order. Report the outer
         // parameter before a lower bound lifted from its argument.
         node.sort_by_key(|i| *i < own);
+        // For id(text()), check the fresh parameter's lower bound before
+        // the stale upper bounds of the nested calls. If another argument
+        // constrains an intermediate call, as in first(text(), 1), it can
+        // determine the variable independently. Keep the full node check.
+        let check = if node.iter().any(|&i| i >= own && self.vars[i].lower.iter().any(proper)) {
+            CycleCheck::Merged
+        } else {
+            CycleCheck::BoundsOnly
+        };
         let empty = vec![None; self.vars.len()];
         if let Err(Uninferred::Lower(i, actual, fresh)) =
-            self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged)
+            self.clone().uninferred_cycle(&node, empty, true, check)
             && i < own
         {
             Some((i, actual, fresh))

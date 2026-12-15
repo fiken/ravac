@@ -5863,3 +5863,21 @@ class Two {
     );
     assert!(diagnostics.is_empty(), "{diagnostics}");
 }
+
+#[test]
+fn nested_lower_bound_can_determine_a_recursive_input_before_an_array_sibling() {
+    let output = compare_program(
+        "nested-lower-before-array",
+        r#"package demo;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <Y> Y first(Y a, Y b) { return a; }
+    static <T,U extends T> U pick(T a, U b) { return b; }
+    public static void main(String[] args) {
+        Object result = pick(first(first(value(), null), 1), new String[0][]);
+        System.out.println(result.getClass().getName());
+    }
+}"#,
+    );
+    assert_eq!(output, b"[[Ljava.lang.String;\n");
+}
