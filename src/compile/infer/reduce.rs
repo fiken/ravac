@@ -1491,7 +1491,16 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
     /// their instantiations as equality bounds.
     pub(super) fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
+        if wanted.is_empty() {
+            return Some(());
+        }
         let mut set = wanted.to_vec();
+        // Collect the transitive dependencies in encounter order. A
+        // variable may occur in the bound lists of every other variable.
+        let mut seen = vec![false; self.vars.len()];
+        for &i in wanted {
+            seen[i] = true;
+        }
         let mut i = 0;
         while i < set.len() {
             let variable = set[i];
@@ -1499,10 +1508,13 @@ impl<'e> Solver<'_, '_, 'e> {
             if !through_fixed && self.vars[variable].eq.iter().any(proper) {
                 continue;
             }
-            for d in self.depends(variable) {
-                if !set.contains(&d) {
-                    set.push(d);
-                }
+            let var = &self.vars[variable];
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |d| {
+                    if !std::mem::replace(&mut seen[d], true) {
+                        set.push(d);
+                    }
+                });
             }
         }
         // A dependency with a proper equality bound resolves to it, and the variables
