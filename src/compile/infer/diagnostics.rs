@@ -3624,34 +3624,44 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
     let mut solver = Solver::new(classes);
     solver.trace = Some(Box::default());
     solver.proper_first = true;
-    let params = if generic && shown.len() == args.len() {
-        let params = solver.method_type(method.owner, Some(receiver), method)?.params;
-        for (ty, p) in captured.iter().zip(&params) {
-            if solver.argument_compatible(ty, p).is_err() && solver.failure.is_none() {
-                return None;
-            }
-        }
-        let _ = solver.incorporate_declared(0..solver.vars.len());
-        let params: Vec<_> = params.iter().map(|p| solver.named(p)).collect();
+    let formals = if generic && shown.len() == args.len() {
+        solver.method_type(method.owner, Some(receiver), method)?.params
+    } else if !generic && shown.len() > args.len() {
+        method.params.clone()
+    } else {
+        return None;
+    };
+    let params = if generic {
+        let params: Vec<_> = formals.iter().map(|p| solver.named(p)).collect();
         for p in &params {
             clauses.visit(classes, p, scope);
         }
         params
-    } else if !generic && shown.len() > args.len() {
-        if raw_qualifier {
-            method.declared_params()
-        } else {
-            method.params.clone()
-        }
+    } else if raw_qualifier {
+        method.declared_params()
     } else {
-        return None;
+        method.params.clone()
     };
     for ty in shown {
         clauses.visit(classes, ty, caller);
     }
     clauses.visit(classes, &owner_type, owner);
     let mut printer = crate::diagnostics::TypePrinter::new(classes).simple();
-    let why = if generic {
+    // A mismatch against a proper formal takes precedence over a
+    // conflict in the bounds inferred from the other arguments.
+    let mismatch = captured.iter().zip(&formals)
+        .find(|(from, to)| proper(to) && solver.argument_compatible(from, to).is_err());
+    let why = if let Some((from, to)) = mismatch {
+        clauses.visit(classes, from, caller);
+        clauses.visit(classes, to, caller);
+        msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(to))
+    } else {
+        for (ty, p) in captured.iter().zip(&formals) {
+            if solver.argument_compatible(ty, p).is_err() && solver.failure.is_none() {
+                return None;
+            }
+        }
+        let _ = solver.incorporate_declared(0..solver.vars.len());
         let (i, first, second) = solver.failure?;
         for kind in [first, second] {
             for bound in solver.vars[i].diagnostic_bounds(kind, false) {
@@ -3664,19 +3674,15 @@ pub(in crate::compile) fn plain_descriptor_failure<'a>(
             }
         }
         solver.format_failure_in(false, true, Some((&clauses, caller)))?.replace('\n', "\n  ")
-    } else {
-        let (from, to) = captured.iter().zip(&method.params)
-            .find(|(from, to)| solver.argument_compatible(from, to).is_err())?;
-        clauses.visit(classes, from, caller);
-        clauses.visit(classes, to, caller);
-        msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(to))
     };
     let kind = crate::messages::kind(false, "method");
-    let detail = if !generic && classes.compact_method_diagnostics {
+    let detail = if mismatch.is_some() && classes.compact_method_diagnostics {
         msg!("compiler.err.prob.found.req", why)
     } else {
-        let why = if generic {
+        let why = if mismatch.is_none() {
             why
+        } else if generic {
+            msg!("compiler.misc.infer.no.conforming.assignment.exists", variable_names(&solver.vars), why)
         } else {
             msg!("compiler.misc.no.conforming.assignment.exists", why)
         };

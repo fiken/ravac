@@ -1433,6 +1433,7 @@ interface Join<T> {
     default Join<T> next(Join<? super T> other) { return this; }
     static <U> Join<U> pair(Join<U> a, Join<? super U> b) { return a; }
     static <S extends U, U> Join<S> link(Join<S> a, Join<U> b) { return a; }
+    static <S> void fixed(Join<S> a, Join<String> b) {}
 }
 class Plain {
     <T extends P, P> void test() {
@@ -1443,6 +1444,7 @@ class Plain {
         BinaryOperator<Join<T>> ok = Join::link;
         BiConsumer<Join<Integer>, Join<String>> raw = Join::next;
         BiConsumer<Join<Integer>, Join<String>> typed = Join<Integer>::next;
+        BiConsumer<Join<Integer>, Join<?>> fixed = Join::fixed;
     }
 }"#;
     let workspace = Workspace::new("mref-descriptor-captures");
