@@ -1590,7 +1590,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // For V <: U <: T, the callback consumes V but returns a fresh subtype of U.
     // A null or unconstrained second argument cannot fix the recursive first
     // argument, so check the candidate against the fresh chain before solving.
-    if !ctx.generic_overload && matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
+    if !ctx.generic_overload
+        && (matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_))
+            || matches!(mode, ChainSite::Identity) && solver.vars.len() == 3)
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
         && let Some(mid) = solver.declared_parent(r)
         && let Some(input) = solver.declared_parent(mid)

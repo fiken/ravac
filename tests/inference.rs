@@ -3,6 +3,44 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn identity_wrapped_callback_keeps_the_fresh_overload_constraint() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T, V extends U> V call(T x, T y, Function<V,U> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(call(val(), any(), x -> low(x)))));
+    }
+}"#;
+    let output = compare_program("identity-wrapped-callback", source);
+    assert_eq!(output, b"object\n");
+    let three = source.replace("public static void main", r#"
+    static String pick(String x) { return "string"; }
+    public static void main"#);
+    assert_eq!(compare_program("identity-wrapped-three", &three), output);
+
+    // A fourth variable can change how the wrapper and U are resolved.
+    // Both compilers reject the call, with different diagnostics.
+    let bad = source
+        .replace("V extends U> V call(T x, T y", "V extends U, W> V call(T x, U y")
+        .replace("pick(Double", "pick(String[]")
+        .replace("any(), x -> low(x)", "null, x -> low(any())");
+    let w = Workspace::new("identity-wrapped-callback-extra");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, bad).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
 fn independent_callback_result_preserves_recursive_input_during_overload_selection() {
     let source = r#"package demo;
 import java.util.function.Function;
