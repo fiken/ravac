@@ -1508,13 +1508,18 @@ enum ChainSite<'a> {
 }
 
 pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    let input = single_variable_factory(ctx, first)?;
+    input.vars[0].recursive_upper(0).then_some(input)
+}
+
+pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
     if !inner.is_empty() { return None; }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
     let [factory] = methods.as_slice() else { return None };
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
-    if input.vars.len() != 1 || ivar(&method.result) != Some(0) || !input.vars[0].recursive_upper(0) {
+    if input.vars.len() != 1 || ivar(&method.result) != Some(0) {
         return None;
     }
     Some(input)

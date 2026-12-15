@@ -4222,3 +4222,20 @@ class Proof {
         assert_eq!(run(common::ravac()), run(common::jdk("javac")));
     }
 }
+
+#[test]
+fn a_forwarded_argument_cannot_share_two_unrelated_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class ClassInput {
+    static <X extends Number> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    void bad() { pick(apply(value(), x -> id("s"))); }
+    void good() { pick(apply(value(), x -> id(1))); }
+}
+"#;
+    let errors = compare_diagnostics("class-input", &[("ClassInput.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String, X"));
+    assert!(errors.contains("2 errors"), "{errors}");
+}

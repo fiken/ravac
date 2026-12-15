@@ -1504,12 +1504,24 @@ pub(in crate::compile) fn linked_result_failure(
                 _ => return None,
             };
             // For id(x) the lower bound on the forwarded result has to meet
-            // the recursive input bounds. An unchecked conversion still admits
-            // a solution. Diagnose the original operand before boxing.
-            let factory = applicability::recursive_factory(ctx, input)?;
+            // the input bounds. An unchecked conversion still admits a
+            // solution. Diagnose the original operand before boxing.
+            let factory = applicability::single_variable_factory(ctx, input)?;
             let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
             if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
                 return None;
+            }
+            if !factory.vars[0].recursive_upper(0) {
+                // Non-recursive bounds can meet at an intersection unless
+                // two unrelated classes would both have to be superclasses.
+                let class = |t: &Type| t.declared_name().and_then(|n| ctx.classes.get(n).ok())
+                    .is_some_and(|c| c.flags & INTERFACE == 0);
+                let upper = factory.vars[0].upper.first()?;
+                if !class(&ty) || !class(upper) || factory.vars[0].declared_upper_count != 1
+                    || factory.assignable(upper, &ty)
+                {
+                    return None;
+                }
             }
             if ctx.diagnostics.is_none() {
                 use crate::messages::message;
