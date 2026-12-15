@@ -1196,9 +1196,28 @@ fn chain_callback(
         // an unconstrained U argument behaves like null when the first
         // call contributes no argument constraints. A different solving
         // order or a dependent P may instead constrain U through V.
+        // For V -> U, a nullary result cannot constrain the input
+        // through the lambda parameter. A forwarding invocation also
+        // needs the simple signature for which the caller can widen
+        // matching fresh bounds when attributing the lambda.
+        let independent = || {
+            if ctx.generic_overload || !lambda.explicit_types.is_empty() || lambda.params.len() != 1
+                || !matches!(inputs.as_slice(), [p] if ivar(p) == Some(result))
+            {
+                return false;
+            }
+            let results = specificity::lambda_results(lambda);
+            let simple = solver.vars.len() == 3 && formal.direct_wildcard().is_none()
+                && matches!(results.as_slice(), [e] if sole_non_null_result(e).is_some());
+            results.iter().all(|e| {
+                specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
+                    || (simple || matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty()))
+                        && forwarded_chain_result(ctx, part, ChainResult::Nullary))
+            })
+        };
         if !(input < mid && mid < result)
             || ivar(&output) != Some(mid)
-            || !inputs.iter().all(proper) && !*identity
+            || !inputs.iter().all(proper) && !*identity && !independent()
             || !nullary
             || !prefix.iter().zip(params).skip(1).all(|(arg, param)| {
                 matches!(arg, Expr::Null)
@@ -1419,13 +1438,18 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if !(input < mid && mid < r || reverse) || lambda.params.len() != 1
             || !solver.vars[input].upper.iter().all(is_object)
             || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
-            || !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
         {
             return false;
         }
         let Some(formal) = sig.params.last() else { return false };
         let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
         let [param] = inputs.as_slice() else { return false };
+        if !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
+            && !(ivar(param) == Some(r) && ivar(&output) == Some(mid)
+                && matches!(args.as_slice(), [_, u, _] if unconstrained_chain_input(ctx, u)))
+        {
+            return false;
+        }
         // A proper parameter type cannot constrain the invocation
         // result through an implicit lambda that only returns null.
         if !reverse && !wrapped && proper(param) && output == sig.result
@@ -2824,7 +2848,8 @@ pub(super) fn argument_target_uncached(
             && solver.vars[input].upper.iter().take(solver.vars[input].declared_upper_count).all(is_object)
             && solver.vars[mid].declared_upper_count == 1 && solver.vars[result].declared_upper_count == 1
             && f.direct_wildcard().is_none()
-            && matches!(prefix, [v] | [v, Type::Null] if fresh_interface_bound(ctx, v))
+            && (matches!(prefix, [v] | [v, Type::Null] if fresh_interface_bound(ctx, v))
+                || matches!(prefix, [v, u] if v == u && fresh_interface_bound(ctx, v)))
             && let Expr::Lambda(l) = arg
             && let results = specificity::lambda_results(l)
             && let [expr] = results.as_slice()

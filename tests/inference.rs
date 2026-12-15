@@ -96,6 +96,33 @@ class Main {
 }
 
 #[test]
+fn unconstrained_middle_argument_preserves_inverse_callback_selection() {
+    let output = compare_program("inverse-middle-argument", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<V, U> fn) {
+        fn.apply(null);
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static String other(Object x) { return "object"; }
+    static <W extends CharSequence> String other(W x) { return "generic"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? link(val(), any(), x -> val()) : null));
+        System.out.println(pick(link(val(), any(), x -> id(list()))));
+        System.out.println(other(link(val(), any(), x -> val())));
+    }
+}"#);
+    assert_eq!(output, b"object\nobject\ngeneric\n");
+}
+
+#[test]
 fn independent_recursive_interfaces_can_share_the_object_target() {
     let output = compare_program("recursive-interface-inputs", r#"package demo;
 import java.util.function.Function;
