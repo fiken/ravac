@@ -4910,6 +4910,30 @@ fn lifted_wildcard_overloads_check_inherited_and_repeated_bounds() {
 }
 
 #[test]
+fn deferred_lambda_result_is_resolved_before_concrete_siblings_fix_the_return_type() {
+    let output = compare_program(
+        "deferred-lambda-sibling",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "object"; }
+    static String pick(CharSequence o) { return "text"; }
+    public static void main(String[] args) {
+        var a = first(map(value(), x -> x), "s");
+        var b = first("s", map(value(), x -> x));
+        var c = first(first(map(map(value(), x -> x), x -> x), "s"), null);
+        var d = first(map("s", x -> x), "s");
+        System.out.println(pick(a) + " " + pick(b) + " " + pick(c) + " " + pick(d));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object object object text\n");
+}
+
+#[test]
 fn bounded_nested_results_share_inference_with_concrete_arguments() {
     let output = compare_program(
         "nested-bounded-results",

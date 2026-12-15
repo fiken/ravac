@@ -472,11 +472,17 @@ pub(in crate::compile) fn undetermined_invocation(
     // In first(value(), "s"), with <X extends Number> X value(), String
     // conflicts with X's declared upper bound. Resolve T and X together
     // so the failed instantiation can roll back to Object.
+    // A deferred lambda can also add a lower bound. In
+    // first(map(value(), x -> x), "s"), x may resolve to Object
+    // even when value() declares a narrower upper bound.
     if known[..own].iter().all(|known| *known)
         && !ivar(&result).is_some_and(|r| solver.vars[r].lower.iter().filter_map(ivar).any(|x| {
             let var = &solver.vars[x];
             x >= own && !known[x]
-                && var.upper.iter().take(var.declared_upper_count).any(|t| !is_object(t))
+                && (var.upper.iter().take(var.declared_upper_count).any(|t| !is_object(t))
+                    || solver.deferred.iter().any(|d| {
+                        d.variables.contains(&x) && implicit_lambda(d.expr)
+                    }))
         }))
     {
         return None;
