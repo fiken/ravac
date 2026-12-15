@@ -6390,7 +6390,29 @@ impl<'a> Context<'a, '_> {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);
-            self.code.new_array(&array.descriptor(), self.pool)?;
+            // An intersection starting with a variable erases to Object.
+            // An empty tail can then leave Object[] where the method
+            // requires Number[]. Use the enclosing inference variable's
+            // erasure when it fits. For interfaces javac retains Object[].
+            let descriptor = if args.len() == 0 && element.variable_first()
+                && let Some((_, Type::Array(formal, _))) = method.method.params.last()
+                && let Type::Object(name) = formal.erased()
+                && name != "java/lang/Object"
+                && let Some(class) = self.classes.find(&name)?
+                && class.flags & INTERFACE == 0
+            {
+                let bound = Type::Object(name);
+                let first = element.intersection_bounds().unwrap()[0].erased();
+                let component = if types::assignable(self.classes, &first, &bound)? {
+                    first
+                } else {
+                    bound
+                };
+                component.array_of(1).descriptor()
+            } else {
+                array.descriptor()
+            };
+            self.code.new_array(&descriptor, self.pool)?;
             for (i, (arg, ty)) in args.enumerate() {
                 self.code.op(0x59, 1);
                 self.code.integer(i as i32, self.pool);

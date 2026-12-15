@@ -4373,6 +4373,43 @@ fn nested_recursive_bounds_keep_concrete_targets_and_sibling_constraints() {
 }
 
 #[test]
+fn empty_varargs_array_in_a_forwarded_lambda_uses_the_inferred_component() {
+    let output = compare_program("forwarded-varargs-component", r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X> X id(X x) { return x; }
+    static <X extends Number & Comparable<X>> X numbers(X... xs) {
+        System.out.println(xs.getClass().getComponentType());
+        return null;
+    }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<? super V,? extends U> f) {
+        f.apply(null);
+        return null;
+    }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Iterable<X>> X elements(X... xs) {
+        System.out.println(xs.getClass().getComponentType());
+        return null;
+    }
+    static <X> X any() { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    static String test(boolean flag) {
+        return pick(flag ? call(1, any(), x -> flag ? id(numbers()) : null) : null);
+    }
+    static String withInterface(boolean flag) {
+        return pick(flag ? call(value(), null, x -> flag ? id(elements()) : null) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(false));
+        System.out.println(test(true));
+        System.out.println(withInterface(true));
+    }
+}"#);
+    assert_eq!(output, b"specific\nclass java.lang.Integer\nspecific\nclass java.lang.Object\nobject\n");
+}
+
+#[test]
 fn nested_recursive_arguments_use_the_expanded_varargs_target() {
     compare_program(
         "recursive-expanded-varargs",
