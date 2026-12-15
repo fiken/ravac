@@ -91,20 +91,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S <: T› (JLS 18.2.3).
     pub(in crate::compile) fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
-        if s == t {
+        // A direct inference variable cannot be proper. Avoid a structural
+        // comparison and a walk of the other bound during incorporation.
+        match (s, t) {
+            (Type::Inference(a), Type::Inference(b)) if a == b => return Ok(()),
+            (Type::Inference(_), _) | (_, Type::Inference(_)) => {}
+            _ => {
+                if s == t {
+                    return Ok(());
+                }
+                if proper(s) && proper(t) {
+                    return if self.assignable(s, t) {
+                        Ok(())
+                    } else {
+                        Err(())
+                    };
+                }
+            }
+        }
+        if matches!(s, Type::Null) {
             return Ok(());
         }
-        if proper(s) && proper(t) {
-            return if self.assignable(s, t) {
-                Ok(())
-            } else {
-                Err(())
-            };
-        }
-        if *s == Type::Null {
-            return Ok(());
-        }
-        if *t == Type::Null {
+        if matches!(t, Type::Null) {
             return Err(());
         }
         if self.trace.is_some()
@@ -374,18 +382,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// requires it.
     pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {
         if let Some(a) = ivar(r) {
-            let var = self.vars[a].clone();
-            let sources: Vec<&Type> = var.eq.iter().chain(&var.lower).collect();
+            let var = &self.vars[a];
+            let sources = || var.eq.iter().chain(&var.lower);
             let mut eager = false;
             if t.reference() && !wildcarded(t) {
-                eager |= sources.iter().any(|s| wildcarded(s));
-                for (i, x) in var.lower.iter().enumerate() {
-                    for y in var.lower.iter().skip(i + 1) {
-                        // Two different parameterizations of a shared generic supertype;
-                        // javac compares proper bounds only.
-                        if !proper(x) || !proper(y) {
-                            continue;
-                        }
+                eager |= sources().any(wildcarded);
+                // Compare only proper lower bounds. In a deep call chain most
+                // entries are lifted variables, not parameterized types.
+                let mut lower = var.lower.iter().filter(|t| proper(t));
+                while let Some(x) = lower.next() {
+                    for y in lower.clone() {
                         for name in self.generic_supertypes(x) {
                             if let (Some(p), Some(q)) =
                                 (self.supertype(x, &name), self.supertype(y, &name))
@@ -400,9 +406,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             if let Type::Parameterized(name, _) = t {
-                eager |= sources
-                    .iter()
-                    .any(|s| matches!(self.supertype(s, name), Some(Type::Object(_))));
+                eager |= sources().any(|s| matches!(self.supertype(s, name), Some(Type::Object(_))));
             }
             if !t.reference() {
                 eager |= var
