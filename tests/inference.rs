@@ -6243,3 +6243,56 @@ fn pending_array_upper_bound_reports_original_variables() {
     };
     assert_eq!(compile(ravac()), compile(common::jdk("javac")));
 }
+
+#[test]
+fn a_supplier_with_a_dependent_result_can_reach_the_overload_target() {
+    let output = compare_program(
+        "supplier-overload-target",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <U extends T,T> U rev(T t, Supplier<U> f) { return f.get(); }
+    static <V extends U,T,U extends T> U pre(T t, Supplier<U> f) { return f.get(); }
+    static <T,U extends T,V> U pad(T t, V v, Supplier<U> f) { return f.get(); }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "string"; }
+    static String other(Object o) { return "object"; }
+    static String other(Cloneable c) { return "cloneable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(feed(any(), () -> flag ? low(1) : null)));
+        System.out.println(other(rev(val(), () -> flag ? low(new int[0]) : null)));
+        System.out.println(pick(pad(val(), 1, () -> low(new int[0]))));
+        System.out.println(pick(flag ? pre(val(), () -> low(1)) : null));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"string\ncloneable\nstring\nstring\n");
+}
+
+#[test]
+fn an_explicit_consumer_still_pins_the_supplier_result() {
+    let workspace = Workspace::new("supplier-explicit-consumer");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, r#"import java.util.function.*;
+class Bad {
+    static <X extends java.util.List<X>> X list(){return null;}
+    static <X,Y extends X> Y low(X x){return null;}
+    static <T,U extends T> U sink(T t,Supplier<U> f,Consumer<U> g){return f.get();}
+    static void pick(Object o) {}
+    static void pick(String s) {}
+    void run() {
+        pick(sink(list(), () -> low(1), (String x) -> {}));
+    }
+}
+"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

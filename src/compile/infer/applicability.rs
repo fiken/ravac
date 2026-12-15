@@ -47,11 +47,58 @@ impl Solver<'_, '_, '_> {
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }
 
+    // A null arm adds no constraints to a reference target. Inspect the
+    // other arm after reducing both, so scoped pattern bindings are kept.
+    fn supplier_output(
+        &self,
+        mut arg: &Expr,
+        result: Option<usize>,
+        target: &Type,
+    ) -> Option<(usize, usize)> {
+        if result.is_none() && !matches!(arg, Expr::Conditional(..)) {
+            return None;
+        }
+        while let Expr::Conditional(_, yes, no, _) = arg {
+            arg = match (&**yes, &**no) {
+                (Expr::Null, other) | (other, Expr::Null) => other,
+                _ => return None,
+            };
+        }
+        let Expr::Call(_, _, args, None, _) = arg else { return None; };
+        let mut callbacks = args.iter().filter(|a| poly(a));
+        if !matches!(callbacks.next()?, Expr::Lambda(l) if l.params.is_empty())
+            || callbacks.next().is_some()
+        {
+            return None;
+        }
+        // A conditional has no lifted result of its own. Find its arm's
+        // result by the target propagated to U extends T.
+        let r = result.or_else(|| {
+            // A target can also reach U's children. None of them is
+            // declared directly below an unbounded variable.
+            let mut results = self.vars.iter().enumerate().filter(|(i, v)| {
+                !v.lower.is_empty() && v.upper.contains(target)
+                    && self.declared_parent(*i).is_some_and(|t| {
+                        self.vars[t].upper.iter().all(is_object)
+                    })
+            });
+            let (i, _) = results.next()?;
+            results.next().is_none().then_some(i)
+        })?;
+        let t = self.declared_parent(r)?;
+        if !self.vars[r].eq.is_empty() || !self.vars[t].eq.is_empty()
+            || !self.vars[t].upper.iter().all(is_object)
+        {
+            return None;
+        }
+        Some((t, self.shared_output(r, 0, true)?))
+    }
+
     // A result Y extends X from low(X x) may flow to U extends T
     // through a supplier, and from there directly to the outer result.
     // The arguments constrain X and T independently, not Y. Keep any
     // additional lifted constraints for ordinary inference.
-    fn shared_output(&self, result: usize, first: usize) -> Option<usize> {
+    fn shared_output(&self, result: usize, first: usize, supplier: bool) -> Option<usize> {
         self.vars[result].lower.iter().filter_map(ivar).find(|&y| {
             let output = &self.vars[y];
             if !output.lower.is_empty() || !output.eq.is_empty() {
@@ -69,14 +116,16 @@ impl Solver<'_, '_, '_> {
                 let Some(t) = self.declared_parent(u) else { return false; };
                 let link = &self.vars[u];
                 let root = &self.vars[t];
+                let independent = supplier && u == result && root.eq.is_empty();
                 t != x && root.upper.iter().all(is_object)
                     && (u == result || link.upper.contains(&inference(result)))
                     && link.upper.iter().filter_map(ivar).all(|i| i == t || i == result)
                     && link.lower.iter().all(|b| ivar(b).is_some_and(|i| i == y
                         || self.declared_parent(i) == Some(u) && self.vars[i].lower.is_empty()))
                     && root.lower.iter().all(|b| match b {
-                        Type::Variable(n, _) => !n.starts_with(crate::syntax::FRESH_VARIABLE),
-                        _ => ivar(b).is_none_or(|i| i == u || link.lower.contains(b)),
+                        Type::Variable(n, _) => independent || !n.starts_with(crate::syntax::FRESH_VARIABLE),
+                        _ => ivar(b).is_none_or(|i| i == u || link.lower.contains(b)
+                            || independent && self.vars[i].lower.is_empty() && self.vars[i].eq.is_empty()),
                     })
             })
         })
@@ -1298,6 +1347,25 @@ pub(super) fn arguments_applicable<'e>(
     {
         return Some(solver.solution().is_some() || ctx.accepts_target(arg, formal));
     }
+    // A target on U must reach Y before X is fixed by the argument
+    // of low(X). A second functional argument may also constrain U.
+    if reduced && resolve && own == 0 && solver.vars.len() >= 4
+        && let [formal] = params
+        && formal.reference() && proper(formal) && !is_object(formal)
+        && !matches!(formal, Type::Array(..))
+        && let [arg] = args
+        && let Some((t, y)) = solver.supplier_output(arg, nested_result, formal)
+    {
+        // Check for a solution before selecting the overload. T can be
+        // Object, even when a recursive input would narrow it too early.
+        let mut attempt = solver.clone();
+        if attempt.add_eq(t, object()).is_ok()
+            && attempt.add_eq(y, formal.clone()).is_ok()
+            && attempt.solution().is_some()
+        {
+            return Some(true);
+        }
+    }
     // A dependent result U extends T participates in overload selection
     // for a nullary callback. A separate constraint on U, or an intervening
     // type variable between U and the input, needs ordinary resolution.
@@ -2146,7 +2214,10 @@ pub(super) fn argument_target_uncached(
         && let Some(r) = ivar(&result_type)
         && (f == result_type || nullary && ctx.functional_signature(&f)
             .is_ok_and(|(_, _, output)| output == result_type))
-        && let Some(y) = solver.shared_output(r, original_vars)
+        && let Some(y) = solver.shared_output(r, original_vars,
+            nullary && ctx.argument_call.is_some() && solver.vars[r].eq.is_empty()
+                && !args.iter().skip(1).any(poly)
+                && !params.iter().take(index).any(|p| matches!(p, Type::Parameterized(..))))
     {
         let mut attempt = solver.clone();
         if attempt.add_eq(y, t.clone()).is_ok() {
