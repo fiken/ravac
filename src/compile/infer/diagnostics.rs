@@ -166,10 +166,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
-    // For V extends U extends T, a single proper lower bound can fix U
+    // For V extends U extends T, the proper lower bounds can fix U
     // before the target of V is checked. If their glb does not exist,
     // javac retries with fresh variables and reports the argument of U.
-    // An equality or a second lower bound can fix U independently.
+    // An explicit equality can fix U independently.
     fn array_target_failure(
         &self,
         result: &Type,
@@ -198,12 +198,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let t = self.declared_parent(u)?;
         let mut lowers = self.vars[u].lower.iter().filter(|b| proper(b));
         let actual = lowers.next()?;
-        if lowers.next().is_some() || !actual.reference() || *actual == Type::Null { return None; }
+        if !actual.reference() || *actual == Type::Null { return None; }
+        let common = if lowers.next().is_some() {
+            // Test the common type, but report the first contributing
+            // argument, as javac does when retrying the call.
+            self.candidate(u, &[])?
+        } else {
+            actual.clone()
+        };
         let (param, rank) = params.iter().zip(args).find_map(|(p, arg)| {
             let (i, rank) = super::applicability::array_variable(p)?;
             (i == u && !matches!(arg, Expr::Null)).then_some((p, rank))
         })?;
-        if types::glb(self.classes, vec![actual.clone(), target.clone()]).non_error().is_some() {
+        if types::glb(self.classes, vec![common, target.clone()]).non_error().is_some() {
             return None;
         }
         let actual = actual.clone().array_of(rank);

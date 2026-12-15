@@ -3393,3 +3393,15 @@ fn array_targets_retry_the_dependent_input_unless_an_equality_fixes_it() {
         assert_eq!(run(common::ravac()), run(common::jdk("javac")));
     }
 }
+
+#[test]
+fn multiple_lower_bounds_use_the_common_type_for_an_array_target() {
+    let source = r#"class Multiple {
+    static <T,U extends T,V extends U> V pick(T t, U a, U b) { return null; }
+    int[] rejected() { return pick("s", new Number[0], new Integer[0]); }
+    String[] accepted() { return pick(null, new String[0][], new Integer[0]); }
+}"#;
+    let errors = compare_diagnostics("array-common-target", &[("Multiple.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 1);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.Number[], U"));
+}
