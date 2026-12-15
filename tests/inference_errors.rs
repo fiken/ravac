@@ -3,6 +3,82 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn recursive_supplier_result_uses_nearest_concrete_sibling() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Inward {
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <T> T first(T x, T y) { return x; }
+    static <T> T abcde𐐀(T x, T y) { return x; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    Object bad() { return feed(1, () -> first(1, list())); }
+    Object swapped() { return feed("s", () -> first(list(), 1)); }
+    Object unicode() { return feed(1, () -> abcde𐐀(1, list())); }
+    Object valid() { return feed("s", () -> first(1, num())); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-nearest", &[("Inward.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,T"));
+    assert!(errors.contains("3 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-nearest-plain");
+    std::fs::write(workspace.0.join("Inward.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Inward.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn recursive_supplier_bounds_must_match_the_standalone_input() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Bounds {
+    static <T,U extends T> U feed(T x, Supplier<U> f) { return f.get(); }
+    static <T,U extends T,V extends U> V join(T x, U y, Supplier<V> f) { return f.get(); }
+    static <T> T id(T t) { return t; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void bad() { pick(feed(1, () -> id(list()))); }
+    Object alsoBad() { return join("s", null, () -> id(list())); }
+    Object direct() { return feed(1, () -> list()); }
+    Object valid() { return feed(1, () -> id(num())); }
+    void other() { pick(feed(1, () -> id(val()))); }
+    @SuppressWarnings("unchecked")
+    Object unchecked() { return feed((List) null, () -> list()); }
+    @SuppressWarnings("unchecked")
+    Object intersection() { return feed((Comparable) null, () -> id(num())); }
+    static <T,U extends T> U below(T t, U u) { return u; }
+    Object dependent(Object o) { return feed(o, () -> below("s", val())); }
+    static <T,U extends T,V extends U> V lowest(T t, V v) { return v; }
+    Object indirect(Number n) { return feed(n, () -> lowest(1, val())); }
+    Object branch(boolean f) { return feed(1, () -> f ? "s" : val()); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-recursive", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,T"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,U,T"));
+    assert!(errors.contains("3 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-recursive-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Bounds.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
 fn concrete_supplier_siblings_are_checked_before_lifted_bounds() {
     let source = r#"import java.util.function.Supplier;
 class Adopt {

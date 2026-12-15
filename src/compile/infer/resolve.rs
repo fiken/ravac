@@ -478,6 +478,36 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
     }
 
+    pub(super) fn declared_conflict(
+        &self,
+        i: usize,
+        t: &Type,
+        values: &mut [Option<Type>],
+        allow_unchecked: bool,
+    ) -> bool {
+        let var = &self.vars[i];
+        let old = values[i].replace(t.clone());
+        let mut conflict = false;
+        for b in var.upper.iter().take(var.declared_upper_count) {
+            let bound = substitute(b, values);
+            if !proper(&bound) || self.assignable(t, &bound) {
+                continue;
+            }
+            // An unchecked invocation need not satisfy each bound in a
+            // recursive intersection, e.g. Comparable and X extends Number & Comparable<X>.
+            if allow_unchecked && types::unchecked_conversion(self.classes, t, &bound).unwrap_or(false) {
+                conflict = false;
+                break;
+            }
+            conflict = true;
+            if !allow_unchecked {
+                break;
+            }
+        }
+        values[i] = old;
+        conflict
+    }
+
     pub(super) fn dependent_conflict(&self, own: usize) -> Option<Uninferred> {
         self.dependent_argument_conflict(own, None)
     }
@@ -526,13 +556,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         return false;
                     }
                     let Some(t) = values[p].clone() else { return false };
-                    let old = values[i].replace(t.clone());
-                    let conflict = var.upper.iter().take(var.declared_upper_count).any(|b| {
-                        let bound = substitute(b, &values);
-                        proper(&bound) && !self.assignable(&t, &bound)
-                    });
-                    values[i] = old;
-                    conflict
+                    self.declared_conflict(i, &t, &mut values, false)
                 })
             })
         })?;

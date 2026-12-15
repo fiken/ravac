@@ -2254,25 +2254,53 @@ impl<'a> Context<'a, '_> {
         let LambdaBody::Value(value) = &lambda.body else { return None; };
         let mut expr = &value.expr;
         let mut text = String::from("()->");
-        let mut depth = 0;
+        let mut stack: Vec<&[Expr]> = Vec::new();
         loop {
             match expr {
-                Expr::Call(None, name, args, None, _) if args.len() <= 1 => {
+                Expr::Call(None, name, args, None, _) => {
                     text.push_str(name);
                     text.push('(');
-                    depth += 1;
-                    let Some(arg) = args.first() else { break; };
-                    expr = arg;
-                    continue;
+                    if let Some((first, rest)) = args.split_first() {
+                        stack.push(rest);
+                        expr = first;
+                        continue;
+                    }
+                    text.push(')');
                 }
                 Expr::Null => text.push_str("null"),
                 Expr::Int(i) => text.push_str(&i.to_string()),
                 Expr::Name(n, _) => text.push_str(n),
                 _ => return None,
             }
-            break;
+            while stack.last().is_some_and(|args| args.is_empty()) {
+                stack.pop();
+                text.push(')');
+            }
+            let Some((next, rest)) = stack.pop().and_then(|args| args.split_first()) else { break; };
+            text.push_str(", ");
+            stack.push(rest);
+            expr = next;
         }
-        text.extend(std::iter::repeat_n(')', depth));
+        // Pretty escapes characters outside Latin-1 before shortening
+        // expressions of 20 or more characters.
+        if !text.is_ascii() {
+            use std::fmt::Write;
+            let mut escaped = String::new();
+            for unit in text.encode_utf16() {
+                if let Ok(byte) = u8::try_from(unit) {
+                    escaped.push(char::from(byte));
+                } else {
+                    write!(escaped, "\\u{unit:04x}").unwrap();
+                }
+            }
+            text = escaped;
+        }
+        if text.len() >= 20 && text.chars().count() >= 20 {
+            let mut chars = text.char_indices();
+            let head = chars.nth(10)?.0;
+            let tail = chars.nth_back(4)?.0;
+            text.replace_range(head..tail, "[...]");
+        }
         Some(text)
     }
 

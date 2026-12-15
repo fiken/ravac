@@ -3145,9 +3145,12 @@ pub(in crate::compile) fn supplier_failure(
     let own = solver.vars.len();
     solver.argument(ctx, input, first)?;
     let start = solver.vars.len();
-    // A standalone argument can fix T before the supplier is checked.
-    // Keep ordinary applicability diagnostics for that case.
-    if same_result && start == own {
+    let standalone = same_result && start == own;
+    // A branch or a result tied to a nested invocation's input may
+    // constrain X more precisely than the enclosing call.
+    let direct = start == own && matches!(specificity::lambda_results(l).as_slice(), [Expr::Call(..)])
+        && !nested_calls(args.last()?, 2);
+    if standalone && (!rest.is_empty() || !direct) {
         return None;
     }
     let sibling = match rest {
@@ -3219,7 +3222,7 @@ pub(in crate::compile) fn supplier_failure(
     // A proper result for U (including one lifted through id) constrains
     // T too. Otherwise, when X still needs a fresh bound, check the
     // entire unresolved node for conflicting upper bounds in the result.
-    let failure = if !same_result || !solver.deferred.is_empty() {
+    let failure = if standalone || !same_result || !solver.deferred.is_empty() {
         None
     } else if proper_result {
         solver.dependent_conflict(own)
@@ -3254,7 +3257,39 @@ pub(in crate::compile) fn supplier_failure(
     // cycle through the parent of its result even when T is fixed.
     let recursive_chain = deeper_result && lifted && !proper_result
         && (recursive_input || solver.recursive_callback_input(mid, start));
-    let rollback = recursive_chain || lower.is_some() || upper.is_some();
+    // With T fixed by a standalone input, a lifted X <: U <: T
+    // must satisfy X's recursive bounds with that instantiation. A
+    // deeper invocation can have already failed on its own.
+    let recursive_result = if direct && lifted && !separate_result
+        && solver.deferred.is_empty()
+        && !solver.vars.iter_from(start).enumerate().any(|(n, v)| {
+            (v.lower.iter().any(proper) && !lowers.contains(&inference(start + n)))
+                || (proper_result && solver.declared_parent(start + n).is_some())
+        })
+    {
+        let mut values = solver.proper_lowers();
+        lowers.iter().filter_map(ivar).find(|&i| {
+            let var = &solver.vars[i];
+            if i < start || !var.lower.is_empty() || !var.eq.is_empty() || !var.recursive_upper(i) {
+                return false;
+            }
+            // In first(1, recursive()), use the sibling argument to
+            // instantiate X before checking the enclosing invocation.
+            let bound = if proper_result {
+                var.upper.iter().filter_map(ivar).filter(|&p| p >= start)
+                    .find_map(|p| values[p].clone())
+            } else {
+                values[t].clone()
+            };
+            bound.is_some_and(|ty| solver.declared_conflict(i, &ty, &mut values, true))
+        })
+    } else {
+        None
+    };
+    if standalone && recursive_result.is_none() {
+        return None;
+    }
+    let rollback = recursive_chain || lower.is_some() || upper.is_some() || recursive_result.is_some();
     if !rollback && (!selected || deeper_result && start == own) {
         return None;
     }
@@ -3271,7 +3306,7 @@ pub(in crate::compile) fn supplier_failure(
     // The argument that supplied the bound need not be the outermost
     // call. Follow the lifted variables back to the innermost result
     // with a proper upper bound flowing to the supplier's return type.
-    let conflict = upper.filter(|&i| solver.vars[i].upper.contains(&inference(mid)))
+    let conflict = recursive_result.or_else(|| upper.filter(|&i| solver.vars[i].upper.contains(&inference(mid))))
         .or_else(|| lowers.iter().filter_map(ivar).filter(|&i| {
             i >= start && solver.vars[i].upper.iter().any(|u| proper(u) && !is_object(u))
         }).max())
