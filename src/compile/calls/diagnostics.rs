@@ -2519,7 +2519,7 @@ impl<'a> Context<'a, '_> {
         let mut candidates = methods.iter().filter(|m| {
             matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input | LinkedCheck::Fixed))
         });
-        let Some(method) = candidates.next() else { return Ok(false) };
+        let Some(mut method) = candidates.next() else { return Ok(false) };
         if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
             return Ok(false);
         }
@@ -2530,7 +2530,10 @@ impl<'a> Context<'a, '_> {
                 // Before saving branch arguments the Object overload can
                 // still be present. Selection may otherwise discard it before
                 // checking a callback whose input is an inference variable.
-                let failure = |fixed| infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, fixed);
+                let alternate = methods.iter().find(|m| methods.len() == 2
+                    && matches!(m.params.as_slice(), [p] if !infer::is_object(p)));
+                let failure = |fixed| infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, fixed,
+                    alternate.map(|m| &m.params[0]));
                 let fixed = matches!(check, LinkedCheck::Fixed);
                 let failure = if let Some(errors) = failure(fixed) {
                     errors
@@ -2551,8 +2554,16 @@ impl<'a> Context<'a, '_> {
                 };
                 match failure {
                     infer::LinkedFailure::Argument(reason, lambda, reversed) => (reason, lambda, reversed),
+                    infer::LinkedFailure::Specific { reason, suffix, conflict } => {
+                        method = alternate.unwrap_or(method);
+                        if self.diagnostics.is_none() {
+                            self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, conflict)?;
+                            return Ok(true);
+                        }
+                        (conflict.map_or_else(|| reason.clone(), |(outer, _)| outer), reason, false)
+                    }
                     infer::LinkedFailure::PlainFixed { reason, suffix } => {
-                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix)?;
+                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, None)?;
                         return Ok(true);
                     }
                 }
@@ -2734,6 +2745,7 @@ impl<'a> Context<'a, '_> {
         inner: usize,
         reason: &str,
         suffix: &str,
+        conflict: Option<(String, String)>,
     ) -> Result<()> {
         let mut primary = msg!("compiler.err.prob.found.req", reason);
         primary.push_str(suffix);
@@ -2752,6 +2764,7 @@ impl<'a> Context<'a, '_> {
         // Order by the outer call but point to the inner call first.
         let message = self.classes.diagnostic_message(primary, || "compiler.err.prob.found.req".into());
         self.classes.plain_attr.borrow_mut().push((at, Some(inner), message));
+        let (reason, suffix) = conflict.as_ref().map_or((reason, suffix), |(r, s)| (r.as_str(), s.as_str()));
         let mut text = msg!(
             "compiler.err.cant.apply.symbol",
             messages::kind(false, "method"),

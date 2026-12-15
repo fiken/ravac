@@ -4239,3 +4239,33 @@ class ClassInput {
     assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String, X"));
     assert!(errors.contains("2 errors"), "{errors}");
 }
+
+#[test]
+fn disjoint_class_bounds_report_both_the_wrapper_and_the_competing_overload() {
+    let source = r#"import java.util.function.Function;
+class Specific {
+    static <X extends Number> X value() { return null; }
+    static <T> T id(T x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<String,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(Integer i) {}
+    static void other(Object o) {}
+    static void other(String s) {}
+    void test(boolean flag) {
+        pick(apply(value(), x -> id(x)));
+        other(flag ? apply(value(), x -> id(x)) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("class-input-overload", &[("Specific.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.bounds: V"));
+    assert!(errors.contains("4 errors"), "{errors}");
+    let w = common::Workspace::new("class-input-overload-verbose");
+    std::fs::write(w.0.join("Specific.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).args(["-Xdiags:verbose", "Specific.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        output.stderr
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}

@@ -1396,6 +1396,49 @@ pub(in crate::compile) enum LinkedFailure {
     Argument(String, String, bool),
     // Compact and verbose forms share the reason and the where-clause.
     PlainFixed { reason: String, suffix: String },
+    Specific { reason: String, suffix: String, conflict: Option<(String, String)> },
+}
+
+// A proper class bound leaves the non-Object overload in play.
+// Its target can conflict with the boxed operand before the
+// wrapper is checked against the fresh callback result.
+fn fixed_target_conflict(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    [t, mid, r]: [usize; 3],
+    owner: Declaration<'_>,
+    (name, scope): (&str, Declaration<'_>),
+    ty: &Type,
+    target: &Type,
+    branch: Option<&str>,
+) -> (String, String) {
+    let upper = [target.clone(), solver.named(&inference(t)), object(), solver.named(&inference(mid))];
+    let lower = [ty.clone(), Type::Variable(name.to_owned().into(), object().into())];
+    let v = &solver.vars[r].name;
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+    if ctx.diagnostics.is_some() {
+        let upper = printer.print_types(&upper);
+        let lower = printer.print_types(&lower);
+        let reason = format!(
+            "(compiler.misc.incompatible.bounds: {v}, (compiler.misc.upper.bounds: {upper}), (compiler.misc.lower.bounds: {lower}))",
+        );
+        return (reason, String::new());
+    }
+    use crate::messages::message;
+    let mut clauses = WhereClauses::default();
+    clauses.variable(ctx.classes, v, owner);
+    clauses.variable(ctx.classes, &solver.vars[t].name, owner);
+    clauses.variable(ctx.classes, &solver.vars[mid].name, owner);
+    clauses.variable(ctx.classes, name, scope);
+    let mut printer = printer.plain();
+    let label = clauses.plain_name(v, owner).unwrap_or_else(|| v.clone());
+    let upper = upper.map(|bound| clauses.plain_type(&bound, owner));
+    let lower = [ty.clone(), clauses.plain_type(&lower[1], scope)];
+    let upper = message("compiler.misc.upper.bounds", &[&printer.print_types(&upper)]);
+    let lower = message("compiler.misc.lower.bounds", &[&printer.print_types(&lower)]);
+    let mut reason = message("compiler.misc.incompatible.bounds", &[&label, &upper, &lower]);
+    if let Some(key) = branch { reason = message(key, &[&reason]); }
+    (reason, clauses.render_plain(ctx.classes))
 }
 
 // A recursive input to T can leave U and V fresh in
@@ -1408,6 +1451,7 @@ pub(in crate::compile) fn linked_result_failure(
     args: &[Expr],
     branch: Option<&str>,
     fixed_input: bool,
+    alternate: Option<&Type>,
 ) -> Option<LinkedFailure> {
     let [input @ Expr::Call(_, _, inner, None, _), rest @ .., Expr::Lambda(l)] = args else { return None; };
     if !matches!(rest, [] | [Expr::Null]) { return None; }
@@ -1511,7 +1555,8 @@ pub(in crate::compile) fn linked_result_failure(
             if !matches!(ty, Type::Object(_)) || !factory.declared_conflict(0, &ty, &mut [None], true) {
                 return None;
             }
-            if !factory.vars[0].recursive_upper(0) {
+            let recursive = factory.vars[0].recursive_upper(0);
+            if !recursive {
                 // Non-recursive bounds can meet at an intersection unless
                 // two unrelated classes would both have to be superclasses.
                 let class = |t: &Type| t.declared_name().and_then(|n| ctx.classes.get(n).ok())
@@ -1523,24 +1568,41 @@ pub(in crate::compile) fn linked_result_failure(
                     return None;
                 }
             }
+            let specific = alternate.filter(|t| !recursive && t.reference() && proper(t));
+            let owner = Declaration(method.owner, Some(method.method));
+            let conflict = specific.filter(|target| !solver.assignable(&ty, target)).map(|target| {
+                fixed_target_conflict(ctx, &solver, [t, mid, r], owner, (&name, scope), &ty, target, branch)
+            });
             if ctx.diagnostics.is_none() {
                 use crate::messages::message;
                 let mut clauses = WhereClauses::default();
-                let owner = Declaration(method.owner, Some(method.method));
                 clauses.variable(ctx.classes, &name, scope);
                 let bounds = [solver.named(&inference(t)), object(), solver.named(&inference(mid))];
                 let to = clauses.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, bounds);
-                let label = clauses.plain_name(&name, scope).unwrap_or(name);
+                let label = clauses.plain_name(&name, scope).unwrap_or_else(|| name.clone());
                 let from = clauses.plain_print(ctx.classes, &actual, owner);
                 let detail = message("compiler.misc.inconvertible.types", &[&from, &to]);
                 let mut reason = message("compiler.misc.infer.no.conforming.assignment.exists", &[&label, &detail]);
                 if let Some(key) = branch {
                     reason = message(key, &[&reason]);
                 }
-                return Some(LinkedFailure::PlainFixed { reason, suffix: clauses.render_plain(ctx.classes) });
+                let suffix = clauses.render_plain(ctx.classes);
+                let conflict = conflict.or_else(|| {
+                    let target = specific?;
+                    let mut extra = WhereClauses::default();
+                    extra.variable(ctx.classes, &name, scope);
+                    let upper = [target.clone(), solver.named(&inference(t)), object(), solver.named(&inference(mid))];
+                    extra.plain_fresh_chain(ctx.classes, owner, &name, &solver.vars[r].name, upper);
+                    Some((reason.clone(), extra.render_plain(ctx.classes)))
+                });
+                return Some(if specific.is_some() { LinkedFailure::Specific { reason, suffix, conflict } }
+                    else { LinkedFailure::PlainFixed { reason, suffix } });
             }
             let from = crate::diagnostics::TypePrinter::new(ctx.classes).print(&actual);
             let reason = format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {from}, {name}))");
+            if specific.is_some() {
+                return Some(LinkedFailure::Specific { reason, suffix: String::new(), conflict });
+            }
             return Some(LinkedFailure::Argument(reason.clone(), reason, false));
         }
         (t, mid, r)

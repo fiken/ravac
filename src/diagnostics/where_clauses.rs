@@ -355,7 +355,7 @@ impl<'a> WhereClauses<'a> {
     /// callback result. Their declared counterparts have separate ordinals.
     pub(crate) fn plain_fresh_chain(
         &mut self, classes: &'a Classes<'_>, scope: Declaration<'a>, name: &str,
-        result: &str, bounds: [Type; 3],
+        result: &str, bounds: impl Into<Vec<Type>>,
     ) -> String {
         let i = self.variables.len();
         self.variables.push((name.to_owned(), Type::Void, Origin::Fresh(i.to_string())));
