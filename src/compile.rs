@@ -8180,7 +8180,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(None);
             }
             _ => {
-                self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
+                if !self.classes.missing_type(&array) {
+                    self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
+                }
                 self.discard(&array);
                 self.checked_expr(index, &Type::Int)?;
                 self.discard(&Type::Int);

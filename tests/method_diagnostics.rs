@@ -1392,3 +1392,22 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn missing_argument_types_do_not_hide_later_errors() {
+    compare_diagnostics(
+        "missing-argument-recovery",
+        &[("Test.java", r#"class Test {
+    static void f(String value) {}
+    static void f(char[] value) {}
+    void call(Missing value, String known) {
+        f(value);
+        f(value[0]);
+        f(known[0]);
+        f(unknown);
+        f(absent());
+    }
+}"#)],
+        &[],
+    );
+}

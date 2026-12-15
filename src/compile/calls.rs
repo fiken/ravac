@@ -6262,6 +6262,7 @@ impl<'a> Context<'a, '_> {
             } else if let (Type::Object(from), Type::Object(to)) = (ty.erased(), param.erased())
                 // `convert` casts an intersection itself.
                 && ty.intersection_bounds().is_none()
+                && !self.classes.missing_type(ty)
                 && !self.classes.is_subtype(&from, &to)?
             {
                 // Like javac's `TransTypes.translateArgs`, coerce to the erased instantiated type.
