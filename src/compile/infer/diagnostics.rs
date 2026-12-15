@@ -1390,7 +1390,9 @@ pub(in crate::compile) fn linked_result_failure(
             _ => return None,
         }
     }
-    let subtype_result = if fixed_input {
+    let direct_factory = fixed_input
+        && matches!(body, Expr::Call(None, _, child, None, _) if child.is_empty());
+    let subtype_result = if fixed_input && !direct_factory {
         let Expr::Call(None, name, child, None, _) = body else { return None; };
         let arg = match child.as_slice() {
             [arg] | [arg, Expr::Null] | [Expr::Null, arg] => arg,
@@ -1472,7 +1474,28 @@ pub(in crate::compile) fn linked_result_failure(
                 Some(y) => i == start + y,
                 None => i >= start && solver.declared_parent(i).is_none(),
             })?;
-        if subtype_result.is_some() {
+        if direct_factory {
+            let resolve::Uninferred::Upper((bad, _)) = solver.merged_conflict(r)? else { return None };
+            if bad < start || !solver.vars[first].lower.is_empty() { return None; }
+            let var = &solver.vars[first];
+            let n = var.declared_upper_count;
+            // For a factory result X <: V the bound on the enclosing
+            // invocation is incorporated before V's inherited bounds.
+            // For an interface intersection Object is already present.
+            if !(n > 1 && var.upper.first().and_then(Type::declared_name)
+                    .and_then(|name| ctx.classes.get(name).ok()).is_some_and(|c| c.flags & INTERFACE != 0))
+            {
+                let mut upper = var.upper.iter().cloned().collect::<Vec<_>>();
+                if let [_, .., target, outer, parent, result] = upper.as_slice()
+                    && is_object(target) && ivar(outer) == Some(t)
+                    && ivar(parent) == Some(mid) && ivar(result) == Some(r)
+                {
+                    let end = upper.len() - 1;
+                    upper[end - 3..end].rotate_left(1);
+                    solver.vars[first].upper = upper.into();
+                }
+            }
+        } else if subtype_result.is_some() {
             if !solver.vars[first].lower.is_empty() { return None; }
         } else if first + 1 >= solver.vars.len() || solver.vars[first].declared_upper_count != 1
             || !solver.vars[first].upper.first().is_some_and(is_object)

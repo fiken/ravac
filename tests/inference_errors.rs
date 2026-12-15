@@ -4118,3 +4118,27 @@ class Branches {
     assert!(errors.contains("compiler.err.cant.assign.val.to.var"));
     assert_eq!(errors.matches("compiler.err.cant.resolve.location").count(), 2);
 }
+
+#[test]
+fn check_nullary_lambda_results_against_recursive_input_bounds() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends Number, Y extends X> Y nums() { return null; }
+    static <T, U extends T, V extends U> V call(T t, Function<Integer, V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(Integer i) {}
+    void test(boolean flag) {
+        pick(call(val(), x -> val()));
+        pick(call(val(), x -> any()));
+        pick(call(val(), x -> text()));
+        pick(flag ? call(val(), x -> nums()) : null);
+        pick(call(val(), x -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("nullary-lambda-result", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
+    assert_eq!(errors.matches("compiler.err.cant.apply.symbol").count(), 4);
+}
