@@ -5358,12 +5358,14 @@ class T {
     static void pick(Integer x) {}
     static void test() { pick(call(num(), x -> id(num()))); }
 }"#;
-    let workspace = Workspace::new("dependent-callback-input");
-    let file = workspace.0.join("T.java");
-    std::fs::write(&file, source).unwrap();
-    for mut compiler in [common::jdk("javac"), ravac()] {
-        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    for source in [source.to_owned(), source.replace("Function<U,U>", "Function<java.util.List<U>,U>")] {
+        let workspace = Workspace::new("dependent-callback-input");
+        let file = workspace.0.join("T.java");
+        std::fs::write(&file, source).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
     }
 }
 
@@ -5419,4 +5421,28 @@ class Main {
 }"#,
     );
     assert_eq!(output, b"okok\n");
+}
+
+#[test]
+fn callback_result_bound_respects_type_parameter_order() {
+    let output = compare_program(
+        "dependent-callback-declaration-order",
+        r#"package demo;
+import java.util.function.*;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T,U extends T,V extends U> V forward(T t, BiFunction<U,V,U> f) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<V,U> f) { return null; }
+    static <V extends U,U extends T,T> V reverse(T t, Function<V,U> f) { return null; }
+    static String pick(CharSequence x) { return "specific"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(forward(value(), (x,y) -> x)));
+        System.out.println(pick(call(num(), x -> x)));
+        System.out.println(pick(reverse(num(), x -> x)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"object\nobject\nspecific\n");
 }

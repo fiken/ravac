@@ -757,7 +757,20 @@ fn chain_callback(
         return false;
     }
     let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
-    inputs.is_empty() && ivar(&output) == solver.declared_parent(result)
+    (ivar(&output) == solver.declared_parent(result)
+        && (inputs.is_empty() || ivar(&output).is_some_and(|mid| {
+            // A callback may constrain the middle variable independently
+            // of the narrower invocation result. Preserve declaration
+            // order when javac resolves the parent before the result.
+            let uses = |i| inputs.iter().any(|p| {
+                let mut seen = false;
+                visit(p, &mut |j| seen |= i == j);
+                seen
+            });
+            input < mid && mid < result
+                && solver.vars[mid].lower.iter().all(|b| ivar(b) == Some(result))
+                && (!uses(mid) || uses(result))
+        })))
         || inputs.iter().any(|t| ivar(t) == Some(input))
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
