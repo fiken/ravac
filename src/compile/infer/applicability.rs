@@ -4163,6 +4163,27 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // For <A extends I> A[] f(A, A...), a fresh first argument cannot
+    // by itself force fixed arity. A recursive scalar factory in the
+    // second slot needs the component target when it cannot stand alone.
+    if index == 1 && total == 2 && varargs && solver.vars.len() == 1
+        && matches!(prefix, [Type::Variable(n, _)] if n.starts_with(crate::syntax::FRESH_VARIABLE))
+        && let [p, a] = params.as_slice()
+        && *a == result_type && matches!(a, Type::Array(t, _) if t.as_ref() == p)
+        && ivar(p) == Some(0) && solver.vars[0].declared_upper_count == 1
+        && let Some(Type::Array(t, _)) = method.inference_target.as_ref().or(target)
+        && !is_object(t) && solver.vars[0].upper.first() == Some(t)
+        && let Type::Object(name) = t.as_ref()
+        && let Some(input) = factory_variable(ctx, arg, FactoryPosition::BoxedInput)
+        && input.vars[0].recursive_upper(0)
+        && !input.vars[0].upper.iter().any(|u| solver.assignable(&u.erased(), t))
+        // An inherited parameterization can conflict with the first
+        // argument's recursive bound. Keep those constraints together.
+        && let Ok(class) = ctx.classes.get(name)
+        && types::members_closure(ctx.classes, class).iter().all(|c| c.signature.is_none())
+    {
+        return Some((**t).clone());
+    }
     // An outer assignment fixes the component of A[][] even when the
     // supplier body is another poly call. Parameterized leaves
     // still need joint inference for their argument constraints.

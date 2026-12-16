@@ -11881,3 +11881,44 @@ class Main {
         b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.lang.Integer;\n"
     );
 }
+
+#[test]
+fn recursive_varargs_element_uses_the_bound_of_the_returned_array() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    @SafeVarargs static <A extends Runnable> A[] tasks(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Runnable[] result = tasks(task(), number());
+        result[0] = () -> System.out.println("run");
+        result[0].run();
+        System.out.println(result.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-varargs-element", source),
+        b"run\n[Ljava.lang.Runnable;\n"
+    );
+}
+
+#[test]
+fn recursive_varargs_keep_inherited_parameterization_constraints() {
+    let source = r#"class Test {
+    interface Q<T> {}
+    interface Strings extends Comparable<String> {}
+    static <X extends Number & Q<X>> X number() { return null; }
+    static <X extends Comparable<? super X>> X low(X x) { return x; }
+    @SafeVarargs static <A extends Strings> A[] make(A key, A... values) { return values; }
+    Strings[] test() { return make(low(null), number()); }
+}"#;
+    let w = Workspace::new("recursive-inherited-varargs");
+    let file = w.0.join("Test.java");
+    std::fs::write(&file, source).unwrap();
+    // Both compilers reject the call but describe different conflicting bounds.
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.cant.apply.symbol"));
+    }
+}
