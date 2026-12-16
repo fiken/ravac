@@ -537,6 +537,25 @@ public class Main extends Parent {
 }
 
 #[test]
+fn a_null_sibling_does_not_fix_the_return_of_a_direct_callback() {
+    let source = r#"package demo;
+public class Main {
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T a, U b, Op<V,U> op) {
+        System.out.println(op.apply(null)); return null;
+    }
+    static String use(Integer a) { return "integer"; }
+    static String use(Object a) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(use(call(any(), null, x -> "text")));
+        Runnable r = call(null, null, x -> 1);
+    }
+}"#;
+    assert_eq!(compare_program("direct-null-callback", source), b"text\ninteger\n1\n");
+}
+
+#[test]
 fn unconstrained_callback_result_does_not_narrow_its_input() {
     let source = r#"package demo;
 public class Main {

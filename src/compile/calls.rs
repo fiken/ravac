@@ -4441,7 +4441,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.pool.emitting && !self.probing_types
             && let [arg @ Expr::Call(_, _, inner, None, Some(_))] = original
-            && matches!(inner.as_slice(), [Expr::Call(_, _, args, None, _)] if matches!(args.as_slice(), [Expr::Call(..), _, Expr::Lambda(_)]))
+            && matches!(inner.as_slice(), [Expr::Call(_, _, args, None, _)] if matches!(args.as_slice(), [Expr::Call(..) | Expr::Null, _, Expr::Lambda(_)]))
             && self.report_identity_argument(owner, receiver, methods, arg, offset)?
         {
             return Ok(None);

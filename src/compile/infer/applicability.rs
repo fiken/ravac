@@ -1552,7 +1552,8 @@ pub(in crate::compile) fn object_parent_result(
     let [input @ Expr::Call(_, _, nested, None, _)] = args else { return false };
     let [first, _, Expr::Lambda(_)] = nested.as_slice() else { return false };
     forwarding_signature(ctx, receiver, method, 1, false).is_some()
-        && unconstrained_chain_input(ctx, first) && fresh_parent_pair(ctx, input).is_some()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && fresh_parent_pair(ctx, input).is_some()
 }
 
 fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
@@ -4400,7 +4401,7 @@ pub(super) fn unconstrained_callback_target(
             // can fix U before the target reaches V.
             && (solver.vars.len() == 3 || is_object(target)
                 || matches!(args[1], Expr::Call(..)) && ivar(&sig.params[1]) == Some(mid)
-                || matches!(target, Type::Array(..)) && !forwarded && !(ctx.generic_parent && ctx.generic_overload))
+                || !forwarded && !(ctx.generic_parent && ctx.generic_overload))
         {
             let mut values = vec![Some(object()); solver.vars.len()];
             values[r] = Some(target.clone());

@@ -44,6 +44,11 @@ fn identity_resolves_the_unconstrained_parent_before_the_outer_target() {
     assert!(errors.contains("kindname.method, pick, java.lang.Runnable, java.lang.Object"), "{errors}");
     assert!(errors.contains("Visible.java:10:24: compiler.err.prob.found.req"), "{errors}");
 
+    let null_input = source.replace("call(any(),", "call(null,");
+    let errors = compare_diagnostics("parent-null-input", &[("Visible.java", &null_input)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, java.lang.Object"), "{errors}");
+    assert!(errors.contains("Visible.java:10:24: compiler.err.prob.found.req"), "{errors}");
+
     let varargs = source.replace("pick(Object x)", "pick(java.io.Serializable x)")
         .replace("pick(Runnable x)", "pick(Object... x)");
     let errors = compare_diagnostics("parent-array-target", &[("Visible.java", &varargs)], &[]);
