@@ -11248,3 +11248,40 @@ class Main {
     let expected = format!("{}[Ljava.lang.Object;\n", "[Ljava.lang.Runnable;\n".repeat(3));
     assert_eq!(output, expected.as_bytes());
 }
+
+#[test]
+fn covariant_array_bound_preserves_fresh_components_and_respects_exact_siblings() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) {
+        return Arrays.copyOf(values, 1);
+    }
+    static <T> List<T> collect(T x, List<T> xs) { return Collections.singletonList(x); }
+    static class Box<A> {
+        final Object value;
+        Box(A x) { value = x; }
+    }
+    static <X> X id(X x) { return x; }
+    static <T> Box<T> put(T a, T b) { return new Box<T>(a); }
+    public static void main(String[] args) {
+        List<? extends Number[]> fresh = List.of(dep(num()), new Integer[0]);
+        Number[] numbers = fresh.get(0);
+        numbers[0] = 0.5;
+        List<Integer[]> xs = null;
+        List<? extends Number[]> exact = collect(dep(num()), xs);
+        Box<? extends Runnable[]> branch = put(args.length == 0 ? dep(1) : null, null);
+        Box<? extends Runnable[]> wrapped = put(id(args.length == 0 ? dep(1) : null), null);
+        Box<? extends Runnable[]> inside = put(dep(args.length == 0 ? 1 : null), dep(1));
+        System.out.println(numbers[0]);
+        System.out.println(exact.get(0).getClass().getName());
+        System.out.println(branch.value.getClass().getName());
+        System.out.println(wrapped.value.getClass().getName());
+        System.out.println(inside.value.getClass().getName());
+    }
+}"#;
+    let output = compare_program("covariant-array-factory", source);
+    let expected = format!("0.5\n{}", "[Ljava.lang.Integer;\n".repeat(4));
+    assert_eq!(output, expected.as_bytes());
+}

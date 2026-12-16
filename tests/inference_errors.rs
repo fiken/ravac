@@ -5439,3 +5439,22 @@ class Test {
         assert!(errors.contains("compiler.misc.incompatible.ret.type.in.lambda"), "{errors}");
     }
 }
+
+#[test]
+fn concrete_inner_argument_still_constrains_a_covariant_array_factory() {
+    let source = r#"class Invalid {
+    static <X> X id(X x) { return x; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Box<T> {}
+    static <T> Box<T> put(T a, T b) { return null; }
+    Box<? extends Runnable[]> bad = put(dep(id(new Number[0])), new Runnable[0]);
+}"#;
+    let workspace = common::Workspace::new("constrained-covariant-factory");
+    std::fs::write(workspace.0.join("Invalid.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains("compiler.err.prob.found.req"), "{errors}");
+    }
+}

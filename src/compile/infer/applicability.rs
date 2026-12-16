@@ -3702,9 +3702,12 @@ pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
     ty
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrayInput { Shared, Dependent, Covariant }
+
 // A nested array can be passed as either the entire varargs array or
 // one element. Standalone attribution may choose a different array rank.
-fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, shared: bool) -> bool {
+fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, input_kind: ArrayInput) -> bool {
     let Some(mut call) = sole_non_null_result(arg) else { return false };
     // A forwarding call may have other arguments, but they must
     // contribute no additional bound to its result variable.
@@ -3713,10 +3716,22 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, shared: bool) -> bo
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
         let [method] = methods.as_slice() else { return false };
         if method.flags & VARARGS != 0 {
+            // A non-null input to a nested invocation can introduce
+            // a competing bound before the enclosing call is solved.
+            if input_kind == ArrayInput::Covariant {
+                let free = |e: &Expr| matches!(e, Expr::Call(_, _, inner, None, _)
+                    if inner.iter().all(|v| matches!(v, Expr::Null)));
+                match args.as_slice() {
+                    [Expr::Lambda(l)] if l.params.is_empty()
+                        && specificity::lambda_results(l).into_iter().all(free) => {}
+                    [e] if free(e) => {}
+                    _ => return false,
+                }
+            }
             // With a shared parameter, a nested call supplying a higher-rank
             // factory still needs joint inference. Resolving the input here
             // would reify its first bound instead of the fresh component.
-            if shared && matches!(&method.result, Type::Array(t, _) if matches!(**t, Type::Array(..)))
+            if input_kind != ArrayInput::Dependent && matches!(&method.result, Type::Array(t, _) if matches!(**t, Type::Array(..)))
                 && matches!(args.as_slice(), [Expr::Call(..)])
             {
                 return false;
@@ -3728,6 +3743,8 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, shared: bool) -> bo
             }
             break (args, method.params.len());
         }
+        // A forwarding call can introduce another target for a branch.
+        if input_kind == ArrayInput::Covariant { return false; }
         if method.raw_receiver || method.fixed_parameters || args.len() != method.params.len() { return false; }
         let mut solver = Solver::new(ctx.classes);
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
@@ -3839,6 +3856,31 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // A sibling may supply a narrower array than the upper bound
+    // of List<? extends Number[]>. Attribute the factory against the
+    // bound only when no other parameter can constrain T by equality.
+    if total > 1 && matches!(arg, Expr::Call(..)) && ivar(&f).is_some()
+        && let Some(t) = method.inference_target.as_ref().or(target)
+        && let Some(bound) = result_type.direct_arguments().iter().zip(t.direct_arguments())
+            .find_map(|(p, a)| match a {
+                Type::Extends(u) if *p == f && matches!(**u, Type::Array(..)) => Some(u),
+                _ => None,
+            })
+        && t.declared_name() == result_type.declared_name()
+        && result_type.direct_arguments().iter().all(|p| ivar(p).is_some())
+        && result_type.direct_arguments().iter().filter(|p| **p == f).count() == 1
+        && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
+        && params[..params.len() - usize::from(expanded)].iter().all(|p| ivar(p).is_some())
+        && (!expanded || component.as_ref() == Some(&f))
+        && (prefix.iter().enumerate().any(|(j, ty)| {
+                matches!(ty, Type::Array(..)) && param_for(j).as_ref() == Some(&f)
+            }) || args.iter().enumerate().skip(1).any(|(j, a)| {
+                !matches!(a, Expr::Null) && param_for(index + j).as_ref() == Some(&f)
+            }))
+        && independent_array_call(ctx, arg, ArrayInput::Covariant)
+    {
+        return Some((**bound).clone());
+    }
     // For f(T, T) or f(T...), each argument supplies a lower bound.
     // A sibling Runnable[] must not become the component target of an
     // independent Integer[] factory before the two bounds are joined.
@@ -3883,7 +3925,7 @@ pub(super) fn argument_target_uncached(
             || args[1..].iter().any(|a| !matches!(a, Expr::Null))
             || matches!(sole_non_null_result(arg), Some(Expr::Call(_, _, inputs, _, _))
                 if matches!(inputs.as_slice(), [Expr::Lambda(..)])))
-        && independent_array_call(ctx, arg, true)
+        && independent_array_call(ctx, arg, ArrayInput::Shared)
         // With a dependent bound the callback and its target still
         // need joint inference. Walk the call only after the cheap checks.
         && (solver.vars[v].upper.iter().all(is_object) || !ctx.has_nested_callback(arg))
@@ -3900,7 +3942,7 @@ pub(super) fn argument_target_uncached(
     if index == 0 && !expanded
         && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(array_leaf(c))))
         && solver.independent_array_parent(&params, &result_type, args, varargs)
-        && independent_array_call(ctx, arg, false)
+        && independent_array_call(ctx, arg, ArrayInput::Dependent)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
         && !t.contains_variable(&|_| true)
         && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))
