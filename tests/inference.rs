@@ -10280,3 +10280,35 @@ public class Main {
     let output = compare_program("overloaded-recursive-sibling", source);
     assert_eq!(output, b"[Ljava.lang.String;\n[Ljava.lang.String;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n");
 }
+
+#[test]
+fn deeply_nested_lambda_targets_prefer_the_fixed_method_over_varargs() {
+    let mut expression = String::from("s31");
+    for i in (0..32).rev() {
+        expression = format!("apply(s{i} -> {expression})");
+    }
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <T> T apply(Function<String,T> f) { return f.apply("fixed"); }
+    @SafeVarargs static <T> T apply(T... values) { throw new AssertionError(); }
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        String result = id(EXPRESSION);
+        System.out.println(result);
+    }
+}"#.replace("EXPRESSION", &expression);
+    assert_eq!(compare_program("nested-fixed-varargs-lambda", &source), b"fixed\n");
+
+    // The recursive sibling still needs the enclosing invocation's constraints.
+    let guard = r#"class Guard {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T> T id(T x) { return x; }
+    static <T> T[] array(java.util.function.Function<String,T> f) { return null; }
+    @SafeVarargs static <T> T array(T... xs) { return null; }
+    @SafeVarargs static <T> String both(T t, T... xs) { return xs.getClass().getName(); }
+    static String test() { return both(num(), array(s -> id(1)), new Object[0]); }
+}
+"#;
+    assert!(compare_diagnostics("nested-recursive-varargs", &[("Guard.java", guard)], &[]).is_empty());
+}

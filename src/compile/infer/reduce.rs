@@ -1388,6 +1388,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 if !poly_argument(ctx, a) { return true; }
                 let Expr::Lambda(lambda) = a else { return false };
                 let LambdaBody::Value(body) = &lambda.body else { return false };
+                // Check fixed-arity lambda targets before expanding varargs.
+                if !recursive_sibling && args.len() == 1 && methods.iter().any(|m| m.flags & VARARGS == 0)
+                    && methods.iter().any(|m| m.flags & VARARGS != 0)
+                {
+                    return true;
+                }
                 // A null result or a call with only null inputs contributes
                 // no concrete lower bound before the overload is chosen.
                 recursive_sibling && (matches!(body.expr, Expr::Null)
