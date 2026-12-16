@@ -11392,3 +11392,32 @@ class Main {
         b"[[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn assigned_supplier_array_target_respects_the_nested_factory_result() {
+    let source = r#"package demo;
+import java.util.Optional;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number> X number() { return null; }
+    static Number[] fixed(Number n) { return new Number[0]; }
+    static <X extends Number> X[] numbers() { return null; }
+    static <A> A id(A value) { return value; }
+    @SafeVarargs static <A> A[] array(A... values) { return values; }
+    @SafeVarargs static <A> A[] make(Supplier<A> supplier, A... values) { return values; }
+    public static void main(String[] args) {
+        Optional<Number[][]> box = Optional.of(make(() -> array(number())));
+        Optional<Object[][]> fixed = Optional.of(make(() -> array(id(1))));
+        Optional<Object[][]> nested = Optional.of(make(() -> id(numbers())));
+        Optional<Object[][]> declared = Optional.of(make(() -> fixed(number())));
+        System.out.println(box.get().getClass().getName());
+        System.out.println(fixed.get().getClass().getName());
+        System.out.println(nested.get().getClass().getName());
+        System.out.println(declared.get().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("supplier-array-factory-result", source),
+        b"[[Ljava.lang.Number;\n[[Ljava.lang.Integer;\n[[Ljava.lang.Number;\n[[Ljava.lang.Number;\n"
+    );
+}

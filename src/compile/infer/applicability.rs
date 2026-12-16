@@ -3661,6 +3661,37 @@ fn fresh_interface_bound(ctx: &Context<'_, '_>, ty: &Type) -> bool {
     }
 }
 
+// Check both calls before passing the array target through a lambda.
+// A bound on the supplier or a fixed array return type can determine
+// a narrower runtime component independently of the target.
+fn unbounded_array_supplier(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS == 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(&sig.result, Type::Array(t, _) if ivar(t) == Some(0))
+        && matches!(sig.params.as_slice(), [f, p] if p == &sig.result
+            && ctx.functional_signature(f).is_ok_and(|(_, inputs, r)| inputs.is_empty() && ivar(&r) == Some(0)))
+}
+
+fn supplier_array_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [input] = args.as_slice() else { return false };
+    if single_variable_factory(ctx, input).is_none() { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(&sig.result, Type::Array(t, _) if ivar(t) == Some(0))
+        && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0)
+            || method.flags & VARARGS != 0 && p == &sig.result)
+}
+
 // In array(box(factory())), the type variable of box can widen to
 // accommodate both the recursive factory result and the array component.
 // A concrete input instead gives the box its own lower bound.
@@ -3904,6 +3935,23 @@ pub(super) fn argument_target_uncached(
         && ctx.functional_signature(&f).is_ok_and(|(_, _, r)| ivar(&r) == Some(0))
     {
         return Some(substitute(&f, &[Some((**component).clone())]));
+    }
+    // For Optional.of(make(() -> array(number()))), propagate the
+    // assigned matrix type through the wrapper before typing the supplier.
+    if !varargs && let Expr::Call(_, _, inner, None, _) = arg
+        && let [Expr::Lambda(l)] = inner.as_slice()
+        && l.params.is_empty()
+        && ivar(&f).is_some()
+        && let Some(t) = target.or(method.inference_target.as_ref())
+        && t.declared_name() == result_type.declared_name()
+        && let Some((_, a)) = result_type.direct_arguments().iter().zip(t.direct_arguments()).find(|(p, _)| **p == f)
+        && matches!(a, Type::Array(c, _) if matches!(**c, Type::Array(..)))
+        && array_leaf(a).direct_arguments().is_empty() && !a.contains_variable(&|_| true)
+        && unbounded_array_supplier(ctx, arg)
+        && specificity::lambda_results(l).iter().all(|e| specificity::all_results(e, &mut |r|
+            supplier_array_factory(ctx, r)))
+    {
+        return Some(a.clone());
     }
     // For <A, B extends A> Box<A,B>, Box<Number[], ? super Integer[]>
     // bounds B from above by Number[]. Integer[] only supplies a lower bound.

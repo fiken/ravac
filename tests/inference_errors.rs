@@ -5485,3 +5485,25 @@ class Invalid {
         }
     }
 }
+
+#[test]
+fn a_bounded_supplier_preserves_its_own_array_rank() {
+    let source = r#"import java.util.Optional;
+import java.util.function.Supplier;
+class Invalid {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A> A[] array(A... values) { return values; }
+    @SafeVarargs static <A extends Number> A[][] make(Supplier<A[]> supplier, A[]... values) {
+        return values;
+    }
+    void test() {
+        Optional<Object[][]> box = Optional.of(make(() -> array(number())));
+    }
+}"#;
+    let workspace = common::Workspace::new("bounded-supplier-array-rank");
+    std::fs::write(workspace.0.join("Invalid.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
