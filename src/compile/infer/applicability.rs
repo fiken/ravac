@@ -5293,15 +5293,33 @@ impl<'e> Solver<'_, '_, 'e> {
             // that a conflict there is an applicability failure, without
             // blaming an independently constrained nested invocation.
             let own = self.vars.len();
+            // In id(array(factory())), a recursive X <: A <: U inherits
+            // A's declared bound. It belongs to the nested call, not to
+            // the target of the enclosing invocation. Retry the entire
+            // node with fresh variables before dropping the candidate.
+            let array_input = !expand && own == 1
+                && matches!(params.as_slice(), [Type::Array(t, _)] if ivar(t) == Some(0))
+                && node.vars[0].upper.iter().all(is_object);
+            let inherited = |i: usize, v: &Var| array_input && v.recursive_upper(i)
+                && v.lower.is_empty() && v.eq.is_empty()
+                && v.upper.iter().skip(v.declared_upper_count).all(|b|
+                    !proper(b) || is_object(b) || v.upper.iter().filter_map(ivar).any(|p| {
+                        let parent = &node.vars[p];
+                        p >= own && parent.upper.iter().take(parent.declared_upper_count).any(|t| t == b)
+                    }));
             let linked: Vec<_> = node.vars.iter_from(own).enumerate()
-                .filter(|(_, v)| {
-                    !v.has_upper_target()
+                .filter(|(i, v)| {
+                    (!v.has_upper_target() || inherited(own + *i, v))
                         && !v.upper.iter().take(v.declared_upper_count).any(|t| ivar(t).is_some())
                         && v.upper.iter().skip(v.declared_upper_count)
                             .any(|t| ivar(t).is_some_and(|i| i < own))
                 })
                 .map(|(i, _)| own + i)
                 .collect();
+            if linked.iter().any(|&i| node.vars[i].has_upper_target()) {
+                node.uninferred_nodes = false;
+                node.fresh_prefix = Some(super::fresh_prefix(""));
+            }
             let clean = node.failure.is_none();
             let failed_solve = node.solve().is_none();
             let lifted = clean && failed_solve

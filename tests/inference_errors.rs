@@ -5571,3 +5571,26 @@ fn a_dependent_varargs_result_cannot_reify_a_primitive_array() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn inherited_component_bounds_do_not_hide_recursive_array_argument_failures() {
+    let source = r#"import java.util.Arrays;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A extends Number> A[] numbers(A a, A... xs) { return xs; }
+    static <U> U[] id(U[] array) { return array; }
+    Number[] direct = numbers(value());
+    Number[] nested = id(numbers(value()));
+    Number[] copied = Arrays.asList(numbers(value())).toArray(numbers(value()));
+}"#;
+    let w = common::Workspace::new("recursive-array-argument");
+    std::fs::write(w.0.join("Test.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Test.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Test.java:7:") && errors.contains("Test.java:8:"), "{errors}");
+        assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2, "{errors}");
+        assert!(errors.contains("2 errors"), "{errors}");
+    }
+}
