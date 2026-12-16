@@ -2484,23 +2484,24 @@ impl<'a> Context<'a, '_> {
         self.report_linked_argument(owner, receiver, methods, args, LinkedCheck::Fixed)
     }
 
-    // Report errors in the conditions that normally run before saving
-    // branch values. Checking the arms as standalone expressions would
-    // lose their target and could introduce spurious lambda errors.
-    fn diagnose_branch_conditions(&mut self, arg: &Expr) {
+    // Check the selectors and standalone siblings before reporting the
+    // conflict. Attributing the callback invocation on its own would
+    // lose its target and could introduce spurious lambda errors.
+    fn diagnose_branch_inputs(&mut self, arg: &Expr) {
         match arg {
             Expr::Conditional(condition, yes, no, site) => {
                 self.diagnose_argument_values(std::slice::from_ref(condition.as_ref()), false, Some(site.start));
-                self.diagnose_branch_conditions(yes);
-                self.diagnose_branch_conditions(no);
+                self.diagnose_branch_inputs(yes);
+                self.diagnose_branch_inputs(no);
             }
             Expr::Switch(s) => {
                 self.diagnose_argument_expressions(std::slice::from_ref(s.selector.as_ref()), false);
                 for arm in specificity::switch_results(s) {
-                    self.diagnose_branch_conditions(arm);
+                    self.diagnose_branch_inputs(arm);
                 }
             }
-            _ => {}
+            Expr::Call(..) | Expr::Null => {}
+            _ => { self.diagnose_argument_expressions(std::slice::from_ref(arg), false); }
         }
     }
 
@@ -2548,7 +2549,7 @@ impl<'a> Context<'a, '_> {
             && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, call_expr)
         {
             if branch.is_some() {
-                self.diagnose_branch_conditions(arg);
+                self.diagnose_branch_inputs(arg);
             }
             let target = Type::Object("java/lang/Object".into());
             if self.diagnostics.is_some() {

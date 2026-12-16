@@ -9759,7 +9759,7 @@ public class Main extends Parent {
 }
 
 #[test]
-fn an_unbounded_sibling_keeps_the_generic_fallback_for_a_short_chain() {
+fn sibling_branches_keep_the_generic_fallback_for_a_short_chain() {
     let source = r#"package demo;
 class Parent {
     static <X,Y> Y use(X x) { return null; }
@@ -9792,5 +9792,14 @@ public class Main extends Parent {
     }
     public static void main(String[] args) { test(true); test(false); }
 }"#;
-    assert_eq!(compare_program("free-result-sibling", source), b"null/null/null\nnull/null/null\n");
+    let expected = b"null/null/null\nnull/null/null\n";
+    assert_eq!(compare_program("free-result-sibling", source), expected);
+    let boxed = source.replace(" : any());", " : 1);")
+        .replace("case 0 -> any();", "case 0 -> 3;")
+        .replace(" : null);", " : 2);");
+    assert_eq!(compare_program("free-result-boxed", &boxed), expected);
+    let text = source.replace("use(Integer", "use(String")
+        .replace(" : any());", " : \"hi\");")
+        .replace("case 0 -> any();", "case 0 -> \"hi\";");
+    assert_eq!(compare_program("free-result-text", &text), expected);
 }

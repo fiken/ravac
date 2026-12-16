@@ -87,6 +87,10 @@ fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
             "pick(flag ? (missing ? call(value(), any(), x -> x) : null) : null)");
     let errors = compare_diagnostics("fresh-parent-nested-condition", &[("Main.java", &invalid)], &[]);
     assert!(errors.contains("kindname.variable, missing"), "{errors}");
+    let sibling = invalid.replace("missing ?", "flag ?").replace(" : null) :", " : missing) :");
+    let errors = compare_diagnostics("fresh-parent-missing-sibling", &[("Main.java", &sibling)], &[]);
+    assert!(errors.contains("kindname.variable, missing"), "{errors}");
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
     let invalid = invalid.replace("missing ?", "1 ?");
     let errors = compare_diagnostics("fresh-parent-condition-type", &[("Main.java", &invalid)], &[]);
     assert!(errors.contains("inconvertible.types: int, boolean"), "{errors}");

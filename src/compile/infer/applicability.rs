@@ -1486,9 +1486,7 @@ fn identity_operand(args: &[Expr]) -> Option<&Expr> {
             Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_))) => {
                 if operand.replace(arg).is_some() { return None; }
             }
-            Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_) | Expr::New(_, _, true, _)
-                | Expr::MemberNew(..) | Expr::Anonymous(..) => return None,
-            _ if poly(arg) => return None,
+            _ if !standalone_sibling(arg) => return None,
             _ => {}
         }
     }
@@ -1571,17 +1569,23 @@ fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflic
     Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
 }
 
+fn standalone_sibling(expr: &Expr) -> bool {
+    !matches!(expr, Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_) | Expr::New(_, _, true, _)
+        | Expr::MemberNew(..) | Expr::Anonymous(..)) && !poly(expr)
+}
+
 pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
     let [arg] = args else { return None };
     match arg {
         Expr::Call(..) => Some(arg),
         Expr::Conditional(..) | Expr::Switch(_) => {
-            // Only one branch may supply callback bounds. A nullary
-            // <X> X factory in a sibling is as unconstrained as null.
+            // Only one branch may supply callback bounds. Standalone
+            // siblings still contribute their ordinary lower bounds.
+            // A nullary <X> X factory contributes no proper bound.
             let mut call = None;
             let mut factories = false;
             if !specificity::all_results(arg, &mut |part| match part {
-                Expr::Null => true,
+                _ if standalone_sibling(part) => true,
                 Expr::Call(_, _, inner, None, _) if inner.is_empty() => {
                     factories = true;
                     true
@@ -1593,7 +1597,7 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
             let callback = call?;
             if scoped_branch(arg) { return None; }
             if factories && !specificity::all_results(arg, &mut |part| {
-                matches!(part, Expr::Null) || std::ptr::eq(part, callback) || unconstrained_chain_input(ctx, part)
+                standalone_sibling(part) || std::ptr::eq(part, callback) || unconstrained_chain_input(ctx, part)
             }) { return None; }
             Some(callback)
         }
