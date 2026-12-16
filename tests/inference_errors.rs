@@ -5121,3 +5121,41 @@ fn saved_branches_keep_wildcard_intersection_failures() {
     assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds: X").count(), 2, "{errors}");
     compare_plain_callback_error("saved-wildcard-branches-plain", source);
 }
+
+#[test]
+fn wildcard_intersections_follow_the_selected_varargs_arity() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T series(T... ts) { return null; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test(boolean flag) {
+        pick(series(value()));
+        pick(series(new Integer[0]));
+        pick(series(value(), "s"));
+    }
+}"#;
+    let errors = compare_diagnostics("wildcard-varargs-arity", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds: X").count(), 2, "{errors}");
+    compare_plain_callback_error("wildcard-varargs-arity-plain", source);
+}
+
+#[test]
+fn lambda_results_constrain_wildcard_intersections_before_rejection() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T fixed(T a, java.util.function.Function<String,T> f) { return a; }
+    @SafeVarargs static <T> T tail(T a, java.util.function.Function<String,T>... fs) { return a; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test() {
+        pick(fixed(value(), s -> 1));
+        pick(tail(value(), s -> 1, s -> 1));
+        pick(tail(value(), s -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("wildcard-varargs-lambda", &[("Test.java", source)], &[]);
+    assert!(errors.contains("Test.java:10:13: compiler.err.cant.apply.symbol"), "{errors}");
+    assert!(errors.contains("1 error"), "{errors}");
+    compare_plain_callback_error("wildcard-varargs-lambda-plain", source);
+}

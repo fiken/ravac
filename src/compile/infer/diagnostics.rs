@@ -11,6 +11,25 @@ pub(in crate::compile) struct PlainBounds {
     pub suffix: String,
 }
 
+impl<'e> Solver<'_, '_, 'e> {
+    // Reconstruct the argument bounds before checking the wildcard.
+    // A trailing array may match in fixed arity, and a lambda result
+    // can still constrain the invocation after arity selection.
+    fn wildcard_arguments(
+        &mut self, ctx: &Context<'_, '_>, args: &'e [Expr], params: &[Type], varargs: bool,
+    ) -> Option<()> {
+        if varargs {
+            self.lift_method_arguments(ctx, args, params, 0..self.vars.len(), true, |_, _, _| {})?;
+            self.reduce_deferred(ctx)?;
+        } else {
+            for (arg, param) in args.iter().zip(params) {
+                self.argument(ctx, arg, param)?;
+            }
+        }
+        Some(())
+    }
+}
+
 impl<'c, 'l> Solver<'c, 'l, '_> {
     // javac folds the inferred upper bounds before the declared ones. If
     // an unrelated bound formed an intersection with the target, closure
@@ -4853,14 +4872,14 @@ fn invocation_issue_for_target(
     // A branch probe that collects diagnostics checks the original
     // operands before they are replaced with saved argument values.
     if (!ctx.probing_types || ctx.diagnostics.is_some()) && wildcarded(target) && ivar(&result).is_some()
-        && args.len() == params.len()
+        && (args.len() == params.len() || method.flags & VARARGS != 0)
         && args.iter().any(|arg| nested_calls(arg, 0))
         && !args.iter().any(|arg| nested_calls(arg, 1))
     {
         // Applicability alone may leave a recursive variable unresolved.
         // Check the target before discarding the lifted argument bounds.
         let mut trial = solver.clone();
-        if args.iter().zip(&params).all(|(arg, param)| trial.argument(ctx, arg, param).is_some())
+        if trial.wildcard_arguments(ctx, args, &params, method.flags & VARARGS != 0).is_some()
             && trial.return_compatible(&result, target).is_ok()
             && let Some(reason) = trial.wildcard_intersection_error(target)
         {
@@ -5027,9 +5046,7 @@ pub(in crate::compile) fn plain_target_failure(
     let MethodType { result, params, .. } = solver.method_type(method.owner, receiver, method)?;
     let nested = args.iter().any(|a| nested_calls(a, 0));
     if nested {
-        for (arg, param) in args.iter().zip(&params) {
-            solver.argument(ctx, arg, param)?;
-        }
+        solver.wildcard_arguments(ctx, args, &params, method.flags & VARARGS != 0)?;
     }
     solver.return_compatible(&result, target).ok()?;
     let (i, mut values) = solver.wildcard_intersection(target, true)?;
