@@ -5393,9 +5393,11 @@ class Test {
     static <X extends Number & Comparable<X>> X value() { return null; }
     static <I> I id(I x) { return x; }
     static <A> A[] make(Supplier<A> f) { return null; }
+    static <A> A[] map(java.util.function.Function<String,A> f) { return null; }
     static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
     static class Numbers<U> extends java.util.ArrayList<Number> {}
     static class Integers<U> extends java.util.ArrayList<Integer> {}
+    double s;
     void test(boolean flag, List<Number> numbers, List<Integer> integers,
               Numbers<Integer> fixedNumbers, Integers<Number> fixedIntegers, List<Object> objects) {
         hold(value(), flag ? make(() -> 1) : null, numbers);
@@ -5406,6 +5408,9 @@ class Test {
         hold(value(), flag ? make(() -> 1) : null, objects);
         hold(value(), flag ? make(() -> "value") : null, objects);
         hold(value(), flag ? make(() -> null) : null, objects);
+        hold(value(), flag ? map(s -> 1) : null, objects);
+        hold(value(), flag ? map(s -> s) : null, objects);
+        hold(value(), flag ? map(s -> null) : null, objects);
     }
 }
 "#;

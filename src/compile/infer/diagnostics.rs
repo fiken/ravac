@@ -5296,6 +5296,10 @@ pub(in crate::compile) fn array_argument_conflict(
         }
         solver.argument(ctx, arg, param)?;
     }
+    let deferred_expr = match solver.deferred.as_slice() {
+        [node] => Some((node.expr, node.formal.clone())),
+        _ => None,
+    };
     let deferred = !solver.deferred.is_empty();
     if let Some(mut failure) = recursive_sibling {
         // A callback checked during applicability contributes its own
@@ -5317,13 +5321,26 @@ pub(in crate::compile) fn array_argument_conflict(
     }
     // The uninstantiated recursive result is checked before the list.
     // A proper callback result is a lower bound of the fresh component.
-    if rejected && !deferred && from == required && prefix.len() == 2
+    if rejected != deferred && from == required && prefix.len() == 2
         && ivar(&inputs[0]) == Some(0) && solver.vars.len() >= 3
         && solver.vars[1].recursive_upper(1) && solver.vars[1].lower.is_empty()
         && solver.vars[1].eq.is_empty() && solver.vars[1].upper.contains(&inference(0))
         && solver.vars[2].upper.contains(&inference(0))
         && solver.vars[2].lower.iter().any(|t| proper(t) && *t != Type::Null)
     {
+        if deferred {
+            let (Expr::Lambda(lambda), formal) = deferred_expr? else { return None };
+            let (_, inputs, _) = ctx.functional_signature(&formal).ok()?;
+            let mut pool = Pool::default();
+            let mut probe = ctx.type_probe(&mut pool);
+            for (name, param) in lambda.params.iter().zip(&inputs) {
+                probe.declare(name, param).ok()?;
+            }
+            let LambdaBody::Value(body) = &lambda.body else { return None };
+            let name = format!("{}2.{}", crate::syntax::FRESH_VARIABLE, solver.vars[2].name);
+            let fresh = Type::Variable(name.into(), object().into());
+            return solver.deferred_array_mismatch(ctx, 2, &fresh, probe.evidence(&body.expr)?, true);
+        }
         let raw = solver.lifted_lower_error(2, 1);
         let plain = if ctx.diagnostics.is_none() {
             let ty = ctx.diagnostic_standalone_type(&prefix[0]).or_else(|| ctx.evidence(&prefix[0]))?;
@@ -5384,27 +5401,7 @@ pub(in crate::compile) fn array_argument_conflict(
                 return Some((raw, ArrayConflict::Deferred(text)));
             }
             if deferred {
-                let actual = ctx.evidence(input)?;
-                let raw = format!(
-                    "(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {}, {name}))",
-                    lifted.show(&actual)
-                );
-                let mut text = String::new();
-                if ctx.diagnostics.is_none() {
-                    let origins = lifted.origins.as_ref()?;
-                    let owner = origins.first()?.1;
-                    let scope = origins.iter().find(|(r, _)| r.contains(&i))?.1;
-                    let mut clauses = WhereClauses::default();
-                    clauses.formals(ctx.classes, scope);
-                    let required = clauses.plain_fresh(ctx.classes, &fresh, 0, owner);
-                    clauses.label_fresh_bounds(scope);
-                    let label = clauses.plain_name(name, scope)?;
-                    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
-                    let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&actual), printer.print(&required));
-                    let reason = crate::messages::msg!("compiler.misc.infer.no.conforming.assignment.exists", label, detail);
-                    text = crate::messages::msg!("compiler.err.prob.found.req", reason) + &clauses.render_plain(ctx.classes);
-                }
-                return Some((raw, ArrayConflict::Deferred(text)));
+                return lifted.deferred_array_mismatch(ctx, i, &fresh, ctx.evidence(input)?, false);
             }
             if !linked {
                 let raw = lifted.lifted_lower_error(i, 1);
@@ -5454,6 +5451,36 @@ fn array_argument_mismatch(ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, f
 // bound from a sibling wildcard. Follow X <: A <: T from the callback
 // result through the array component to the contravariant argument.
 impl Solver<'_, '_, '_> {
+    fn deferred_array_mismatch(
+        &self, ctx: &Context<'_, '_>, i: usize, fresh: &Type, actual: Type, lambda_result: bool,
+    ) -> Option<(String, ArrayConflict)> {
+        let name = &self.vars[i].name;
+        let mut detail = format!("(compiler.misc.inconvertible.types: {}, {name})", self.show(&actual));
+        if lambda_result {
+            detail = format!("(compiler.misc.incompatible.ret.type.in.lambda: {detail})");
+        }
+        let raw = format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, {detail})");
+        let mut text = String::new();
+        if ctx.diagnostics.is_none() {
+            let origins = self.origins.as_ref()?;
+            let owner = origins.first()?.1;
+            let scope = origins.iter().find(|(r, _)| r.contains(&i))?.1;
+            let mut clauses = WhereClauses::default();
+            clauses.formals(self.classes, scope);
+            let required = clauses.plain_fresh(self.classes, fresh, 0, owner);
+            clauses.label_fresh_bounds(scope);
+            let label = clauses.plain_name(name, scope)?;
+            let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
+            let mut detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&actual), printer.print(&required));
+            if lambda_result {
+                detail = crate::messages::msg!("compiler.misc.incompatible.ret.type.in.lambda", detail);
+            }
+            let reason = crate::messages::msg!("compiler.misc.infer.no.conforming.assignment.exists", label, detail);
+            text = crate::messages::msg!("compiler.err.prob.found.req", reason) + &clauses.render_plain(self.classes);
+        }
+        Some((raw, ArrayConflict::Deferred(text)))
+    }
+
     pub(super) fn array_upper_conflict(&self, params: &[Type], args: &[Expr]) -> Option<Rejection> {
         if self.vars.len() != 3 || !wildcard_array_inputs(params, args) { return None; }
         let parent = &self.vars[0];
