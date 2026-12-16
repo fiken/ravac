@@ -2303,3 +2303,29 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn nested_branch_frames_keep_the_enclosing_stack_and_switch_targets() {
+    let mut expression = "-1".to_owned();
+    for i in 0..64 {
+        expression = format!("x == {i} ? (switch (x) {{ case 0 -> 0; default -> {i}; }}) : ({expression})");
+    }
+    let source = r#"package demo;
+public class Main {
+    static int sum(int x, int y) { return x + y; }
+    static int lookup(int x) {
+        try {
+            return sum(7, EXPRESSION);
+        } catch (Exception e) {
+            return -2;
+        }
+    }
+    public static void main(String[] args) {
+        for (int x = -1; x <= 64; x++) {
+            if (lookup(x) != 7 + (x < 64 ? x : -1)) throw new AssertionError(x);
+        }
+        System.out.println("ok");
+    }
+}"#.replace("EXPRESSION", &expression);
+    assert_eq!(compare_program("nested-branch-frames", &source), b"ok\n");
+}

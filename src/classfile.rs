@@ -323,6 +323,24 @@ pub struct Code {
     last_op: Option<usize>,
 }
 
+#[test]
+fn append_keeps_the_existing_frame_at_a_shared_boundary() {
+    for count in [2, 32, 64] {
+        let mut outer = Code::default();
+        outer.op(0, 0);
+        let join = outer.mark(vec![Type::Int]);
+        let mut inner = Code::default();
+        for _ in 0..count {
+            inner.mark(vec![Type::Long]);
+            inner.op(0, 0);
+        }
+        outer.append_expression(inner).unwrap();
+        assert_eq!(outer.frames.len(), count);
+        assert_eq!(outer.frames[&join].locals, [Type::Int]);
+        assert_eq!(outer.frames[&(join + count - 1)].locals, [Type::Long]);
+    }
+}
+
 impl Code {
     pub fn set_read_type(&mut self, ty: Type) {
         self.read = Some((self.position(), ty));
@@ -389,13 +407,28 @@ impl Code {
                 .ok_or("record pattern outside its region")?
                 .extend(ranges.into_iter().map(|(s, e)| (s + base, e + base)));
         }
-        for (pc, mut frame) in expression.frames {
+        // Bulk loading avoids a tree search per frame in deep expressions.
+        // Rebuild only when the incoming map dominates the cost, so a
+        // sequence of small appends cannot keep rebuilding a large map.
+        let bulk = expression.frames.len() >= 32 && self.frames.len() <= expression.frames.len() / 4
+            && self.frames.last_key_value().is_none_or(|(&pc, _)| pc <= base);
+        let skip_join = bulk && self.frames.contains_key(&base) && expression.frames.contains_key(&0);
+        let frames = expression.frames.into_iter().map(|(pc, mut frame)| {
             frame.relocate(|at| at + base);
             // Exception dispatch clears the operand stack.
-            if !entries.contains(&pc) && !expression.attached {
+            if !self.held.is_empty() && !expression.attached && !entries.contains(&pc) {
                 frame.held.splice(0..0, self.held.iter().cloned());
             }
-            self.frames.entry(base + pc).or_insert(frame);
+            (base + pc, frame)
+        });
+        if bulk {
+            // The maps are ordered and can only overlap at the join.
+            // Retain the enclosing frame there, as with or_insert below.
+            self.frames = std::mem::take(&mut self.frames).into_iter()
+                .chain(frames.skip(usize::from(skip_join)))
+                .collect();
+        } else {
+            for (pc, frame) in frames { self.frames.entry(pc).or_insert(frame); }
         }
         for (pc, mut frame) in expression.wide_frames {
             frame.relocate(|at| at + base);
