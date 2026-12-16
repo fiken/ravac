@@ -790,6 +790,8 @@ struct Context<'a, 'p> {
     /// A generic invocation checks an argument against a fixed formal.
     /// The enclosing inference cannot supply a target variable for this argument.
     fixed_generic_argument: bool,
+    /// The array component may still depend on another method variable.
+    dependent_array_target: bool,
     // A generic overload can supply further bounds on a nested callback.
     generic_overload: bool,
     loose_applicability: bool,
@@ -979,6 +981,7 @@ impl<'a, 'p> Context<'a, 'p> {
             argument_call: None,
             argument_selector: None,
             fixed_generic_argument: false,
+            dependent_array_target: false,
             generic_overload: false,
             loose_applicability: false,
             thrown: None,
@@ -2541,7 +2544,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
-        (self.fixed_generic_argument, self.generic_overload).hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.dependent_array_target).hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -10159,6 +10162,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         probe.fixed_generic_argument = self.fixed_generic_argument;
+        probe.dependent_array_target = self.dependent_array_target;
         probe.generic_overload = self.generic_overload;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.

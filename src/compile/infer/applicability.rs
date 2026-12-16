@@ -3704,7 +3704,10 @@ pub(super) fn argument_target_uncached(
                 && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e|
                     specificity::all_results(e, &mut |r| !poly_argument(ctx, r)
                         && !matches!(r, Expr::Name(n, _) if l.params.contains(n))))));
-    let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
+    // Object[] leaves the component of a nested array factory open.
+    // A narrower component may still constrain the supplier via siblings.
+    let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
+            || !ctx.dependent_array_target && matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _))) if is_object(t)))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
         || implicit_lambda(arg) && target.is_some()

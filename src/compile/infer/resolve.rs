@@ -65,6 +65,43 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         set
     }
 
+    // In gather(factory(), integerArray), the factory may return A[]
+    // where A depends on a recursive result X. Resolve that cycle before
+    // the concrete sibling fixes the enclosing variable to Integer[].
+    fn array_component_cycle(&self, a: usize, remaining: &[usize]) -> Option<usize> {
+        let var = &self.vars[a];
+        if !var.lower.iter().all(|t| matches!(t, Type::Array(..))) || !var.upper.iter().all(is_object) {
+            return None;
+        }
+        var.lower.iter().find_map(|bound| {
+            let Type::Array(t, _) = bound else { return None };
+            let i = ivar(t)?;
+            let component = &self.vars[i];
+            if i == a || !remaining.contains(&i) || component.lower.len() != 1
+                || !component.upper.iter().all(is_object)
+            {
+                return None;
+            }
+            let recursive = ivar(&component.lower[0])?;
+            let result = &self.vars[recursive];
+            if !result.recursive_upper(recursive) {
+                return None;
+            }
+            // An inherited lower bound still needs the constraints from
+            // its original parameter, such as V in <T, V extends T>.
+            if remaining.iter().any(|&v| self.declared_parent(v) == Some(a)
+                && self.vars[v].lower.contains(bound))
+            {
+                return None;
+            }
+            let fits = var.lower.iter().any(|t| {
+                matches!(t, Type::Array(c, _) if proper(c)
+                    && result.upper.iter().filter(|u| proper(u)).all(|u| self.assignable(c, u)))
+            });
+            (fits && self.closed_cycle(i, remaining)).then_some(i)
+        })
+    }
+
     /// Every unresolved dependency of a must also reach a. Paths back
     /// may pass through resolved variables, so reverse the full graph once.
     fn closed_cycle(&self, a: usize, remaining: &[usize]) -> bool {
@@ -1080,6 +1117,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .copied()
                             .find(|&a| self.vars[a].lower.iter().any(proper))
                             .map(|a| {
+                                if let Some(i) = self.array_component_cycle(a, remaining) {
+                                    return i;
+                                }
                                 if !resolve_lower_dependencies && !throws_parents.contains(&a) {
                                     return a;
                                 }

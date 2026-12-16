@@ -4086,7 +4086,12 @@ impl<'a> Context<'a, '_> {
                 &mut self.fixed_generic_argument,
                 !self.own_result && selected.is_some_and(|m| m.generic()),
             );
+            let dependent = self.dependent_array_target;
+            self.dependent_array_target = matches!(target, Type::Array(..))
+                && methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
+                    .is_some_and(|sig| sig.contains(":T")));
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            self.dependent_array_target = dependent;
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;
             self.own_result = false;

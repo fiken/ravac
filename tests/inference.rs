@@ -10153,3 +10153,59 @@ fn the_first_expanded_varargs_argument_uses_the_element_as_its_target() {
 "#;
     assert!(compare_diagnostics("first-expanded-vararg", &[("Test.java", source)], &[]).is_empty());
 }
+
+#[test]
+fn nested_array_factory_preserves_the_suppliers_target() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Supplier<A> s, A... xs) { return xs; }
+    @SafeVarargs static <T> String gather(T... xs) { return xs.getClass().getName(); }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(gather(array(() -> value()), null));
+        System.out.println(gather(switch (args.length) { case 0 -> array(() -> value()); default -> null; }, null));
+        System.out.println(gather(flag ? array(() -> value()) : null, null));
+        System.out.println(gather(array(() -> value()), new Integer[2]));
+    }
+}
+"#;
+    let output = compare_program("nested-array-supplier", source);
+    assert_eq!(output, b"[[Ljava.lang.Object;\n".repeat(4));
+}
+
+#[test]
+fn a_sibling_can_constrain_the_component_of_a_supplied_array() {
+    // Both compilers reject the call, with different diagnostics.
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Supplier<A> s, A... xs) { return xs; }
+    static <T, U extends T> T[] lock(U[] xs, java.util.List<T> list) { return xs; }
+    Object[] test(java.util.List<Object> list) { return lock(array(() -> value()), list); }
+}
+"#;
+    let w = Workspace::new("supplied-array-sibling");
+    let file = w.0.join("Test.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn array_components_with_a_declared_parent_keep_the_sibling_target() {
+    let source = r#"package demo;
+public class Main {
+    @SafeVarargs static <T, U extends T> U[] arrays(T t, U... xs) { return xs; }
+    @SafeVarargs static <T> String gather(T... xs) { return xs.getClass().getName(); }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(gather(flag ? arrays(1) : null, new Integer[2]));
+        System.out.println(gather(flag ? arrays(1) : null, new Number[2]));
+    }
+}
+"#;
+    let output = compare_program("dependent-array-component", source);
+    assert_eq!(output, b"[[Ljava.lang.Integer;\n[[Ljava.lang.Number;\n");
+}
