@@ -1428,7 +1428,7 @@ pub(in crate::compile) fn identity_overloads(
 
 // A non-overloaded <X> X id(X) lifts the inner result into the lower
 // bounds of X without adding any constraints on the callback.
-pub(super) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(in crate::compile) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     matches!(arg, Expr::Call(_, _, args, None, _) if args.len() == 1)
         && identity_signature(ctx, arg)
 }
@@ -2165,6 +2165,12 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // order. An identity wrapper can still link a repeated T to
         // the target, so only propagate through it for a fresh U.
         // Multiple factories in separate arms can jointly constrain U.
+        if fresh && ivar(&sig.params[1]) == Some(mid)
+            && matches!(arg, Expr::Call(.., Some(site)) if ctx.factory_callback_site == Some(site.arguments))
+            && dependent_callback(ctx, &args[2]) && recursive_factory(ctx, &args[0]).is_some()
+        {
+            return true;
+        }
         let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
             && simple_parent_result(ctx, lambda, result, &args[0], if wrapped { ParentCheck::Wrapped } else { ParentCheck::Selection });
         let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {

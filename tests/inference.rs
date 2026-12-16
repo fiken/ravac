@@ -435,13 +435,26 @@ public class Main {
 
     let w = Workspace::new("nested-callback-target");
     let file = w.0.join("Main.java");
-    let call = "id(call(self(), any(), x -> id(job())))";
-    for outer in ["wrap", "id"] {
-        let nested = source.replace(call, &format!("{outer}({call})"));
-        std::fs::write(&file, nested).unwrap();
+    let direct = "call(self(), any(), x -> id(job()))";
+    let wrapped = format!("id({direct})");
+    let variants = source.replace(&wrapped, direct);
+    assert_eq!(compare_program("direct-callback-target", &variants), b"gobject\nggrunnable\n");
+    let forwarded = source.replace(&wrapped, &format!("wrap({direct})"));
+    assert_eq!(compare_program("forwarded-callback-target", &forwarded), b"grunnable\nggrunnable\n");
+
+    let fixed = variants.replace("static String pick(Object x) { return \"object\"; }", "");
+    for invalid in [
+        fixed,
+        source.replace(&wrapped, &format!("wrap({wrapped})")),
+        source.replace(&wrapped, &format!("id({wrapped})")),
+    ] {
+        let line = invalid.lines().position(|s| s.contains(direct)).unwrap() + 1;
+        std::fs::write(&file, invalid).unwrap();
         for mut compiler in [common::jdk("javac"), ravac()] {
             let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
-            assert_eq!(output.status.code(), Some(1), "{outer} {output:?}");
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(errors.contains(&format!("Main.java:{line}:")), "{errors}");
         }
     }
 }

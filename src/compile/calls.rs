@@ -4471,6 +4471,25 @@ impl<'a> Context<'a, '_> {
         {
             self.factory_callback_site = Some(site.arguments);
         }
+        // With an Object fallback, selection can leave the callback's
+        // return type open. A single fixed parameter instead constrains
+        // it immediately. Only an unbounded identity preserves that choice.
+        if let [arg @ Expr::Call(_, _, inner, None, Some(site))] = args
+            && methods.len() == 2
+            && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0
+                && matches!(m.params.as_slice(), [t] if t.reference()))
+            && methods.iter().any(|m| infer::is_object(&m.params[0]))
+        {
+            match inner.as_slice() {
+                [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] =>
+                    self.factory_callback_site = Some(site.arguments),
+                [Expr::Call(_, _, nested, None, Some(call))]
+                    if matches!(nested.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
+                        && infer::identity_method(self, arg) =>
+                    self.factory_callback_site = Some(call.arguments),
+                _ => {}
+            }
+        }
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
         self.factory_callback_site = callback;
         self.generic_overload = previous;
