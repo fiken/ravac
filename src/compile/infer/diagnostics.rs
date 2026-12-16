@@ -5219,13 +5219,26 @@ pub(in crate::compile) fn array_argument_conflict(
     let from = ctx.evidence(last)?;
     let required = substitute(formal, &[Some(object())]);
     if !rejected && from != required { return None; }
-    for (arg, param) in prefix.iter().zip(inputs) {
+    let mut sibling_call = None;
+    for (index, (arg, param)) in prefix.iter().zip(inputs).enumerate() {
         // Reconstruct the failed array inference without fixing its
         // element type from a concrete sibling argument or lambda result.
         // Keep variables lifted from nested calls in declaration order.
         if ivar(param) == Some(0) || matches!(arg, Expr::Lambda(_)) {
             let mut lifted = solver.clone();
             lifted.argument(ctx, arg, param)?;
+            // A unary call with a proper lower bound (for example id(1))
+            // contributes a fresh result of its own. Keep it separate so
+            // solving the array does not prematurely choose that result.
+            if from == required && prefix.len() == 2 && index == 0 && ivar(param) == Some(0)
+                && let Expr::Call(_, _, inner, None, _) = arg
+                && lifted.vars.len() == solver.vars.len() + 1 && identity_method(ctx, arg)
+                && let v = &lifted.vars[solver.vars.len()]
+                && v.lower.iter().any(|t| proper(t) && *t != Type::Null)
+            {
+                sibling_call = Some((lifted, solver.vars.len(), &inner[0]));
+                continue;
+            }
             if lifted.vars.len() > solver.vars.len() {
                 solver = lifted;
             }
@@ -5247,6 +5260,43 @@ pub(in crate::compile) fn array_argument_conflict(
     let (failed, Bound::Upper, Bound::Upper) = trial.failure? else { return None };
     if failed == 0 || !solver.vars.get(failed)?.recursive_upper(failed) { return None; }
     if from == required && sibling && failed == 2 && solver.vars.len() == 3 {
+        if let Some((mut lifted, i, input)) = sibling_call {
+            let linked = trial.vars[failed].upper.iter().any(|t| ivar(t) == Some(0));
+            let name = &lifted.vars[i].name;
+            let upper = if deferred && linked {
+                Type::Intersection(vec![lifted.named(&inference(0)), object()])
+            } else { object() };
+            let fresh = Type::Variable(
+                format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, name).into(), upper.into(),
+            );
+            if deferred {
+                let actual = ctx.evidence(input)?;
+                let raw = format!(
+                    "(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {}, {name}))",
+                    lifted.show(&actual)
+                );
+                let mut text = String::new();
+                if ctx.diagnostics.is_none() {
+                    let origins = lifted.origins.as_ref()?;
+                    let owner = origins.first()?.1;
+                    let scope = origins.iter().find(|(r, _)| r.contains(&i))?.1;
+                    let mut clauses = WhereClauses::default();
+                    clauses.formals(ctx.classes, scope);
+                    let required = clauses.plain_fresh(ctx.classes, &fresh, 0, owner);
+                    let label = clauses.plain_name(name, scope)?;
+                    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
+                    let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&actual), printer.print(&required));
+                    let reason = crate::messages::msg!("compiler.misc.infer.no.conforming.assignment.exists", label, detail);
+                    text = crate::messages::msg!("compiler.err.prob.found.req", reason) + &clauses.render_plain(ctx.classes);
+                }
+                return Some((raw, ArrayConflict::Deferred(text)));
+            }
+            if !linked {
+                let raw = lifted.lifted_lower_error(i, 1);
+                let plain = lifted.plain_reference_bounds(i, Some(&fresh), &params, None);
+                return Some((raw, ArrayConflict::Bounds(plain)));
+            }
+        }
         let failure = solver.array_upper_reason(&params, &object(), deferred)?;
         if deferred {
             let var = &mut *trial.vars[failed];

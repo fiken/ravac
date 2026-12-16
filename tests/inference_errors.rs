@@ -5349,6 +5349,8 @@ class Test {
     static <X extends Comparable<X>> X req(X x) { return x; }
     @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
     @SafeVarargs static <A> A[] map(java.util.function.Function<String,A> f, A... xs) { return xs; }
+    static <I> I id(I x) { return x; }
+    static <I> List<I> box(I x) { return null; }
     static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
     void test(boolean flag, List<Object> objects) {
         hold(1, flag ? array(() -> value()) : null, objects);
@@ -5356,6 +5358,11 @@ class Test {
         hold(1, flag ? map(s -> value()) : null, objects);
         hold(1, flag ? map(s -> req(null)) : null, objects);
         hold(1, flag ? map(s -> req(1)) : null, objects);
+        hold(id(1), flag ? array(() -> value()) : null, objects);
+        hold(id(1), flag ? array(() -> req(null)) : null, objects);
+        hold(id(1), flag ? map(s -> value()) : null, objects);
+        hold(id(1), flag ? map(s -> req(null)) : null, objects);
+        hold(id(1), flag ? map(s -> req(1)) : null, objects);
         hold(1, missing ? map(s -> value()) : null, objects);
         hold(1, flag ? map(s -> { missing(); return value(); }) : null, objects);
     }
@@ -5363,4 +5370,7 @@ class Test {
 "#;
     compare_diagnostics("object-list-array-callback", &[("Test.java", source)], &[]);
     compare_plain_callback_error("object-list-array-callback-plain", source);
+    // A method returning List<I> does not forward I as the array element.
+    let boxed = source.replace("hold(id(1), flag ? map", "hold(box(1), flag ? map");
+    compare_diagnostics("object-list-boxed-sibling", &[("Test.java", &boxed)], &[]);
 }
