@@ -10053,3 +10053,39 @@ public class Main {
 "#;
     assert_eq!(compare_program("recursive-class-wildcard", source), b"G\n");
 }
+
+#[test]
+fn a_trailing_lambda_constrains_earlier_varargs_inputs_after_overload_selection() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Serializable & Comparable<X>> X serial() { return null; }
+    static <X extends Number & Comparable<? super X> & Runnable> X task() { return null; }
+    @SafeVarargs static <T> T tail(T a, Function<String,T>... fs) { return a; }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Comparable<?> o) { return "Comparable"; }
+    static String number(Object o) { return "Object"; }
+    static String number(Comparable<? extends Number> o) { return "Number"; }
+    static String text(Object o) { return "Object"; }
+    static String text(Comparable<? extends CharSequence> o) { return "CharSequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(tail(value(), s -> 1)));
+        System.out.println(number(switch (args.length) {
+            case 0 -> tail(value(), s -> 1);
+            default -> null;
+        }));
+        System.out.println(text(tail(serial(), s -> "s")));
+        System.out.println(pick(switch (args.length) {
+            case 0 -> tail(task(), s -> 1);
+            default -> null;
+        }));
+    }
+}
+"#;
+    assert_eq!(
+        compare_program("varargs-lambda-input", source),
+        b"Comparable\nObject\nObject\nObject\n"
+    );
+}

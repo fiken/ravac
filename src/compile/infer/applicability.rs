@@ -425,29 +425,50 @@ impl Solver<'_, '_, '_> {
         })
     }
 
+    // A lifted variable with a recursive interface bound may still
+    // acquire a concrete lower bound from a nested invocation.
+    fn check_lifted_interface(
+        &self, target: &Type, name: &str, var: &Var, index: usize, bound: &Type,
+    ) -> bool {
+        let Some(owner) = target.declared_name() else { return false };
+        if !self.classes.get(owner).is_ok_and(|class| class.flags & INTERFACE != 0) {
+            return false;
+        }
+        if self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0) {
+            return true;
+        }
+        if self.deferred.iter().any(|d| lambda_returns(d.expr, has_implicit_call_result)) {
+            return false;
+        }
+        // An additional upper bound after this interface leaves an
+        // intersection to check even without a deferred result.
+        if index + 1 < var.declared_upper_count {
+            return true;
+        }
+        self.deferred.iter().any(|d| implicit_lambda(d.expr))
+            && (matches!(bound.direct_arguments(), [Type::Super(_)])
+                || matches!(target.direct_arguments(), [Type::Extends(upper)]
+                    if !self.assignable(bound, upper) && var.upper.iter().take(index).all(|ty| {
+                        ty.declared_name().is_some_and(|n| n != name
+                            && self.classes.get(n).is_ok_and(|class| class.flags & INTERFACE != 0))
+                    })))
+    }
+
     // javac checks the inferred wildcard against an inherited bound.
     // For a lifted result, an intersection can also retain the wildcard
     // instead of the first declared parameterization. A concrete sibling
     // can fix the type before that happens.
     fn incompatible_wildcard(&self, start: usize, target: &Type) -> bool {
-        let class_bound = match target.direct_arguments() {
-            [Type::Extends(upper)] if !is_object(upper) => match &**upper {
-                Type::Object(name) => Some(name),
-                _ => None,
-            },
+        let upper = match target.direct_arguments() {
+            [Type::Extends(upper)] if !is_object(upper) => upper.declared_name(),
             _ => None,
         };
-        (class_bound.is_some() || matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard)))
+        (upper.is_some() || matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard)))
             && self.repeats_bound(start, target, |i, var, index, bound, same| {
                 let links = || var.upper.iter().filter_map(ivar);
-                if let Some(name) = class_bound {
-                    // A class upper bound constrains a lifted recursive result
-                    // during overload selection, before deferred lambda results.
+                if let Some(name) = upper {
                     if !same || links().next().is_none() || !var.recursive_upper(i)
-                        || !target.declared_name().is_some_and(|n| {
-                            self.classes.get(n).is_ok_and(|class| class.flags & INTERFACE != 0)
-                        })
-                        || !self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0)
+                        || !self.check_lifted_interface(target, name, var, index, bound)
                     {
                         return false;
                     }
@@ -2870,6 +2891,20 @@ pub(super) fn arguments_applicable<'e>(
                 }
                 Some(())
             });
+            if let Expr::Switch(switch) = arg
+                && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Wildcard])
+                && ctx.has_nested_callback(arg)
+                && let Some(scopes) = BranchScopes::collect(ctx, arg)
+                && specificity::switch_results(switch).into_iter().any(|arm| {
+                    matches!(arm, Expr::Call(_, _, _, None, _)) && scopes.with_scope(ctx, arm, |ctx| {
+                        let mut probe = solver.clone();
+                        probe.lifted_argument(ctx, arm, formal).is_some()
+                            && probe.incompatible_wildcard(solver.vars.len(), formal)
+                    })
+                })
+            {
+                return Some(false);
+            }
             if lifted == Some(None)
                 || lifted.is_some()
                     && (attempt.wildcard_intersection(formal, false).is_some()
@@ -3572,6 +3607,11 @@ pub(super) fn argument_target_uncached(
     let expanded = varargs
         && force_expanded.unwrap_or_else(|| {
             total != params.len() || index + 1 >= params.len() && (poly(arg) || branch_lambda)
+                // A trailing lambda cannot target the array. Use its element
+                // type for earlier arguments too, unless a nested invocation
+                // still needs the surrounding target to infer its result.
+                || args.last().is_some_and(|last| matches!(last, Expr::Lambda(_))
+                    && !lambda_returns(last, has_implicit_call_result))
         });
     let component = match params.last() {
         Some(Type::Array(c, _)) if expanded => Some((**c).clone()),

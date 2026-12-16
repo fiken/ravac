@@ -5184,3 +5184,23 @@ class Test {
     compare_diagnostics("selected-supplier", &[("Test.java", source)], &[]);
     compare_plain_callback_error("selected-supplier-plain", source);
 }
+
+#[test]
+fn a_null_lambda_result_leaves_the_recursive_varargs_input_open() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T fixed(T a, java.util.function.Function<String,T> f) { return a; }
+    @SafeVarargs static <T> T tail(T a, java.util.function.Function<String,T>... fs) { return a; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test() {
+        pick(fixed(value(), s -> 1));
+        pick(tail(value(), s -> 1));
+        pick(tail(value(), s -> 1, s -> 1));
+        pick(tail(value(), s -> null));
+    }
+}
+"#;
+    compare_diagnostics("varargs-lambda-null", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("varargs-lambda-null-plain", source);
+}
