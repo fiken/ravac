@@ -429,10 +429,14 @@ public class Main {
         System.out.println(pick(id(call(job(), any(), x -> any()))));
         System.out.println(pick(id(call(job(), any(), x -> id(self())))));
         System.out.println(pick(id(call(job(), any(), x -> flag ? id(self()) : null))));
+        System.out.println(pick(id(call(job(), any(), x -> {
+            if (flag) return id(self());
+            return null;
+        }))));
     }
 }"#;
     assert_eq!(compare_program("array-overload-recursive-callback", source),
-        b"runnable\nrunnable\nrunnable\nrunnable\nrunnable\nrunnable\n");
+        b"runnable\n".repeat(7));
 }
 
 #[test]

@@ -1974,7 +1974,11 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     if matches!(mode, ChainSite::ArrayTarget) {
         let [first, Expr::Call(..), _] = args.as_slice() else { return false };
         let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false };
-        let results = specificity::lambda_results(lambda);
+        let mut results = specificity::lambda_results(lambda);
+        // A separate return null supplies no bounds, just like the null
+        // arm of a conditional. Keep the other return paths independent.
+        let multiple = results.len() > 1;
+        if multiple { results.retain(|r| !matches!(r, Expr::Null)); }
         let [result] = results.as_slice() else { return false };
         // A common recursive upper bound constrains both inputs to U.
         // The array target cannot implement that bound. Independent
@@ -1986,7 +1990,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if specificity::all_results(result, &mut |part| {
             !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
         }) {
-            return simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
+            return !multiple && simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
         }
         let Some(Expr::Call(None, wrapper, items, None, _)) = sole_non_null_result(result) else { return false };
         let [child] = items.as_slice() else { return false };
@@ -2001,12 +2005,12 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             && array_identity_signatures(ctx, owner.as_ref(), &candidates)
             // In a conditional the fixed overload can change the result
             // type independently of the argument. Only forward identities.
-            && (matches!(result, Expr::Call(..))
+            && (!multiple && matches!(result, Expr::Call(..))
                 || candidates.iter().all(|m| m.generic() || m.params.as_slice() == std::slice::from_ref(&m.result)))
         {
             return true;
         }
-        return input.vars[0].upper.iter().any(|a| {
+        return !multiple && input.vars[0].upper.iter().any(|a| {
             a.declared_name().is_some_and(|name| !proper(a)
                 && element.vars[0].upper.iter().any(|b| !proper(b) && b.declared_name() == Some(name)))
         }) && simple_parent_result(ctx, lambda, result, first, ParentCheck::Target);
