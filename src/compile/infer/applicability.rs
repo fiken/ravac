@@ -1531,6 +1531,18 @@ pub(in crate::compile) fn recursive_identity_call(
         && factory_variable(ctx, child, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
 }
 
+// For <X extends F<X>, Y extends X> X make(), Y has no lower bound.
+// Resolving Y together with a standalone identity parameter can reject
+// the only applicable overload. No array implements F<X>.
+pub(in crate::compile) fn dependent_identity_argument(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [arg @ Expr::Call(None, _, inner, None, _)] = args else { return false };
+    inner.is_empty() && array_identity_signatures(ctx, receiver, methods)
+        && factory_variable(ctx, arg, FactoryPosition::Element)
+            .is_some_and(|f| f.vars.len() == 2 && f.vars[0].recursive_upper(0))
+}
+
 fn array_identity_signatures(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
 ) -> bool {
@@ -2035,10 +2047,11 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let [child] = items.as_slice() else { return false };
         let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };
         let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
-        // A recursive factory cannot supply an array. Its generic
-        // identity overload forwards the single fresh variable unchanged.
-        if element.vars.len() == 1
-            && input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
+        // With a dependent factory variable, only forward through
+        // the callback when the input shares every recursive upper bound.
+        if input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
+            && (element.vars.len() == 1 || element.vars[0].upper.iter()
+                .all(|a| proper(a) || input.vars[0].upper.contains(a)))
             && isolated_callback(lambda, result)
             && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
             && array_identity_signatures(ctx, owner.as_ref(), &candidates)

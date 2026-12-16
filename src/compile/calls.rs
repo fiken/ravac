@@ -6077,6 +6077,11 @@ impl<'a> Context<'a, '_> {
                 } else { resolution };
                 match infer::candidate_applicable(self, method, receiver, args, phase, resolution) {
                     Some(true) => applicable.push(i),
+                    Some(false) if phase == Phase::Strict && method.generic()
+                        && infer::dependent_identity_argument(self, receiver, methods, args) =>
+                    {
+                        applicable.push(i);
+                    }
                     Some(false) => {}
                     None => {
                         if infer::debug() {
