@@ -10137,3 +10137,19 @@ public class Main {
 "#;
     assert_eq!(compare_program("object-varargs-callback", source), b"1\n1\n2\n");
 }
+
+#[test]
+fn the_first_expanded_varargs_argument_uses_the_element_as_its_target() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T series(T... ts) { return null; }
+    static void pick(Comparable<? super Integer> t) {}
+    static void pick(Object t) {}
+    void test(boolean flag) {
+        pick(series(flag ? value() : null, null));
+        pick(series(null, flag ? value() : null));
+    }
+}
+"#;
+    assert!(compare_diagnostics("first-expanded-vararg", &[("Test.java", source)], &[]).is_empty());
+}

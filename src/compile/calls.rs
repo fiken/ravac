@@ -3823,6 +3823,9 @@ impl<'a> Context<'a, '_> {
             }
             // Trailing variable-arity arguments take the element type.
             let (param, declared) = match (m.params.get(index), m.method.params.get(index)) {
+                (Some(Type::Array(param, _)), Some((_, Type::Array(declared, _))))
+                    if m.flags & VARARGS != 0 && index + 1 == m.params.len()
+                        && args.len() > m.params.len() => (&**param, &**declared),
                 (Some(param), Some((_, declared))) => (param, declared),
                 _ if m.flags & VARARGS != 0 => match (m.params.last(), m.method.params.last()) {
                     (Some(Type::Array(param, _)), Some((_, Type::Array(declared, _)))) => {
