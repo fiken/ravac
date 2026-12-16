@@ -766,7 +766,28 @@ fn invocation(
             }
         }
     }
-    let values = target_values.or_else(|| solver.solve())?;
+    let mut values = target_values.or_else(|| solver.solve())?;
+    // When the only component inferred for a returned varargs array is
+    // fresh, javac reifies the array using its target. Keep the declared
+    // constraints of the component, including secondary interface bounds.
+    if expanded && target_error.is_none() && params.last() == Some(&result_type)
+        && let Type::Array(element, _) = &result_type
+        && let Some(i) = ivar(element)
+        && solver.vars[i].upper.iter().take(solver.vars[i].declared_upper_count).all(|t| {
+            is_object(t) || ivar(t).is_some_and(|j| {
+                solver.vars[j].upper.iter().take(solver.vars[j].declared_upper_count).all(is_object)
+            })
+        })
+        && let Some(Type::Array(component, _)) = target
+        && !component.contains_variable(&|_| true)
+        && let ty @ Type::Variable(name, _) = &values[i]
+        && name.starts_with(crate::syntax::FRESH_VARIABLE)
+        && solver.assignable(ty, component)
+        && solver.vars[i].upper.iter().skip(solver.vars[i].declared_upper_count)
+            .all(|bound| solver.assignable(component, &Solver::apply(bound, &values)))
+    {
+        values[i] = (**component).clone();
+    }
     unchecked_bounds |= solver.unchecked_bounds;
     if unchecked || unchecked_bounds {
         let mut inferred: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();

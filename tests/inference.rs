@@ -10312,3 +10312,31 @@ public class Main {
 "#;
     assert!(compare_diagnostics("nested-recursive-varargs", &[("Guard.java", guard)], &[]).is_empty());
 }
+
+#[test]
+fn fresh_varargs_array_uses_the_target_component_at_runtime() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T extends Object & java.io.Serializable> T[] serial(T... xs) { return xs; }
+    static <X extends Number & Comparable<X>> java.util.List<X> nums() { return null; }
+    @SafeVarargs static <T> T[] limited(java.util.List<? super T> list, T... xs) { return xs; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] array(A... values) { return values; }
+    @SafeVarargs static <K,V extends K> K outer(V v, K... ks) { return v; }
+    public static void main(String[] args) {
+        Object[] objects = array(num());
+        Number[] numbers = array(num());
+        java.io.Serializable[] serializable = array(num());
+        Integer[] integers = array(num());
+        Object[] bounded = serial(value());
+        Object[] constrained = limited(nums());
+        Object nested = outer(array(num()), new Integer[2]);
+        for (Object value : new Object[]{objects, numbers, serializable, integers, bounded, constrained, nested}) {
+            System.out.println(value.getClass().getComponentType().getName());
+        }
+    }
+}"#;
+    let output = compare_program("fresh-varargs-array-target", source);
+    assert_eq!(output, b"java.lang.Object\njava.lang.Number\njava.io.Serializable\njava.lang.Integer\njava.io.Serializable\njava.lang.Number\njava.lang.Object\n");
+}
