@@ -4162,6 +4162,8 @@ pub(in crate::compile) fn unsolvable_callbacks(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::compile) enum CallbackCheck {
     UpperBounds,
+    NestedResult,
+    StandaloneResult,
     Selected,
     FixedArity,
 }
@@ -4181,7 +4183,12 @@ pub(in crate::compile) fn callback_failure(
         return None;
     }
     let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), upper_only);
-    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    // A poly result may still acquire an upper bound from the invocation
+    // context. Leave that check to inference with the actual target.
+    if check == CallbackCheck::NestedResult && !proper(&result) {
+        return None;
+    }
     let own = solver.vars.len();
     let (mut solver, params, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;
     if check == CallbackCheck::FixedArity && (expanded || solver.deferred.is_empty()) {
@@ -4193,11 +4200,27 @@ pub(in crate::compile) fn callback_failure(
             nodes.push(Deferred::outer(arg, param));
         }
     }
-    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), !upper_only)?;
+    let nested = matches!(check, CallbackCheck::NestedResult | CallbackCheck::StandaloneResult);
+    let check_upper = upper_only || nested;
+    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), !check_upper)?;
     if failed.is_empty() && solver.solve().is_some()
-        || upper_only && (!failed.is_empty() || !solver.uninferred_upper)
+        || check_upper && (!failed.is_empty() || !solver.uninferred_upper)
     {
         return None;
+    }
+    if nested {
+        let (failed, ..) = solver.failure?;
+        if failed < own {
+            return None;
+        }
+        // The callback's result inherits the outer targets before its
+        // immediate target. Preserve that order in the diagnostic, which
+        // otherwise prints inferred bounds newest first.
+        let var = &mut *solver.vars[failed];
+        let links = var.upper.iter().rev().take_while(|t| ivar(t).is_some()).count();
+        if links > 1 {
+            var.upper.reverse_from(var.upper.len() - links);
+        }
     }
     if check == CallbackCheck::FixedArity {
         // Only the nested invocation's failure against the array is final
@@ -4209,7 +4232,7 @@ pub(in crate::compile) fn callback_failure(
     }
     let raw = solver.failure_message()?;
     let plain = if ctx.diagnostics.is_none() {
-        let clauses = if !upper_only {
+        let clauses = if !check_upper {
             solver.trace.as_mut()?.methods = solver.origins.take()?;
             solver.failure_clauses_with_labels(true)
         } else {

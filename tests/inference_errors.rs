@@ -5222,3 +5222,26 @@ fn failed_wildcard_selection_reports_each_nested_invocation_once() {
     compare_diagnostics("nested-wildcard-branches", &[("Test.java", source)], &[]);
     compare_plain_callback_error("nested-wildcard-branches-plain", source);
 }
+
+#[test]
+fn recursive_lambda_results_keep_the_enclosing_calls_bounds() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <T> void take(T[]... xs) {}
+    static <T> void pair(T[] a, T[] b) {}
+    @SafeVarargs static <T> T pick(T[]... xs) { return null; }
+    Integer targeted() { return pick(array(s -> value()), null); }
+    void test() {
+        take(array(s -> value()), null);
+        pair(array(s -> value()), null);
+        Object o = pick(array(s -> value()), null);
+        var v = pick(array(s -> value()), null);
+        take(array(s -> 1), null);
+        take(array(s -> Test.<Integer>value()), null);
+    }
+}
+"#;
+    compare_diagnostics("recursive-array-result", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-array-result-plain", source);
+}

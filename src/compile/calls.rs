@@ -4439,7 +4439,7 @@ impl<'a> Context<'a, '_> {
             _ => args,
         };
         if let [method] = &*methods
-            && self.report_fixed_varargs_failure(method, receiver.ty(), original)?
+            && self.report_callback_bounds_failure(method, receiver.ty(), original, context)?
         {
             return Ok(None);
         }
@@ -4524,27 +4524,38 @@ impl<'a> Context<'a, '_> {
         Ok(selected.map(|call| call.attach(methods)))
     }
 
-    // A varargs declaration can apply in fixed arity before deferred
-    // lambda results are checked (JLS 15.12.2.2, 18.5.2.2). A failure at
-    // that point does not make the expanded invocation available.
-    fn report_fixed_varargs_failure(
+    fn report_callback_bounds_failure(
         &mut self,
         method: &Candidate<'a>,
         receiver: Option<&Type>,
         args: &[Expr],
+        context: CallContext,
     ) -> Result<bool> {
-        if method.flags & VARARGS != 0
+        if !self.pool.emitting || self.probing_types || !method.generic() {
+            return Ok(false);
+        }
+        let Some(paren) = self.call_parens.last().copied().flatten() else { return Ok(false) };
+        // A varargs declaration can apply in fixed arity before deferred
+        // lambda results are checked (JLS 15.12.2.2, 18.5.2.2). A failure at
+        // that point does not make the expanded invocation available.
+        let fixed = method.flags & VARARGS != 0
             && args.len() == method.method.params.len()
-            && self.pool.emitting
-            && !self.probing_types
-            && let Some((last, prefix)) = args.split_last()
-            && self.has_nested_callback(last)
-            && !prefix.iter().any(|arg| infer::poly(arg) || self.has_nested_callback(arg))
-            && let Some(paren) = self.call_parens.last().copied().flatten()
-            && let Some((reason, plain)) = infer::callback_failure(
-                self, method, receiver, args, infer::CallbackCheck::FixedArity,
-            )
-        {
+            && args.split_last().is_some_and(|(last, prefix)| {
+                self.has_nested_callback(last)
+                    && !prefix.iter().any(|arg| infer::poly(arg) || self.has_nested_callback(arg))
+            });
+        let check = if fixed {
+            infer::CallbackCheck::FixedArity
+        } else if args.iter().any(|arg| self.has_nested_callback(arg)) {
+            match context {
+                CallContext::Target(t) if infer::is_object(t) => infer::CallbackCheck::StandaloneResult,
+                CallContext::LocalInitializer | CallContext::Discard => infer::CallbackCheck::StandaloneResult,
+                _ => infer::CallbackCheck::NestedResult,
+            }
+        } else {
+            return Ok(false);
+        };
+        if let Some((reason, plain)) = infer::callback_failure(self, method, receiver, args, check) {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(plain) = plain {
                 let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
@@ -4605,7 +4616,7 @@ impl<'a> Context<'a, '_> {
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
             if ambiguous.is_none()
-                && self.report_fixed_varargs_failure(&methods[index], receiver_type, args)?
+                && self.report_callback_bounds_failure(&methods[index], receiver_type, args, context)?
             {
                 return Ok(None);
             }
