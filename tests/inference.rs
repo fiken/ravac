@@ -11464,3 +11464,33 @@ class Main {
 }"#;
     assert_eq!(compare_program("array-operator-overload", source), b"element\narray\n");
 }
+
+#[test]
+fn a_callback_with_fixed_inputs_does_not_retype_an_independent_array() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T> T id(T t) { return t; }
+    static java.util.List<? extends Number> wild;
+    static <A> void read(A value, Function<Object,A> fn) {
+        System.out.println(value.getClass().getName());
+    }
+    static <X extends Number> X number() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <A> void accept(A value, Function<Object,? extends A> fn) {
+        System.out.println(value.getClass().getName());
+    }
+    public static void main(String[] args) {
+        accept(dep(number()), p -> new Runnable[0]);
+        accept(dep(number()), p -> new Integer[0]);
+        accept(dep(1), p -> new Runnable[0]);
+        accept(dep("x"), p -> new Integer[0]);
+        read(dep(args.length == 1 ? wild : null), p -> null);
+        read(dep(id(args.length == 1 ? wild : null)), p -> null);
+    }
+}"#;
+    assert_eq!(
+        compare_program("independent-callback-array", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.util.List;\n[Ljava.util.List;\n"
+    );
+}

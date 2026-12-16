@@ -3762,6 +3762,47 @@ pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArrayInput { Shared, Dependent, Covariant }
 
+// In f(T, X -> T), a lambda with proper inputs contributes only a
+// lower bound. Its result must not fix the runtime array type of a
+// sibling dep(K, V...) where V extends K.
+pub(in crate::compile) fn output_array_argument(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
+) -> Option<(Type, Option<std::num::NonZeroUsize>)> {
+    let [arg @ Expr::Call(base, name, inner, None, Some(call)), Expr::Lambda(l)] = args else { return None };
+    let [input] = inner.as_slice() else { return None };
+    if l.params.is_empty() || method.flags & VARARGS != 0 || method.fixed_parameters || !method.generic() {
+        return None;
+    }
+    // Branches may introduce distinct captures during a standalone probe.
+    if input.branches() { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [first, callback] = sig.params.as_slice() else { return None };
+    if !proper(&sig.result) || solver.vars.len() != 1 || ivar(first) != Some(0)
+        || !solver.vars[0].upper.iter().all(is_object) { return None; }
+    let (_, inputs, output) = ctx.functional_signature(callback).ok()?;
+    if output != *first || !inputs.iter().all(proper) { return None; }
+    let (site, methods) = invoked_methods(ctx, base.as_deref(), name, inner)?;
+    let [m] = methods.as_slice() else { return None };
+    if m.flags & VARARGS == 0 || m.fixed_parameters || m.raw_receiver { return None; }
+    let mut nested = Solver::new(ctx.classes);
+    let sig = nested.method_type(m.owner, site.as_ref(), m)?;
+    let [key, values] = sig.params.as_slice() else { return None };
+    let Type::Array(element, _) = values else { return None };
+    let child = ivar(element)?;
+    let parent = nested.declared_parent(child)?;
+    if values != &sig.result || ivar(key) != Some(parent)
+        || nested.vars[child].declared_upper_count != 1 || !nested.vars[parent].upper.iter().all(is_object)
+    {
+        return None;
+    }
+    if single_variable_factory(ctx, input).is_some() {
+        return Some((object().array_of(1), std::num::NonZeroUsize::new(call.arguments)));
+    }
+    let t @ Type::Array(..) = ctx.receiver_type(arg)? else { return None };
+    Some((t, None))
+}
+
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
 // not impose that erasure on a sibling sharing a covariant target.

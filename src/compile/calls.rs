@@ -4132,6 +4132,12 @@ impl<'a> Context<'a, '_> {
                 None => None,
             }
         };
+        let independent = if index == 0 && let [m] = &*methods {
+            infer::output_array_argument(self, m, receiver_type, args)
+        } else {
+            None
+        };
+        let (expected, fresh_site) = independent.map_or((expected, None), |(t, site)| (Some(t), site));
         let captured_target = selected.and_then(|selected| {
             let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
             captured_targets.get_mut(index)?.take()
@@ -4212,7 +4218,13 @@ impl<'a> Context<'a, '_> {
             {
                 self.array_target = ArrayTarget::Fixed;
             }
+            // Keep the allocation and the type used for the enclosing
+            // conversion in sync when the component stays fresh.
+            let old_site = self.fresh_array_site;
+            self.fresh_array_site = fresh_site.or(old_site);
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            self.fresh_array_site = old_site;
+            let typed = if fresh_site.is_some() { typed.map(|_| target.clone()) } else { typed };
             self.array_target = previous;
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;
