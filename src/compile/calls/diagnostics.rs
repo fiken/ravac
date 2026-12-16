@@ -2696,6 +2696,68 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
+    pub(super) fn report_identity_argument(
+        &mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>],
+        arg: &Expr, offset: Option<usize>,
+    ) -> Result<bool> {
+        let Expr::Call(site, name, inner, None, Some(_)) = arg else { return Ok(false) };
+        let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false) };
+        let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
+        let [callee] = inner_methods.as_slice() else { return Ok(false) };
+        if !infer::object_parent_result(self, ty.as_ref(), callee, inner) { return Ok(false); }
+
+        // Check the target after fixed-arity selection. A varargs method
+        // participates with its array type, and an ambiguity can coexist
+        // with the error on the first maximally specific candidate.
+        let applicable: Vec<_> = methods.iter().filter(|m|
+            matches!(m.params.as_slice(), [p] if p.reference())).collect();
+        let maximal = maximally_specific(&applicable, |a, b| {
+            self.at_least_as_specific(a, &a.params, b, &b.params, receiver.ty(), false, None)
+        })?;
+        let Some(&first) = maximal.first() else { return Ok(false) };
+        let method = applicable[first];
+        let target = match &method.params[0] {
+            Type::Variable(_, upper) if method.generic() => &**upper,
+            ty => ty,
+        };
+        let Some((actual, reason)) = infer::object_parent_reason(self, target) else { return Ok(false) };
+        if let [.., prev, last] = maximal.as_slice() {
+            self.ambiguous_call(offset, applicable[*prev], applicable[*last], AmbiguousCall::Invocation)?;
+        }
+        if method.generic() {
+            if self.diagnostics.is_none() {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason.replace('\n', "\n  ")]);
+                self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+            } else {
+                self.case_error(at, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(true);
+        }
+        self.report_parent_failure(owner, receiver, method, arg, at, actual, reason)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report_parent_failure(
+        &mut self, owner: &'a Class, receiver: ReceiverType, method: &Candidate<'a>,
+        arg: &Expr, at: usize, actual: Type, reason: String,
+    ) -> Result<bool> {
+        if self.diagnostics.is_none() {
+            self.report_plain_callback_result(method, std::slice::from_ref(arg), 0, &method.params[0], &actual, &reason, "")?;
+        } else {
+            let argument = Argument {
+                expr: Some(arg),
+                ty: Some(actual),
+                nested_error: Some(Inapplicable::deferred_argument(reason, false)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn report_chain_target_failure(
         &mut self,
         owner: &'a Class,
@@ -2738,26 +2800,12 @@ impl<'a> Context<'a, '_> {
             && let Some((actual, reason)) =
                 infer::chain_target_failure(self, callee, ty.as_ref(), inner, target)
         {
-            if self.diagnostics.is_none() {
-                if self.classes.compact_method_diagnostics {
-                    let text = messages::text("compiler.err.prob.found.req", &[&reason]);
-                    self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
-                } else {
-                    self.report_plain_callback_result(method, args, 0, target, &actual, &reason, "")?;
-                }
-            } else {
-                let argument = Argument {
-                    expr: Some(arg),
-                    ty: Some(actual),
-                    nested_error: Some(Inapplicable::deferred_argument(reason, false)),
-                    ..Default::default()
-                };
-                let Some(message) = self.inapplicable_message(
-                    owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
-                )? else { return Ok(false) };
-                self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+            if self.diagnostics.is_none() && self.classes.compact_method_diagnostics {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason]);
+                self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                return Ok(true);
             }
-            return Ok(true);
+            return self.report_parent_failure(owner, receiver, method, arg, at, actual, reason);
         }
         // An argument to a generic method may still acquire new bounds
         // from its siblings. Leave it to enclosing inference.

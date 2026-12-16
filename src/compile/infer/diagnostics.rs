@@ -2077,6 +2077,24 @@ pub(in crate::compile) fn linked_result_failure(
     Some(LinkedFailure::Argument(reason, lambda, reversed))
 }
 
+pub(in crate::compile) fn object_parent_reason(
+    ctx: &Context<'_, '_>, target: &Type,
+) -> Option<(Type, String)> {
+    if !target.reference() || is_object(target) || !proper(target) || target.contains_variable(&|_| true) {
+        return None;
+    }
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+    let bounds = [target.clone(), object()];
+    let reason = if ctx.diagnostics.is_some() {
+        format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: java.lang.Object, {})", printer.print_types(&bounds))
+    } else {
+        let mut printer = printer.simple();
+        crate::messages::text("compiler.misc.inferred.do.not.conform.to.upper.bounds",
+            &[&printer.print(&object()), &printer.print_types(&bounds)])
+    };
+    Some((object(), reason))
+}
+
 // For <T, U extends T, V extends U>, resolving an implicit callback
 // from U or V to U can lose the target on V. Check the fresh bounds
 // in declaration order before using a standalone argument type.
@@ -2087,6 +2105,9 @@ pub(in crate::compile) fn chain_target_failure(
     args: &[Expr],
     target: &Type,
 ) -> Option<(Type, String)> {
+    if applicability::object_parent_result(ctx, receiver, method, args) {
+        return object_parent_reason(ctx, target);
+    }
     // An argument of the input call, including a deferred lambda, may
     // supply a lower bound through another lifted variable.
     let [Expr::Call(_, _, inner, None, _), rest @ .., lambda @ Expr::Lambda(l)] = args else { return None; };

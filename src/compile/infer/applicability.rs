@@ -1526,9 +1526,9 @@ pub(in crate::compile) fn array_identity_pair(
 pub(in crate::compile) fn fresh_parent_conflict(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
 ) -> Option<ForwardConflict> {
-    let Expr::Call(site, name, args, None, _) = arg else { return None };
-    let [first, second, Expr::Lambda(l)] = args.as_slice() else { return None };
-    if l.params.len() != 1 || !l.explicit_types.is_empty() || methods.iter().any(|m| m.flags & VARARGS != 0) {
+    let Expr::Call(_, _, args, None, _) = arg else { return None };
+    let [first, _, Expr::Lambda(_)] = args.as_slice() else { return None };
+    if methods.iter().any(|m| m.flags & VARARGS != 0) {
         return None;
     }
     let mut generic = methods.iter().filter(|m| m.generic());
@@ -1539,6 +1539,26 @@ pub(in crate::compile) fn fresh_parent_conflict(
     if !matches!(ty.params.as_slice(), [p] if ivar(p) == Some(0))
         || !matches!(outer.vars.len(), 1 | 2) || ivar(&ty.result) != Some(outer.vars.len() - 1)
         || !outer.vars.iter().all(|v| v.upper.iter().all(is_object)) { return None; }
+    recursive_factory(ctx, first)?;
+    fresh_parent_pair(ctx, arg)
+}
+
+// An unbounded factory contributes no proper input. When the second
+// argument also leaves U open, the identity invocation resolves to
+// Object before a more specific target can constrain V.
+pub(in crate::compile) fn object_parent_result(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+) -> bool {
+    let [input @ Expr::Call(_, _, nested, None, _)] = args else { return false };
+    let [first, _, Expr::Lambda(_)] = nested.as_slice() else { return false };
+    forwarding_signature(ctx, receiver, method, 1, false).is_some()
+        && unconstrained_chain_input(ctx, first) && fresh_parent_pair(ctx, input).is_some()
+}
+
+fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
+    let Expr::Call(site, name, args, None, _) = arg else { return None };
+    let [_, second, Expr::Lambda(l)] = args.as_slice() else { return None };
+    if l.params.len() != 1 || !l.explicit_types.is_empty() { return None; }
     let (owner, calls) = invoked_methods(ctx, site.as_deref(), name, args)?;
     let [callee] = calls.as_slice() else { return None };
     if !callee.generic() || callee.fixed_parameters || callee.flags & VARARGS != 0 { return None; }
@@ -1547,7 +1567,6 @@ pub(in crate::compile) fn fresh_parent_conflict(
     if solver.vars.len() <= 3 { return None; }
     let (t, u, v) = parent_callback_variables(ctx, &solver, &sig, args)?;
     if ivar(&sig.params[1]) != Some(t) && !matches!(second, Expr::Null) { return None; }
-    recursive_factory(ctx, first)?;
     Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
 }
 

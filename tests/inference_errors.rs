@@ -3,6 +3,54 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn generic_competitor_keeps_the_ambiguity_and_the_failed_target() {
+    let source = r#"class Overloads {
+    interface Op<A,B> { B apply(A arg); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static Object pick(java.util.List<?> x) { return "list"; }
+    static <X extends String> Object pick(X x) { return x; }
+    static Object test() { return pick(id(call(any(), any(), x -> null))); }
+}"#;
+    let errors = compare_diagnostics("object-parent-ambiguous", &[("Overloads.java", source)], &[]);
+    assert!(errors.contains("compiler.err.ref.ambiguous") && errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
+    let mut lines = source.lines().collect::<Vec<_>>();
+    lines.swap(5, 6);
+    let reversed = lines.join("\n");
+    let errors = compare_diagnostics("object-parent-reversed", &[("Overloads.java", &reversed)], &[]);
+    assert!(errors.contains("compiler.err.ref.ambiguous") && errors.contains("compiler.err.prob.found.req"), "{errors}");
+    let selected = source.replace("java.util.List<?>", "CharSequence");
+    let errors = compare_diagnostics("object-parent-specific", &[("Overloads.java", &selected)], &[]);
+    assert!(!errors.contains("compiler.err.ref.ambiguous") && errors.contains("java.lang.String,java.lang.Object"), "{errors}");
+}
+
+#[test]
+fn identity_resolves_the_unconstrained_parent_before_the_outer_target() {
+    let source = r#"class Visible {
+    interface Op<A,B> { B apply(A arg); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static String pick(Object x) { return "o"; }
+    static String pick(Runnable x) { return "r"; }
+    static void test() {
+        String s = pick(id(call(any(), any(), x -> x)));
+        Runnable r = id(call(any(), null, x -> null));
+        Object o = id(call(any(), any(), x -> x));
+    }
+}"#;
+    let errors = compare_diagnostics("parent-object-target", &[("Visible.java", source)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, java.lang.Object"), "{errors}");
+    assert!(errors.contains("Visible.java:10:24: compiler.err.prob.found.req"), "{errors}");
+
+    let varargs = source.replace("pick(Object x)", "pick(java.io.Serializable x)")
+        .replace("pick(Runnable x)", "pick(Object... x)");
+    let errors = compare_diagnostics("parent-array-target", &[("Visible.java", &varargs)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Object[], java.lang.Object"), "{errors}");
+}
+
+#[test]
 fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
     let source = r#"class Main {
     interface Op<A,B> { B apply(A arg); }
