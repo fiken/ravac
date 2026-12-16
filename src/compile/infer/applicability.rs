@@ -1489,9 +1489,33 @@ fn identity_operand(args: &[Expr]) -> Option<&Expr> {
 }
 
 fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    let Expr::Call(_, _, args, None, _) = arg else { return false };
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some(inner) = identity_operand(args) else { return false };
-    identity_signature(ctx, arg) && chain_argument(ctx, inner, ChainSite::Identity)
+    if identity_signature(ctx, arg) {
+        return chain_argument(ctx, inner, ChainSite::Identity);
+    }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    array_identity_pair(ctx, site.as_ref(), &methods, args)
+        && chain_argument(ctx, inner, ChainSite::ArrayTarget)
+}
+
+// The fixed array overload and <X> X id(X) compete before the enclosing
+// call can use the identity result. Never assume an overloaded call is
+// transparent without checking its signature and the nested constraints.
+pub(in crate::compile) fn array_identity_pair(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [a, b] = methods else { return false };
+    let [Expr::Call(_, _, inner, None, _)] = args else { return false };
+    if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
+    let (generic, fixed) = if a.generic() { (a, b) } else { (b, a) };
+    if !generic.generic() || fixed.generic() || (fixed.flags | generic.flags) & VARARGS != 0
+        || generic.raw_receiver || generic.fixed_parameters
+        || !matches!(fixed.params.as_slice(), [Type::Array(..)]) { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(generic.owner, receiver, generic) else { return false };
+    solver.vars.len() == 1 && ivar(&sig.result) == Some(0) && sig.params == [sig.result]
+        && solver.vars[0].upper.iter().all(is_object)
 }
 
 pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
@@ -1559,6 +1583,7 @@ enum ChainSite<'a> {
     Branch(Option<&'a Type>),
     ObjectPair { class: bool },
     Argument(&'a Type),
+    ArrayTarget,
 }
 
 pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
@@ -1931,6 +1956,25 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
+    if matches!(mode, ChainSite::ArrayTarget) {
+        let [first, Expr::Call(..), _] = args.as_slice() else { return false };
+        let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false };
+        let results = specificity::lambda_results(lambda);
+        let [result] = results.as_slice() else { return false };
+        // A common recursive upper bound constrains both inputs to U.
+        // The array target cannot implement that bound. Independent
+        // intersections still need ordinary resolution.
+        if solver.vars.len() <= 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+            || ivar(&sig.params[1]) != Some(mid) { return false; }
+        let Some(Expr::Call(None, _, items, None, _)) = sole_non_null_result(result) else { return false };
+        let [child] = items.as_slice() else { return false };
+        let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };
+        let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
+        return input.vars[0].upper.iter().any(|a| {
+            a.declared_name().is_some_and(|name| !proper(a)
+                && element.vars[0].upper.iter().any(|b| !proper(b) && b.declared_name() == Some(name)))
+        }) && simple_parent_result(ctx, lambda, result, first, ParentCheck::Target);
+    }
     // A free fourth variable changes the inference order for a generic
     // fallback. Other statements in a block can constrain the input.
     let mode = if let ChainSite::Unbounded { array } = mode {
@@ -2256,6 +2300,7 @@ pub(in crate::compile) enum Resolution {
     Diamond,
     Method,
     FixedBranch(BranchPair),
+    ArrayIdentity,
 }
 
 // Array constraints reduce to constraints on the innermost component.
@@ -2428,10 +2473,12 @@ pub(super) fn arguments_applicable<'e>(
         && let [arg] = args
         && match arg {
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
-                solver.dependent_chain(nested_result) && chain_argument(ctx, arg, match resolution {
-                    Resolution::FixedBranch(_) => ChainSite::Argument(&params[0]),
-                    _ => ChainSite::Ordinary,
-                }),
+                solver.dependent_chain(nested_result) && match resolution {
+                    Resolution::FixedBranch(_) => chain_argument(ctx, arg, ChainSite::Argument(&params[0])),
+                    _ => chain_argument(ctx, arg, ChainSite::Ordinary)
+                        || matches!(resolution, Resolution::ArrayIdentity)
+                            && chain_argument(ctx, arg, ChainSite::ArrayTarget),
+                },
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             _ => if let Resolution::FixedBranch(pair) = resolution {

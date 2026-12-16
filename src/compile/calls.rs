@@ -6060,7 +6060,11 @@ impl<'a> Context<'a, '_> {
                 // The fixed candidate contributes its bounds during applicability.
                 // Only arrays can also compete with a bounded generic sibling here.
                 let array = matches!(method.params.as_slice(), [Type::Array(..)]);
-                let resolution = if !branch && (array
+                let resolution = if array && !method.generic()
+                    && infer::array_identity_pair(self, receiver, methods, args)
+                {
+                    infer::Resolution::ArrayIdentity
+                } else if !branch && (array
                     || methods.len() == 2 && !method.generic()
                         && matches!(method.params.as_slice(), [Type::Object(_) | Type::Parameterized(..)]))
                     && let Some(object) = *object_bound

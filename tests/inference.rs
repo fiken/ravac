@@ -404,6 +404,30 @@ public class Main {
 }
 
 #[test]
+fn array_overload_does_not_capture_a_recursive_callback_result() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Comparable<X>, Y extends X> X dep() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static String[] id(String[] xs) { throw new AssertionError(); }
+    static <A> A at(A... a) { return null; }
+    static <T,U extends T,V extends U,W> V call(T a,U b,Function<? super V,U> f) {
+        f.apply(null); return null;
+    }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable o) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(id(call(job(), any(), x -> flag ? at(dep()) : null))));
+    }
+}"#;
+    assert_eq!(compare_program("array-overload-recursive-callback", source), b"runnable\n");
+}
+
+#[test]
 fn dependent_varargs_element_keeps_the_target_of_a_forwarded_callback() {
     let source = r#"package demo;
 import java.util.function.Function;
