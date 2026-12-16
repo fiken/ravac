@@ -316,6 +316,39 @@ pub(super) struct Candidate<'a> {
     pub(super) forced_target_error: bool,
 }
 
+impl ArrayTarget {
+    // A fixed array can target a supplier in an immediate result expression.
+    // Do not pass that target through a further generic invocation.
+    pub(super) fn for_argument(target: &Type, arg: &Expr, methods: &[Candidate<'_>]) -> Self {
+        if !matches!(target, Type::Array(..)) {
+            return Self::Inferred;
+        }
+        if methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
+            .is_some_and(|sig| sig.contains(":T")))
+        {
+            return Self::Dependent;
+        }
+        if methods.iter().all(|m| !m.generic())
+            && !matches!(arg, Expr::Null)
+            && specificity::all_results(arg, &mut |part| {
+                if matches!(part, Expr::Null) {
+                    return true;
+                }
+                let Expr::Call(_, _, args, None, _) = part else { return false };
+                // Only the supplier contributes a value. Other operands
+                // of the factory could impose their own type constraints.
+                let mut inputs = args.iter().filter(|a| !matches!(a, Expr::Null));
+                matches!(inputs.next(), Some(Expr::Lambda(l)) if l.params.is_empty()
+                    && inputs.next().is_none()
+                    && specificity::lambda_results(l).iter().any(|r| matches!(r, Expr::Call(..))))
+            })
+        {
+            return Self::Fixed;
+        }
+        Self::Inferred
+    }
+}
+
 impl Candidate<'_> {
     fn method_variable_result(&self) -> bool {
         let Some((formals, rest)) = self.binary_signature.as_deref().and_then(crate::signature::formals) else {
@@ -4086,12 +4119,10 @@ impl<'a> Context<'a, '_> {
                 &mut self.fixed_generic_argument,
                 !self.own_result && selected.is_some_and(|m| m.generic()),
             );
-            let dependent = self.dependent_array_target;
-            self.dependent_array_target = matches!(target, Type::Array(..))
-                && methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
-                    .is_some_and(|sig| sig.contains(":T")));
+            let previous = self.array_target;
+            self.array_target = ArrayTarget::for_argument(target, arg, methods);
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
-            self.dependent_array_target = dependent;
+            self.array_target = previous;
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;
             self.own_result = false;

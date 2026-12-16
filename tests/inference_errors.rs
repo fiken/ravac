@@ -5245,3 +5245,31 @@ fn recursive_lambda_results_keep_the_enclosing_calls_bounds() {
     compare_diagnostics("recursive-array-result", &[("Test.java", source)], &[]);
     compare_plain_callback_error("recursive-array-result-plain", source);
 }
+
+#[test]
+fn a_supplier_in_one_arm_preserves_the_other_arms_invocation_diagnostic() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends CharSequence & Comparable<X>> X word() { return null; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] pair(Supplier<T> s, T[] x, List<T> y) { return x; }
+    static void check(Number[] xs) {}
+    void test(boolean flag, List<Number> list) {
+        check(flag ? array(() -> list.get(0)) : pair(() -> null, flag ? array(() -> word()) : null, list));
+    }
+}
+"#;
+    // The compilers still describe the incompatible bounds differently.
+    let w = common::Workspace::new("supplier-arm-bounds");
+    let file = w.0.join("Test.java");
+    for first in ["null", "list.get(0)"] {
+        std::fs::write(&file, source.replace("pair(() -> null", &format!("pair(() -> {first}"))).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("compiler.err.cant.apply.symbol: kindname.method, pair,"), "{stderr}");
+        }
+    }
+}

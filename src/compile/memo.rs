@@ -109,7 +109,7 @@ impl Context<'_, '_> {
             self.initializing_field.is_some(),
             self.code.empty_stack(),
             self.constants_in_scope(),
-            (self.fixed_generic_argument, self.generic_overload, self.dependent_array_target),
+            (self.fixed_generic_argument, self.generic_overload, self.array_target),
         )
             .hash(&mut hasher);
         for (name, ty) in self.locals.iter() {
@@ -238,7 +238,7 @@ impl Context<'_, '_> {
         (
             self.locals.len(),
             self.constants_in_scope(),
-            (self.fixed_generic_argument, self.generic_overload, self.dependent_array_target),
+            (self.fixed_generic_argument, self.generic_overload, self.array_target),
             self.initializing.is_some(),
             self.initializing_field.map(|f| std::ptr::from_ref(f) as usize),
             self.in_initializer_block,

@@ -132,7 +132,7 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
-        (self.fixed_generic_argument, self.generic_overload, self.dependent_array_target).hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
         if let Some(callback) = self.factory_callback_site {
             callback.hash(&mut hasher);
         }

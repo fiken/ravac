@@ -10209,3 +10209,43 @@ public class Main {
     let output = compare_program("dependent-array-component", source);
     assert_eq!(output, b"[[Ljava.lang.Integer;\n[[Ljava.lang.Number;\n");
 }
+
+#[test]
+fn fixed_array_parameters_target_suppliers_in_direct_and_branch_calls() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Supplier<A> s, A... xs) { return xs; }
+    static String type(Number[] xs) { return xs.getClass().getName(); }
+    public static void main(String[] args) {
+        System.out.println(type(array(() -> value())));
+        System.out.println(type(args.length == 0 ? array(() -> value()) : null));
+        System.out.println(type(switch (args.length) { case 0 -> array(() -> value()); default -> null; }));
+    }
+}
+"#;
+    let output = compare_program("fixed-array-supplier", source);
+    assert_eq!(output, b"[Ljava.lang.Number;\n".repeat(3));
+}
+
+#[test]
+fn fixed_array_target_does_not_flow_through_an_intermediate_generic_call() {
+    // Both compilers reject the call, with different diagnostics.
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Supplier<A> s, A... xs) { return xs; }
+    static <T> T[] lock(T[] xs, java.util.List<T> list) { return xs; }
+    static void check(Number[] xs) {}
+    void test(boolean flag, java.util.List<Number> list) {
+        check(lock(flag ? array(() -> value()) : null, list));
+    }
+}
+"#;
+    let w = Workspace::new("fixed-array-nested-call");
+    let file = w.0.join("Test.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

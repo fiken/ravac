@@ -483,6 +483,13 @@ enum ConditionalContext<'a> {
     Coerce(&'a Type),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ArrayTarget {
+    Inferred,
+    Fixed,
+    Dependent,
+}
+
 #[derive(Clone, Copy)]
 enum CallContext<'a> {
     Cast(&'a Type, &'a CastOperand),
@@ -790,8 +797,7 @@ struct Context<'a, 'p> {
     /// A generic invocation checks an argument against a fixed formal.
     /// The enclosing inference cannot supply a target variable for this argument.
     fixed_generic_argument: bool,
-    /// The array component may still depend on another method variable.
-    dependent_array_target: bool,
+    array_target: ArrayTarget,
     // A generic overload can supply further bounds on a nested callback.
     generic_overload: bool,
     loose_applicability: bool,
@@ -981,7 +987,7 @@ impl<'a, 'p> Context<'a, 'p> {
             argument_call: None,
             argument_selector: None,
             fixed_generic_argument: false,
-            dependent_array_target: false,
+            array_target: ArrayTarget::Inferred,
             generic_overload: false,
             loose_applicability: false,
             thrown: None,
@@ -2544,7 +2550,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
-        (self.fixed_generic_argument, self.generic_overload, self.dependent_array_target).hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -4966,7 +4972,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_free_callback(receiver, candidates, args);
         }
         self.record_factory_callback(candidates, args);
-        let result = self.spill_call_arguments(args, parameters, storage);
+        let result = self.spill_call_arguments(args, parameters, storage, candidates);
         self.free_callback_site = free;
         self.factory_callback_site = callback;
         self.fixed_generic_argument = fixed;
@@ -4979,6 +4985,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         parameters: &BranchParameters,
         storage: ArgumentStorage,
+        candidates: &[calls::Candidate<'_>],
     ) -> Result<SavedCallArguments> {
         let stacked = storage == ArgumentStorage::Buffers;
         if parameters.params.len() < args.len() {
@@ -4989,8 +4996,18 @@ impl<'a, 'p> Context<'a, 'p> {
         for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
+                let previous = ctx.array_target;
+                // A saved argument already has its instantiated parameter.
+                // Retain enclosing dependencies but scope fixed targets to
+                // the immediate argument that supplies the array.
+                if ArrayTarget::for_argument(ty, arg, candidates) == ArrayTarget::Fixed {
+                    ctx.array_target = ArrayTarget::Fixed;
+                } else if previous == ArrayTarget::Fixed {
+                    ctx.array_target = ArrayTarget::Inferred;
+                }
                 let (actual, unchecked) =
                     ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
+                ctx.array_target = previous;
                 let actual = actual.and_then(|actual| {
                     ctx.coerce_erased_read(arg, ty)?;
                     Ok(actual)
@@ -10162,7 +10179,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         probe.fixed_generic_argument = self.fixed_generic_argument;
-        probe.dependent_array_target = self.dependent_array_target;
+        probe.array_target = self.array_target;
         probe.generic_overload = self.generic_overload;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.

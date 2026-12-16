@@ -76,14 +76,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         var.lower.iter().find_map(|bound| {
             let Type::Array(t, _) = bound else { return None };
             let i = ivar(t)?;
+            if i == a || !remaining.contains(&i) {
+                return None;
+            }
             let component = &self.vars[i];
-            if i == a || !remaining.contains(&i) || component.lower.len() != 1
-                || !component.upper.iter().all(is_object)
-            {
+            if component.lower.len() != 1 || !component.upper.iter().all(is_object) {
                 return None;
             }
             let recursive = ivar(&component.lower[0])?;
-            let result = &self.vars[recursive];
+            let result = self.vars.get(recursive)?;
             if !result.recursive_upper(recursive) {
                 return None;
             }
