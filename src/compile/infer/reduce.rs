@@ -1340,10 +1340,18 @@ impl<'e> Solver<'_, '_, 'e> {
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
     ) -> Option<&'m calls::Candidate<'a>> {
+        // A partially inferred sibling can rule out every overload if
+        // we solve its recursive bound while checking a lambda target.
+        let recursive_sibling = methods.len() > 1
+            && args.iter().any(|a| matches!(a, Expr::Lambda(_)))
+            && self.vars.iter_from(0).enumerate().any(|(i, v)| {
+                v.lower.is_empty() && v.eq.is_empty() && v.recursive_upper(i)
+            });
         let key = ctx.memo_key(
             args.as_ptr() as usize,
             (
                 "overload",
+                recursive_sibling,
                 // Empty argument lists share an address.
                 methods.first().map(|m| std::ptr::from_ref(m.method) as usize),
                 receiver,
@@ -1358,7 +1366,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(&cached) = probes.borrow().overloads.get(&key) {
             return cached.map(|i| &methods[i]);
         }
-        let chosen = self.choose_nested_overload(ctx, receiver, methods, args);
+        let chosen = self.choose_nested_overload(ctx, receiver, methods, args, recursive_sibling);
         let index = chosen.and_then(|m| methods.iter().position(|c| std::ptr::eq(c, m)));
         probes.borrow_mut().overloads.insert(key, index);
         chosen
@@ -1370,13 +1378,23 @@ impl<'e> Solver<'_, '_, 'e> {
         receiver: Option<&Type>,
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
+        recursive_sibling: bool,
     ) -> Option<&'m calls::Candidate<'a>> {
-        // Standalone arguments determine the overload independently of the
-        // enclosing invocation. Solving its unfinished bounds here can rule
-        // out a more specific method with a recursive type parameter.
+        // Select the overload without the enclosing bounds for standalone
+        // arguments and for lambdas whose result is still unconstrained.
         if methods.len() > 1
             && self.vars.len() != 0
-            && args.iter().all(|a| !poly_argument(ctx, a))
+            && args.iter().all(|a| {
+                if !poly_argument(ctx, a) { return true; }
+                let Expr::Lambda(lambda) = a else { return false };
+                let LambdaBody::Value(body) = &lambda.body else { return false };
+                // A null result or a call with only null inputs contributes
+                // no concrete lower bound before the overload is chosen.
+                recursive_sibling && (matches!(body.expr, Expr::Null)
+                    || matches!(&body.expr, Expr::Call(_, _, inner, None, _)
+                        if inner.iter().all(|arg| matches!(arg, Expr::Null))
+                            && poly_argument(ctx, &body.expr)))
+            })
             && let Ok(Some((index, _, ambiguity))) = ctx.applicable_overload(receiver, methods, args)
         {
             return ambiguity.is_none().then(|| &methods[index]);

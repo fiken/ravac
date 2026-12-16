@@ -10249,3 +10249,34 @@ fn fixed_array_target_does_not_flow_through_an_intermediate_generic_call() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn overloaded_lambda_is_selected_before_solving_recursive_siblings() {
+    let source = r#"package demo;
+import java.util.List;
+import java.util.function.Function;
+public class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <I> I id(I x) { return x; }
+    static <T> T[] hold(T t, T[] a, List<T> list) { return a; }
+    @SafeVarargs static <A> A[] array(Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <X> X array(X... xs) { throw new AssertionError(); }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <T> String gather(T... xs) { return xs.getClass().getName(); }
+    static <W extends CharSequence & Comparable<W>> W word() { return null; }
+    @SafeVarargs static <T> String collect(T v, T... xs) { return xs.getClass().getName(); }
+    static String check() { return collect(word(), array(s -> id(1)), new Object[0]); }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        List<String> list = null;
+        Object a = hold(id(value()), flag ? array(s -> null) : null, list);
+        Object b = hold(value(), flag ? array((String s) -> null) : null, list);
+        System.out.println(a.getClass().getName());
+        System.out.println(b.getClass().getName());
+        System.out.println(gather(array((String s) -> num()), new Object[0]));
+        System.out.println(check());
+    }
+}"#;
+    let output = compare_program("overloaded-recursive-sibling", source);
+    assert_eq!(output, b"[Ljava.lang.String;\n[Ljava.lang.String;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n");
+}
