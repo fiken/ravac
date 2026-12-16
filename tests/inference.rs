@@ -11150,3 +11150,28 @@ class Main {
     let output = compare_program("wildcard-varargs-storage", source);
     assert_eq!(output, b"[Ljava.lang.Runnable;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n");
 }
+
+#[test]
+fn dependent_varargs_follow_fixed_parent_array_bounds() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Box<A,B> {
+        final Object value;
+        Box(Object value) { this.value = value; }
+    }
+    @SafeVarargs static <A,B extends A> Box<B,A> put(A a, B... values) { return new Box<B,A>(values[0]); }
+    static <A,B extends A> Box<A,B> pair(A a, B b) { return new Box<A,B>(b); }
+    public static void main(String[] args) {
+        Box<?,Runnable[]> fixed = put(null, dep(num()), new Runnable[0]);
+        Box<Runnable[],?> right = pair(new Runnable[0], dep(num()));
+        Box<?,?> free = put(null, dep(num()), new Runnable[0]);
+        System.out.println(fixed.value.getClass().getName());
+        System.out.println(right.value.getClass().getName());
+        System.out.println(free.value.getClass().getName());
+    }
+}"#;
+    let output = compare_program("dependent-varargs-parent", source);
+    assert_eq!(output, b"[Ljava.lang.Runnable;\n[Ljava.lang.Runnable;\n[Ljava.lang.Object;\n");
+}

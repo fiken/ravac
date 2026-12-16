@@ -3843,7 +3843,13 @@ pub(super) fn argument_target_uncached(
                             || matches!(a, Type::Extends(bound) if is_object(bound)))
                     })
             }))
-        && solver.vars[v].upper.iter().all(is_object)
+        && solver.vars[v].upper.iter().all(|bound| is_object(bound) || expanded
+            && ivar(bound).is_some_and(|parent| solver.vars[parent].upper.iter().all(is_object))
+            && method.inference_target.as_ref().or(target).is_none_or(|t| {
+                is_object(t) || result_type.erased() == t.erased()
+                    && result_type.direct_arguments().iter().zip(t.direct_arguments())
+                        .all(|(var, a)| var != bound || *a == Type::Wildcard)
+            }))
         && params[..params.len() - usize::from(expanded)].iter().enumerate().all(|(j, p)| {
             *p == f || expanded && ivar(p).is_some_and(|i| solver.vars[i].upper.iter().all(is_object))
                 || matches!(p, Type::Parameterized(_, xs)
@@ -3863,6 +3869,9 @@ pub(super) fn argument_target_uncached(
             || matches!(sole_non_null_result(arg), Some(Expr::Call(_, _, inputs, _, _))
                 if matches!(inputs.as_slice(), [Expr::Lambda(..)])))
         && independent_array_call(ctx, arg, true)
+        // With a dependent bound the callback and its target still
+        // need joint inference. Walk the call only after the cheap checks.
+        && (solver.vars[v].upper.iter().all(is_object) || !ctx.has_nested_callback(arg))
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
         && !t.contains_variable(&|_| true)
     {

@@ -328,6 +328,11 @@ impl ArrayTarget {
         if methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
             .is_some_and(|sig| sig.contains(":T")))
         {
+            if !ctx.probing_types && ctx.top_level_call()
+                && methods.iter().all(|m| m.fixes_parent_array(index, target) == Some(true))
+            {
+                return Self::Assignment;
+            }
             return Self::Dependent;
         }
         // A nested invocation can still receive a provisional target from
@@ -1034,6 +1039,25 @@ impl<'a> Candidate<'a> {
             Type::Array(element, _) if self.flags & VARARGS != 0 && index >= last => *element,
             formal => formal,
         })
+    }
+
+    // In <A, B extends A> Box<B, A>, an assignment to Box<?, Runnable[]>
+    // supplies an upper bound for B even when B itself is a wildcard.
+    fn fixes_parent_array(&self, index: usize, target: &Type) -> Option<bool> {
+        let outer = self.inference_target.as_ref()?;
+        if !outer.direct_arguments().contains(target) { return Some(false); }
+        let Type::Variable(name, _) = self.generic_formal(index)? else { return Some(false) };
+        let sig = self.binary_signature.as_deref()?;
+        let (vars, _) = crate::signature::formals(sig)?;
+        let (_, bounds) = vars.iter().find(|(n, _)| *n == name.as_ref())?;
+        let &[mut bound] = bounds.as_slice() else { return Some(false) };
+        let parent @ Type::Variable(..) = crate::signature::read_placeholders(&mut bound)? else {
+            return Some(false);
+        };
+        let (_, mut signature) = sig.split_once(')')?;
+        let result = crate::signature::read_placeholders(&mut signature)?;
+        Some(result.erased() == outer.erased() && result.direct_arguments().iter()
+            .zip(outer.direct_arguments()).any(|(var, ty)| *var == parent && ty == target))
     }
 
     // In Box<A, B> a concrete argument fixing A must not constrain B.
