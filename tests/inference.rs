@@ -10949,3 +10949,29 @@ public class Main {
     assert_eq!(execute(&w.0).stdout, output);
     assert_eq!(output, b"[[Ljava.lang.Object;\n[[Ljava.lang.Number;\n[Ljava.lang.Number;\n[[Ljava.lang.Number;\n[Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn arrays_of_intersections_check_secondary_bounds_at_runtime() {
+    let source = r#"package demo;
+public class Main<T extends Number & Runnable> {
+    Runnable[] copy(T[] xs) { return xs; }
+    Runnable[][] nested(T[][] xs) { return xs; }
+    static void take(Runnable[] xs) {}
+    void use(T[] xs) { take(xs); }
+    static <X extends Number & Comparable<? super X>> X lower() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K k, V... vs) { return vs; }
+    static <U> String pair(U a, U b) { return a.getClass().getName(); }
+    public static void main(String[] args) {
+        Main raw = new Main();
+        try { raw.use(new Number[0]); }
+        catch (ClassCastException ex) { System.out.println("use"); }
+        System.out.println(pair(dep(lower()), new Runnable[0]));
+        System.out.println(pair(args.length == 0 ? dep(lower()) : null, new Runnable[0]));
+        try { System.out.println(raw.copy(new Number[0]).length); }
+        catch (ClassCastException ex) { System.out.println("copy"); }
+        try { System.out.println(raw.nested(new Number[0][]).length); }
+        catch (ClassCastException ex) { System.out.println("nested"); }
+    }
+}"#;
+    assert_eq!(compare_program("intersection-array-casts", source), b"use\n[Ljava.lang.Object;\n[Ljava.lang.Object;\ncopy\nnested\n");
+}

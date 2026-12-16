@@ -3680,7 +3680,7 @@ pub(in crate::compile) fn unresolved_array_component(ty: &Type) -> bool {
         Type::Intersection(bounds) if bounds.contains(&Type::Wildcard)))
 }
 
-fn array_leaf(mut ty: &Type) -> &Type {
+pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
     while let Type::Array(component, _) = ty { ty = component; }
     ty
 }
