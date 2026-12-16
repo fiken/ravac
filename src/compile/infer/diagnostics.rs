@@ -2555,14 +2555,17 @@ fn eager_callback_error(
     }
     // A poly branch can fail before the whole lambda result has a
     // type. Retain the path to the incompatible arm for both formats.
-    fn mismatch(ctx: &Context<'_, '_>, expr: &Expr, target: &Type) -> Option<(Type, Vec<&'static str>)> {
+    fn mismatch(
+        ctx: &Context<'_, '_>, expr: &Expr, target: &Type, branches: &BranchScopes,
+    ) -> Option<(Type, Vec<&'static str>)> {
+        let arm = |e: &Expr| branches.with_scope(ctx, e, |p| mismatch(p, e, target, branches));
         let (from, mut path, key) = match expr {
             Expr::Conditional(_, a, b, _) if !standalone_conditional(ctx, a, b) => {
-                let (ty, path) = mismatch(ctx, a, target).or_else(|| mismatch(ctx, b, target))?;
+                let (ty, path) = arm(a).or_else(|| arm(b))?;
                 (ty, path, "compiler.misc.incompatible.type.in.conditional")
             }
             Expr::Switch(s) => {
-                let (ty, path) = specificity::switch_results(s).into_iter().find_map(|e| mismatch(ctx, e, target))?;
+                let (ty, path) = specificity::switch_results(s).into_iter().find_map(arm)?;
                 (ty, path, "compiler.misc.incompatible.type.in.switch.expression")
             }
             _ => {
@@ -2585,8 +2588,14 @@ fn eager_callback_error(
         LambdaBody::Block(body) => ctx.return_scopes(body, &inputs, lambda, sam)?,
     };
     let mismatch = std::cell::LazyCell::new(|| {
-        specificity::lambda_results(lambda).into_iter()
-            .find_map(|expr| scopes.with_scope(&probe, expr, |p| mismatch(p, expr, &target)))
+        specificity::lambda_results(lambda).into_iter().find_map(|expr| {
+            scopes.with_scope(&probe, expr, |p| {
+                // A pattern or a local at a yield can shadow a field of
+                // another type. Resolve each arm in its own scope.
+                let branches = BranchScopes::collect(p, expr)?;
+                mismatch(p, expr, &target, &branches)
+            })
+        })
     });
     let reason = ctx.inferred_lambda_mismatch(node.expr, &formal).or_else(|| {
         let (from, path) = mismatch.as_ref()?;

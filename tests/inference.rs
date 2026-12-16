@@ -6905,6 +6905,35 @@ class Branches {
 }
 
 #[test]
+fn deferred_switch_returns_use_locals_and_patterns_before_fields() {
+    let source = r#"import java.util.function.Function;
+class Shadow {
+    Integer t = 1;
+    String s = "";
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    void test(Object obj, int n) {
+        Object a = first(first(map(value(), x -> switch (n) {
+            case 0 -> { String t = ""; yield t; }
+            default -> null;
+        }), 1), "s");
+        Object b = first(first(map(value(), x -> switch (obj) {
+            case String t -> t;
+            default -> null;
+        }), 1), "s");
+        Object c = first(first(map(value(), x -> switch (obj) {
+            case Integer s -> s;
+            default -> null;
+        }), 1), "s");
+    }
+}
+"#;
+    let errors = compare_diagnostics("shadowed-switch-returns", &[("Shadow.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.type.in.switch.expression").count(), 2);
+}
+
+#[test]
 fn nested_callbacks_are_checked_before_falling_back_to_standalone_arguments() {
     let source = r#"
 import java.util.function.*;
