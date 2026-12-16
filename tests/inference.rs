@@ -10115,3 +10115,25 @@ public class Main {
 "#;
     assert_eq!(compare_program("switch-object-callback", source), b"Object\nObject\nObject\n");
 }
+
+#[test]
+fn object_varargs_target_branch_callbacks_only_after_fixed_arity() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    @SafeVarargs static <T> T tail(T a, Function<String,T>... fs) { return a; }
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static int count(Object... xs) { return xs == null ? -1 : xs.length; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(count(flag ? tail(value(), s -> s) : null));
+        System.out.println(count(switch (args.length) {
+            case 0 -> tail(value(), s -> s);
+            default -> null;
+        }));
+        System.out.println(count(flag ? tail(new String[2], s -> null) : null));
+    }
+}
+"#;
+    assert_eq!(compare_program("object-varargs-callback", source), b"1\n1\n2\n");
+}

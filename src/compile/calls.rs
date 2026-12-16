@@ -3800,7 +3800,12 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 if specialized {
-                    if accepts(element) {
+                    // Once fixed arity has failed, a standalone probe can lose
+                    // the Object target needed to type a nested callback.
+                    let object_branch = methods.len() == 1 && !m.generic() && infer::is_object(element)
+                        && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                        && self.has_nested_callback(arg);
+                    if object_branch || accepts(element) {
                         return Some((**element).clone());
                     }
                     if m.fixed_parameters || !infer::functional_branch(arg) {
