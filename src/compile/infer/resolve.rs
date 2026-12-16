@@ -2056,6 +2056,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.fresh_variables_checked(set, false).ok()
     }
 
+    // For Y extends X, incorporation copies the target class from X to Y.
+    // If X extends Self<X> and the target has no Self supertype, the
+    // target is already part of the pending intersection for X. It is
+    // not a second, independent class bound on Y. A shared supertype
+    // still needs its type arguments checked, as in ArrayList<?> and
+    // Collection<X>.
+    fn inherits_target_class(&self, parent: usize, target: &Type) -> bool {
+        let Some(name) = target.declared_name() else { return false };
+        let var = &self.vars[parent];
+        proper(target) && var.recursive_upper(parent)
+            && var.upper.iter().skip(var.declared_upper_count).any(|t| t == target)
+            && var.upper.iter().take(var.declared_upper_count).all(|u| {
+                u.declared_name().is_some_and(|n| !self.classes.is_subtype(name, n).unwrap_or(true))
+            })
+    }
+
     /// `fresh_variables`, failing with the variable whose bound has no glb.
     fn fresh_variables_checked(
         &self,
@@ -2136,7 +2152,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                 }
                 if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
-                    return Err(Some(a));
+                    let inherited = classes.len() == 2 && self.declared_parent(a).is_some_and(|p| {
+                        set.contains(&p) && !complete.contains(&p)
+                            && classes.iter().any(|t| self.inherits_target_class(p, t))
+                    });
+                    if !inherited { return Err(Some(a)); }
                 }
                 complete.push(a);
                 let upper = if upper.is_empty() {

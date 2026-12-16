@@ -404,6 +404,38 @@ public class Main {
 }
 
 #[test]
+fn recursive_parent_shares_its_target_class_with_a_dependent_variable() {
+    let source = r#"package demo;
+public class Main {
+    interface Self<T> {}
+    static <X extends Self<X>, Y extends X> X make() { return null; }
+    static <T> T id(T value) { return value; }
+    public static void main(String[] args) {
+        String direct = make();
+        Integer wrapped = id(make());
+        System.out.println(direct + "/" + wrapped);
+    }
+}"#;
+    assert_eq!(compare_program("recursive-parent-target", source), b"null/null\n");
+
+    let w = Workspace::new("recursive-parent-conflict");
+    let file = w.0.join("Main.java");
+    for (bound, target) in [
+        ("java.util.Collection<X>", "java.util.ArrayList<?>"),
+        ("Number & Self<X>", "CharSequence"),
+    ] {
+        let invalid = source.replace("extends Self<X>", &format!("extends {bound}"))
+            .replace("String direct", &format!("{target} direct"))
+            .replace("id(make())", "null");
+        std::fs::write(&file, invalid).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn identity_passes_the_assignment_target_to_a_dependent_factory() {
     let source = r#"package demo;
 import java.util.List;
