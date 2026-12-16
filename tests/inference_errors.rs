@@ -5339,3 +5339,28 @@ class Test {
         .replace("req(1)", "{ missing(); return req(null); }");
     compare_plain_callback_error("recursive-array-super-independent", &independent);
 }
+
+#[test]
+fn object_list_does_not_mask_recursive_bounds_on_array_callbacks() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    @SafeVarargs static <A> A[] map(java.util.function.Function<String,A> f, A... xs) { return xs; }
+    static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Object> objects) {
+        hold(1, flag ? array(() -> value()) : null, objects);
+        hold(1, flag ? array(() -> req(null)) : null, objects);
+        hold(1, flag ? map(s -> value()) : null, objects);
+        hold(1, flag ? map(s -> req(null)) : null, objects);
+        hold(1, flag ? map(s -> req(1)) : null, objects);
+        hold(1, missing ? map(s -> value()) : null, objects);
+        hold(1, flag ? map(s -> { missing(); return value(); }) : null, objects);
+    }
+}
+"#;
+    compare_diagnostics("object-list-array-callback", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("object-list-array-callback-plain", source);
+}

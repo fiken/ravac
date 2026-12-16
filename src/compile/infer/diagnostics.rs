@@ -5176,6 +5176,12 @@ pub(in crate::compile) fn nested_identity_failure(
     Some((text, clauses.render_plain(ctx.classes)))
 }
 
+pub(in crate::compile) enum ArrayConflict {
+    Deferred(String),
+    Argument(String),
+    Bounds(Option<Box<PlainBounds>>),
+}
+
 // A factory returning A[] can lift a recursively bounded callback result
 // through a conditional into T[]. If the prefix has no instantiation,
 // javac recovers T as Object before checking the trailing invariant input.
@@ -5184,7 +5190,7 @@ pub(in crate::compile) fn array_argument_conflict(
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-) -> Option<(String, String)> {
+) -> Option<(String, ArrayConflict)> {
     let (last, prefix) = args.split_last()?;
     if !matches!(last, Expr::Name(..)) || !method.generic() || method.fixed_parameters
         || method.flags & VARARGS != 0
@@ -5193,7 +5199,7 @@ pub(in crate::compile) fn array_argument_conflict(
     {
         return None;
     }
-    let mut solver = Solver::for_callback_error(ctx.classes, false, false);
+    let mut solver = Solver::for_callback_error(ctx.classes, ctx.diagnostics.is_none(), false);
     let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
     let (formal, inputs) = params.split_last()?;
     if params.len() != args.len() || solver.vars.len() != 1
@@ -5204,7 +5210,15 @@ pub(in crate::compile) fn array_argument_conflict(
     {
         return None;
     }
-    solver.clone().applicability(ctx, method, &params, args)?.err()?;
+    let rejected = solver.applicability(ctx, method, &params, args)?.is_err();
+    // A sibling can make the full set of constraints solvable even
+    // though javac rejects the nested invocation before fixing T.
+    let sibling = prefix.iter().zip(inputs).any(|(arg, param)| ivar(param) == Some(0)
+        || matches!(arg, Expr::Lambda(_)) && param.direct_arguments().iter().any(|t| ivar(t) == Some(0)));
+    if !rejected && !sibling { return None; }
+    let from = ctx.evidence(last)?;
+    let required = substitute(formal, &[Some(object())]);
+    if !rejected && from != required { return None; }
     for (arg, param) in prefix.iter().zip(inputs) {
         // Reconstruct the failed array inference without fixing its
         // element type from a concrete sibling argument or lambda result.
@@ -5219,20 +5233,52 @@ pub(in crate::compile) fn array_argument_conflict(
         }
         solver.argument(ctx, arg, param)?;
     }
+    let deferred = !solver.deferred.is_empty();
+    // A deferred lambda reports a check-phase error on the call
+    // parentheses, rather than an applicability error on the method name.
+    if deferred && !rejected {
+        let nodes = std::mem::take(&mut solver.deferred);
+        if !solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), false)?.is_empty() {
+            return None;
+        }
+    }
     let mut trial = solver.clone();
     if trial.solve().is_some() { return None; }
     let (failed, Bound::Upper, Bound::Upper) = trial.failure? else { return None };
     if failed == 0 || !solver.vars.get(failed)?.recursive_upper(failed) { return None; }
-    let from = ctx.evidence(last)?;
-    let required = substitute(formal, &[Some(object())]);
-    if ctx.convertible(&from, &required, true).ok()? { return None; }
+    if from == required && sibling && failed == 2 && solver.vars.len() == 3 {
+        let failure = solver.array_upper_reason(&params, &object(), deferred)?;
+        if deferred {
+            let var = &mut *trial.vars[failed];
+            let links = var.upper.iter().rev().take_while(|t| ivar(t).is_some()).count();
+            if links > 1 {
+                var.upper.reverse_from(var.upper.len() - links);
+            }
+            let raw = trial.failure_message()?;
+            let mut reason = String::new();
+            if ctx.diagnostics.is_none() {
+                if trial.vars[failed].upper.iter().any(|t| ivar(t) == Some(0)) {
+                    trial.trace.as_mut()?.methods = trial.origins.take()?;
+                    let clauses = trial.failure_clauses_with_labels(true)?;
+                    reason = crate::messages::msg!("compiler.err.prob.found.req", trial.format_failure(false, true)?);
+                    reason.push_str(&clauses.render_plain(ctx.classes));
+                } else {
+                    let b = failure.plain?;
+                    reason = crate::messages::msg!("compiler.err.prob.found.req", b.reason) + &b.suffix;
+                }
+            }
+            return Some((raw, ArrayConflict::Deferred(reason)));
+        }
+        return Some((failure.reason?, ArrayConflict::Bounds(failure.plain)));
+    }
+    if !rejected || ctx.convertible(&from, &required, true).ok()? { return None; }
     let raw = format!(
         "(compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.inconvertible.types: {}, {}))",
         variable_names(&solver.vars), solver.show(&from), solver.show(&required)
     );
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain().simple();
     let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&from), printer.print(&required));
-    Some((raw, crate::messages::msg!("compiler.err.prob.found.req", detail)))
+    Some((raw, ArrayConflict::Argument(crate::messages::msg!("compiler.err.prob.found.req", detail))))
 }
 
 // A failed solve can leave no diagnostic when incorporating the upper
@@ -5242,6 +5288,13 @@ impl Solver<'_, '_, '_> {
     pub(super) fn array_upper_conflict(&self, params: &[Type], args: &[Expr]) -> Option<Rejection> {
         if self.vars.len() != 3 || !wildcard_array_inputs(params, args) { return None; }
         let parent = &self.vars[0];
+        let mut targets = parent.upper.iter().filter(|t| !is_object(t));
+        let target = targets.next()?;
+        if targets.next().is_some() || !proper(target) { return None; }
+        self.array_upper_reason(params, target, false)
+    }
+
+    fn array_upper_reason(&self, params: &[Type], target: &Type, deferred: bool) -> Option<Rejection> {
         let wrapper = &self.vars[1];
         let child = &self.vars[2];
         if !child.recursive_upper(2) || !child.lower.is_empty() || !child.eq.is_empty() {
@@ -5249,21 +5302,20 @@ impl Solver<'_, '_, '_> {
         }
         let outer = wrapper.upper.iter().find(|t| ivar(t) == Some(0))?;
         let middle = child.upper.iter().find(|t| ivar(t) == Some(1))?;
-        let mut targets = parent.upper.iter().filter(|t| !is_object(t));
-        let target = targets.next()?;
-        if targets.next().is_some() || !proper(target) { return None; }
         let class = |t: &Type| t.class_name().and_then(|n| self.classes.get(&n).ok())
             .is_some_and(|c| c.flags & INTERFACE == 0);
         let mut bounds: Vec<_> = child.upper.iter().take(child.declared_upper_count).cloned().collect();
         // A concrete class anchors the intersection. With interfaces
         // alone javac reports the fresh component bounded by the wildcard.
-        let anchored = bounds.iter().any(class) || class(target);
+        let anchored = bounds.iter().any(class) || !is_object(target) && class(target);
         if anchored {
-            if !bounds.contains(target) { bounds.insert(0, target.clone()); }
+            if !is_object(target) && !bounds.contains(target) { bounds.insert(0, target.clone()); }
             bounds.insert(0, outer.clone());
             bounds.extend([object(), middle.clone()]);
         } else {
-            bounds.extend([middle.clone(), target.clone(), object()]);
+            bounds.push(middle.clone());
+            if !is_object(target) { bounds.push(target.clone()); }
+            bounds.push(object());
         }
         let mut trial = self.clone();
         // Diagnostic bounds are read in reverse incorporation order.
@@ -5277,7 +5329,7 @@ impl Solver<'_, '_, '_> {
             let owner = origins.first()?.1;
             let scope = origins.iter().find(|(r, _)| r.contains(&2))?.1;
             let mut clauses = WhereClauses::default();
-            clauses.formals(self.classes, owner);
+            if !deferred { clauses.formals(self.classes, owner); }
             clauses.variable(self.classes, &child.name, scope);
             let label = |name: &String| Type::Variable(name.clone().into(), object().into());
             let mut shown = Vec::new();
@@ -5288,7 +5340,9 @@ impl Solver<'_, '_, '_> {
                     shown.push(bound.clone());
                     upper.push(bound);
                 }
-                shown.extend([label(a), target.clone(), object()]);
+                shown.push(label(a));
+                if !is_object(target) { shown.push(target.clone()); }
+                shown.push(object());
                 [Type::Intersection(upper), target.clone()]
             });
             let name = clauses.plain_name(&child.name, scope)?;

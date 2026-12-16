@@ -2492,7 +2492,8 @@ impl<'a> Context<'a, '_> {
         return Ok(true);
     }
 
-    fn report_independent_array_errors(&mut self, args: &[Expr]) {
+    fn report_independent_array_errors(&mut self, args: &[Expr]) -> usize {
+        let mut last = 0;
         for arg in args {
             if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_) | Expr::Lambda(_)) { continue; }
             let mut pool = Pool::default();
@@ -2507,9 +2508,20 @@ impl<'a> Context<'a, '_> {
             }
             let errors = self.classes.plain_attr.borrow_mut().split_off(start);
             for (order, pos, message) in errors {
+                last = last.max(order);
                 self.record_branch_error(BranchError { order, site: pos, message, compact: false });
             }
         }
+        last
+    }
+
+    fn report_array_bounds(
+        &mut self, method: &Candidate<'a>, args: &[Expr], at: usize, failure: infer::PlainBounds,
+    ) -> Result<bool> {
+        let known: Vec<_> = args.iter().map(|arg| self.evidence(arg).unwrap_or(Type::Null)).collect();
+        let reported = self.report_plain_bounds(method, args, &known, at, failure)?;
+        if reported { self.report_independent_array_errors(args); }
+        Ok(reported)
     }
 
     pub(super) fn report_array_conflict(
@@ -2522,14 +2534,32 @@ impl<'a> Context<'a, '_> {
                 && self.has_nested_callback(arg))
             && let Some(failure) = infer::plain_array_failure(self, method, receiver.ty(), args)
         {
-            let known: Vec<_> = args.iter().map(|arg| self.evidence(arg).unwrap_or(Type::Null)).collect();
-            let reported = self.report_plain_bounds(method, args, &known, at, failure)?;
-            if reported { self.report_independent_array_errors(args); }
-            return Ok(reported);
+            return self.report_array_bounds(method, args, at, failure);
         }
         let Some((reason, plain)) = infer::array_argument_conflict(self, method, receiver.ty(), args)
             else { return Ok(false) };
+        if let infer::ArrayConflict::Deferred(text) = plain {
+            let Some(paren) = self.call_parens.last().copied().flatten() else { return Ok(false); };
+            if self.diagnostics.is_some() {
+                self.diagnose_argument_expressions(args, false);
+                self.case_error(paren, BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")))?;
+            } else {
+                let order = self.report_independent_array_errors(args).max(at);
+                self.record_branch_error(BranchError {
+                    order, site: Some(paren), compact: false,
+                    message: self.classes.diagnostic_message(text, || "compiler.err.prob.found.req".into()),
+                });
+            }
+            return Ok(true);
+        }
         if self.diagnostics.is_none() {
+            let plain = match plain {
+                infer::ArrayConflict::Bounds(Some(failure)) => {
+                    return self.report_array_bounds(method, args, at, *failure);
+                }
+                infer::ArrayConflict::Argument(text) => text,
+                _ => return Ok(false),
+            };
             let Some(Expr::Name(_, Some(site))) = args.last() else { return Ok(false) };
             self.record_branch_error(BranchError {
                 order: at, site: Some(*site), compact: true,
