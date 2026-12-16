@@ -335,6 +335,14 @@ impl ArrayTarget {
                     return true;
                 }
                 let Expr::Call(_, _, args, None, _) = part else { return false };
+                // A nested factory with no non-null arguments can leave
+                // the varargs component fresh. With additional inputs the
+                // enclosing overload may still constrain the result.
+                if matches!(args.as_slice(), [Expr::Call(_, _, inputs, _, _)]
+                    if inputs.iter().all(|e| matches!(e, Expr::Null)))
+                {
+                    return true;
+                }
                 // Only the supplier contributes a value. Other operands
                 // of the factory could impose their own type constraints.
                 let mut inputs = args.iter().filter(|a| !matches!(a, Expr::Null));
