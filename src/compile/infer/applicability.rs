@@ -514,7 +514,17 @@ impl Solver<'_, '_, '_> {
                             sibling.instantiate(t)
                         };
                         let required = crate::syntax::map_inference(bound, &mut |_| Some(lower.clone()));
-                        self.assignable(&lower, target) && !self.assignable(&lower, &required)
+                        if !self.assignable(&lower, target) { return false; }
+                        if !self.assignable(&lower, &required) { return true; }
+                        // Comparable<X> fixes X to the sibling's type. With
+                        // Comparable<? super X>, X can still acquire additional
+                        // interfaces, but its class bound must be compatible.
+                        let contravariant = matches!(bound.direct_arguments(), [Type::Super(_)]);
+                        same && recursive && var.upper.iter().take(var.declared_upper_count).any(|b| {
+                            proper(b) && !self.assignable(&lower, b)
+                                && (!contravariant || b.declared_name().is_some_and(|name|
+                                    self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0)))
+                        })
                     })
                 })
             })

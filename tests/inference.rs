@@ -10781,3 +10781,22 @@ fn lifted_intersections_check_extends_wildcards_after_inference() {
     let raw = compare_diagnostics("lifted-extends-intersection", &[("Bounds.java", source)], &[]);
     assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
 }
+
+#[test]
+fn recursive_wildcard_overloads_check_the_sibling_against_intersection_bounds() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Number & Runnable & Comparable<X>> X task() { return null; }
+    static <X extends Number & Comparable<? super X> & Runnable> X lower() { return null; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static String pick(Comparable<? extends Number> x) { return "S"; }
+    static String pick(Object x) { return "O"; }
+    public static void main(String[] args) {
+        System.out.println(pick(first(task(), 1)));
+        System.out.println(pick(first(lower(), 1)));
+        System.out.println(pick(first(number(), 1)));
+    }
+}"#;
+    assert_eq!(compare_program("wildcard-sibling-intersection", source), b"O\nS\nS\n");
+}
