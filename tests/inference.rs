@@ -9803,3 +9803,31 @@ public class Main extends Parent {
         .replace("case 0 -> any();", "case 0 -> \"hi\";");
     assert_eq!(compare_program("free-result-text", &text), expected);
 }
+
+#[test]
+fn nested_null_arms_keep_the_call_target_and_pattern_scope() {
+    let mut expression = "make(() -> text)".to_string();
+    for i in 0..64 {
+        expression = if i % 2 == 0 {
+            format!("flag ? ({expression}) : null")
+        } else {
+            format!("!flag ? null : ({expression})")
+        };
+    }
+    let source = r#"package demo;
+public class Main {
+    static <T> T make(java.util.function.Supplier<T> f) { return f.get(); }
+    static <T> T pass(T t) { return t; }
+    static String test(boolean flag, String text) {
+        return pass(EXPRESSION);
+    }
+    static String scoped(Object o, boolean flag) {
+        return pass(o instanceof String s ? (flag ? make(() -> s) : null) : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true, "yes") + "/" + test(false, "no"));
+        System.out.println(scoped("bound", true) + "/" + scoped(42, true));
+    }
+}"#.replace("EXPRESSION", &expression);
+    assert_eq!(compare_program("nested-null-arms", &source), b"yes/null\nbound/null\n");
+}

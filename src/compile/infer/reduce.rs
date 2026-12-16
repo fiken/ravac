@@ -11,6 +11,20 @@ pub(super) struct Deferred<'e> {
     pub(super) varargs: bool,
 }
 
+// Follow only nested conditionals with a single non-null arm at each
+// level. Switch expressions and other operands need their own checks.
+fn nested_conditional_call(mut value: &Expr) -> Option<&Expr> {
+    let mut depth = 0;
+    while let Expr::Conditional(_, a, b, _) = value {
+        value = match (a.as_ref(), b.as_ref()) {
+            (Expr::Null, other) | (other, Expr::Null) => other,
+            _ => return None,
+        };
+        depth += 1;
+    }
+    (depth >= 2 && matches!(value, Expr::Call(..))).then_some(value)
+}
+
 impl<'e> Deferred<'e> {
     pub(super) fn outer(expr: &'e Expr, formal: &Type) -> Self {
         Self {
@@ -559,6 +573,18 @@ impl<'e> Solver<'_, '_, 'e> {
             // A reference conditional pushes its target to both operands (JLS 18.2.1).
             let mut attempt = self.clone();
             let scopes = BranchScopes::collect(ctx, arg)?;
+            // A reference conditional with only null siblings has one
+            // contributing operand. Reduce it once, retaining the normal
+            // retry path when it cannot use the target.
+            if f.reference() && matches!(scopes, BranchScopes::Outer)
+                && let Some(call) = nested_conditional_call(arg)
+            {
+                if attempt.operand(ctx, call, f).is_some() {
+                    *self = attempt;
+                    return Some(None);
+                }
+                attempt = self.clone();
+            }
             if attempt.scoped_operand(ctx, yes, f, &scopes).is_some()
                 && attempt.scoped_operand(ctx, no, f, &scopes).is_some()
             {
