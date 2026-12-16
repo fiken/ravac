@@ -11718,3 +11718,51 @@ class Main {
         b"[Ljava.lang.Integer;\n[Ljava.lang.Number;\ncast\n"
     );
 }
+
+#[test]
+fn fresh_array_component_keeps_the_enclosing_class_bound_for_both_inputs() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b) { return new Box<>(a, b); }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Comparable<X>> X value(X x) { return x; }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... values) { return values; }
+    @SafeVarargs static <A extends Runnable> A[] tasks(A key, A... values) { return values; }
+    @SafeVarargs static <A extends Serializable> A[] items(A key, A... values) { return values; }
+    public static void main(String[] args) {
+        Box<? extends Number[]> a = pair(array("s"), tasks(number()));
+        Box<? extends Number[]> b = pair(array("s"), items(value(null)));
+        System.out.println(a.first().getClass().getName());
+        System.out.println(a.second().getClass().getName());
+        System.out.println(b.second().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("fresh-component-pair", source),
+        b"[Ljava.lang.Number;\n[Ljava.lang.Number;\n[Ljava.lang.Number;\n"
+    );
+}
+
+#[test]
+fn parameterized_array_component_keeps_the_recursive_input_constraints() {
+    let source = r#"class Test {
+    static class P<T> {}
+    record Box<T>() {}
+    static <T> Box<T> pair(T a, T b) { return null; }
+    static <X extends P<String> & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... values) { return values; }
+    @SafeVarargs static <A extends Runnable> A[] tasks(A key, A... values) { return values; }
+    Box<? extends P<?>[]> test() { return pair(array("s"), tasks(value())); }
+}"#;
+    let w = Workspace::new("parameterized-component-pair");
+    let file = w.0.join("Test.java");
+    std::fs::write(&file, source).unwrap();
+    // The compilers report different incompatible bounds.
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.prob.found.req"));
+    }
+}

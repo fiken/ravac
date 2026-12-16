@@ -3569,13 +3569,16 @@ fn scoped_branch(expr: &Expr) -> bool {
 // Integer & Runnable from the enclosing wildcard. Only the wildcard
 // also applies to the second array. Combine it with that array's own
 // class bound, keeping branch expressions in joint inference.
+// A fresh first component can instead carry the class bound from
+// the wildcard itself. Preserve that class for both array allocations.
 pub(in crate::compile) fn paired_array_target(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
     prefix: &[Type], args: &[Expr], target: Option<&Type>,
 ) -> Option<Type> {
     let [Type::Array(first, _)] = prefix else { return None };
     let [left, right] = args else { return None };
-    if first.intersection_bounds().is_none() || method.flags & VARARGS != 0 { return None; }
+    let fresh = matches!(first.as_ref(), Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE));
+    if method.flags & VARARGS != 0 || (!fresh && first.intersection_bounds().is_none()) { return None; }
     let t = method.inference_target.as_ref().or(target)?;
     let [Type::Extends(bound)] = t.direct_arguments() else { return None };
     let Type::Array(component, _) = bound.as_ref() else { return None };
@@ -3586,8 +3589,11 @@ pub(in crate::compile) fn paired_array_target(
     let [a, b] = sig.params.as_slice() else { return None };
     if a != b || ivar(a).is_none() || sig.result.direct_arguments() != std::slice::from_ref(a)
         || sig.result.declared_name() != t.declared_name() { return None; }
-    let Type::Array(own, _) = bounded_array_type(ctx, right, true)? else { return None };
-    if ctx.classes.get(own.declared_name()?).ok()?.flags & INTERFACE != 0 { return None; }
+    let kind = if fresh { ArrayBound::ClassTarget } else { ArrayBound::Own };
+    let Type::Array(own, _) = bounded_array_type(ctx, right, kind)? else { return None };
+    let class = if fresh { component } else { &own };
+    if fresh && (is_object(class) || !class.direct_arguments().is_empty()) { return None; }
+    if ctx.classes.get(class.declared_name()?).ok()?.flags & INTERFACE != 0 { return None; }
     let meet = types::glb(ctx.classes, vec![*own, (**component).clone()]).non_error()?;
     Some(meet.array_of(1))
 }
@@ -3894,10 +3900,13 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
+enum ArrayBound { Own, Sibling, ClassTarget }
+
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
 // not impose that erasure on a sibling sharing a covariant target.
-fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, own_target: bool) -> Option<Type> {
+fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound) -> Option<Type> {
+    let own_target = !matches!(kind, ArrayBound::Sibling);
     let Expr::Call(receiver, name, args, None, _) = arg else { return None };
     let [input] = args.as_slice() else { return None };
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
@@ -3919,6 +3928,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, own_target: bool) -> Op
                 .is_some_and(|s| s.vars[0].upper.iter().all(is_object)
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
+                    || matches!(kind, ArrayBound::ClassTarget) && s.vars[0].recursive_upper(0)
                     || recursive_bounded_input(&s)
                         && !solver.assignable(&m.result.erased(), &solver.vars[0].upper[0]))
         } else {
@@ -4171,7 +4181,7 @@ pub(super) fn argument_target_uncached(
                 } else {
                     matches!(args[j - index], Expr::NewArray(..) | Expr::Name(..) | Expr::ReferenceCast(..))
                         || !varargs && total == 2 && array_leaf(bound).direct_arguments().is_empty()
-                            && bounded_array_type(ctx, &args[j - index], false).is_some()
+                            && bounded_array_type(ctx, &args[j - index], ArrayBound::Sibling).is_some()
                 }
             }) && shared
         }
@@ -4195,7 +4205,7 @@ pub(super) fn argument_target_uncached(
     // varargs array at its declared bound before joining the arguments.
     if ivar(&f).is_some() && array_pair() && outer_target.is_none_or(accepts_arrays)
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))
-        && let Some(array) = bounded_array_type(ctx, arg, true)
+        && let Some(array) = bounded_array_type(ctx, arg, ArrayBound::Own)
     {
         return Some(array);
     }
