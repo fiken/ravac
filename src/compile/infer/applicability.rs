@@ -818,6 +818,22 @@ fn invocation(
     {
         values[i] = (**component).clone();
     }
+    // A recursive input can leave a fresh intersection with a different
+    // erasure. Use the exact declared array target for both the empty
+    // varargs array and the invocation result so callers see the same type.
+    if expanded && target_error.is_none()
+        && let [p, a] = params.as_slice()
+        && *a == result_type && matches!(a, Type::Array(t, _) if t.as_ref() == p)
+        && let Some(i) = ivar(p)
+        && solver.vars[i].declared_upper_count == 1
+        && let Some(Type::Array(t, _)) = target
+        && !is_object(t) && solver.vars[i].upper.first() == Some(t)
+        && matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+        && sources.is_some_and(|(ctx, args)| matches!(args, [input] if
+            factory_variable(ctx, input, FactoryPosition::BoxedInput).as_ref().is_some_and(recursive_class_input)))
+    {
+        values[i] = (**t).clone();
+    }
     unchecked_bounds |= solver.unchecked_bounds;
     if unchecked || unchecked_bounds {
         let mut inferred: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();
@@ -3830,6 +3846,11 @@ fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e
     Some(input)
 }
 
+fn recursive_class_input(s: &Solver<'_, '_, '_>) -> bool {
+    s.vars[0].recursive_upper(0) && matches!(s.vars[0].upper.first(),
+        Some(Type::Object(name)) if s.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))
+}
+
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
 // not impose that erasure on a sibling sharing a covariant target.
@@ -3852,7 +3873,11 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, own_target: bool) -> Op
             && matches!(a, Type::Array(t, _) if **t == *p))
         && if own_target {
             factory_variable(ctx, input, FactoryPosition::BoxedInput)
-                .is_some_and(|s| s.vars[0].upper.iter().all(is_object))
+                .is_some_and(|s| s.vars[0].upper.iter().all(is_object)
+                    // An array already implements Cloneable and Serializable.
+                    // Keep the sibling's possible array component in that case.
+                    || recursive_class_input(&s)
+                        && !solver.assignable(&m.result.erased(), &solver.vars[0].upper[0]))
         } else {
             single_variable_factory(ctx, input).is_some()
         })

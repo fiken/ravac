@@ -11571,3 +11571,24 @@ class Main {
         b"[Ljava.lang.CharSequence;\n[Ljava.lang.CharSequence;\n"
     );
 }
+
+#[test]
+fn recursive_class_input_keeps_the_declared_varargs_array_at_wildcard_calls() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A extends CharSequence> A[] texts(A a, A... xs) { return xs; }
+    public static void main(String[] args) {
+        List<?> a = List.of(texts(number()), new Runnable[0]);
+        List<? extends Object[]> b = Arrays.asList(new Runnable[0], texts(number()));
+        System.out.println(a.get(0).getClass().getName());
+        System.out.println(b.get(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-class-varargs-array", source),
+        b"[Ljava.lang.CharSequence;\n[Ljava.lang.CharSequence;\n"
+    );
+}
