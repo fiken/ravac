@@ -6538,7 +6538,16 @@ impl<'a> Context<'a, '_> {
             && (class.flags & INTERFACE == 0 || self.callback_input_site
                 .is_some_and(|site| self.call_parens.last() == Some(&Some(site.get()))))
         {
-            let bound = Type::Object(name);
+            let bound = if class.flags & INTERFACE != 0
+                && let Some(bounds) = formal.intersection_bounds()
+                && bounds.len() > 1
+            {
+                let mut ordered = bounds.to_vec();
+                types::order_intersection(self.classes, &mut ordered);
+                ordered[0].erased()
+            } else {
+                Type::Object(name)
+            };
             let first = actual.intersection_bounds().unwrap()[0].erased();
             let component = if types::assignable(self.classes, &first, &bound)? {
                 first

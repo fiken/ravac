@@ -409,6 +409,9 @@ fn forwarded_callback_inputs_keep_their_interface_array_erasure() {
 import java.util.function.Function;
 public class Main {
     interface Self<X> {}
+    static <X extends Runnable & Comparable<X>> X input(X... xs) {
+        System.out.println(xs.getClass().getName()); return null;
+    }
     static <X extends Self<X>> X vary(X... xs) {
         System.out.println(xs.getClass().getName()); return null;
     }
@@ -420,7 +423,10 @@ public class Main {
     }
     static void pick(Object o) {}
     static void pick(Runnable r) {}
+    static void take(Object o) {}
+    static void take(Number n) {}
     public static void main(String[] args) {
+        take(id(call(input(), any(), x -> x)));
         pick(first(null, call(vary(), any(), x -> id(any()))));
         pick(call(vary(), any(), x -> id(any())));
         pick(id(call(vary(), any(), x -> id(any()))));
@@ -430,6 +436,7 @@ public class Main {
     }
 }"#;
     assert_eq!(compare_program("callback-input-erasure", source), concat!(
+        "[Ljava.lang.Comparable;\n",
         "[Ldemo.Main$Self;\n[Ldemo.Main$Self;\n[Ldemo.Main$Self;\n",
         "[Ldemo.Main$Self;\n[Ljava.lang.Object;\n[Ldemo.Main$Self;\n",
     ).as_bytes());
