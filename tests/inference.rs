@@ -11494,3 +11494,31 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.util.List;\n[Ljava.util.List;\n"
     );
 }
+
+#[test]
+fn dependent_varargs_reify_the_array_target_for_a_fresh_scalar_key() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Integer> X integer() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Box<A> {
+        A first;
+        A second;
+        Box(A a, A b) { first = a; second = b; }
+    }
+    static <A> Box<A> pair(A a, A b) { return new Box<A>(a, b); }
+    public static void main(String[] args) {
+        Runnable[] tasks = dep(integer());
+        Object[] objects = dep(integer());
+        Box<? extends Runnable[]> box = pair(dep(integer()), dep(number()));
+        System.out.println(tasks.getClass().getName());
+        System.out.println(objects.getClass().getName());
+        System.out.println(box.first.length + box.second.length);
+    }
+}"#;
+    assert_eq!(
+        compare_program("dependent-fresh-key", source),
+        b"[Ljava.lang.Runnable;\n[Ljava.lang.Object;\n0\n"
+    );
+}

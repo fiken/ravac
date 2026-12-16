@@ -777,6 +777,24 @@ fn invocation(
         }
     }
     let mut values = target_values.or_else(|| solver.solve())?;
+    // In dep(K, V...) with V extends K, a nullary factory can supply
+    // a fresh K. Without actual elements, the target fixes V even if
+    // the key has already been approximated by its class bound.
+    if expanded && target_error.is_none() && let [key, array] = params.as_slice()
+        && *array == result_type
+        && let Type::Array(element, _) = array
+        && let Some(child) = ivar(element)
+        && let Some(parent) = solver.declared_parent(child)
+        && solver.vars[child].declared_upper_count == 1
+        && ivar(key) == Some(parent)
+        && solver.vars[parent].upper.iter().take(solver.vars[parent].declared_upper_count).all(is_object)
+        && let Some(Type::Array(component, _)) = target
+        && component.reference() && !component.contains_variable(&|_| true)
+        && let Some((ctx, [input])) = sources
+        && single_variable_factory(ctx, input).is_some_and(|s| !s.vars[0].recursive_upper(0))
+    {
+        values[child] = (**component).clone();
+    }
     // When the only component inferred for a returned varargs array is
     // fresh, javac reifies the array using its target. Keep the declared
     // constraints of the component, including secondary interface bounds.

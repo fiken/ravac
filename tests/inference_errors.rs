@@ -5556,3 +5556,18 @@ class Invalid {
         }
     }
 }
+
+#[test]
+fn a_dependent_varargs_result_cannot_reify_a_primitive_array() {
+    let source = r#"class Invalid {
+    static <X extends Integer> X integer() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    void test() { int[] values = dep(integer()); }
+}"#;
+    let workspace = common::Workspace::new("primitive-varargs-component");
+    std::fs::write(workspace.0.join("Invalid.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
