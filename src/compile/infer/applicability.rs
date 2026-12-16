@@ -3711,7 +3711,11 @@ pub(super) fn argument_target_uncached(
     let top_level = ctx.top_level_call();
     let identity = total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
         && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object);
-    if identity && let Some(t @ Type::Array(..)) = target.or(method.inference_target.as_ref())
+    if let Some(t @ Type::Array(..)) = target.or(method.inference_target.as_ref())
+        && !varargs && f == result_type && params.len() == total
+        && let Some(result) = ivar(&f)
+        && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
+        && params.iter().enumerate().all(|(i, p)| i == index || !p.contains_variable(&|ty| ivar(ty) == Some(result)))
         && let Some(array) = boxed_array_target(ctx, arg, t)
     {
         return Some(array);

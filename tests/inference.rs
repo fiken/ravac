@@ -10406,3 +10406,25 @@ public class Main {
     let output = compare_program("nested-wildcard-lifts", &source);
     assert_eq!(output, b"class [Ljava.lang.Number;\nclass [Ljava.lang.Number;\n");
 }
+
+#[test]
+fn unrelated_arguments_do_not_hide_the_array_target_from_a_factory() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> List<? super A> sink(A x) { return null; }
+    static <T> T id(T x) { return x; }
+    static <T,U> U second(T t, U u) { return u; }
+    static <T> T first(T t, Object ignored) { return t; }
+    @SafeVarargs static <T> T[] array(List<? super T> x, T... xs) { return xs; }
+    public static void main(String[] args) {
+        Number[] a = second(id(1), id(id(array(sink(num())))));
+        String[] b = first(array(sink(num())), "ignored");
+        System.out.println(a.getClass());
+        System.out.println(b.getClass());
+    }
+}"#;
+    let output = compare_program("unrelated-array-target", source);
+    assert_eq!(output, b"class [Ljava.lang.Number;\nclass [Ljava.lang.String;\n");
+}
