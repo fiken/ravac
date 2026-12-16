@@ -9915,3 +9915,49 @@ public class Main extends Parent {
     let fixed = source.replace("use(Integer value)", "use(Object value)");
     assert_eq!(compare_program("recursive-second-object", &fixed), b"fixed/fixed\nfixed/fixed\n");
 }
+
+#[test]
+fn a_null_argument_to_a_recursive_factory_does_not_fix_the_overload() {
+    let source = r#"package demo;
+class Base {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Base {
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X require(X x) { return x; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Op<V,U> f) { return null; }
+    static String use(Runnable value) { return "fixed"; }
+    static void test(boolean flag) {
+        String a = use(call(any(), require(null), x -> null));
+        String b = use(flag ? call(null, value(), x -> null) : any());
+        System.out.println(a + "/" + b);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("bounded-factory-overload", source), b"null/null\nnull/null\n");
+}
+
+#[test]
+fn a_raw_receiver_erases_the_recursive_factory_bound() {
+    let source = r#"package demo;
+class Base {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Base {
+    static class Box<A> {
+        <X extends Comparable<X>, Y extends X> X value() { return null; }
+    }
+    static Box raw = new Box();
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T a, T b, Op<V,U> f) { return null; }
+    static String use(Integer value) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(any(), raw.value(), x -> flag ? x : null) : any());
+    }
+    public static void main(String[] args) { System.out.println(test(true) + "/" + test(false)); }
+}"#;
+    assert_eq!(compare_program("raw-factory-overload", source), b"fixed/fixed\n");
+}

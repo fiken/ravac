@@ -5003,3 +5003,20 @@ fn a_generic_identity_keeps_the_recursive_second_input_conflict() {
     assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
     compare_plain_callback_error("second-input-identity-plain", source);
 }
+
+#[test]
+fn a_dependent_factory_variable_keeps_the_recursive_parent_conflict() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X extends Comparable<? super X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(String[] x) { return "fixed"; }
+    static String test() {
+        return use(call(null, value(), x -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("dependent-factory-variable", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("dependent-factory-variable-plain", source);
+}

@@ -2538,10 +2538,10 @@ impl<'a> Context<'a, '_> {
             [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
                 if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => None,
             [Expr::Null, Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
-                if second.is_empty() && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
+                if matches!(second.as_slice(), [] | [Expr::Null]) && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
             [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => None,
             [Expr::Call(_, _, first, None, _), Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
-                if first.is_empty() && second.is_empty()
+                if matches!(first.as_slice(), [] | [Expr::Null]) && matches!(second.as_slice(), [] | [Expr::Null])
                     && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
             _ => return Ok(false),
         };

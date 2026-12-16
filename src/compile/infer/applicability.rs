@@ -1557,10 +1557,10 @@ pub(in crate::compile) fn fresh_parent_conflict(
     if !matches!(ty.params.as_slice(), [p] if ivar(p) == Some(0))
         || !matches!(outer.vars.len(), 1 | 2) || ivar(&ty.result) != Some(outer.vars.len() - 1)
         || !outer.vars.iter().all(|v| v.upper.iter().all(is_object)) { return None; }
-    if recursive_factory(ctx, first).is_some() { return fresh_parent_pair(ctx, arg); }
+    if recursive_sibling(ctx, first) { return fresh_parent_pair(ctx, arg); }
     // With two T formals, either argument can supply the recursive
     // input. The T,U form is still checked in declaration order.
-    recursive_factory(ctx, second)?;
+    if !recursive_sibling(ctx, second) { return None; }
     fresh_parent_pair_ordered(ctx, arg, true)
 }
 
@@ -1677,6 +1677,10 @@ fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<Solver<'a, 
         .then_some(solver)
 }
 
+fn recursive_sibling(ctx: &Context<'_, '_>, part: &Expr) -> bool {
+    sibling_factory(ctx, part).is_some_and(|s| s.vars[0].recursive_upper(0))
+}
+
 pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
     let [arg] = args else { return None };
     match arg {
@@ -1732,7 +1736,7 @@ pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, arg: &Expr
     let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
     parent_callback_variables(ctx, &solver, &sig, inner).is_some_and(|(_, mid, _)| ivar(&sig.params[1]) == Some(mid))
         || matches!(inner.as_slice(), [first, second, _] if second_parent_input(ctx, &solver, &sig, first)
-            && recursive_factory(ctx, second).is_some())
+            && recursive_sibling(ctx, second))
 }
 
 // In <X,Y> Y f(X), the invocation target constrains Y independently
@@ -1743,7 +1747,7 @@ pub(in crate::compile) fn free_result_overload(
     let Expr::Call(_, _, inner, None, _) = arg else { return false };
     match inner.as_slice() {
         [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] => {}
-        [Expr::Null, second, Expr::Lambda(_)] if recursive_factory(ctx, second).is_some() => {}
+        [Expr::Null, second, Expr::Lambda(_)] if recursive_sibling(ctx, second) => {}
         _ => return false,
     }
     methods.iter().any(|m| free_result_signature(ctx, receiver, m))
@@ -1756,7 +1760,7 @@ pub(in crate::compile) fn identity_parent_input(
     let [first, second, Expr::Lambda(_)] = args else { return false };
     forwarding_signature(ctx, receiver, method, 1, false).is_some()
         && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
-        && recursive_factory(ctx, second).is_some()
+        && recursive_sibling(ctx, second)
 }
 
 pub(in crate::compile) fn free_result_signature(
@@ -1944,6 +1948,7 @@ fn factory_variable<'a>(
     if !inner.is_empty() { return None; }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
     let [factory] = methods.as_slice() else { return None };
+    if factory.raw_receiver || factory.fixed_parameters { return None; }
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
     if ivar(&method.result) != Some(0) { return None; }
@@ -2259,13 +2264,20 @@ fn simple_parent_result(
         matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
             && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
     }) && (matches!(check, ParentCheck::Free | ParentCheck::Selection | ParentCheck::Wrapped) || identity && factory)
-        && factory_variable(ctx, first, match (wrapped_factory, check) {
-            (false, _) => FactoryPosition::Any,
-            // The fallback has no input bound, so the first factory
-            // can have a recursive class bound as well as interfaces.
-            (true, ParentCheck::Free) => FactoryPosition::FreeInput,
-            (true, _) => FactoryPosition::Input,
-        }).is_some_and(|s| s.vars[0].recursive_upper(0))
+        && if matches!(check, ParentCheck::Free) {
+            // The generic fallback puts no limit on the input. A
+            // wrapped result still needs the original varargs erasure.
+            if wrapped_factory && matches!(first, Expr::Call(_, _, a, None, _) if a.is_empty()) {
+                factory_variable(ctx, first, FactoryPosition::FreeInput)
+                    .or_else(|| factory_variable(ctx, first, FactoryPosition::Element))
+                    .is_some_and(|s| s.vars[0].recursive_upper(0))
+            } else {
+                recursive_sibling(ctx, first)
+            }
+        } else {
+            let position = if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any };
+            factory_variable(ctx, first, position).is_some_and(|s| s.vars[0].recursive_upper(0))
+        }
 }
 
 // The same test must drive overload resolution and argument attribution.
@@ -4541,8 +4553,9 @@ pub(in crate::compile) fn inferred_parent_target(
     }
     let [first, Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args else { return None; };
     let free = ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site;
-    if !(matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty()) || matches!(first, Expr::Null))
-        || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
+    if !(matches!(first, Expr::Null)
+        || matches!(first, Expr::Call(_, _, prefix, None, _) if matches!(prefix.as_slice(), [] | [Expr::Null])))
+        || !matches!(middle.as_slice(), [] | [Expr::Null]) || l.params.len() != 1 || !l.explicit_types.is_empty()
         || ctx.generic_overload || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
     {
         return None;
@@ -4676,7 +4689,7 @@ fn linked_target(
     // return target constrains V. For V <: U <: T with a proper first
     // upper bound, both T and U can accommodate V and the fresh result.
     if let [first, _, Expr::Lambda(l)] = args
-        && (matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty())
+        && (matches!(first, Expr::Call(_, _, prefix, None, _) if matches!(prefix.as_slice(), [] | [Expr::Null]))
             || matches!(first, Expr::Null) && is_object(target))
         && l.params.len() == 1 && l.explicit_types.is_empty()
         && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
