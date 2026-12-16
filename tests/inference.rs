@@ -11421,3 +11421,28 @@ class Main {
         b"[[Ljava.lang.Number;\n[[Ljava.lang.Integer;\n[[Ljava.lang.Number;\n[[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn fresh_sibling_keeps_the_bounded_varargs_descriptor_verifiable() {
+    let source = r#"package demo;
+class Main {
+    static class Box<T> {
+        final Object value;
+        Box(Object value) { this.value = value; }
+    }
+    static <A> Box<A> pair(A a, A b) { return new Box<A>(b); }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    @SafeVarargs static <A extends Number> A[] numbers(A x, A... values) { return values; }
+    static <X> X any() { return null; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    public static void main(String[] args) {
+        try {
+            Box<? extends Runnable[]> box = pair(dep(number()), numbers(any()));
+            System.out.println(box.value.getClass());
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+    }
+}"#;
+    assert_eq!(compare_program("bounded-sibling-descriptor", source), b"cast\n");
+}

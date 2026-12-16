@@ -5507,3 +5507,30 @@ class Invalid {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn recursive_bounds_still_constrain_the_array_sibling() {
+    let source = r#"class Invalid {
+    static class Box<T> {}
+    static <A> Box<A> pair(A a, A b) { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    @SafeVarargs static <A extends Comparable<? super A>> A[] items(A first, A... rest) { return rest; }
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    void test() {
+        Box<? extends Runnable[]> box = pair(dep(number()), items(task()));
+    }
+}"#;
+    let intersection = source
+        .replace("A extends Comparable", "A extends Number & Comparable")
+        .replace("extends Runnable[]", "extends Number[]")
+        .replace("items(task())", "items(number())");
+    for case in [source, intersection.as_str()] {
+        let workspace = common::Workspace::new("recursive-interface-sibling");
+        std::fs::write(workspace.0.join("Invalid.java"), case).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

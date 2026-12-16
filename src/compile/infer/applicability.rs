@@ -3762,6 +3762,29 @@ pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArrayInput { Shared, Dependent, Covariant }
 
+// A varargs factory with a bounded component and no actual elements
+// needs its own erasure at the call site. Its fresh scalar input does
+// not impose that erasure on a sibling sharing a covariant target.
+fn bounded_array_sibling(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [input] = args.as_slice() else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [m] = methods.as_slice() else { return false };
+    if m.flags & VARARGS == 0 || m.raw_receiver || m.fixed_parameters
+        || !matches!(m.result.erased(), Type::Array(t, _) if !is_object(&t)
+            && t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)))
+    {
+        return false;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(m.owner, site.as_ref(), m) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].declared_upper_count == 1
+        && solver.vars[0].upper.iter().all(|t| matches!(t, Type::Object(_)))
+        && matches!(sig.params.as_slice(), [p, a] if a == &sig.result && ivar(p) == Some(0)
+            && matches!(a, Type::Array(t, _) if **t == *p))
+        && single_variable_factory(ctx, input).is_some()
+}
+
 // A nested array can be passed as either the entire varargs array or
 // one element. Standalone attribution may choose a different array rank.
 fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, input_kind: ArrayInput) -> bool {
@@ -4005,6 +4028,8 @@ pub(super) fn argument_target_uncached(
                         && types::assignable(ctx.classes, &ty.erased(), bound).unwrap_or(false)
                 } else {
                     matches!(args[j - index], Expr::NewArray(..) | Expr::Name(..) | Expr::ReferenceCast(..))
+                        || !varargs && total == 2 && array_leaf(bound).direct_arguments().is_empty()
+                            && bounded_array_sibling(ctx, &args[j - index])
                 }
             }) && shared
         }
