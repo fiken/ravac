@@ -1617,9 +1617,9 @@ pub(in crate::compile) fn branch_input_conflict(
     // standalone result supplies a usable bound for the sibling.
     if specificity::all_results(&args[0], &mut |part| {
         if std::ptr::eq(part, call) { return true; }
-        let Some(mut solver) = sibling_factory(ctx, part) else { return true; };
+        let Some((mut solver, result)) = sibling_factory(ctx, part) else { return true; };
         !solver.vars[0].recursive_upper(0) || input.as_ref().is_some_and(|ty| {
-            solver.add_upper(0, ty.clone()).is_ok() && solver.solution().is_some()
+            solver.add_upper(result, ty.clone()).is_ok() && solver.solution().is_some()
         })
     }) {
         return object_branch_conflict(ctx, &input?, owner);
@@ -1659,11 +1659,12 @@ fn standalone_sibling(expr: &Expr) -> bool {
 // A null argument gives no lower bound, including in the fixed
 // arity invocation of a varargs factory. The upper bounds still
 // participate in applicability of the enclosing invocation.
-fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<(Solver<'a, 'a, 'a>, usize)> {
     let Expr::Call(site, name, args, None, _) = part else { return None };
     if args.is_empty() {
         return recursive_factory(ctx, part)
-            .or_else(|| factory_variable(ctx, part, FactoryPosition::Element));
+            .or_else(|| factory_variable(ctx, part, FactoryPosition::Element))
+            .map(|solver| (solver, 0));
     }
     if !matches!(args.as_slice(), [Expr::Null]) { return None; }
     let (owner, methods) = invoked_methods(ctx, site.as_deref(), name, args)?;
@@ -1671,14 +1672,23 @@ fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<Solver<'a, 
     if method.raw_receiver || method.fixed_parameters { return None; }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, owner.as_ref(), method)?;
-    (solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
-        && matches!(sig.params.as_slice(), [p] if *p == sig.result
-            || method.flags & VARARGS != 0 && matches!(p, Type::Array(t, _) if **t == sig.result)))
-        .then_some(solver)
+    let [param] = sig.params.as_slice() else { return None };
+    let param = match param {
+        Type::Array(t, _) if method.flags & VARARGS != 0 => t.as_ref(),
+        p => p,
+    };
+    if ivar(param) != Some(0) { return None; }
+    match (solver.vars.len(), ivar(&sig.result)) {
+        (1, Some(0)) => Some((solver, 0)),
+        // A target constrains Y, while the recursive bound belongs to X.
+        (2, Some(1)) if solver.declared_parent(1) == Some(0)
+            && solver.vars[1].declared_upper_count == 1 => Some((solver, 1)),
+        _ => None,
+    }
 }
 
 fn recursive_sibling(ctx: &Context<'_, '_>, part: &Expr) -> bool {
-    sibling_factory(ctx, part).is_some_and(|s| s.vars[0].recursive_upper(0))
+    sibling_factory(ctx, part).is_some_and(|(s, _)| s.vars[0].recursive_upper(0))
 }
 
 pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
@@ -4226,6 +4236,27 @@ pub(in crate::compile) struct Rejection {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    // A proper lower bound on the outer variable can supply a
+    // recursive interface through a supertype, e.g. Child2 extends
+    // Child implements Self<Child>. A class bound on X still leaves
+    // Y with two independent class bounds during incorporation.
+    fn open_inherited_input(&self, outer: usize, parent: usize) -> bool {
+        let root = &self.vars[outer];
+        if !root.eq.is_empty() || root.capture.is_some() { return false; }
+        let var = &self.vars[parent];
+        let bounds = var.upper.iter().take(var.declared_upper_count);
+        if bounds.clone().any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
+            self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+        })) {
+            return true;
+        }
+        !root.lower.iter().filter(|ty| proper(ty)).any(|ty| {
+            bounds.clone().all(|b| is_object(b) || b.declared_name().is_some_and(|name| {
+                types::as_super(self.classes, ty, name).ok().flatten().is_some()
+            }))
+        })
+    }
+
     // With X extends Comparable<X> and X <: T <: U, javac replaces the
     // fresh X before T in Infer.replaceTypeVarsInBounds. T still mentions
     // the original U, so the closure used by Types.glb contains two
@@ -4240,17 +4271,21 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         for x in (own..self.vars.len()).rev() {
             let var = &self.vars[x];
-            if !var.recursive_upper(x) || !open(x) {
-                continue;
-            }
+            // For <X extends Comparable<X>, Y extends X> the lifted
+            // result Y inherits the same open recursive bound from X.
+            let inherited = self.declared_parent(x)
+                .filter(|&p| p >= own && open(p) && self.vars[p].recursive_upper(p));
+            if !open(x) || inherited.is_none() && !var.recursive_upper(x) { continue; }
             for t in var.upper.iter().filter_map(ivar).filter(|&i| i < own) {
-                if !open(t) {
+                // When X itself was passed, incorporation also gives Y
+                // every upper bound of X. Report the direct argument X.
+                if !open(t) || inherited.is_some_and(|p| self.vars[p].upper.contains(&inference(t))) {
                     continue;
                 }
                 let parent = &self.vars[t];
                 if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
                     && u < own
-                    && open(u)
+                    && (open(u) || inherited.is_some_and(|p| self.open_inherited_input(u, p)))
                     && self.vars[u].upper.iter().all(|ty| is_object(ty)
                         || matches!(ty, Type::Object(name)
                             if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
@@ -4372,12 +4407,18 @@ impl<'e> Solver<'_, '_, 'e> {
             if !ctx.probing_types
                 && let Some((i, t)) = attempt.recursive_input_conflict(self.vars.len())
             {
+                // Incorporation appended the parent's declared bounds
+                // after its name. Keep that group in declaration order.
+                let inherited = attempt.declared_parent(i)
+                    .filter(|&p| p >= self.vars.len() && attempt.vars[p].recursive_upper(p))
+                    .map_or(0, |p| attempt.vars[p].declared_upper_count);
                 let v = &mut attempt.vars[i];
                 // The fresh variable's declared bounds appear in reverse
                 // order after the inferred bounds in javac's diagnostic.
-                if v.declared_upper_count > 1 {
+                let count = v.declared_upper_count + inherited;
+                if count > 1 && count <= v.upper.len() {
                     let mut upper: Vec<_> = v.upper.iter().cloned().collect();
-                    upper[..v.declared_upper_count].reverse();
+                    upper[..count].reverse();
                     v.upper = upper.into();
                 }
                 attempt.failure = Some((i, Bound::Upper, Bound::Upper));

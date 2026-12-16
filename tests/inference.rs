@@ -9961,3 +9961,25 @@ public class Main extends Base {
 }"#;
     assert_eq!(compare_program("raw-factory-overload", source), b"fixed/fixed\n");
 }
+
+#[test]
+fn a_dependent_return_preserves_the_recursive_input_for_overload_selection() {
+    let source = r#"package demo;
+class Base {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Base {
+    interface Op<A,B> { B apply(A a); }
+    static <X extends Comparable<X>,Y extends X> Y child(X x) { return null; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V call(T t, T b, Op<V,U> f) { return null; }
+    static String use(Comparable<?> x) { return "fixed"; }
+    public static void main(String[] args) {
+        String a = use(call(null, child(null), x -> null));
+        String b = use(call(any(), child(null), x -> value()));
+        System.out.println(a + "/" + b);
+    }
+}"#;
+    assert_eq!(compare_program("dependent-result-overload", source), b"null/null\n");
+}

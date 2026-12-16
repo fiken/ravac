@@ -5020,3 +5020,25 @@ fn a_dependent_factory_variable_keeps_the_recursive_parent_conflict() {
     assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
     compare_plain_callback_error("dependent-factory-variable-plain", source);
 }
+
+#[test]
+fn a_lifted_result_inherits_its_parents_recursive_upper_bounds() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>,Y extends X> Y child(X x) { return null; }
+    interface Self<A> {}
+    static class Parent implements Self<Parent> {}
+    static class Child extends Parent {}
+    static <X extends Self<X>,Y extends X> Y recursive(X x) { return null; }
+    static <X extends Comparable<X>,Y extends X> X direct() { return null; }
+    static <T,U extends T> U choose(T t, U u) { return u; }
+    void test() {
+        choose(new Child(), recursive(null));
+        choose(null, direct());
+        choose(null, child(null));
+        choose(1, child(null));
+        choose(null, child(1));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-child-bounds", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,java.lang.Number,java.lang.Comparable<X>"), "{errors}");
+}
