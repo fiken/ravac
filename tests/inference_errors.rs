@@ -5534,3 +5534,25 @@ fn recursive_bounds_still_constrain_the_array_sibling() {
         }
     }
 }
+
+#[test]
+fn discarded_calls_check_operator_results_against_fresh_array_inputs() {
+    let source = r#"import java.util.function.UnaryOperator;
+class Invalid {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <A> void op(A a, UnaryOperator<? extends A> step) {}
+    void test() { op(dep(number()), p -> new Runnable[0]); }
+}"#;
+    for variance in ["? extends A", "? super A", "A"] {
+        let case = source.replace("? extends A", variance);
+        let workspace = common::Workspace::new("discarded-array-operator");
+        std::fs::write(workspace.0.join("Invalid.java"), case).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(errors.contains("compiler.misc.incompatible.ret.type.in.lambda"), "{errors}");
+        }
+    }
+}

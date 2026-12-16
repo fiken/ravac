@@ -3272,6 +3272,7 @@ impl<'a> Context<'a, '_> {
         arg: &Expr,
         first_error: usize,
     ) -> Result<TypedArgument> {
+        let unique = methods.len() == 1;
         for (candidate, method) in methods.iter_mut().enumerate() {
             let param_index = index.min(method.params.len().saturating_sub(1));
             let declared = method
@@ -3337,6 +3338,20 @@ impl<'a> Context<'a, '_> {
                             }
                             infer::proper_callback_target(self, method, receiver_type, args, target, &actual)
                         }).or_else(|| infer_target(None))
+                    }
+                    // For op(T, T -> T), joint inference can widen a fresh array
+                    // to Object[] before checking the lambda result. Preserve
+                    // the input when a discarded invocation has no target.
+                    _ if unique && index == 1 && args.len() == 2
+                        && method.params.len() == 2 && method.flags & VARARGS == 0
+                        && matches!(arg, Expr::Lambda(l) if !l.params.is_empty())
+                        && matches!(actual.first(), Some(Type::Array(component, _))
+                            if matches!(component.as_ref(), Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE)))
+                        && matches!(&method.params[0], Type::Variable(..))
+                        && self.functional_signature(&method.params[index]).is_ok_and(|(_, inputs, result)|
+                            result == method.params[0] && inputs.as_slice() == std::slice::from_ref(&result)) =>
+                    {
+                        infer_target(None).or_else(joint_target)
                     }
                     CallContext::Infer if index == 2 => {
                         infer::inferred_parent_target(self, method, receiver_type, args)

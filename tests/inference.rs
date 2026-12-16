@@ -11446,3 +11446,21 @@ class Main {
 }"#;
     assert_eq!(compare_program("bounded-sibling-descriptor", source), b"cast\n");
 }
+
+#[test]
+fn array_element_operators_and_overloads_keep_joint_inference() {
+    let source = r#"package demo;
+import java.util.function.UnaryOperator;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <A> void element(A[] a, UnaryOperator<? extends A> step) { System.out.println("element"); }
+    static <A> void op(A a, UnaryOperator<? extends A> step) { System.out.println("value"); }
+    static <A> void op(A[] a, UnaryOperator<? extends A[]> step) { System.out.println("array"); }
+    public static void main(String[] args) {
+        element(dep(number()), p -> new Runnable[0]);
+        op(dep(number()), p -> new Runnable[0]);
+    }
+}"#;
+    assert_eq!(compare_program("array-operator-overload", source), b"element\narray\n");
+}
