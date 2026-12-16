@@ -404,6 +404,35 @@ public class Main {
 }
 
 #[test]
+fn identity_passes_the_assignment_target_to_a_dependent_factory() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static <X extends Comparable<X>, Y extends X> X make() { return null; }
+    static <T> T id(T t) { System.out.println("generic"); return t; }
+    static String id(String[] a) { throw new AssertionError(); }
+    public static void main(String[] args) {
+        List<?> value = id(make());
+        if (value != null) throw new AssertionError();
+    }
+}"#;
+    assert_eq!(compare_program("dependent-factory-assignment", source), b"generic\n");
+
+    let w = Workspace::new("dependent-factory-invalid");
+    let file = w.0.join("Main.java");
+    for invalid in [
+        source.replace("id(make())", "id(id(make()))"),
+        source.replace("Comparable<X>", "java.util.Collection<X>"),
+    ] {
+        std::fs::write(&file, invalid).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn array_overload_does_not_capture_a_recursive_callback_result() {
     let source = r#"package demo;
 import java.util.function.Function;

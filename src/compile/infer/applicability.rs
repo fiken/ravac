@@ -3192,6 +3192,25 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    let top_level = ctx.top_level_call();
+    // In a direct assignment to id(make()), the identity can pass the
+    // target through before the factory's Y extends X fixes X. A further
+    // enclosing call must still incorporate its own argument bounds.
+    if top_level && total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
+        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference() && !is_object(t)
+        && let Some(factory) = factory_variable(ctx, arg, FactoryPosition::Element)
+        && factory.vars.len() == 2 && factory.vars[0].recursive_upper(0)
+        // A subtype such as List<?> also constrains Collection<X>
+        // through its inherited type arguments. Keep those constraints.
+        && let Some(name) = t.declared_name()
+        && factory.vars[0].upper.iter().all(|bound| bound.declared_name().is_some_and(|parent| {
+            name == parent || !ctx.classes.is_subtype(name, parent).unwrap_or(true)
+        }))
+    {
+        return Some(t.clone());
+    }
     if method.name == "<init>" && proper(&f) && matches!(f, Type::Parameterized(..)) {
         return Some(f);
     }
@@ -3201,7 +3220,6 @@ pub(super) fn argument_target_uncached(
     // a recursive bound to Object can make an invalid overload applicable.
     // A nullary lambda has no input to constrain. A concrete, non-generic
     // target can still constrain its result through a nested invocation.
-    let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
     let direct_results = |allow_calls: bool| matches!(arg, Expr::Lambda(l)
