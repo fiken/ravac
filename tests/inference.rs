@@ -11285,3 +11285,63 @@ class Main {
     let expected = format!("0.5\n{}", "[Ljava.lang.Integer;\n".repeat(4));
     assert_eq!(output, expected.as_bytes());
 }
+
+#[test]
+fn lower_wildcard_preserves_the_parent_array_bound_for_fresh_factories() {
+    let source = r#"package demo;
+import java.util.Arrays;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) {
+        return Arrays.copyOf(values, 1);
+    }
+    static class Box<A,B extends A> {
+        final B value;
+        Box(B value) { this.value = value; }
+    }
+    static <A,B extends A> Box<A,B> put(A a, B b) { return new Box<A,B>(b); }
+    public static void main(String[] args) {
+        Box<Number[],? super Integer[]> box = put(null, dep(num()));
+        Number[] xs = box.value;
+        xs[0] = 0.5;
+        System.out.println(xs[0]);
+    }
+}"#;
+    assert_eq!(compare_program("lower-wildcard-parent-array", source), b"0.5\n");
+}
+
+#[test]
+fn wildcard_bounds_preserve_actual_varargs_elements_and_generic_siblings() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static <T> T id(T x) { return x; }
+    static <X extends Integer> X integer() { return null; }
+    static <X extends Number> X numeric() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Duo<A,B> {
+        final Object value;
+        Duo(A value) { this.value = value; }
+    }
+    static <B,A extends B> Duo<A,B> reverse(A a, B b) { return new Duo<A,B>(a); }
+    public static void main(String[] args) {
+        List<? extends Object[]> elements = List.of(array(numeric()), new Number[0]);
+        List<? extends Object[]> mixed = List.of(dep(num()), dep(numeric()));
+        Duo<? super Number[],Object[]> lower = reverse(array(numeric()), null);
+        List<? extends CharSequence[]> basic = List.of(dep(numeric()), new String[0]);
+        List<? extends CharSequence[]> three = List.of(dep(numeric()), dep(num()), new String[0]);
+        List<? extends CharSequence[]> reverse = List.of(dep(num()), dep(integer()), new String[0]);
+        List<? extends CharSequence[]> wrapped = List.of(dep(num()), id(dep(num())), new String[0]);
+        System.out.println(basic.get(0).length + three.get(0).length + reverse.get(0).length + wrapped.get(0).length);
+        System.out.println(elements.get(0).getClass().getName());
+        System.out.println(mixed.get(0).getClass().getName());
+        System.out.println(mixed.get(1).getClass().getName());
+        System.out.println(lower.value.getClass().getName());
+    }
+}"#;
+    let output = compare_program("wildcard-array-elements", source);
+    let expected = format!("0\n{}", "[Ljava.lang.Object;\n".repeat(4));
+    assert_eq!(output, expected.as_bytes());
+}

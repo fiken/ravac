@@ -3719,8 +3719,15 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, input_kind: ArrayIn
             // A non-null input to a nested invocation can introduce
             // a competing bound before the enclosing call is solved.
             if input_kind == ArrayInput::Covariant {
-                let free = |e: &Expr| matches!(e, Expr::Call(_, _, inner, None, _)
-                    if inner.iter().all(|v| matches!(v, Expr::Null)));
+                // Actual varargs elements can constrain the component
+                // independently of the assignment's wildcard bound.
+                if args.len() >= method.params.len()
+                    || !matches!(method.result.erased(), Type::Array(t, _) if is_object(&t))
+                {
+                    return false;
+                }
+                let free = |e: &Expr| factory_variable(ctx, e, FactoryPosition::BoxedInput)
+                    .is_some_and(|input| input.vars[0].recursive_upper(0));
                 match args.as_slice() {
                     [Expr::Lambda(l)] if l.params.is_empty()
                         && specificity::lambda_results(l).into_iter().all(free) => {}
@@ -3856,6 +3863,26 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // For <A, B extends A> Box<A,B>, Box<Number[], ? super Integer[]>
+    // bounds B from above by Number[]. Integer[] only supplies a lower bound.
+    if matches!(arg, Expr::Call(..)) && let Some(v) = ivar(&f)
+        && let Some(t) = method.inference_target.as_ref().or(target)
+        && let [x, y] = t.direct_arguments()
+        && let [a, b] = result_type.direct_arguments()
+        && t.declared_name() == result_type.declared_name()
+        && solver.vars[v].upper.len() == 1
+        && let Some(parent) = solver.vars[v].upper.iter().next()
+        && ivar(parent).is_some()
+        && let Some(bound) = (match (x, y) {
+            (Type::Super(_), bound @ Type::Array(..)) if *a == f && b == parent => Some(bound),
+            (bound @ Type::Array(..), Type::Super(_)) if *b == f && a == parent => Some(bound),
+            _ => None,
+        })
+        && params.iter().all(|p| p == parent || *p == f)
+        && independent_array_call(ctx, arg, ArrayInput::Covariant)
+    {
+        return Some(bound.clone());
+    }
     // A sibling may supply a narrower array than the upper bound
     // of List<? extends Number[]>. Attribute the factory against the
     // bound only when no other parameter can constrain T by equality.
@@ -3866,17 +3893,31 @@ pub(super) fn argument_target_uncached(
                 Type::Extends(u) if *p == f && matches!(**u, Type::Array(..)) => Some(u),
                 _ => None,
             })
+        && !is_object(array_leaf(bound))
         && t.declared_name() == result_type.declared_name()
         && result_type.direct_arguments().iter().all(|p| ivar(p).is_some())
         && result_type.direct_arguments().iter().filter(|p| **p == f).count() == 1
         && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
         && params[..params.len() - usize::from(expanded)].iter().all(|p| ivar(p).is_some())
         && (!expanded || component.as_ref() == Some(&f))
-        && (prefix.iter().enumerate().any(|(j, ty)| {
-                matches!(ty, Type::Array(..)) && param_for(j).as_ref() == Some(&f)
-            }) || args.iter().enumerate().skip(1).any(|(j, a)| {
-                !matches!(a, Expr::Null) && param_for(index + j).as_ref() == Some(&f)
-            }))
+        // Every sibling sharing T must have its own array type. A
+        // second poly call can still change the common component.
+        && {
+            let mut shared = false;
+            (0..total).all(|j| {
+                if j == index || param_for(j).as_ref() != Some(&f) {
+                    return true;
+                }
+                shared = true;
+                if j < index {
+                    let ty = &prefix[j];
+                    matches!(ty, Type::Array(..)) && !ty.contains_variable(&|_| true)
+                        && types::assignable(ctx.classes, &ty.erased(), bound).unwrap_or(false)
+                } else {
+                    matches!(args[j - index], Expr::NewArray(..) | Expr::Name(..) | Expr::ReferenceCast(..))
+                }
+            }) && shared
+        }
         && independent_array_call(ctx, arg, ArrayInput::Covariant)
     {
         return Some((**bound).clone());
