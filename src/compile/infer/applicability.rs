@@ -3900,12 +3900,12 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound { Own, Sibling, ClassTarget }
+enum ArrayBound<'a> { Own, Sibling, ClassTarget, Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
 // not impose that erasure on a sibling sharing a covariant target.
-fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound) -> Option<Type> {
+fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -> Option<Type> {
     let own_target = !matches!(kind, ArrayBound::Sibling);
     let Expr::Call(receiver, name, args, None, _) = arg else { return None };
     let [input] = args.as_slice() else { return None };
@@ -3928,7 +3928,14 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound) -> Op
                 .is_some_and(|s| s.vars[0].upper.iter().all(is_object)
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
-                    || matches!(kind, ArrayBound::ClassTarget) && s.vars[0].recursive_upper(0)
+                    || s.vars[0].recursive_upper(0) && match kind {
+                        ArrayBound::ClassTarget => true,
+                        // A shared upper bound can determine the erasure of
+                        // the enclosing parameter. Keep joint inference then.
+                        ArrayBound::Concrete(c) => !s.vars[0].upper.iter()
+                            .any(|bound| solver.assignable(c, &bound.erased())),
+                        _ => false,
+                    }
                     || recursive_bounded_input(&s)
                         && !solver.assignable(&m.result.erased(), &solver.vars[0].upper[0]))
         } else {
@@ -4201,13 +4208,19 @@ pub(super) fn argument_target_uncached(
             _ => false,
         };
     let outer_target = method.inference_target.as_ref().or(target);
-    // For texts(any()) with an unconstrained input, target the empty
-    // varargs array at its declared bound before joining the arguments.
+    // A one-dimensional array with a concrete component supplies no
+    // additional array rank for the other factory's recursive input.
     if ivar(&f).is_some() && array_pair() && outer_target.is_none_or(accepts_arrays)
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))
-        && let Some(array) = bounded_array_type(ctx, arg, ArrayBound::Own)
     {
-        return Some(array);
+        let kind = match (prefix, args) {
+            ([], [_, Expr::NewArray(Type::Array(c, _), ..)]) | ([Type::Array(c, _)], [_])
+                if matches!(c.as_ref(), Type::Object(_)) => ArrayBound::Concrete(c),
+            _ => ArrayBound::Own,
+        };
+        if let Some(array) = bounded_array_type(ctx, arg, kind) {
+            return Some(array);
+        }
     }
     // For f(T, T) or f(T...), each argument supplies a lower bound.
     // A sibling Runnable[] must not become the component target of an

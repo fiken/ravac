@@ -11766,3 +11766,32 @@ fn parameterized_array_component_keeps_the_recursive_input_constraints() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.prob.found.req"));
     }
 }
+
+#[test]
+fn concrete_array_sibling_does_not_determine_recursive_varargs_erasure() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    interface Self extends Comparable<Self> {}
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b) { return new Box<>(a, b); }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Comparable<X>> X value(X x) { return x; }
+    @SafeVarargs static <A extends Serializable> A[] items(A key, A... values) { return values; }
+    @SafeVarargs static <A extends Number> A[] numbers(A key, A... values) { return values; }
+    static <X extends Comparable<? super X>> X lower(X x) { return x; }
+    @SafeVarargs static <A extends Cloneable> A[] copies(A key, A... values) { return values; }
+    public static void main(String[] args) {
+        Box<?> a = pair(items(number()), new Runnable[0]);
+        Box<? extends Object[]> b = pair(new Runnable[0], numbers(value(null)));
+        Box<? extends Object[]> c = pair(new Self[0], copies(lower(null)));
+        System.out.println(((Object[]) c.second()).length);
+        System.out.println(a.first().getClass().getName());
+        System.out.println(b.second().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-array-sibling", source),
+        b"0\n[Ljava.io.Serializable;\n[Ljava.lang.Number;\n"
+    );
+}
