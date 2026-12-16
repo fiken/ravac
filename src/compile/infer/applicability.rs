@@ -1543,6 +1543,45 @@ pub(in crate::compile) fn dependent_identity_argument(
             .is_some_and(|f| f.vars.len() == 2 && f.vars[0].recursive_upper(0))
 }
 
+// V <: U <: T. The independent factory in the callback supplies
+// a lower bound on U, not on V. Do not bind U to the first input's
+// fresh type. V can still be constrained by the invocation target.
+pub(in crate::compile) fn dependent_factory_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &[Expr], target: Option<&Type>,
+) -> Option<Type> {
+    let [first @ Expr::Call(..), Expr::Call(..), callback] = args else { return None };
+    if ctx.factory_callback_site.is_none() || ctx.call_parens.last().copied().flatten() != ctx.factory_callback_site
+        || !method.generic() || method.flags & VARARGS != 0 || !dependent_callback(ctx, callback) {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() <= 3 { return None; }
+    let (_, mid, result) = parent_callback_variables(ctx, &solver, &sig, args)?;
+    let input = factory_variable(ctx, first, FactoryPosition::Input)?;
+    if ivar(&sig.params[1]) != Some(mid) || !input.vars[0].recursive_upper(0) { return None; }
+    let mut output = vec![object(); solver.vars.len()];
+    if let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference()
+    {
+        output[result] = t.clone();
+    }
+    Some(uncapture(&Solver::apply(&sig.params[2], &output), callback))
+}
+
+fn dependent_callback(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Lambda(l) = arg else { return false };
+    if l.params.len() != 1 || !l.explicit_types.is_empty() { return false; }
+    let mut results = specificity::lambda_results(l);
+    results.retain(|e| !matches!(e, Expr::Null));
+    let [result] = results.as_slice() else { return false };
+    if !isolated_callback(l, result) { return false; }
+    let Some(Expr::Call(None, name, items, None, _)) = sole_non_null_result(result) else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, None, name, items) else { return false };
+    dependent_identity_argument(ctx, site.as_ref(), &methods, items)
+}
+
 fn array_identity_signatures(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
 ) -> bool {
@@ -2047,11 +2086,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let [child] = items.as_slice() else { return false };
         let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };
         let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
-        // With a dependent factory variable, only forward through
-        // the callback when the input shares every recursive upper bound.
+        // The callback result and the first input can have independent
+        // recursive bounds. Neither factory can supply an array.
         if input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
-            && (element.vars.len() == 1 || element.vars[0].upper.iter()
-                .all(|a| proper(a) || input.vars[0].upper.contains(a)))
             && isolated_callback(lambda, result)
             && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
             && array_identity_signatures(ctx, owner.as_ref(), &candidates)
@@ -3193,11 +3230,24 @@ pub(super) fn argument_target_uncached(
     }
     let f = param_for(index)?;
     let top_level = ctx.top_level_call();
+    let identity = total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
+        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object);
+    // Preserve the invocation target through id(chain(...)) when
+    // the callback returns another overloaded identity of a factory.
+    if identity && let Some(site) = ctx.factory_callback_site
+        && let Expr::Call(_, _, inner, None, Some(call)) = arg
+        && call.arguments == site
+        && let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference() && !is_object(t)
+        && inner.last().is_some_and(|last| dependent_callback(ctx, last))
+        && chain_argument(ctx, arg, ChainSite::ArrayTarget)
+    {
+        return Some(t.clone());
+    }
     // In a direct assignment to id(make()), the identity can pass the
     // target through before the factory's Y extends X fixes X. A further
     // enclosing call must still incorporate its own argument bounds.
-    if top_level && total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
-        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+    if top_level && identity
         && let Some(t) = target.or(method.inference_target.as_ref())
         && proper(t) && t.reference() && !is_object(t)
         && let Some(factory) = factory_variable(ctx, arg, FactoryPosition::Element)

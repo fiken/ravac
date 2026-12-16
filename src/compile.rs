@@ -767,6 +767,8 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    /// Argument list of the callback call immediately inside an overloaded identity.
+    factory_callback_site: Option<usize>,
     /// The enclosing generic invocation may still constrain this argument.
     generic_parent: bool,
     generic_arguments: bool,
@@ -964,6 +966,7 @@ impl<'a, 'p> Context<'a, 'p> {
             lambda_throws: None,
             lambda_site: None,
             callback_input_site: None,
+            factory_callback_site: None,
             generic_parent: false,
             generic_arguments: false,
             fresh_array_site: None,

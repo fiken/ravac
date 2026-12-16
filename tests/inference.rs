@@ -404,6 +404,49 @@ public class Main {
 }
 
 #[test]
+fn independent_recursive_callback_keeps_the_enclosing_identity_target() {
+    let source = r#"package demo;
+public class Main {
+    interface Self<X> {}
+    interface Job<X> extends Runnable {}
+    interface Op<A,B> { B apply(A a); }
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Job<X> & Self<X>, Y extends X> X job() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t,U u,Op<? super V,U> fn) {
+        fn.apply(null);
+        return null;
+    }
+    static <X> X wrap(X x) { return x; }
+    static Integer id(int[] a) { throw new AssertionError(); }
+    static <X> X id(X a) { System.out.print("g"); return a; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(call(self(), any(), x -> id(job())))));
+        boolean skip = args.length > 0;
+        System.out.println(pick(id(call(self(), any(), x -> {
+            if (skip) return null;
+            return id(job());
+        }))));
+    }
+}"#;
+    assert_eq!(compare_program("independent-callback-target", source), b"ggrunnable\nggrunnable\n");
+
+    let w = Workspace::new("nested-callback-target");
+    let file = w.0.join("Main.java");
+    let call = "id(call(self(), any(), x -> id(job())))";
+    for outer in ["wrap", "id"] {
+        let nested = source.replace(call, &format!("{outer}({call})"));
+        std::fs::write(&file, nested).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{outer} {output:?}");
+        }
+    }
+}
+
+#[test]
 fn recursive_parent_shares_its_target_class_with_a_dependent_variable() {
     let source = r#"package demo;
 public class Main {

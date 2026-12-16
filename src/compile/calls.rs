@@ -3212,6 +3212,9 @@ impl<'a> Context<'a, '_> {
             if !method.fixed_parameters
                 && (declared || guessed)
                 && let Some(target) = match context {
+                    _ if index == 2 && let Some(t) = infer::dependent_factory_target(
+                        self, method, receiver_type, args, invocation_target,
+                    ) => Some(t),
                     CallContext::Target(target) if method.generic() => {
                         // The standalone type of the first call may be narrower
                         // than the type inferred jointly with a lambda. Keep
@@ -4458,7 +4461,18 @@ impl<'a> Context<'a, '_> {
         self.generic_overload = self.has_generic_overload(methods)
             && !(methods.len() == 2 && self.generic_branch_target(methods, args)
                 .is_some_and(|(_, bound)| infer::is_object(&bound)));
+        // A further enclosing generic invocation introduces its own
+        // bounds. Forward the target only at the direct callback site.
+        let callback = self.factory_callback_site;
+        if self.generic_overload && !previous && !self.generic_arguments && !self.top_level_call()
+            && let [Expr::Call(_, _, inner, None, Some(site))] = args
+            && matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
+            && infer::array_identity_pair(self, receiver.ty(), methods, args)
+        {
+            self.factory_callback_site = Some(site.arguments);
+        }
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
+        self.factory_callback_site = callback;
         self.generic_overload = previous;
         if selected.as_ref().is_err_and(|error| {
             expected_signature(error).is_some_and(|ty| ty.starts_with('T') && crate::signature::names_variable(ty))

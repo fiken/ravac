@@ -133,6 +133,9 @@ impl Context<'_, '_> {
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
         (self.fixed_generic_argument, self.generic_overload).hash(&mut hasher);
+        if let Some(callback) = self.factory_callback_site {
+            callback.hash(&mut hasher);
+        }
         for (name, ty) in self.locals.iter() {
             name.hash(&mut hasher);
             ty.hash(&mut hasher);
