@@ -10008,3 +10008,48 @@ public class Main {
 }"#;
     assert_eq!(compare_program("nested-recursive-lower", source), b"null/null/null/null\n");
 }
+
+#[test]
+fn a_class_bounded_wildcard_checks_lifted_results_before_implicit_lambda_returns() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static <T> T first(T a, T b) { return a; }
+    @SafeVarargs static <T> T tail(T a, Function<String,T>... fs) { return a; }
+    @SafeVarargs static <T> T supply(T a, Supplier<T>... fs) { return a; }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Comparable<? extends Number> o) { return "Comparable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(value())));
+        System.out.println(pick(first(value(), null)));
+        System.out.println(pick(first(value(), 1)));
+        System.out.println(pick(tail(value(), s -> 1, s -> 1)));
+        System.out.println(pick(supply(value(), () -> 1)));
+    }
+}
+"#;
+    assert_eq!(
+        compare_program("lifted-class-wildcard", source),
+        b"Object\nObject\nComparable\nObject\nComparable\n"
+    );
+}
+
+#[test]
+fn recursive_class_bounds_keep_their_parameterization_through_identity() {
+    let source = r#"package demo;
+public class Main {
+    static class G<T> {}
+    static <X extends G<X>> X value() { return null; }
+    static <T> T id(T t) { return t; }
+    static String pick(G<? extends G<?>> x) { return "G"; }
+    static String pick(Object x) { return "Object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(value())));
+    }
+}
+"#;
+    assert_eq!(compare_program("recursive-class-wildcard", source), b"G\n");
+}

@@ -430,10 +430,28 @@ impl Solver<'_, '_, '_> {
     // instead of the first declared parameterization. A concrete sibling
     // can fix the type before that happens.
     fn incompatible_wildcard(&self, start: usize, target: &Type) -> bool {
-        matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard))
+        let class_bound = match target.direct_arguments() {
+            [Type::Extends(upper)] if !is_object(upper) => match &**upper {
+                Type::Object(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        };
+        (class_bound.is_some() || matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard)))
             && self.repeats_bound(start, target, |i, var, index, bound, same| {
                 let links = || var.upper.iter().filter_map(ivar);
-                if same && (index + 1 == var.declared_upper_count || links().next().is_none()) {
+                if let Some(name) = class_bound {
+                    // A class upper bound constrains a lifted recursive result
+                    // during overload selection, before deferred lambda results.
+                    if !same || links().next().is_none() || !var.recursive_upper(i)
+                        || !target.declared_name().is_some_and(|n| {
+                            self.classes.get(n).is_ok_and(|class| class.flags & INTERFACE != 0)
+                        })
+                        || !self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0)
+                    {
+                        return false;
+                    }
+                } else if same && (index + 1 == var.declared_upper_count || links().next().is_none()) {
                     return false;
                 }
                 if !var.eq.is_empty() || !var.lower.is_empty() || self.assignable(target, bound) {
