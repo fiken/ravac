@@ -5417,3 +5417,25 @@ class Test {
     compare_diagnostics("recursive-sibling-array-target", &[("Test.java", source)], &[]);
     compare_plain_callback_error("recursive-sibling-array-target-plain", source);
 }
+
+#[test]
+fn wildcard_siblings_preserve_callback_and_arity_errors() {
+    let source = r#"import java.util.function.UnaryOperator;
+class Test {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <A> String op(A a, UnaryOperator<? extends A> b) { return a.getClass().getName(); }
+    @SafeVarargs static <A> void f(A a, A b, A c, java.util.List<? extends A> z, A... rest) {}
+    void tooFew() { f(dep(1), new Runnable[0]); }
+    static String test() { return op(dep(num()), p -> new Runnable[0]); }
+}"#;
+    let workspace = common::Workspace::new("wildcard-callback-input");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Test.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(errors.contains("compiler.misc.infer.arg.length.mismatch"), "{errors}");
+        assert!(errors.contains("compiler.misc.incompatible.ret.type.in.lambda"), "{errors}");
+    }
+}

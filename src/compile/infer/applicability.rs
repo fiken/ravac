@@ -3827,16 +3827,26 @@ pub(super) fn argument_target_uncached(
     // For f(T, T) or f(T...), each argument supplies a lower bound.
     // A sibling Runnable[] must not become the component target of an
     // independent Integer[] factory before the two bounds are joined.
-    // A formal such as List<T> can instead constrain T by equality.
-    if total > 1 && let Some(v) = ivar(&f)
+    // A formal such as List<? extends T> also adds only a lower
+    // bound, whereas List<T> can constrain T by equality.
+    if total > 1 && total >= params.len() - usize::from(expanded)
+        && let Some(v) = ivar(&f)
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type))
         && solver.vars[v].upper.iter().all(is_object)
-        && params[..params.len() - usize::from(expanded)].iter().all(|p| *p == f)
+        && params[..params.len() - usize::from(expanded)].iter().enumerate().all(|(j, p)| {
+            *p == f || matches!(p, Type::Parameterized(_, xs)
+                if matches!(xs.as_slice(), [Type::Extends(t)] if **t == f))
+                // An implicit callback parameter can still depend on T.
+                && (j < index || specificity::all_results(&args[j - index], &mut |a| {
+                    !poly(a) || matches!(a, Expr::Lambda(l) if l.params.is_empty())
+                }))
+        })
         && (!expanded || component.as_ref() == Some(&f))
         // Null siblings alone cannot constrain the array. Avoid walking
         // each suffix of a forwarding chain such as pick(pick(x, null),
         // null). A supplier can still introduce its own fresh bound.
-        && (prefix.iter().any(|t| matches!(t, Type::Array(..)))
+        && (prefix.iter().enumerate().any(|(j, t)| matches!(t, Type::Array(..))
+                || matches!(params.get(j), Some(Type::Parameterized(..))) && !matches!(t, Type::Null))
             || args[1..].iter().any(|a| !matches!(a, Expr::Null))
             || matches!(sole_non_null_result(arg), Some(Expr::Call(_, _, inputs, _, _))
                 if matches!(inputs.as_slice(), [Expr::Lambda(..)])))

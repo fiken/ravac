@@ -11101,3 +11101,26 @@ class Main {
 }"#;
     assert_eq!(compare_program("independent-array-result", source), b"[Ljava.lang.Object;\n");
 }
+
+#[test]
+fn wildcard_lower_bounds_preserve_independent_varargs_components_in_either_order() {
+    let source = r#"package demo;
+import java.util.List;
+import java.util.function.Supplier;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <T> T first(T a, List<? extends T> others) { return a; }
+    static <T> T last(Supplier<? extends T> fallback, T a) { return a; }
+    static <T> T exact(List<T> others, T a) { return a; }
+    public static void main(String[] args) {
+        List<Runnable[]> tasks = List.of();
+        Supplier<Runnable[]> fallback = () -> new Runnable[0];
+        System.out.println(first(dep(1), tasks).getClass().getName());
+        System.out.println(last(fallback, dep("text")).getClass().getName());
+        List<String[]> strings = List.of();
+        System.out.println(exact(strings, dep(1)).getClass().getName());
+    }
+}"#;
+    let output = compare_program("array-wildcard-lower-bound", source);
+    assert_eq!(output, b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.lang.String;\n");
+}
