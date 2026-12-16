@@ -2430,13 +2430,17 @@ impl<'a> Context<'a, '_> {
                 message: self.classes.diagnostic_message(plain, || "compiler.err.prob.found.req".into()),
             });
             for arg in args {
-                if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) { continue; }
+                if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_) | Expr::Lambda(_)) { continue; }
                 let mut pool = Pool::default();
                 pool.emitting = true;
                 let mut probe = self.type_probe(&mut pool);
                 probe.probing_types = false;
                 let start = self.classes.plain_attr.borrow().len();
-                probe.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+                if let Expr::Lambda(lambda) = arg {
+                    probe.check_untyped_lambda_body(lambda, &[]);
+                } else {
+                    probe.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+                }
                 let errors = self.classes.plain_attr.borrow_mut().split_off(start);
                 for (order, pos, message) in errors {
                     self.record_branch_error(BranchError { order, site: pos, message, compact: false });

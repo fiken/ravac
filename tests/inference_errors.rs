@@ -5275,7 +5275,10 @@ class Test {
     static <X extends Number & Comparable<X>> X value() { return null; }
     @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
     static <T> T[] lock(T[] x, List<T> list) { return x; }
+    static <T> T[] pair(Supplier<T> f, T[] x, List<T> list) { return x; }
     void test(boolean flag, List<Number> list) {
+        pair(() -> { missing(); return null; }, flag ? array(() -> value()) : null, list);
+        pair(() -> missing(), flag ? array(() -> value()) : null, list);
         lock(missing ? array(() -> value()) : null, list);
         lock(1 ? array(() -> value()) : null, list);
         lock(flag ? array(() -> { missing(); return value(); }) : null, list);
