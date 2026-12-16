@@ -10340,3 +10340,26 @@ public class Main {
     let output = compare_program("fresh-varargs-array-target", source);
     assert_eq!(output, b"java.lang.Object\njava.lang.Number\njava.io.Serializable\njava.lang.Integer\njava.io.Serializable\njava.lang.Number\njava.lang.Object\n");
 }
+
+#[test]
+fn boxed_recursive_factory_preserves_varargs_array_target() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> List<A> box(A value) { return null; }
+    static <A> A id(A value) { return value; }
+    @SafeVarargs static <T> T[] array(List<? super T> list, T... xs) { return xs; }
+
+    public static void main(String[] args) {
+        String[] direct = array(box(num()));
+        String[] nested = id(array(box(num()), null, null));
+        Object[] concrete = array(box(1));
+        for (Object[] a : new Object[][] { direct, nested, concrete }) {
+            System.out.println(a.getClass().getComponentType().getName() + a.length);
+        }
+    }
+}"#;
+    let output = compare_program("boxed-recursive-array-target", source);
+    assert_eq!(output, b"java.lang.String0\njava.lang.String2\njava.lang.Integer0\n");
+}

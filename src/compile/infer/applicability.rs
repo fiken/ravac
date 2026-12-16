@@ -3594,6 +3594,42 @@ fn fresh_interface_bound(ctx: &Context<'_, '_>, ty: &Type) -> bool {
     }
 }
 
+// In array(box(factory())), the type variable of box can widen to
+// accommodate both the recursive factory result and the array component.
+// A concrete input instead gives the box its own lower bound.
+fn boxed_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [input] = args.as_slice() else { return false };
+    if recursive_factory(ctx, input).is_none() { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
+        && matches!(sig.result.direct_arguments(), [t] if ivar(t) == Some(0))
+}
+
+fn contravariant_array(params: &[Type], result: &Type) -> bool {
+    matches!(params, [first, last] if last == result
+        && matches!(result, Type::Array(t, _) if ivar(t) == Some(0))
+        && matches!(first.direct_arguments(), [Type::Super(t)] if ivar(t) == Some(0)))
+}
+
+fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [first, rest @ ..] = args.as_slice() else { return false };
+    if !rest.iter().all(|a| matches!(a, Expr::Null)) || !boxed_factory(ctx, first) { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS == 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && contravariant_array(&sig.params, &sig.result)
+}
+
 pub(super) fn argument_target_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -3649,9 +3685,23 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    if index == 0 && varargs && expanded && solver.vars.len() == 1
+        && solver.vars[0].upper.iter().all(is_object)
+        && contravariant_array(&params, &result_type)
+        && let Some(Type::Array(component, _)) = method.inference_target.as_ref().or(target)
+        && boxed_factory(ctx, arg)
+        && args.iter().skip(1).all(|a| matches!(a, Expr::Null))
+    {
+        return Some(substitute(&f, &[Some((**component).clone())]));
+    }
     let top_level = ctx.top_level_call();
     let identity = total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
         && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object);
+    if identity && let Some(t @ Type::Array(..)) = target.or(method.inference_target.as_ref())
+        && boxed_array_call(ctx, arg)
+    {
+        return Some(t.clone());
+    }
     // Preserve the invocation target through id(chain(...)) when
     // the callback returns another overloaded identity of a factory.
     if identity && let Some(site) = ctx.factory_callback_site
