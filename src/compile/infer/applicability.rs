@@ -1519,6 +1519,18 @@ pub(in crate::compile) fn array_identity_pair(
     array_identity_signatures(ctx, receiver, methods)
 }
 
+// An array cannot implement a recursive interface. Only the generic
+// identity can accept this factory, so a numeric return on the array
+// overload must not force a conditional into standalone attribution.
+pub(in crate::compile) fn recursive_identity_call(
+    ctx: &Context<'_, '_>, expr: &Expr, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let Expr::Call(None, _, args, None, _) = expr else { return false };
+    let [child] = args.as_slice() else { return false };
+    array_identity_signatures(ctx, None, methods)
+        && factory_variable(ctx, child, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
+}
+
 fn array_identity_signatures(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
 ) -> bool {
@@ -2003,10 +2015,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             && isolated_callback(lambda, result)
             && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
             && array_identity_signatures(ctx, owner.as_ref(), &candidates)
-            // In a conditional the fixed overload can change the result
-            // type independently of the argument. Only forward identities.
-            && (!multiple && matches!(result, Expr::Call(..))
-                || candidates.iter().all(|m| m.generic() || m.params.as_slice() == std::slice::from_ref(&m.result)))
+
         {
             return true;
         }

@@ -449,11 +449,12 @@ public class Main {
     static <X extends Comparable<? extends X>> X other() { return null; }
     static <X> X any() { return null; }
     static <X extends Comparable<X> & Runnable> X job() { return null; }
-    static Integer inner(String[] xs) { return null; }
+    static Integer inner(String[] xs) { throw new AssertionError(); }
     static <X> X inner(X x) { return x; }
     static <X> X wrap(X x) { return x; }
     static <X> X mix(X x) { return x; }
-    static Runnable mix(int[] xs) { return null; }
+    static boolean arrayCalled;
+    static Runnable mix(int[] xs) { arrayCalled = true; return null; }
     static <T,U extends T,V extends U,W> V call(T a,U b,Function<? super V,U> f) {
         f.apply(null); return null;
     }
@@ -462,6 +463,7 @@ public class Main {
     public static void main(String[] args) {
         boolean flag = args.length == 0;
         System.out.println(pick(mix(call(job(), any(), x -> { return flag ? inner(self()) : null; }))));
+        if (arrayCalled) throw new AssertionError();
         System.out.println(pick(mix(call(self(), any(), x -> flag ? wrap(null) : other()))));
     }
 }"#;

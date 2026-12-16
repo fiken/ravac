@@ -2266,7 +2266,8 @@ impl<'a> Context<'a, '_> {
         let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
         let mut results = methods.iter().map(Candidate::boolean_or_numeric_result);
         let first = results.next()??;
-        results.all(|result| result == Some(first)).then_some(first)
+        if results.all(|result| result == Some(first)) { return Some(first); }
+        infer::recursive_identity_call(self, expr, &methods).then_some(false)
     }
 
     /// Whether the enclosing inference sees the type of `arg` uncaptured: a nested generic call
