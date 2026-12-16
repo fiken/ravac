@@ -826,18 +826,26 @@ fn invocation(
         && *a == result_type && matches!(a, Type::Array(t, _) if t.as_ref() == p)
         && let Some(i) = ivar(p)
         && solver.vars[i].declared_upper_count == 1
-        && let Some(Type::Array(t, _)) = target
+        && let Some(goal @ Type::Array(t, _)) = target
         && !is_object(t) && solver.vars[i].upper.first() == Some(t)
         && let Some((ctx, [input, rest @ ..])) = sources
-        && rest.iter().all(|arg| matches!(arg, Expr::Null)
-            || factory_variable(ctx, arg, FactoryPosition::BoxedInput).is_some_and(|s|
-                s.vars[0].recursive_upper(0) || s.vars[0].upper.iter().all(is_object)))
         && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
-        && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
-                && recursive_bounded_input(&factory)
-            || factory.vars[0].recursive_upper(0) && !solver.assignable(&values[i].erased(), t))
     {
-        values[i] = (**t).clone();
+        let recursive = factory.vars[0].recursive_upper(0);
+        let use_target = if matches!(rest, [tail] if array_as_element(&solver, tail, goal, t)) {
+            recursive
+        } else {
+            let fresh = matches!(&values[i], Type::Variable(name, _)
+                if name.starts_with(crate::syntax::FRESH_VARIABLE));
+            rest.iter().all(|arg| matches!(arg, Expr::Null)
+                || factory_variable(ctx, arg, FactoryPosition::BoxedInput).is_some_and(|s|
+                    s.vars[0].recursive_upper(0) || s.vars[0].upper.iter().all(is_object)))
+                && (fresh && recursive_bounded_input(&factory)
+                    || recursive && !solver.assignable(&values[i].erased(), t))
+        };
+        if use_target {
+            values[i] = (**t).clone();
+        }
     }
     unchecked_bounds |= solver.unchecked_bounds;
     if unchecked || unchecked_bounds {
@@ -3898,6 +3906,12 @@ fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e
     Some(input)
 }
 
+// An array can implement the component bound (e.g. Cloneable) without
+// being convertible to the whole varargs array.
+fn array_as_element(solver: &Solver<'_, '_, '_>, arg: &Expr, array: &Type, component: &Type) -> bool {
+    matches!(arg, Expr::NewArray(ty, ..) if solver.assignable(ty, component) && !solver.assignable(ty, array))
+}
+
 fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
     s.vars[0].recursive_upper(0) && matches!(s.vars[0].upper.first(),
         Some(Type::Object(_)))
@@ -4163,17 +4177,20 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
-    // For <A extends I> A[] f(A, A...), a fresh first argument cannot
-    // by itself force fixed arity. A recursive scalar factory in the
-    // second slot needs the component target when it cannot stand alone.
-    if index == 1 && total == 2 && varargs && solver.vars.len() == 1
-        && matches!(prefix, [Type::Variable(n, _)] if n.starts_with(crate::syntax::FRESH_VARIABLE))
+    // In f(A, A...), target the recursive scalar call at the component
+    // when its sibling is fresh or supplies one array-valued element.
+    if total == 2 && varargs && solver.vars.len() == 1
         && let [p, a] = params.as_slice()
         && *a == result_type && matches!(a, Type::Array(t, _) if t.as_ref() == p)
         && ivar(p) == Some(0) && solver.vars[0].declared_upper_count == 1
-        && let Some(Type::Array(t, _)) = method.inference_target.as_ref().or(target)
+        && let Some(goal @ Type::Array(t, _)) = method.inference_target.as_ref().or(target)
         && !is_object(t) && solver.vars[0].upper.first() == Some(t)
         && let Type::Object(name) = t.as_ref()
+        && match (prefix, args) {
+            ([Type::Variable(n, _)], [_]) => n.starts_with(crate::syntax::FRESH_VARIABLE),
+            ([], [_, tail]) => array_as_element(&solver, tail, goal, t),
+            _ => false,
+        }
         && let Some(input) = factory_variable(ctx, arg, FactoryPosition::BoxedInput)
         && input.vars[0].recursive_upper(0)
         && !input.vars[0].upper.iter().any(|u| solver.assignable(&u.erased(), t))

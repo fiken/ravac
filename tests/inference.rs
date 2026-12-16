@@ -11922,3 +11922,24 @@ fn recursive_varargs_keep_inherited_parameterization_constraints() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.cant.apply.symbol"));
     }
 }
+
+#[test]
+fn array_implementing_the_component_bound_can_be_a_single_vararg() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A extends Cloneable> A[] make(A key, A... values) { return values; }
+    public static void main(String[] args) {
+        Cloneable[] one = make(number(), new Integer[0]);
+        Cloneable[] fixed = make(number(), new Cloneable[2]);
+        System.out.println(one.getClass().getName());
+        System.out.println(one.length);
+        System.out.println(one[0].getClass().getName());
+        System.out.println(fixed.length);
+    }
+}"#;
+    assert_eq!(
+        compare_program("single-array-vararg", source),
+        b"[Ljava.lang.Cloneable;\n1\n[Ljava.lang.Integer;\n2\n"
+    );
+}
