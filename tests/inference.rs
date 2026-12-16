@@ -460,6 +460,35 @@ public class Main {
 }
 
 #[test]
+fn array_target_leaves_the_parent_callback_result_open() {
+    let source = r#"package demo;
+public class Main {
+    interface Op<A,B> { B apply(A a); }
+    interface Job<T> extends Runnable {}
+    static <X extends Job<X>> X job() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<V,U> fn) {
+        fn.apply(null);
+        return null;
+    }
+    static Integer mix(int[] a) { System.out.print("a"); return null; }
+    static <X> X mix(X a) { System.out.print("g"); return a; }
+    static <X> X[] arr(X... xs) { System.out.println(xs.getClass().getName()); return xs; }
+    static void use(String[] value) { System.out.println("strings"); }
+    static void use(Object value) { throw new AssertionError(); }
+    static String pick(Object value) { return "object"; }
+    static String pick(Number value) { return "number"; }
+    public static void main(String[] args) {
+        use(call(any(), any(), x -> id(arr())));
+        System.out.println(pick(id(mix(call(any(), any(), x -> mix(job()))))));
+        System.out.println(pick(id(mix(call(null, any(), x -> mix(any()))))));
+    }
+}"#;
+    assert_eq!(compare_program("array-callback-parent", source), b"[Ljava.lang.Object;\nstrings\nganumber\naanumber\n");
+}
+
+#[test]
 fn enclosing_identity_checks_fresh_bounds_before_deferring_the_lambda() {
     let source = r#"class Bad {
     interface Op<A,B> { B apply(A a); }

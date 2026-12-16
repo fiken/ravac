@@ -4849,6 +4849,17 @@ fn invocation_issue_for_target(
     if solver.return_compatible(&result, target).is_err() {
         return Ok(solver.failure_message().map(InvocationIssue::Target));
     }
+    // Reduce the deferred lambda against the same formal used for
+    // attribution. Resolving U from V first would force both to arrays.
+    if matches!(target, Type::Array(..))
+        && let Some(formal) = array_callback_target(ctx, method, receiver, args, target)
+    {
+        for node in &mut nodes {
+            if std::ptr::eq(node.expr, &args[2]) {
+                node.formal = formal.clone();
+            }
+        }
+    }
     if !solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())

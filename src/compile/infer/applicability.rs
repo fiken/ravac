@@ -4256,6 +4256,35 @@ pub(in crate::compile) fn linked_callback_target(
     linked_target(ctx, method, receiver, args, target, false)
 }
 
+// With unconstrained inputs the array target applies only to V.
+// An independent call in the callback contributes a lower bound to U,
+// which can still be Object even when V is an array.
+pub(super) fn array_callback_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &[Expr], target: &Type,
+) -> Option<Type> {
+    if let [first, Expr::Call(..), Expr::Lambda(l)] = args
+        && matches!(target, Type::Array(..)) && proper(target)
+        && method.generic() && !method.fixed_parameters && method.flags & VARARGS == 0
+        && l.params.len() == 1 && l.explicit_types.is_empty()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && let [body] = specificity::lambda_results(l).as_slice()
+        && isolated_callback(l, body)
+        && matches!(body, Expr::Call(..))
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        if let Some((_, mid, r)) = parent_callback_variables(ctx, &solver, &sig, args)
+            && ivar(&sig.params[1]) == Some(mid)
+        {
+            let mut values = vec![Some(object()); solver.vars.len()];
+            values[r] = Some(target.clone());
+            return Some(substitute(sig.params.last()?, &values));
+        }
+    }
+    None
+}
+
 fn linked_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -4264,6 +4293,9 @@ fn linked_target(
     target: &Type,
     overload: bool,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
+    if let Some(formal) = array_callback_target(ctx, method, receiver, args, target) {
+        return Some(Ok(formal));
+    }
     // An independent factory call constrains U, while the enclosing
     // return target constrains V. For V <: U <: T with a proper first
     // upper bound, both T and U can accommodate V and the fresh result.
