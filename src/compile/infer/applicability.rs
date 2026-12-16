@@ -1971,6 +1971,13 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // intersections still need ordinary resolution.
         if solver.vars.len() <= 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
             || ivar(&sig.params[1]) != Some(mid) { return false; }
+        // A parameter, null or an independent nullary call supplies no
+        // nested argument bounds. Check the recursive input directly.
+        if specificity::all_results(result, &mut |part| {
+            !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
+        }) {
+            return simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
+        }
         let Some(Expr::Call(None, _, items, None, _)) = sole_non_null_result(result) else { return false };
         let [child] = items.as_slice() else { return false };
         let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };

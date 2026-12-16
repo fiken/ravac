@@ -422,9 +422,38 @@ public class Main {
     public static void main(String[] args) {
         boolean flag = args.length == 0;
         System.out.println(pick(id(call(job(), any(), x -> flag ? at(dep()) : null))));
+        System.out.println(pick(id(call(job(), any(), x -> x))));
+        System.out.println(pick(id(call(job(), any(), x -> null))));
+        System.out.println(pick(id(call(job(), any(), x -> any()))));
     }
 }"#;
-    assert_eq!(compare_program("array-overload-recursive-callback", source), b"runnable\n");
+    assert_eq!(compare_program("array-overload-recursive-callback", source),
+        b"runnable\nrunnable\nrunnable\nrunnable\n");
+}
+
+#[test]
+fn callback_with_multiple_results_preserves_nested_call_constraints() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<? extends X>> X other() { return null; }
+    static <X> X any() { return null; }
+    static <X> X wrap(X x) { return x; }
+    static <X> X mix(X x) { return x; }
+    static Runnable mix(int[] xs) { return null; }
+    static <T,U extends T,V extends U,W> V call(T a,U b,Function<? super V,U> f) {
+        f.apply(null); return null;
+    }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable o) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(mix(call(self(), any(), x -> flag ? wrap(null) : other()))));
+    }
+}"#;
+    assert_eq!(compare_program("array-overload-multiple-results", source), b"runnable\n");
 }
 
 #[test]
