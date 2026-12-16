@@ -23,6 +23,12 @@ fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
         .replace("pick(call(value(), any(), x -> x))", "pick(id(call(value(), any(), x -> x)))");
     let errors = compare_diagnostics("fresh-parent-nested", &[("Main.java", &nested)], &[]);
     assert!(errors.contains("kindname.method, pick, java.lang.Object, <any>"), "{errors}");
+    let interface = nested.replace("pick(int[] a)", "pick(Runnable a)");
+    let errors = compare_diagnostics("fresh-parent-interface", &[("Main.java", &interface)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, <any>"), "{errors}");
+    let single = interface.replace("static String pick(Object x) { return null; }", "");
+    let errors = compare_diagnostics("fresh-parent-single", &[("Main.java", &single)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, <any>"), "{errors}");
     let valid = source.replace("call(T t, T u,", "call(T t, U u,");
     assert!(compare_diagnostics("fresh-parent-sibling", &[("Main.java", &valid)], &[]).is_empty());
 }

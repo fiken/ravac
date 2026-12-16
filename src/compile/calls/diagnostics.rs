@@ -2530,25 +2530,40 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(true);
         }
-        // A generic selector may still contribute its own bounds.
-        if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
-            return Ok(false);
-        }
-        let mut candidates = methods.iter().filter(|m| {
-            matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input | LinkedCheck::Fixed))
-        });
-        let Some(mut method) = candidates.next() else { return Ok(false) };
-        if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
-            return Ok(false);
-        }
+        let mut method = if nested.is_some() {
+            // A fresh reference can satisfy an interface bound even if
+            // no concrete class target is available. Prefer that overload
+            // to Object when reporting the enclosing invocation.
+            let mut interfaces = methods.iter().filter(|m| !m.generic() && m.flags & VARARGS == 0
+                && matches!(m.params.as_slice(), [p] if p.declared_name()
+                    .and_then(|name| self.classes.get(name).ok()).is_some_and(|c| c.flags & INTERFACE != 0)));
+            let first = interfaces.next();
+            if interfaces.next().is_some() { return Ok(false); }
+            let Some(candidate) = first.or_else(|| methods.iter().find(|m| !m.generic()
+                && matches!(m.params.as_slice(), [p] if infer::is_object(p)))) else { return Ok(false) };
+            candidate
+        } else {
+            // A generic selector may still contribute its own bounds.
+            if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
+                return Ok(false);
+            }
+            let mut candidates = methods.iter().filter(|m| {
+                matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input | LinkedCheck::Fixed))
+            });
+            let Some(method) = candidates.next() else { return Ok(false) };
+            if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
+                return Ok(false);
+            }
+            method
+        };
         let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
         let (reason, lambda, reversed) = match (nested, check) {
             (Some(input), _) => {
-                // A failed generic argument also makes the Object overload
+                // A failed generic argument also makes the enclosing call
                 // inapplicable. Keep both positions for -XDrawDiagnostics.
                 let Some(conflict) = infer::fresh_parent_conflict(self, ty.as_ref(), &inner_methods, input)
                     else { return Ok(false) };
-                let reason = conflict.raw(self.classes, &method.params[0]);
+                let reason = conflict.raw(self.classes, &Type::Object("java/lang/Object".into()));
                 (reason.clone(), reason, false)
             }
             (None, check @ (LinkedCheck::Input | LinkedCheck::Fixed)) => {
