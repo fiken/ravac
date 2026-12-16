@@ -4214,6 +4214,24 @@ pub(super) fn argument_target_uncached(
     {
         return Some(t);
     }
+    // Box<Object[], ? super R[]> contributes R[] as a lower bound.
+    // It cannot constrain the component of an independent array to R.
+    if !ctx.generic_overload && !varargs && index == 1 && total == 2
+        && let Some(child) = ivar(&f)
+        && let Some(parent) = solver.declared_parent(child)
+        && ivar(&params[0]) == Some(parent)
+        && result_type.direct_arguments() == params.as_slice()
+        && let Some(t) = outer_target
+        && t.declared_name() == result_type.declared_name()
+        && matches!(t.direct_arguments(), [Type::Array(c, _), Type::Super(r)]
+            if is_object(c) && matches!(r.as_ref(), Type::Array(..)))
+        && dependent_array_input(ctx, arg).is_some_and(|input|
+            !matches!(input, Expr::Null) && !poly_argument(ctx, input))
+        && let Some(array @ Type::Array(..)) = ctx.receiver_type(arg)
+        && !array.contains_variable(&|_| true)
+    {
+        return Some(array);
+    }
     // A fixed-arity sibling adds a lower bound to the parent. A
     // more specific leaf type can still constrain the child directly.
     // For Object arrays the assignability check below enforces the rank.

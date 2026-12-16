@@ -11635,3 +11635,23 @@ class Main {
         b"[Ljava.lang.Number;\n[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn lower_array_wildcard_does_not_cast_an_independent_argument_to_its_bound() {
+    let source = r#"package demo;
+class Main {
+    record Box<A, B>(B value) {}
+    static <A, B extends A> Box<A, B> put(A first, B second) { return new Box<>(second); }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... values) { return values; }
+    public static void main(String[] args) {
+        Box<Object[], ? super Runnable[]> a = put(new String[0], array(1));
+        Box<Object[], ? super Runnable[]> b = put(null, array("s"));
+        System.out.println(a.value().getClass().getName());
+        System.out.println(b.value().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("lower-array-wildcard-argument", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n"
+    );
+}
