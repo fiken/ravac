@@ -1559,8 +1559,7 @@ pub(in crate::compile) fn dependent_factory_target(
     let sig = solver.method_type(method.owner, receiver, method)?;
     if solver.vars.len() <= 3 { return None; }
     let (_, mid, result) = parent_callback_variables(ctx, &solver, &sig, args)?;
-    let input = factory_variable(ctx, first, FactoryPosition::Input)?;
-    if ivar(&sig.params[1]) != Some(mid) || !input.vars[0].recursive_upper(0) { return None; }
+    if ivar(&sig.params[1]) != Some(mid) || recursive_factory(ctx, first).is_none() { return None; }
     let mut output = vec![object(); solver.vars.len()];
     if let Some(t) = target.or(method.inference_target.as_ref())
         && proper(t) && t.reference()
@@ -2052,7 +2051,7 @@ pub(in crate::compile) fn unbounded_callback_branch(ctx: &Context<'_, '_>, arg: 
 
 fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
     // Null arms add no bounds to the one invocation being targeted.
-    let Some(Expr::Call(receiver, name, args, None, _)) = sole_non_null_result(arg) else { return false };
+    let Some(Expr::Call(receiver, name, args, None, call)) = sole_non_null_result(arg) else { return false };
     let Some(Expr::Lambda(lambda)) = args.last() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
@@ -2154,6 +2153,16 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let ordinary = pair || wrapped && solver.vars.len() == 3;
     let fresh = solver.vars.len() > 3 && (pair || wrapped || matches!(mode, ChainSite::Branch(Some(_))))
         && matches!(args.as_slice(), [_, Expr::Call(..), _]);
+    // The callback can return null on other paths. Match the sole
+    // contributing invocation by its source position in either phase.
+    if !ctx.generic_overload && fresh
+        && call.as_ref().is_some_and(|site| ctx.factory_callback_site == Some(site.arguments))
+        && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
+        && ivar(&sig.params[1]) == Some(mid)
+        && dependent_callback(ctx, &args[2]) && recursive_factory(ctx, &args[0]).is_some()
+    {
+        return true;
+    }
     if !ctx.generic_overload && (fresh || ordinary)
         && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
         && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
@@ -2165,12 +2174,6 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // order. An identity wrapper can still link a repeated T to
         // the target, so only propagate through it for a fresh U.
         // Multiple factories in separate arms can jointly constrain U.
-        if fresh && ivar(&sig.params[1]) == Some(mid)
-            && matches!(arg, Expr::Call(.., Some(site)) if ctx.factory_callback_site == Some(site.arguments))
-            && dependent_callback(ctx, &args[2]) && recursive_factory(ctx, &args[0]).is_some()
-        {
-            return true;
-        }
         let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
             && simple_parent_result(ctx, lambda, result, &args[0], if wrapped { ParentCheck::Wrapped } else { ParentCheck::Selection });
         let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {

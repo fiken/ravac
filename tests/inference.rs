@@ -460,6 +460,42 @@ public class Main {
 }
 
 #[test]
+fn null_branches_keep_the_callback_target_during_emission() {
+    let source = r#"package demo;
+public class Main {
+    interface Self<T> {}
+    static class Child implements Self<Child> {}
+    interface Op<A,B> { B apply(A value); }
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<? super X>,Y extends X> X other() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<V,? extends U> fn) {
+        fn.apply(null);
+        return null;
+    }
+    static Integer mix(int[] x) { throw new AssertionError(); }
+    static <X> X mix(X x) { System.out.print("g"); return x; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Child x) { return "child"; }
+    static void test(boolean flag) {
+        System.out.println(pick(flag ? call(self(), any(), x -> mix(other())) : null));
+        System.out.println(pick(switch (flag ? 0 : 1) {
+            case 0 -> null;
+            default -> call(self(), any(), x -> mix(other()));
+        }));
+    }
+    public static void main(String[] args) {
+        test(true);
+        test(false);
+    }
+}"#;
+    let expected = b"gobject\nobject\nobject\ngobject\n";
+    assert_eq!(compare_program("branch-callback-target", source), expected);
+    let bounded = source.replace("X extends Self<X>", "X extends Number & Comparable<X>");
+    assert_eq!(compare_program("class-bound-callback-target", &bounded), expected);
+}
+
+#[test]
 fn recursive_parent_shares_its_target_class_with_a_dependent_variable() {
     let source = r#"package demo;
 public class Main {

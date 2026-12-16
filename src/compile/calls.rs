@@ -4471,25 +4471,7 @@ impl<'a> Context<'a, '_> {
         {
             self.factory_callback_site = Some(site.arguments);
         }
-        // With an Object fallback, selection can leave the callback's
-        // return type open. A single fixed parameter instead constrains
-        // it immediately. Only an unbounded identity preserves that choice.
-        if let [arg @ Expr::Call(_, _, inner, None, Some(site))] = args
-            && methods.len() == 2
-            && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0
-                && matches!(m.params.as_slice(), [t] if t.reference()))
-            && methods.iter().any(|m| infer::is_object(&m.params[0]))
-        {
-            match inner.as_slice() {
-                [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] =>
-                    self.factory_callback_site = Some(site.arguments),
-                [Expr::Call(_, _, nested, None, Some(call))]
-                    if matches!(nested.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
-                        && infer::identity_method(self, arg) =>
-                    self.factory_callback_site = Some(call.arguments),
-                _ => {}
-            }
-        }
+        self.record_factory_callback(methods, args);
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
         self.factory_callback_site = callback;
         self.generic_overload = previous;
@@ -4553,6 +4535,30 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub(super) fn record_factory_callback(&mut self, methods: &[Candidate<'_>], args: &[Expr]) {
+        // With an Object fallback, selection can leave the callback's
+        // return type open. A single fixed parameter instead constrains
+        // it immediately. Only an unbounded identity preserves that choice.
+        if let [input] = args
+            && methods.len() == 2
+            && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0
+                && matches!(m.params.as_slice(), [t] if t.reference()))
+            && methods.iter().any(|m| infer::is_object(&m.params[0]))
+            && let Some(arg @ Expr::Call(_, _, inner, None, Some(site))) = infer::unscoped_callback_argument(input)
+        {
+            match inner.as_slice() {
+                [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] =>
+                    self.factory_callback_site = Some(site.arguments),
+                [Expr::Call(_, _, nested, None, Some(call))]
+                    if matches!(input, Expr::Call(..))
+                        && matches!(nested.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
+                        && infer::identity_method(self, arg) =>
+                    self.factory_callback_site = Some(call.arguments),
+                _ => {}
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -4913,7 +4913,12 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.fixed_generic_argument = true;
         }
+        // Branch arguments are emitted before select sees their saved
+        // values. Use the same callback target as the overload probe.
+        let callback = self.factory_callback_site;
+        self.record_factory_callback(candidates, args);
         let result = self.spill_call_arguments(args, parameters, storage);
+        self.factory_callback_site = callback;
         self.fixed_generic_argument = fixed;
         self.generic_overload = previous;
         self.captured_calls.truncate(start);
