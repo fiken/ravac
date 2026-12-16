@@ -6905,6 +6905,31 @@ class Branches {
 }
 
 #[test]
+fn switch_in_a_conditional_lambda_keeps_the_enclosing_pattern() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    String value = "field";
+    static <A,B> B map(A a, Function<A,B> f) { return f.apply(a); }
+    Object test(Object o, int n) {
+        return map(o, x -> x instanceof Integer value
+            ? switch (n) {
+                case 0 -> value;
+                default -> null;
+            } : null);
+    }
+    public static void main(String[] args) {
+        Main d = new Main();
+        System.out.println(d.test(42, 0));
+        System.out.println(d.test(42, 1));
+        System.out.println(d.test("hello", 0));
+    }
+}
+"#;
+    assert_eq!(compare_program("nested-switch-pattern", source), b"42\nnull\nnull\n");
+}
+
+#[test]
 fn deferred_switch_returns_use_locals_and_patterns_before_fields() {
     let source = r#"import java.util.function.Function;
 class Shadow {

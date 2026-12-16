@@ -2654,6 +2654,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         match (context, expr) {
             (ConditionalContext::BranchScopes(scopes), Expr::Switch(switch)) => {
+                // Inference revisits the switch itself before reducing its
+                // yields. Keep bindings introduced by the enclosing arm.
+                scopes.record(self, expr);
                 self.switch_value(switch, YieldContext::BranchScopes(scopes.clone()))
             }
             (ConditionalContext::BranchScopes(scopes), Expr::Conditional(c, a, b, site)) => {
