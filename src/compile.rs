@@ -1623,7 +1623,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             ArgumentStorage::Buffers
                         };
-                        saved = self.save_call_arguments(args, &params, storage, &candidates)?;
+                        saved = self.save_call_arguments(args, &params, storage, &candidates, Some(&receiver))?;
                         saved.names.as_slice()
                     } else {
                         args
@@ -4894,6 +4894,21 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
+    // Both overload selection and branch emission need the same callback
+    // target when the generic fallback places no bound on its argument.
+    fn record_free_callback(
+        &mut self, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+    ) {
+        if self.generic_overload
+            && let Some(arg @ Expr::Call(_, _, _, None, Some(site))) = infer::free_result_argument(args)
+            && infer::free_result_overload(self, receiver, methods, arg)
+            && infer::free_callback_parent(self, arg)
+        {
+            self.free_callback_site = Some(site.arguments);
+            self.generic_overload = false;
+        }
+    }
+
     /// Compiles the arguments into `storage`. Held arguments stay held.
     fn save_call_arguments(
         &mut self,
@@ -4901,6 +4916,7 @@ impl<'a, 'p> Context<'a, 'p> {
         parameters: &BranchParameters,
         storage: ArgumentStorage,
         candidates: &[calls::Candidate<'_>],
+        receiver: Option<&Type>,
     ) -> Result<SavedCallArguments> {
         let start = self.captured_calls.len();
         self.captured_calls
@@ -4918,8 +4934,13 @@ impl<'a, 'p> Context<'a, 'p> {
         // Branch arguments are emitted before select sees their saved
         // values. Use the same callback target as the overload probe.
         let callback = self.factory_callback_site;
+        let free = self.free_callback_site;
+        if matches!(args, [Expr::Conditional(..) | Expr::Switch(_)]) {
+            self.record_free_callback(receiver, candidates, args);
+        }
         self.record_factory_callback(candidates, args);
         let result = self.spill_call_arguments(args, parameters, storage);
+        self.free_callback_site = free;
         self.factory_callback_site = callback;
         self.fixed_generic_argument = fixed;
         self.generic_overload = previous;
@@ -5724,7 +5745,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types, storage, &candidates)?;
+            saved = self.save_call_arguments(
+                args, &parameter_types, storage, &candidates, selection_receiver.ty(),
+            )?;
             self.code.release(self.code.held_count() - held);
             branch_selected = parameter_types.selected;
             if let Some((slot, ty)) = receiver {
@@ -6293,12 +6316,12 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let stacked = !args.iter().any(Expr::contains_switch);
             if stacked {
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers, candidates)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers, candidates, call_receiver.ty())?;
             } else {
                 let ty = Type::Object(binary.into());
                 let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals, candidates)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals, candidates, call_receiver.ty())?;
                 self.code.load(slot, &ty)?;
                 self.code
                     .mark_uninitialized_local(self.slot_at(scope), allocation);

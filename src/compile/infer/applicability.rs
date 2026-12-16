@@ -1571,8 +1571,17 @@ fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflic
     Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
 }
 
-pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
-    let [Expr::Call(site, name, inner, None, _)] = args else { return false };
+pub(in crate::compile) fn free_result_argument(args: &[Expr]) -> Option<&Expr> {
+    let [arg] = args else { return None };
+    match arg {
+        Expr::Call(..) => Some(arg),
+        Expr::Conditional(..) | Expr::Switch(_) => unscoped_callback_argument(arg),
+        _ => None,
+    }
+}
+
+pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(site, name, inner, None, _) = arg else { return false };
     let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, inner) else { return false };
     let [method] = methods.as_slice() else { return false };
     let mut solver = Solver::new(ctx.classes);
@@ -1583,9 +1592,9 @@ pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, args: &[Ex
 // In <X,Y> Y f(X), the invocation target constrains Y independently
 // of the argument. Such a fallback leaves the argument unbounded.
 pub(in crate::compile) fn free_result_overload(
-    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
 ) -> bool {
-    let [Expr::Call(_, _, inner, None, _)] = args else { return false };
+    let Expr::Call(_, _, inner, None, _) = arg else { return false };
     if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)]) { return false; }
     methods.iter().any(|m| {
         if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
@@ -2719,6 +2728,9 @@ pub(super) fn arguments_applicable<'e>(
                 },
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
+            Expr::Conditional(..) | Expr::Switch(_) if matches!(resolution, Resolution::FreeResult) =>
+                solver.dependent_chain(nested_result) && free_result_argument(args)
+                    .is_some_and(|call| chain_argument(ctx, call, ChainSite::FreeResult)),
             _ => if let Resolution::FixedBranch(pair) = resolution {
                 let mode = match pair {
                     BranchPair::Class | BranchPair::Other if !is_object(&params[0]) =>

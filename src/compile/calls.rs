@@ -4479,13 +4479,7 @@ impl<'a> Context<'a, '_> {
             self.factory_callback_site = Some(site.arguments);
         }
         let free_callback = self.free_callback_site;
-        if self.generic_overload && infer::free_result_overload(self, receiver.ty(), methods, args)
-            && let [Expr::Call(_, _, _, None, Some(site))] = args
-            && infer::free_callback_parent(self, args)
-        {
-            self.free_callback_site = Some(site.arguments);
-            self.generic_overload = false;
-        }
+        self.record_free_callback(receiver.ty(), methods, args);
         self.record_factory_callback(methods, args);
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
         self.free_callback_site = free_callback;
@@ -6111,7 +6105,8 @@ impl<'a> Context<'a, '_> {
             self.generic_branch_target(methods, args).map(|(_, bound)| infer::is_object(&bound))
         });
         let free_result = std::cell::LazyCell::new(|| {
-            infer::free_result_overload(self, receiver, methods, args)
+            methods.iter().any(|m| m.generic()) && infer::free_result_argument(args)
+                .is_some_and(|arg| infer::free_result_overload(self, receiver, methods, arg))
         });
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];

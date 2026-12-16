@@ -9718,3 +9718,42 @@ class Lost {
         assert!(errors.contains("1 error"), "{errors}");
     }
 }
+
+#[test]
+fn a_null_branch_keeps_the_independent_generic_fallback() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Parent {
+    interface Self<X> {}
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Self<X>> X self() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Comparable<? super X>,Y extends X> X value() { return null; }
+    static <A> A take(A... args) { return args[0]; }
+    static <T,U extends T,V extends U,W,Z> V call(T t, U u, Op<V,U> f) {
+        f.apply(null);
+        return null;
+    }
+    static String use(Number a) { return "number"; }
+    static String use(Double a) { return "double"; }
+    static void test(boolean flag) {
+        String a = use(flag ? call(self(), any(), x -> id(x)) : null);
+        String b = use(switch (flag ? 1 : 0) {
+            case 0 -> null;
+            default -> call(self(), any(), x -> take(value()));
+        });
+        System.out.println(a + "/" + b);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("free-result-branch", source), b"null/null\nnull/null\n");
+    let inherited = source.replace("class Parent {", "class Parent<E> {")
+        .replace("static <X,Y>", "<X extends E,Y>")
+        .replace("extends Parent {", "extends Parent<Object> {")
+        .replace("static String use", "String use")
+        .replace(" = use(", " = new Main().use(");
+    assert_eq!(compare_program("free-result-receiver", &inherited), b"null/null\nnull/null\n");
+}
