@@ -831,7 +831,7 @@ fn invocation(
         && let Some((ctx, [input])) = sources
         && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
         && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
-                && recursive_class_input(&factory)
+                && recursive_bounded_input(&factory)
             || factory.vars[0].recursive_upper(0) && !solver.assignable(&values[i].erased(), t))
     {
         values[i] = (**t).clone();
@@ -3848,9 +3848,9 @@ fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e
     Some(input)
 }
 
-fn recursive_class_input(s: &Solver<'_, '_, '_>) -> bool {
+fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
     s.vars[0].recursive_upper(0) && matches!(s.vars[0].upper.first(),
-        Some(Type::Object(name)) if s.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))
+        Some(Type::Object(_)))
 }
 
 // A varargs factory with a bounded component and no actual elements
@@ -3878,7 +3878,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, own_target: bool) -> Op
                 .is_some_and(|s| s.vars[0].upper.iter().all(is_object)
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
-                    || recursive_class_input(&s)
+                    || recursive_bounded_input(&s)
                         && !solver.assignable(&m.result.erased(), &solver.vars[0].upper[0]))
         } else {
             single_variable_factory(ctx, input).is_some()

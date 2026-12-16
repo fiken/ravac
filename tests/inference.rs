@@ -11614,3 +11614,24 @@ class Main {
         b"[Ljava.lang.Comparable;\n[Ljava.lang.Comparable;\n"
     );
 }
+
+#[test]
+fn recursive_interface_inputs_keep_the_array_type_across_sibling_arguments() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    @SafeVarargs static <A extends Number> A[] numbers(A a, A... xs) { return xs; }
+    public static void main(String[] args) {
+        List<?> a = List.of(numbers(task()), new Runnable[0]);
+        List<? extends Object[]> b = Arrays.asList(new Runnable[0], numbers(task()));
+        System.out.println(a.get(0).getClass().getName());
+        System.out.println(b.get(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-interface-varargs-siblings", source),
+        b"[Ljava.lang.Number;\n[Ljava.lang.Number;\n"
+    );
+}
