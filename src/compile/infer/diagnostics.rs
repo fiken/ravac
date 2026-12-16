@@ -2563,6 +2563,12 @@ fn eager_callback_error(
                 Some(arg)
             }
             Expr::Call(_, _, inner, None, _) => owner(inner, lambda),
+            // A poly conditional or switch lifts each result into the
+            // same inference context. Only follow the failing lambda.
+            Expr::Conditional(_, yes, no, _) => owner(std::slice::from_ref(yes.as_ref()), lambda)
+                .or_else(|| owner(std::slice::from_ref(no.as_ref()), lambda)),
+            Expr::Switch(switch) => specificity::switch_results(switch)
+                .into_iter().find_map(|r| owner(std::slice::from_ref(r), lambda)),
             // The result of a nullary lambda can be lifted into the
             // same inference context as an ordinary invocation argument.
             Expr::Lambda(l) if l.params.is_empty() => specificity::lambda_results(l)

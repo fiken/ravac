@@ -6878,6 +6878,28 @@ class Main {
 }
 
 #[test]
+fn deferred_lambda_errors_follow_conditional_and_switch_results() {
+    let source = r#"import java.util.function.Function;
+class Branches {
+    static <X extends Iterable<? extends X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    void test(boolean flag, int n) {
+        Object a = first(first(flag ? map(value(), x -> x) : null, 1), "s");
+        Object b = first(first(flag ? null : map(value(), x -> x), 1), "s");
+        Object c = first(first(switch (n) {
+            case 0 -> null;
+            default -> map(value(), x -> x);
+        }, 1), "s");
+        Object d = first(first(flag ? map(value(), x -> null) : null, 1), "s");
+    }
+}
+"#;
+    let errors = compare_diagnostics("branch-callback-argument", &[("Branches.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.ret.type.in.lambda").count(), 3);
+}
+
+#[test]
 fn nested_callbacks_are_checked_before_falling_back_to_standalone_arguments() {
     let source = r#"
 import java.util.function.*;
