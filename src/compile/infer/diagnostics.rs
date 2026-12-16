@@ -5231,6 +5231,7 @@ pub(in crate::compile) fn array_argument_conflict(
     let from = ctx.evidence(last)?;
     let required = substitute(formal, &[Some(object())]);
     if !rejected && from != required { return None; }
+    let mut recursive_sibling = None;
     let mut sibling_call = None;
     for (index, (arg, param)) in prefix.iter().zip(inputs).enumerate() {
         // Reconstruct the failed array inference without fixing its
@@ -5239,6 +5240,16 @@ pub(in crate::compile) fn array_argument_conflict(
         if ivar(param) == Some(0) || matches!(arg, Expr::Lambda(_)) {
             let mut lifted = solver.clone();
             lifted.argument(ctx, arg, param)?;
+            // Resolve an unconstrained recursive result lifted through id()
+            // before the invariant argument fixes the outer variable to Object.
+            if index == 0 && ivar(param) == Some(0) && prefix.len() == 2 && from == required && lifted.vars.len() == 3
+                && lifted.vars[2].recursive_upper(2) && identity_method(ctx, arg)
+                && lifted.clone().solve().is_none()
+                && let Some(failure) = lifted.array_upper_reason(&params, &object(), false)
+            {
+                recursive_sibling = Some(failure);
+                continue;
+            }
             // A unary call with a proper lower bound (for example id(1))
             // contributes a fresh result of its own. Keep it separate so
             // solving the array does not prematurely choose that result.
@@ -5270,6 +5281,16 @@ pub(in crate::compile) fn array_argument_conflict(
         solver.argument(ctx, arg, param)?;
     }
     let deferred = !solver.deferred.is_empty();
+    if let Some(mut failure) = recursive_sibling {
+        // A callback checked during applicability contributes its own
+        // conflict before javac reports the one in the sibling.
+        if !deferred && solver.vars.len() == 3 && solver.clone().solve().is_none()
+            && let Some(array) = solver.array_upper_reason(&params, &object(), false)
+        {
+            failure = array;
+        }
+        return Some((failure.reason?, ArrayConflict::Bounds(failure.plain)));
+    }
     // A deferred lambda reports a check-phase error on the call
     // parentheses, rather than an applicability error on the method name.
     if deferred && !rejected {
