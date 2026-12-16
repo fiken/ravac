@@ -10363,3 +10363,25 @@ public class Main {
     let output = compare_program("boxed-recursive-array-target", source);
     assert_eq!(output, b"java.lang.String0\njava.lang.String2\njava.lang.Integer0\n");
 }
+
+#[test]
+fn nested_identities_preserve_contravariant_factory_array_targets() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> List<? super A> box(A value) { return null; }
+    static <A> A id(A value) { return value; }
+    @SafeVarargs static <T> T[] array(List<? super T> list, T... xs) { return xs; }
+    public static void main(String[] args) {
+        String[] words = id(id(array(box(num()))));
+        Number[] numbers = id(id(id(array(box(num()), null, null))));
+        Object[] concrete = array(box(1));
+        System.out.println(words.getClass());
+        System.out.println(numbers.getClass());
+        System.out.println(concrete.getClass());
+    }
+}"#;
+    let output = compare_program("nested-contravariant-factory", source);
+    assert_eq!(output, b"class [Ljava.lang.String;\nclass [Ljava.lang.Number;\nclass [Ljava.lang.Object;\n");
+}

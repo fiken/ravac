@@ -3608,13 +3608,27 @@ fn boxed_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
         && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
-        && matches!(sig.result.direct_arguments(), [t] if ivar(t) == Some(0))
+        && matches!(sig.result.direct_arguments(), [t] if ivar(t) == Some(0)
+            || matches!(t, Type::Super(u) if ivar(u) == Some(0)))
 }
 
 fn contravariant_array(params: &[Type], result: &Type) -> bool {
     matches!(params, [first, last] if last == result
         && matches!(result, Type::Array(t, _) if ivar(t) == Some(0))
         && matches!(first.direct_arguments(), [Type::Super(t)] if ivar(t) == Some(0)))
+}
+
+// Every identity in a chain requests the same array target. Cache the
+// result for each suffix so that checking all wrappers takes one pass.
+fn boxed_array_target(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> Option<Type> {
+    let Expr::Call(_, _, args, None, _) = arg else { return None };
+    if !matches!(args.first(), Some(Expr::Call(..))) { return None; }
+    ctx.memo(std::ptr::from_ref(arg) as usize, "boxed array target", &[Some(target)], || {
+        if let [inner] = args.as_slice() && identity_method(ctx, arg) {
+            return boxed_array_target(ctx, inner, target);
+        }
+        boxed_array_call(ctx, arg).then(|| target.clone())
+    })
 }
 
 fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
@@ -3698,9 +3712,9 @@ pub(super) fn argument_target_uncached(
     let identity = total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
         && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object);
     if identity && let Some(t @ Type::Array(..)) = target.or(method.inference_target.as_ref())
-        && boxed_array_call(ctx, arg)
+        && let Some(array) = boxed_array_target(ctx, arg, t)
     {
-        return Some(t.clone());
+        return Some(array);
     }
     // Preserve the invocation target through id(chain(...)) when
     // the callback returns another overloaded identity of a factory.
