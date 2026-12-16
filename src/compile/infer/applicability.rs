@@ -1577,14 +1577,15 @@ pub(in crate::compile) fn object_parent_result(
 // When both T inputs are unbounded factories, the nested V resolves
 // to Object. A sibling can still force a narrower input on the generic
 // fallback. Only check this after a fixed overload has been ruled out.
-pub(in crate::compile) fn object_branch_bound(
+pub(in crate::compile) fn branch_input_conflict(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
-) -> Option<Type> {
+    owner: &Class,
+) -> Option<String> {
     let call @ Expr::Call(_, _, inner, None, _) = free_result_argument(ctx, args)? else { return None; };
     let [first, _, Expr::Lambda(_)] = inner.as_slice() else { return None; };
     if !free_result_signature(ctx, receiver, method)
         || !(matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first)) { return None; }
-    fresh_parent_pair(ctx, call)?;
+    let pair = fresh_parent_pair(ctx, call)?;
 
     fn collect(ctx: &Context<'_, '_>, part: &Expr, bounds: &mut Vec<Type>) -> Option<()> {
         match part {
@@ -1606,8 +1607,25 @@ pub(in crate::compile) fn object_branch_bound(
     }
     let mut bounds = Vec::new();
     collect(ctx, &args[0], &mut bounds)?;
-    if bounds.is_empty() { return None; }
-    types::common_reference_type(ctx.classes, &bounds)
+    let input = if bounds.is_empty() { None } else {
+        Some(types::common_reference_type(ctx.classes, &bounds)?)
+    };
+    // A recursive sibling keeps the parent pair fresh unless a
+    // standalone result supplies a usable bound for the sibling.
+    if specificity::all_results(&args[0], &mut |part| {
+        if std::ptr::eq(part, call) { return true; }
+        let Some(mut solver) = sibling_factory(ctx, part) else { return true; };
+        !solver.vars[0].recursive_upper(0) || input.as_ref().is_some_and(|ty| {
+            solver.add_upper(0, ty.clone()).is_ok() && solver.solution().is_some()
+        })
+    }) {
+        return object_branch_conflict(ctx, &input?, owner);
+    }
+    Some(if ctx.diagnostics.is_some() {
+        pair.raw(ctx.classes, &object())
+    } else {
+        pair.plain(ctx.classes, &object(), owner, ctx.lambda_site.is_some())
+    })
 }
 
 fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
@@ -1633,21 +1651,22 @@ fn standalone_sibling(expr: &Expr) -> bool {
 // A null argument gives no lower bound, including in the fixed
 // arity invocation of a varargs factory. The upper bounds still
 // participate in applicability of the enclosing invocation.
-fn sibling_factory(ctx: &Context<'_, '_>, part: &Expr) -> bool {
-    let Expr::Call(site, name, args, None, _) = part else { return false };
+fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    let Expr::Call(site, name, args, None, _) = part else { return None };
     if args.is_empty() {
-        return recursive_factory(ctx, part).is_some()
-            || factory_variable(ctx, part, FactoryPosition::Element).is_some();
+        return recursive_factory(ctx, part)
+            .or_else(|| factory_variable(ctx, part, FactoryPosition::Element));
     }
-    if !matches!(args.as_slice(), [Expr::Null]) { return false; }
-    let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, args) else { return false };
-    let [method] = methods.as_slice() else { return false };
-    if method.raw_receiver || method.fixed_parameters { return false; }
+    if !matches!(args.as_slice(), [Expr::Null]) { return None; }
+    let (owner, methods) = invoked_methods(ctx, site.as_deref(), name, args)?;
+    let [method] = methods.as_slice() else { return None };
+    if method.raw_receiver || method.fixed_parameters { return None; }
     let mut solver = Solver::new(ctx.classes);
-    let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
-    solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
+    let sig = solver.method_type(method.owner, owner.as_ref(), method)?;
+    (solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
         && matches!(sig.params.as_slice(), [p] if *p == sig.result
-            || method.flags & VARARGS != 0 && matches!(p, Type::Array(t, _) if **t == sig.result))
+            || method.flags & VARARGS != 0 && matches!(p, Type::Array(t, _) if **t == sig.result)))
+        .then_some(solver)
 }
 
 pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
@@ -1673,7 +1692,7 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
             let callback = call?;
             if scoped_branch(arg) { return None; }
             if factories && !specificity::all_results(arg, &mut |part| {
-                standalone_sibling(part) || std::ptr::eq(part, callback) || sibling_factory(ctx, part)
+                standalone_sibling(part) || std::ptr::eq(part, callback) || sibling_factory(ctx, part).is_some()
             }) { return None; }
             Some(callback)
         }

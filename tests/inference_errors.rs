@@ -4919,3 +4919,46 @@ fn widening_a_mixed_branch_keeps_lambda_errors() {
     };
     assert_eq!(run(common::ravac()), run(common::jdk("javac")));
 }
+
+#[test]
+fn recursive_sibling_keeps_an_unbounded_parent_fresh_only_on_the_generic_fallback() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X self() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(String[] x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(any(), any(), x -> null) : self());
+    }
+}"#;
+    let errors = compare_diagnostics("unbounded-recursive-sibling", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("unbounded-recursive-sibling-plain", source);
+    let valid = source.replace("String[] x", "Runnable x");
+    assert!(compare_diagnostics("recursive-fixed-target", &[("Test.java", &valid)], &[]).is_empty());
+}
+
+#[test]
+fn a_standalone_sibling_must_satisfy_the_recursive_factory_bound() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Comparable<X>> X comparable() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(null, null, x -> null) : flag ? "s" : deep());
+    }
+    static String other(boolean flag) {
+        return use(flag ? call(null, null, x -> null) : flag ? "s" : comparable());
+    }
+}"#;
+    let errors = compare_diagnostics("mixed-recursive-siblings", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: java.lang.Object, java.lang.String"), "{errors}");
+    compare_plain_callback_error("mixed-recursive-siblings-plain", source);
+}

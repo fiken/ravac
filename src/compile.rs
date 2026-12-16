@@ -4854,8 +4854,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.pool.emitting && !self.probing_types && call.method.generic()
             && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
             && let Some(at) = self.call_parens.last().copied().flatten()
-            && let Some(input) = infer::object_branch_bound(self, receiver_type.ty(), call.method, args)
-            && let Some(reason) = infer::object_branch_conflict(self, &input, owner)
+            && let Some(reason) = infer::branch_input_conflict(self, receiver_type.ty(), call.method, args, owner)
         {
             self.diagnose_branch_inputs(&args[0]);
             if self.diagnostics.is_none() {
