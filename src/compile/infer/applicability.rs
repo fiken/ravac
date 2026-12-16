@@ -1713,7 +1713,14 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
 fn second_parent_input(
     ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, first: &Expr,
 ) -> bool {
-    solver.vars.len() == 3 && sig.params.first() == sig.params.get(1)
+    solver.vars.len() == 3 && repeated_callback_input(ctx, solver, sig, first)
+}
+
+fn repeated_callback_input(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, first: &Expr,
+) -> bool {
+    (solver.vars.len() == 3 || !ctx.generic_parent)
+        && sig.params.first() == sig.params.get(1)
         && parent_chain_siblings(ctx, solver, sig, std::slice::from_ref(first), false).is_some()
 }
 
@@ -1740,6 +1747,16 @@ pub(in crate::compile) fn free_result_overload(
         _ => return false,
     }
     methods.iter().any(|m| free_result_signature(ctx, receiver, m))
+}
+
+pub(in crate::compile) fn identity_parent_input(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [method] = methods else { return false };
+    let [first, second, Expr::Lambda(_)] = args else { return false };
+    forwarding_signature(ctx, receiver, method, 1, false).is_some()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && recursive_factory(ctx, second).is_some()
 }
 
 pub(in crate::compile) fn free_result_signature(
@@ -4524,7 +4541,7 @@ pub(in crate::compile) fn inferred_parent_target(
     }
     let [first, Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args else { return None; };
     let free = ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site;
-    if !(matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty()) || free && matches!(first, Expr::Null))
+    if !(matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty()) || matches!(first, Expr::Null))
         || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
         || ctx.generic_overload || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
     {
@@ -4532,7 +4549,7 @@ pub(in crate::compile) fn inferred_parent_target(
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    if free {
+    if free || repeated_callback_input(ctx, &solver, &sig, first) {
         return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Free);
     }
     let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
@@ -4550,7 +4567,7 @@ fn forwarded_parent_target(
     }
     let results = specificity::lambda_results(lambda);
     let [result] = results.as_slice() else { return None; };
-    let first = if matches!(check, ParentCheck::Free) && second_parent_input(ctx, solver, sig, first) {
+    let first = if matches!(check, ParentCheck::Free) && repeated_callback_input(ctx, solver, sig, first) {
         &args[1]
     } else {
         parent_callback_variables(ctx, solver, sig, args)?;
@@ -4660,8 +4677,7 @@ fn linked_target(
     // upper bound, both T and U can accommodate V and the fresh result.
     if let [first, _, Expr::Lambda(l)] = args
         && (matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty())
-            || matches!(first, Expr::Null) && ctx.free_callback_site.is_some()
-                && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site)
+            || matches!(first, Expr::Null) && is_object(target))
         && l.params.len() == 1 && l.explicit_types.is_empty()
         && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
         && matches!(target, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))
@@ -4669,7 +4685,8 @@ fn linked_target(
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
-        let check = if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site {
+        let check = if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site
+            || is_object(target) && repeated_callback_input(ctx, &solver, &sig, first) {
             ParentCheck::Free
         } else { ParentCheck::Target };
         if is_object(target)

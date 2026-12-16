@@ -2549,7 +2549,8 @@ impl<'a> Context<'a, '_> {
         if (branch.is_none() && matches!(check, LinkedCheck::Input)
             || branch.is_some() && matches!(inner.as_slice(),
                 [Expr::Call(..) | Expr::Null, Expr::Call(..), Expr::Lambda(_)])
-                && methods.iter().any(|m| infer::free_result_signature(self, receiver.ty(), m)))
+                && (methods.iter().any(|m| infer::free_result_signature(self, receiver.ty(), m))
+                    || infer::identity_parent_input(self, receiver.ty(), methods, inner)))
             && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, call_expr)
         {
             if branch.is_some() {

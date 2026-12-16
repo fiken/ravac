@@ -9912,4 +9912,6 @@ public class Main extends Parent {
     public static void main(String[] args) { test(true); test(false); }
 }"#;
     assert_eq!(compare_program("recursive-second-callback", source), b"null/null\nnull/null\n");
+    let fixed = source.replace("use(Integer value)", "use(Object value)");
+    assert_eq!(compare_program("recursive-second-object", &fixed), b"fixed/fixed\nfixed/fixed\n");
 }

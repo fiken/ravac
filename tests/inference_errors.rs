@@ -4984,3 +4984,22 @@ fn a_recursive_second_input_also_keeps_the_parent_pair_fresh() {
     assert_eq!(errors.matches("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object").count(), 2, "{errors}");
     compare_plain_callback_error("second-recursive-input-plain", source);
 }
+
+#[test]
+fn a_generic_identity_keeps_the_recursive_second_input_conflict() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static Object test(boolean flag) {
+        return id(flag ? call(any(), self(), x -> value()) : null);
+    }
+}"#;
+    let errors = compare_diagnostics("second-input-identity", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("second-input-identity-plain", source);
+}
