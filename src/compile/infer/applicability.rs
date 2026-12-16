@@ -1554,6 +1554,42 @@ pub(in crate::compile) fn object_parent_result(
         && fresh_parent_pair(ctx, input).is_some()
 }
 
+// When both T inputs are unbounded factories, the nested V resolves
+// to Object. A sibling can still force a narrower input on the generic
+// fallback. Only check this after a fixed overload has been ruled out.
+pub(in crate::compile) fn object_branch_bound(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+) -> Option<Type> {
+    let call @ Expr::Call(_, _, inner, None, _) = free_result_argument(ctx, args)? else { return None; };
+    let [first, _, Expr::Lambda(_)] = inner.as_slice() else { return None; };
+    if !free_result_signature(ctx, receiver, method)
+        || !(matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first)) { return None; }
+    fresh_parent_pair(ctx, call)?;
+
+    fn collect(ctx: &Context<'_, '_>, part: &Expr, bounds: &mut Vec<Type>) -> Option<()> {
+        match part {
+            Expr::Call(..) | Expr::Null => return Some(()),
+            Expr::Conditional(_, yes, no, _) if has_implicit_call_result(part) || !standalone_conditional(ctx, yes, no) => {
+                collect(ctx, yes, bounds)?;
+                return collect(ctx, no, bounds);
+            }
+            Expr::Switch(s) => {
+                for arm in specificity::switch_results(s) { collect(ctx, arm, bounds)?; }
+                return Some(());
+            }
+            _ => {}
+        }
+        let ty = ctx.probe_value_type(part)?;
+        let ty = boxed(&ty).unwrap_or(ty);
+        bounds.push(types::capture_conversion(ctx.classes, ty, part));
+        Some(())
+    }
+    let mut bounds = Vec::new();
+    collect(ctx, &args[0], &mut bounds)?;
+    if bounds.is_empty() { return None; }
+    types::common_reference_type(ctx.classes, &bounds)
+}
+
 fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
     let Expr::Call(site, name, args, None, _) = arg else { return None };
     let [_, second, Expr::Lambda(l)] = args.as_slice() else { return None };
@@ -1621,15 +1657,19 @@ pub(in crate::compile) fn free_result_overload(
 ) -> bool {
     let Expr::Call(_, _, inner, None, _) = arg else { return false };
     if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)]) { return false; }
-    methods.iter().any(|m| {
-        if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
-        let mut solver = Solver::new(ctx.classes);
-        let Some(sig) = solver.method_type(m.owner, receiver, m) else { return false };
-        solver.vars.len() == 2
-            && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
-            && ivar(&sig.result) == Some(1)
-            && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
-    })
+    methods.iter().any(|m| free_result_signature(ctx, receiver, m))
+}
+
+fn free_result_signature(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, m: &calls::Candidate<'_>,
+) -> bool {
+    if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(m.owner, receiver, m) else { return false };
+    solver.vars.len() == 2
+        && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
+        && ivar(&sig.result) == Some(1)
+        && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
 }
 
 // An array cannot implement a recursive interface. Only the generic

@@ -2487,7 +2487,7 @@ impl<'a> Context<'a, '_> {
     // Check the selectors and standalone siblings before reporting the
     // conflict. Attributing the callback invocation on its own would
     // lose its target and could introduce spurious lambda errors.
-    fn diagnose_branch_inputs(&mut self, arg: &Expr) {
+    pub(in crate::compile) fn diagnose_branch_inputs(&mut self, arg: &Expr) {
         match arg {
             Expr::Conditional(condition, yes, no, site) => {
                 self.diagnose_argument_values(std::slice::from_ref(condition.as_ref()), false, Some(site.start));

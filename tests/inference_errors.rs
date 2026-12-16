@@ -4842,3 +4842,33 @@ class Assignment {
     assert!(text[body..].contains("cannot infer type-variable(s)"), "{text}");
     assert!(text.contains("5 errors"), "{text}");
 }
+
+#[test]
+fn generic_fallback_checks_the_upper_bounds_from_other_branches() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String text(boolean flag) {
+        return use(flag ? call(any(), any(), x -> x) : "s");
+    }
+    static String capture(boolean flag) {
+        return use(switch (flag ? 0 : 1) {
+            case 0 -> (Comparable<?>) null;
+            default -> call(any(), null, x -> null);
+        });
+    }
+    static String mixed(boolean flag) {
+        return use(flag ? call(null, any(), x -> x) : flag ? 1 : "s");
+    }
+}"#;
+    let errors = compare_diagnostics("branch-upper-bounds", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("inferred.do.not.conform.to.upper.bounds").count(), 3, "{errors}");
+    compare_plain_callback_error("branch-upper-bounds-plain", source);
+    let valid = source.replace("use(Runnable x)", "use(String x)")
+        .replace("(Comparable<?>) null", "\"a\"")
+        .replace("flag ? 1 :", "flag ? \"b\" :");
+    assert!(compare_diagnostics("branch-fixed-target", &[("Test.java", &valid)], &[]).is_empty());
+}

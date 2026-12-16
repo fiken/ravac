@@ -2077,6 +2077,64 @@ pub(in crate::compile) fn linked_result_failure(
     Some(LinkedFailure::Argument(reason, lambda, reversed))
 }
 
+pub(in crate::compile) fn object_branch_conflict(
+    ctx: &Context<'_, '_>, target: &Type, owner: &Class,
+) -> Option<String> {
+    if !target.reference() || is_object(target) || !proper(target) || target.contains_variable(&|_| true) {
+        return None;
+    }
+    // Incorporation adds each component of an intersection in reverse
+    // order, followed by the inferred intersection and the declared bound.
+    let mut bounds = Vec::new();
+    if let Type::Intersection(parts) = target {
+        bounds.extend(parts.iter().rev().filter(|p| !is_object(p)).cloned());
+    }
+    bounds.push(target.clone());
+    bounds.push(object());
+    if ctx.diagnostics.is_some() {
+        let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+        return Some(format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: java.lang.Object, {})",
+            printer.print_types(&bounds)));
+    }
+    let mut clauses = WhereClauses::default();
+    clauses.simple_names = true;
+    let scope = Declaration(owner, None);
+    let mut intersections: Vec<Vec<Type>> = Vec::new();
+    let bounds: Vec<_> = bounds.iter().map(|ty| {
+        clauses.visit(ctx.classes, ty, scope);
+        crate::syntax::map_intersections(ty, &mut |parts| {
+            let index = intersections.iter().position(|b| b == parts).unwrap_or_else(|| {
+                intersections.push(parts.to_vec());
+                intersections.len() - 1
+            });
+            Type::Variable(format!("INT#{}", index + 1).into(), object().into())
+        })
+    }).collect();
+    let inferred = object();
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).simple();
+    let reason = crate::messages::text("compiler.misc.inferred.do.not.conform.to.upper.bounds",
+        &[&printer.print(&inferred), &printer.print_types(&bounds)]);
+    let mut text = crate::messages::message("compiler.err.prob.found.req", &[&reason.replace('\n', "\n  ")]);
+    text.push_str(&clauses.render_plain(ctx.classes));
+    if !intersections.is_empty() {
+        let labels: Vec<_> = (1..=intersections.len()).map(|n| format!("INT#{n}")).collect();
+        let suffix = if labels.len() == 1 { "" } else { ".1" };
+        let heading = crate::messages::text(&format!("compiler.misc.where.description.intersection{suffix}"), &[&labels.join(",")]);
+        text.push_str(&format!("\n  {heading}"));
+        for (name, parts) in labels.iter().zip(&intersections) {
+            let mut names = printer.print_types(parts);
+            if parts.first().and_then(Type::class_name)
+                .and_then(|n| ctx.classes.get(&n).ok()).is_some_and(|c| c.flags & INTERFACE != 0)
+            {
+                names.insert_str(0, "Object,");
+            }
+            let clause = crate::messages::text("compiler.misc.where.intersection", &[name, &names]);
+            text.push_str(&format!("\n    {clause}"));
+        }
+    }
+    Some(text)
+}
+
 pub(in crate::compile) fn object_parent_reason(
     ctx: &Context<'_, '_>, target: &Type,
 ) -> Option<(Type, String)> {

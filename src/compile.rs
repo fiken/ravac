@@ -4840,6 +4840,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        if self.pool.emitting && !self.probing_types && call.method.generic()
+            && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            && let Some(at) = self.call_parens.last().copied().flatten()
+            && let Some(input) = infer::object_branch_bound(self, receiver_type.ty(), call.method, args)
+            && let Some(reason) = infer::object_branch_conflict(self, &input, owner)
+        {
+            self.diagnose_branch_inputs(&args[0]);
+            if self.diagnostics.is_none() {
+                self.classes.plain_attr_error(at, reason, || "compiler.err.prob.found.req".into());
+            } else {
+                self.case_error(at, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(None);
+        }
         let uncaptured = (0..args.len())
             .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
             .collect();
