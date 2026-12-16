@@ -5315,6 +5315,24 @@ pub(in crate::compile) fn array_argument_conflict(
             return None;
         }
     }
+    // The uninstantiated recursive result is checked before the list.
+    // A proper callback result is a lower bound of the fresh component.
+    if rejected && !deferred && from == required && prefix.len() == 2
+        && ivar(&inputs[0]) == Some(0) && solver.vars.len() >= 3
+        && solver.vars[1].recursive_upper(1) && solver.vars[1].lower.is_empty()
+        && solver.vars[1].eq.is_empty() && solver.vars[1].upper.contains(&inference(0))
+        && solver.vars[2].upper.contains(&inference(0))
+        && solver.vars[2].lower.iter().any(|t| proper(t) && *t != Type::Null)
+    {
+        let raw = solver.lifted_lower_error(2, 1);
+        let plain = if ctx.diagnostics.is_none() {
+            let ty = ctx.diagnostic_standalone_type(&prefix[0]).or_else(|| ctx.evidence(&prefix[0]))?;
+            let name = format!("{}2.{}", crate::syntax::FRESH_VARIABLE, solver.vars[2].name);
+            let fresh = Type::Variable(name.into(), object().into());
+            solver.plain_reference_bounds(2, Some(&fresh), &params, Some((0, ty)))
+        } else { None };
+        return Some((raw, ArrayConflict::Bounds(plain)));
+    }
     if incompatible_input && !ctx.convertible(&from, &required, true).ok()? {
         return Some(array_argument_mismatch(ctx, &solver, &from, &required));
     }

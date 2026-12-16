@@ -5397,12 +5397,15 @@ class Test {
     static class Numbers<U> extends java.util.ArrayList<Number> {}
     static class Integers<U> extends java.util.ArrayList<Integer> {}
     void test(boolean flag, List<Number> numbers, List<Integer> integers,
-              Numbers<Integer> fixedNumbers, Integers<Number> fixedIntegers) {
+              Numbers<Integer> fixedNumbers, Integers<Number> fixedIntegers, List<Object> objects) {
         hold(value(), flag ? make(() -> 1) : null, numbers);
         hold(id(value()), flag ? make(() -> 1) : null, numbers);
         hold(id(value()), flag ? make(() -> 1) : null, integers);
         hold(id(value()), flag ? make(() -> 1) : null, fixedNumbers);
         hold(id(value()), flag ? make(() -> 1) : null, fixedIntegers);
+        hold(value(), flag ? make(() -> 1) : null, objects);
+        hold(value(), flag ? make(() -> "value") : null, objects);
+        hold(value(), flag ? make(() -> null) : null, objects);
     }
 }
 "#;
