@@ -460,6 +460,45 @@ public class Main {
 }
 
 #[test]
+fn enclosing_identity_checks_fresh_bounds_before_deferring_the_lambda() {
+    let source = r#"class Bad {
+    interface Op<A,B> { B apply(A a); }
+    interface Job<T> extends Runnable {}
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Job<X>,Y extends X> X other() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<V,U> fn) { return null; }
+    static Integer mix(int[] a) { return null; }
+    static <X> X mix(X a) { return a; }
+    static void pick(Object value) {}
+    static void pick(Number value) {}
+    static void test() {
+        pick(id(mix(call(job(), any(), x -> mix(other())))));
+        pick(id(mix(call(any(), any(), x -> null))));
+    }
+}"#;
+    let errors = compare_diagnostics("nested-identity-bounds", &[("Bad.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, X,T,java.lang.Object,U,X"));
+    let w = Workspace::new("nested-identity-plain");
+    std::fs::write(w.0.join("Bad.java"), source).unwrap();
+    let plain = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).arg("Bad.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(plain(ravac()), plain(common::jdk("javac")));
+
+    let explicit = source.replace("Comparable<X> & Runnable> X job()", "Comparable<X>> X job(X... xs)")
+        .replace("pick(id(mix(call(job(), any(), x -> mix(other())))));",
+            "Object value = id(mix(call(job(), any(), (String x) -> null)));");
+    std::fs::write(w.0.join("Bad.java"), explicit).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        success(compiler.current_dir(&w.0).arg("Bad.java"));
+    }
+}
+
+#[test]
 fn null_branches_keep_the_callback_target_during_emission() {
     let source = r#"package demo;
 public class Main {

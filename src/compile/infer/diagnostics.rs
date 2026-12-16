@@ -4957,3 +4957,88 @@ pub(in crate::compile) fn plain_target_failure(
     let clause = text(&format!("compiler.misc.where.{description}"), &[&label, &bounds]);
     Some((format!("{message}\n  {heading}\n    {clause}"), lifted))
 }
+
+// An overloaded identity can leave a deferred callback unresolved.
+// Incorporate the outer identity before checking the fresh upper bounds
+// of V <: U <: T. Checking either identity alone loses this constraint.
+pub(in crate::compile) fn nested_identity_failure(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, arg: &Expr,
+) -> Option<(String, String)> {
+    let Expr::Call(rec, name, items, None, _) = arg else { return None };
+    let [child @ Expr::Call(cr, cn, inner, None, _)] = items.as_slice() else { return None };
+    let [first, Expr::Call(..), Expr::Lambda(lambda)] = inner.as_slice() else { return None };
+    // Explicit parameter types constrain V during applicability.
+    if lambda.params.len() != 1 || !lambda.explicit_types.is_empty() { return None; }
+    if !method.generic() || method.fixed_parameters || method.raw_receiver || method.flags & VARARGS != 0 {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let outer = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() != 1 || ivar(&outer.result) != Some(0)
+        || outer.params != [outer.result] || !solver.vars[0].upper.iter().all(is_object)
+    {
+        return None;
+    }
+    let (r, methods) = invoked_methods(ctx, rec.as_deref(), name, items)?;
+    if !array_identity_pair(ctx, r.as_ref(), &methods, items) { return None; }
+    recursive_factory(ctx, first)?;
+    let (site, choices) = invoked_methods(ctx, cr.as_deref(), cn, inner)?;
+    let [chain] = choices.as_slice() else { return None };
+    let mut test = Solver::new(ctx.classes);
+    let desc = test.method_type(chain.owner, site.as_ref(), chain)?;
+    let (input, mid, _) = parent_callback_variables(ctx, &test, &desc, inner)?;
+    if ivar(&desc.params[1]) != Some(mid) { return None; }
+
+    let generic = methods.iter().find(|m| m.generic())?;
+    let nested = solver.method_type(generic.owner, r.as_ref(), generic)?;
+    let base = solver.vars.len();
+    solver.jls = true;
+    solver.keep_object = true;
+    let value = solver.lift_call(ctx, child)?;
+    let index = ivar(&value)?;
+    solver.return_compatible(&value, &nested.params[0]).ok()?;
+    solver.return_compatible(&nested.result, &outer.params[0]).ok()?;
+    if fresh::FreshVariables::bounded(ctx.classes, &solver.vars, 0, &vec![None; solver.vars.len()]) {
+        return None;
+    }
+    // javac incorporates the inner identity before the declared parent
+    // and displays the upper bounds in reverse incorporation order.
+    let var = &mut solver.vars[index];
+    let bounds = var.upper.iter().cloned().collect::<Vec<_>>();
+    let [parent, top, obj, inside, out] = bounds.as_slice() else { return None };
+    if ivar(parent) != Some(base + mid) || ivar(top) != Some(base + input) || !is_object(obj)
+        || *inside != nested.result || *out != outer.params[0]
+    {
+        return None;
+    }
+    var.upper = vec![inside.clone(), parent.clone(), obj.clone(), top.clone(), out.clone()].into();
+    if ctx.diagnostics.is_some() {
+        solver.failure = Some((index, Bound::Upper, Bound::Upper));
+        return Some((solver.format_failure(false, false)?, String::new()));
+    }
+    let mut clauses = WhereClauses::default();
+    let scope = Declaration(chain.owner, Some(chain.method));
+    let owner = Declaration(method.owner, Some(method.method));
+    let wrapper = Declaration(generic.owner, Some(generic.method));
+    clauses.variable(ctx.classes, &solver.vars[0].name, owner);
+    clauses.variable(ctx.classes, &solver.vars[index].name, scope);
+    clauses.variable(ctx.classes, &solver.vars[1].name, wrapper);
+    let label = |i: usize, origin| clauses.plain_name(&solver.vars[i].name, origin)
+        .unwrap_or_else(|| solver.vars[i].name.clone());
+    let mut names = crate::diagnostics::names::SimpleNames::new(true);
+    for candidate in [method, chain, generic] {
+        names.add_method(ctx.classes, candidate.owner, candidate.method);
+    }
+    let required = label(0, owner);
+    let bounds = [required.clone(), label(base + input, scope), "Object".into(),
+        label(base + mid, scope), label(1, wrapper)].join(",");
+    let reason = crate::messages::message("compiler.misc.incompatible.upper.bounds",
+        &[&label(index, scope), &bounds]);
+    let text = crate::messages::message("compiler.err.cant.apply.symbol", &[
+        &crate::messages::kind(false, "method"), &method.name, &required, &"Object",
+        &crate::messages::kind(false, method.owner.diagnostic_kind()),
+        &crate::diagnostics::TypePrinter::new(ctx.classes).plain().class_name(&method.owner.name), &reason,
+    ]);
+    clauses.names = Some(Box::new(names));
+    Some((text, clauses.render_plain(ctx.classes)))
+}

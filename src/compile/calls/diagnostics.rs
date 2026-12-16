@@ -2666,6 +2666,26 @@ impl<'a> Context<'a, '_> {
         context: CallContext,
         offset: Option<usize>,
     ) -> Result<bool> {
+        if let [arg] = args
+            && let Some(at) = offset
+            && let Some((reason, suffix)) = infer::nested_identity_failure(self, method, receiver.ty(), arg)
+        {
+            if self.diagnostics.is_none() {
+                self.plain_call_error(at, reason + &suffix, "compiler.err.cant.apply.symbol")?;
+                return Ok(true);
+            }
+            let argument = Argument {
+                expr: Some(arg),
+                ty: Some(Type::Object("java/lang/Object".into())),
+                nested_error: Some(Inapplicable::from(reason)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+            return Ok(true);
+        }
         // A single fixed parameter supplies the target directly. Report
         // the failure at the enclosing selector, as for other stuck lambdas.
         if let [arg @ Expr::Call(site, name, inner, None, _)] = args
