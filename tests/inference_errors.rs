@@ -5594,3 +5594,28 @@ class Test {
         assert!(errors.contains("2 errors"), "{errors}");
     }
 }
+
+#[test]
+fn wildcard_formal_checks_the_lifted_recursive_intersection() {
+    let source = r#"class Bounds {
+    interface F<T> {}
+    interface Sub<T> extends F<T> {}
+    interface G<T> {}
+    static <X extends Number & F<X>> X value() { return null; }
+    static <X extends F<X> & Sub<X>> X sub() { return null; }
+    static <X extends Number & F<Y> & G<X>, Y> X other() { return null; }
+    static <A extends F<?>> A scalar(A a) { return a; }
+    @SafeVarargs static <A extends F<?>> A[] array(A a, A... rest) { return rest; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A extends Comparable<?>> A[] numbers(A a, A... rest) { return rest; }
+    F<?> first = scalar(value());
+    Object second = array(value());
+    F<?>[] third = array(value(), null, null);
+    Object validSub = scalar(sub());
+    Object validOther = scalar(other());
+    Integer[] validTarget = numbers(number());
+    Comparable<?>[] validSibling = numbers(number(), 1);
+}"#;
+    let errors = compare_diagnostics("wildcard-lifted-bound", &[("Bounds.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
+}

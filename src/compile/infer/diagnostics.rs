@@ -140,6 +140,41 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // A lifted X extends Base & F<X> can inherit F<?> from a formal
+    // A extends F<?>. As with a direct wildcard target, the intersection
+    // must still satisfy F<X>. A concrete sibling, a more specific target
+    // or a subtype that already implies F<X> can determine X instead.
+    fn lifted_wildcard_error(&self, bound: &Type, target: &Type) -> Option<String> {
+        let outer = &self.vars[0];
+        if outer.lower.iter().any(|b| proper(b) && !matches!(b, Type::Null)) { return None; }
+        for i in outer.lower.iter().filter_map(ivar) {
+            let var = &self.vars[i];
+            if i == 0 || var.declared_upper_count < 2 || !var.recursive_upper(i)
+                || !var.lower.is_empty() || !var.eq.is_empty()
+                || !var.upper.iter().any(|b| ivar(b) == Some(0))
+            {
+                continue;
+            }
+            let declared = || var.upper.iter().take(var.declared_upper_count);
+            let mut dependent = false;
+            for b in declared() {
+                visit(b, &mut |v| dependent |= v != i);
+            }
+            if dependent || !(is_object(target) || target == bound || declared().any(|b| b == target))
+                || !declared().any(|b| b.declared_name() == bound.declared_name() && !proper(b))
+                || declared().any(|b| b.declared_name() != bound.declared_name()
+                    && self.assignable(&b.erased(), &bound.erased()))
+                || !declared().any(|b| !self.assignable(&bound.erased(), &b.erased()))
+            {
+                continue;
+            }
+            let mut values: Vec<_> = (0..self.vars.len()).map(|v| self.named(&inference(v))).collect();
+            values[0] = bound.clone();
+            return Some(self.result_mismatch(ReturnError::Instantiated(i, values), &inference(i), bound, false));
+        }
+        None
+    }
+
     pub(super) fn recursive_upper_error(&self) -> Option<String> {
         for (i, var) in self.vars.iter().enumerate() {
             if var.upper.len() <= var.declared_upper_count
@@ -4917,6 +4952,19 @@ fn invocation_issue_for_target(
         if trial.wildcard_arguments(ctx, args, &params, method.flags & VARARGS != 0).is_some()
             && trial.return_compatible(&result, target).is_ok()
             && let Some(reason) = trial.wildcard_intersection_error(target)
+        {
+            return Ok(Some(InvocationIssue::Target(reason)));
+        }
+    }
+    if own == 1 && solver.vars[0].upper.len() == 1
+        && args.iter().any(|arg| matches!(arg, Expr::Call(..)))
+        && let bound = &solver.vars[0].upper[0]
+        && matches!(bound, Type::Parameterized(_, a) if a.iter().all(Type::unbounded_wildcard))
+        && (ivar(&result) == Some(0) || matches!(&result, Type::Array(t, _) if ivar(t) == Some(0)))
+    {
+        let mut trial = solver.clone();
+        if trial.wildcard_arguments(ctx, args, &params, method.flags & VARARGS != 0).is_some()
+            && let Some(reason) = trial.lifted_wildcard_error(bound, intersection_target(target))
         {
             return Ok(Some(InvocationIssue::Target(reason)));
         }
