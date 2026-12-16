@@ -792,7 +792,8 @@ fn invocation(
         && !component.contains_variable(&|_| true)
         && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
             || values[i].variable_first()
-                && sources.is_some_and(|(ctx, _)| ctx.array_target == crate::compile::ArrayTarget::Fixed))
+                && (!argument || sources.is_some_and(|(ctx, _)| matches!(ctx.array_target,
+                    crate::compile::ArrayTarget::Fixed | crate::compile::ArrayTarget::Assignment))))
         && solver.assignable(&values[i], component)
         && solver.vars[i].upper.iter().skip(solver.vars[i].declared_upper_count)
             .all(|bound| solver.assignable(component, &Solver::apply(bound, &values)))
@@ -4009,7 +4010,10 @@ pub(super) fn argument_target_uncached(
     let standalone = fresh_array_callback || nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
         || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
             if ctx.array_target == crate::compile::ArrayTarget::Fixed
-                || ctx.array_target == crate::compile::ArrayTarget::Inferred
+                || ctx.array_target == crate::compile::ArrayTarget::Assignment
+                    && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object) && direct_results(true)
+                    && ctx.functional_signature(&f).is_ok_and(|(_, _, r)| ivar(&r) == Some(0))
+                || matches!(ctx.array_target, crate::compile::ArrayTarget::Inferred | crate::compile::ArrayTarget::Assignment)
                     && (is_object(array_leaf(t)) || direct_supplier_bound(t))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.

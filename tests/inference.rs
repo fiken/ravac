@@ -11047,3 +11047,57 @@ class Main {
     let output = compare_program("sibling-array-components", source);
     assert_eq!(output, b"[Ljava.lang.Integer;\n[Ljava.lang.Integer;\n[Ljava.lang.String;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[Ljava.lang.String;\n");
 }
+
+#[test]
+fn assignment_targets_reify_dependent_array_components_through_generic_calls() {
+    let source = r#"package demo;
+import java.util.*;
+import java.io.Serializable;
+import java.util.function.Supplier;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    @SafeVarargs static <T> T[] supply(Supplier<T> f, T... values) { return values; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <T> T[] ordinary(T... values) { return values; }
+    static <T,U extends T> U child(U u, T t) { return u; }
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        Number[][] nested = child(supply(() -> ordinary(num())), new Number[0][]);
+        System.out.println(nested.getClass().getName());
+        List<Serializable[]> list = List.of(dep(req(null)), new Integer[0]);
+        System.out.println(list.get(0).getClass().getName());
+        Runnable[] direct = dep(num());
+        Runnable[] forwarded = id(dep(num()));
+        Runnable[] callback = id(supply(() -> num()));
+        Optional<Runnable[]> opt = Optional.of(dep(num()));
+        Map<String,Runnable[]> map = Map.of("a", dep(num()));
+        List<Runnable[]> branch = Collections.singletonList(args.length == 0 ? dep(num()) : null);
+        for (Runnable[] xs : List.of(direct, forwarded, callback, opt.get(), map.get("a"), branch.get(0))) {
+            System.out.println(xs.getClass().getName());
+        }
+    }
+}"#;
+    let expected = format!("[[Ljava.lang.Number;\n[Ljava.io.Serializable;\n{}", "[Ljava.lang.Runnable;\n".repeat(6));
+    assert_eq!(compare_program("array-assignment-target", source), expected.as_bytes());
+}
+
+#[test]
+fn array_target_only_fixes_the_corresponding_generic_result_argument() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Box<A,B> {
+        final B value;
+        Box(B x) { value = x; }
+    }
+    static <A,B> Box<A,B> pick(A a, B b, B c) { return new Box<A,B>(b); }
+    static <A,B> Box<A,B> pick(A a, A b, Integer c) { return null; }
+    public static void main(String[] args) {
+        Box<Runnable[],?> box = pick(null, args.length == 0 ? dep(num()) : null, new Runnable[0]);
+        System.out.println(box.value.getClass().getName());
+    }
+}"#;
+    assert_eq!(compare_program("independent-array-result", source), b"[Ljava.lang.Object;\n");
+}

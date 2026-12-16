@@ -319,7 +319,9 @@ pub(super) struct Candidate<'a> {
 impl ArrayTarget {
     // A fixed array can target a supplier in an immediate result expression.
     // Do not pass that target through a further generic invocation.
-    pub(super) fn for_argument(target: &Type, arg: &Expr, methods: &[Candidate<'_>]) -> Self {
+    pub(super) fn for_argument(
+        ctx: &Context<'_, '_>, index: usize, target: &Type, arg: &Expr, methods: &[Candidate<'_>],
+    ) -> Self {
         if !matches!(target, Type::Array(..)) {
             return Self::Inferred;
         }
@@ -327,6 +329,14 @@ impl ArrayTarget {
             .is_some_and(|sig| sig.contains(":T")))
         {
             return Self::Dependent;
+        }
+        // A nested invocation can still receive a provisional target from
+        // a sibling. Only commit to an outer assignment after selection.
+        if !ctx.probing_types && ctx.top_level_call() && !methods.is_empty()
+            && !types::has_wildcard(infer::array_leaf(target).direct_arguments())
+            && methods.iter().all(|m| m.fixes_array_argument(index, target) == Some(true))
+        {
+            return Self::Assignment;
         }
         if methods.iter().all(|m| !m.generic())
             && !matches!(arg, Expr::Null)
@@ -1024,6 +1034,20 @@ impl<'a> Candidate<'a> {
             Type::Array(element, _) if self.flags & VARARGS != 0 && index >= last => *element,
             formal => formal,
         })
+    }
+
+    // In Box<A, B> a concrete argument fixing A must not constrain B.
+    // Match the declared variable at the corresponding result position.
+    fn fixes_array_argument(&self, index: usize, target: &Type) -> Option<bool> {
+        let outer = self.inference_target.as_ref()?;
+        if outer != target && !outer.direct_arguments().contains(target) { return Some(false); }
+        let param @ Type::Variable(..) = self.generic_formal(index)? else { return Some(false) };
+        let (_, mut signature) = self.binary_signature.as_deref()?.split_once(')')?;
+        let result = crate::signature::read_placeholders(&mut signature)?;
+        Some(result == param && outer == target
+            || result.erased() == outer.erased()
+                && result.direct_arguments().iter().zip(outer.direct_arguments())
+                    .any(|(var, ty)| *var == param && ty == target))
     }
 
     fn fixed_object_result(&self) -> Option<&Type> {
@@ -4128,7 +4152,7 @@ impl<'a> Context<'a, '_> {
                 !self.own_result && selected.is_some_and(|m| m.generic()),
             );
             let previous = self.array_target;
-            self.array_target = ArrayTarget::for_argument(target, arg, methods);
+            self.array_target = ArrayTarget::for_argument(self, index, target, arg, methods);
             if self.array_target == ArrayTarget::Dependent && index == 0
                 && let [method] = &*methods
                 && infer::independent_array_parameter(self, receiver_type, method, args)

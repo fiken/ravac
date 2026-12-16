@@ -485,6 +485,8 @@ enum ConditionalContext<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ArrayTarget {
+    /// A generic parameter fixed by an enclosing assignment.
+    Assignment,
     Inferred,
     Fixed,
     Dependent,
@@ -5000,11 +5002,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 // A saved argument already has its instantiated parameter.
                 // Retain enclosing dependencies but scope fixed targets to
                 // the immediate argument that supplies the array.
-                if ArrayTarget::for_argument(ty, arg, candidates) == ArrayTarget::Fixed {
-                    ctx.array_target = ArrayTarget::Fixed;
-                } else if previous == ArrayTarget::Fixed {
-                    ctx.array_target = ArrayTarget::Inferred;
-                }
+                ctx.array_target = match ArrayTarget::for_argument(ctx, index, ty, arg, candidates) {
+                    target @ (ArrayTarget::Fixed | ArrayTarget::Assignment) => target,
+                    _ if previous == ArrayTarget::Dependent => previous,
+                    _ => ArrayTarget::Inferred,
+                };
                 let (actual, unchecked) =
                     ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
                 ctx.array_target = previous;
