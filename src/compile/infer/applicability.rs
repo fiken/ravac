@@ -1443,12 +1443,19 @@ fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> 
     let Expr::Call(receiver, name, args, None, _) = arg else { return None };
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     let [method] = methods.as_slice() else { return None };
+    forwarding_signature(ctx, site.as_ref(), method, args.len(), allow_varargs)
+}
+
+fn forwarding_signature(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
+    arity: usize, allow_varargs: bool,
+) -> Option<Forwarding> {
     let varargs = method.flags & VARARGS != 0;
     if method.raw_receiver || method.fixed_parameters || varargs && !allow_varargs {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
-    let sig = solver.method_type(method.owner, site.as_ref(), method)?;
+    let sig = solver.method_type(method.owner, receiver, method)?;
     if solver.vars.len() != 1 || ivar(&sig.result) != Some(0) || !solver.vars[0].upper.iter().all(is_object) {
         return None;
     }
@@ -1456,7 +1463,7 @@ fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> 
         return matches!(sig.params.as_slice(), [Type::Array(component, _)] if **component == sig.result)
             .then_some(Forwarding::Varargs);
     }
-    (sig.params.len() == args.len() && sig.params.iter().all(|p| *p == sig.result))
+    (sig.params.len() == arity && sig.params.iter().all(|p| *p == sig.result))
         .then_some(Forwarding::Fixed)
 }
 
@@ -1491,12 +1498,14 @@ fn identity_operand(args: &[Expr]) -> Option<&Expr> {
 fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some(inner) = identity_operand(args) else { return false };
-    if identity_signature(ctx, arg) {
-        return chain_argument(ctx, inner, ChainSite::Identity);
-    }
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
-    array_identity_pair(ctx, site.as_ref(), &methods, args)
-        && chain_argument(ctx, inner, ChainSite::ArrayTarget)
+    let mode = match methods.as_slice() {
+        [method] if forwarding_signature(ctx, site.as_ref(), method, args.len(), false).is_some() =>
+            ChainSite::Identity,
+        [_, _] if array_identity_pair(ctx, site.as_ref(), &methods, args) => ChainSite::ArrayTarget,
+        _ => return false,
+    };
+    chain_argument(ctx, inner, mode)
 }
 
 // The fixed array overload and <X> X id(X) compete before the enclosing
@@ -1509,13 +1518,9 @@ pub(in crate::compile) fn array_identity_pair(
     let [Expr::Call(_, _, inner, None, _)] = args else { return false };
     if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
     let (generic, fixed) = if a.generic() { (a, b) } else { (b, a) };
-    if !generic.generic() || fixed.generic() || (fixed.flags | generic.flags) & VARARGS != 0
-        || generic.raw_receiver || generic.fixed_parameters
-        || !matches!(fixed.params.as_slice(), [Type::Array(..)]) { return false; }
-    let mut solver = Solver::new(ctx.classes);
-    let Some(sig) = solver.method_type(generic.owner, receiver, generic) else { return false };
-    solver.vars.len() == 1 && ivar(&sig.result) == Some(0) && sig.params == [sig.result]
-        && solver.vars[0].upper.iter().all(is_object)
+    generic.generic() && !fixed.generic() && fixed.flags & VARARGS == 0
+        && matches!(fixed.params.as_slice(), [Type::Array(..)])
+        && forwarding_signature(ctx, receiver, generic, args.len(), false).is_some()
 }
 
 pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
