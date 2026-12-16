@@ -9863,3 +9863,53 @@ public class Main extends Base {
 }"#;
     assert_eq!(compare_program("recursive-sibling-overloads", source), b"null/null/null\nnull/null/null\n");
 }
+
+#[test]
+fn repeated_input_overload_checks_the_recursive_second_argument() {
+    let source = r#"package demo;
+class Base {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Base {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X self() { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Op<V,U> f) { return null; }
+    static String use(Runnable value) { return "fixed"; }
+    static void test(boolean flag) {
+        String a = use(call(any(), self(), x -> null));
+        String b = use(flag ? call(any(), self(), x -> null) : self());
+        String c = use(flag ? call(null, self(), x -> null) : self());
+        System.out.println(a + "/" + b + "/" + c);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("repeated-input-overload", source), b"null/null/null\nnull/null/null\n");
+}
+
+#[test]
+fn repeated_input_keeps_the_independent_lambda_result_unbounded() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Parent {
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Op<V,U> f) {
+        f.apply(null);
+        return null;
+    }
+    static String use(Integer value) { return "fixed"; }
+    static void test(boolean flag) {
+        String a = use(call(any(), deep(), x -> value()));
+        String b = use(flag ? call(null, deep(), x -> value()) : any());
+        System.out.println(a + "/" + b);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("recursive-second-callback", source), b"null/null\nnull/null\n");
+}

@@ -1708,6 +1708,15 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
     }
 }
 
+// In a three-variable T,T chain the unbounded input can be
+// first. Selection and lambda attribution need the same factory.
+fn second_parent_input(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, first: &Expr,
+) -> bool {
+    solver.vars.len() == 3 && sig.params.first() == sig.params.get(1)
+        && parent_chain_siblings(ctx, solver, sig, std::slice::from_ref(first), false).is_some()
+}
+
 pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(site, name, inner, None, _) = arg else { return false };
     let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, inner) else { return false };
@@ -1715,6 +1724,8 @@ pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, arg: &Expr
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
     parent_callback_variables(ctx, &solver, &sig, inner).is_some_and(|(_, mid, _)| ivar(&sig.params[1]) == Some(mid))
+        || matches!(inner.as_slice(), [first, second, _] if second_parent_input(ctx, &solver, &sig, first)
+            && recursive_factory(ctx, second).is_some())
 }
 
 // In <X,Y> Y f(X), the invocation target constrains Y independently
@@ -1723,7 +1734,11 @@ pub(in crate::compile) fn free_result_overload(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
 ) -> bool {
     let Expr::Call(_, _, inner, None, _) = arg else { return false };
-    if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)]) { return false; }
+    match inner.as_slice() {
+        [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] => {}
+        [Expr::Null, second, Expr::Lambda(_)] if recursive_factory(ctx, second).is_some() => {}
+        _ => return false,
+    }
     methods.iter().any(|m| free_result_signature(ctx, receiver, m))
 }
 
@@ -2310,8 +2325,14 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
     if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
-        let [first, Expr::Call(..), _] = args.as_slice() else { return false };
-        let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false };
+        let [first, second @ Expr::Call(..), _] = args.as_slice() else { return false };
+        let first = if matches!(mode, ChainSite::FreeResult) && second_parent_input(ctx, &solver, &sig, first) {
+            second
+        } else {
+            let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false; };
+            if ivar(&sig.params[1]) != Some(mid) { return false; }
+            first
+        };
         let mut results = specificity::lambda_results(lambda);
         // A separate return null supplies no bounds, just like the null
         // arm of a conditional. Keep the other return paths independent.
@@ -2322,8 +2343,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // The array target cannot implement that bound. Independent
         // intersections still need ordinary resolution.
         if matches!(mode, ChainSite::ArrayTarget) && solver.vars.len() <= 3
-            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
-            || ivar(&sig.params[1]) != Some(mid) { return false; }
+            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty() { return false; }
         // A parameter, null or an independent nullary call supplies no
         // nested argument bounds. Check the recursive input directly.
         if matches!(mode, ChainSite::FreeResult) || specificity::all_results(result, &mut |part| {
@@ -4502,16 +4522,17 @@ pub(in crate::compile) fn inferred_parent_target(
     {
         return Some(formal);
     }
-    let [first @ Expr::Call(_, _, prefix, None, _), Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args
-        else { return None; };
-    if !prefix.is_empty() || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
+    let [first, Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args else { return None; };
+    let free = ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site;
+    if !(matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty()) || free && matches!(first, Expr::Null))
+        || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
         || ctx.generic_overload || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
     {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site {
+    if free {
         return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Free);
     }
     let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
@@ -4529,7 +4550,12 @@ fn forwarded_parent_target(
     }
     let results = specificity::lambda_results(lambda);
     let [result] = results.as_slice() else { return None; };
-    parent_callback_variables(ctx, solver, sig, args)?;
+    let first = if matches!(check, ParentCheck::Free) && second_parent_input(ctx, solver, sig, first) {
+        &args[1]
+    } else {
+        parent_callback_variables(ctx, solver, sig, args)?;
+        first
+    };
     if !simple_parent_result(ctx, lambda, result, first, check) { return None; }
     Some(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()]))
 }
@@ -4632,8 +4658,11 @@ fn linked_target(
     // An independent factory call constrains U, while the enclosing
     // return target constrains V. For V <: U <: T with a proper first
     // upper bound, both T and U can accommodate V and the fresh result.
-    if let [first @ Expr::Call(_, _, prefix, None, _), _, Expr::Lambda(l)] = args
-        && prefix.is_empty() && l.params.len() == 1 && l.explicit_types.is_empty()
+    if let [first, _, Expr::Lambda(l)] = args
+        && (matches!(first, Expr::Call(_, _, prefix, None, _) if prefix.is_empty())
+            || matches!(first, Expr::Null) && ctx.free_callback_site.is_some()
+                && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site)
+        && l.params.len() == 1 && l.explicit_types.is_empty()
         && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
         && matches!(target, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))
         && proper(target) && !target.contains_variable(&|_| true)
