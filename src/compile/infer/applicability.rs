@@ -2912,15 +2912,17 @@ pub(super) fn arguments_applicable<'e>(
                 }
                 Some(())
             });
-            if let Expr::Switch(switch) = arg
+            // Lifting an entire branch expression can hide links between
+            // the result of a call and its recursive interface bounds.
+            // Check each arm in its own scope before selecting an overload.
+            if arg.branches()
                 && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Wildcard])
-                && ctx.has_nested_callback(arg)
                 && let Some(scopes) = BranchScopes::collect(ctx, arg)
-                && specificity::switch_results(switch).into_iter().any(|arm| {
-                    matches!(arm, Expr::Call(_, _, _, None, _)) && scopes.with_scope(ctx, arm, |ctx| {
+                && !specificity::all_results(arg, &mut |arm| {
+                    !matches!(arm, Expr::Call(_, _, _, None, _)) || scopes.with_scope(ctx, arm, |ctx| {
                         let mut probe = solver.clone();
-                        probe.lifted_argument(ctx, arm, formal).is_some()
-                            && probe.incompatible_wildcard(solver.vars.len(), formal)
+                        probe.lifted_argument(ctx, arm, formal).is_none()
+                            || !probe.incompatible_wildcard(solver.vars.len(), formal)
                     })
                 })
             {

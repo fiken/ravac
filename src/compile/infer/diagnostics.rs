@@ -99,13 +99,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let bound = declared().nth(index)?;
             let links = || var.upper.iter().filter_map(ivar);
             // During overload selection a lifted result is still open.
-            // In the check phase propagate the unbounded wildcard through
-            // unconstrained formals. Leave longer chains and
-            // additional target constraints to the general solver.
+            // Propagate an extends wildcard in the check phase only if
+            // the lifted result is the sole lower bound. Other arguments
+            // or deferred lambdas can still determine a concrete type.
             if links().next().is_some()
                 && (!allow_nested
                     || index + 1 != var.declared_upper_count
                     || !target.direct_arguments().iter().all(Type::unbounded_wildcard)
+                        && (!matches!(target.direct_arguments(), [Type::Extends(_)])
+                            || !self.deferred.is_empty()
+                            || links().any(|j| self.vars[j].lower.len() != 1))
                     || links().any(|j| self.sibling_constrains(i, j, index, bound)))
             {
                 continue;

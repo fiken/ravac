@@ -10744,3 +10744,40 @@ public class Main {
     expected.extend_from_slice(b"class [[Ljava.lang.Number;\nclass [[Ljava.lang.Integer;\n");
     assert_eq!(output, expected);
 }
+
+#[test]
+fn switch_arms_check_recursive_interface_bounds_before_overload_selection() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Number & Comparable<X> & Runnable> X last() { return null; }
+    static <T> T id(T x) { return x; }
+    static String pick(Object x) { return "O"; }
+    static String pick(Comparable<?> x) { return "S"; }
+    static String test(boolean flag) {
+        return pick(switch (flag ? 1 : 0) { case 0 -> null; default -> id(last()); });
+    }
+    static String nested(boolean flag) {
+        return pick(switch (flag ? 1 : 0) { case 0 -> null; default -> flag ? id(last()) : null; });
+    }
+    static String outer(boolean flag) {
+        return pick(flag ? switch (flag ? 1 : 0) { case 0 -> null; default -> id(last()); } : null);
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true) + test(false) + nested(true) + nested(false) + outer(true) + outer(false));
+    }
+}"#;
+    assert_eq!(compare_program("switch-recursive-interface", source), b"OOOOOO\n");
+}
+
+#[test]
+fn lifted_intersections_check_extends_wildcards_after_inference() {
+    let source = r#"class Bounds {
+    static <X extends Number & Runnable & Comparable<X>> X task() { return null; }
+    static <T> T id(T x) { return x; }
+    Comparable<? extends Runnable> a = id(task());
+    Comparable<? extends Number> b = id(task());
+    Comparable<? extends Runnable> c(boolean flag) { return flag ? id(task()) : null; }
+}"#;
+    let raw = compare_diagnostics("lifted-extends-intersection", &[("Bounds.java", source)], &[]);
+    assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
+}
