@@ -4850,7 +4850,9 @@ fn invocation_issue_for_target(
     }
     let own = solver.vars.len();
     let array_parent = solver.linked_array_parent(ctx, method, &result, &params, target, args);
-    if !ctx.probing_types && wildcarded(target) && ivar(&result).is_some()
+    // A branch probe that collects diagnostics checks the original
+    // operands before they are replaced with saved argument values.
+    if (!ctx.probing_types || ctx.diagnostics.is_some()) && wildcarded(target) && ivar(&result).is_some()
         && args.len() == params.len()
         && args.iter().any(|arg| nested_calls(arg, 0))
         && !args.iter().any(|arg| nested_calls(arg, 1))

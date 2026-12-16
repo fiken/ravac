@@ -5169,13 +5169,19 @@ impl<'a> Context<'a, '_> {
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
                     Some(reason) => {
+                        // A saved branch value no longer contains the nested calls
+                        // that contributed bounds to the invocation.
+                        let source = match check {
+                            ArgumentCheck::Invocation { originals: Some(source), .. } => source,
+                            _ => args,
+                        };
                         if selected.forced_target_error
                             && !self.probing_types
                             && self.pool.emitting
                             && self.diagnostics.is_none()
                             && let CallContext::Target(target) = context
                             && let Some((message, lifted)) =
-                                infer::plain_target_failure(self, selected, receiver_type, args, target)
+                                infer::plain_target_failure(self, selected, receiver_type, source, target)
                         {
                             let outer = if lifted { Some(paren) } else { self.argument_selector };
                             let position = if offset.is_some() && offset == self.argument_call
@@ -5208,13 +5214,7 @@ impl<'a> Context<'a, '_> {
                                     self,
                                     selected,
                                     receiver_type,
-                                    match check {
-                                        ArgumentCheck::Invocation {
-                                            originals: Some(source),
-                                            ..
-                                        } => source,
-                                        _ => args,
-                                    },
+                                    source,
                                     target,
                                     infer::InvocationPhase::Selected { expanded: expand },
                                 )

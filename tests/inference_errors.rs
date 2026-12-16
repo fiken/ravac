@@ -5104,3 +5104,20 @@ fn fixed_outer_types_leave_a_recursive_conflict_at_the_inner_call() {
     assert!(errors.contains("Test.java:9:34: compiler.err.cant.apply.symbol"), "{errors}");
     assert!(errors.contains("1 error"), "{errors}");
 }
+
+#[test]
+fn saved_branches_keep_wildcard_intersection_failures() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static void pick(Object x) {}
+    static void pick(Comparable<?> x) {}
+    void test(boolean flag) {
+        pick(first(flag ? value() : null, null));
+        pick(first(null, switch (flag ? 1 : 0) { case 0 -> null; default -> value(); }));
+    }
+}"#;
+    let errors = compare_diagnostics("saved-wildcard-branches", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds: X").count(), 2, "{errors}");
+    compare_plain_callback_error("saved-wildcard-branches-plain", source);
+}

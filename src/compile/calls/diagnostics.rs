@@ -2142,7 +2142,7 @@ impl<'a> Context<'a, '_> {
         let mut position = position;
         let mut reason = reason;
         if let Expr::Call(_, _, inner, None, Some(site)) = &args[index]
-            && inner.iter().any(|a| matches!(a, Expr::Call(..)))
+            && inner.iter().any(|a| matches!(a, Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)))
             && self.forced_target_errors.contains(&site.arguments)
             && let Some((original, _)) = self.target_errors.get(&site.arguments)
             && original.starts_with("(compiler.misc.inferred.do.not.conform.to.upper.bounds:")
