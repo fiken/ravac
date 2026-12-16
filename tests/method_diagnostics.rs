@@ -822,6 +822,24 @@ record R() { R(int i) { this(i); } }
 }
 
 #[test]
+fn recursive_constructor_invocations_keep_all_plain_positions() {
+    let w = Workspace::new("plain-recursive-constructors");
+    fs::write(w.0.join("X.java"), r#"class X {
+    X() { super(); }
+    X(int i) { this("s"); }
+    X(boolean b) { this(b); }
+    X(String s) { this(1); }
+    void f() { missing(); }
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let result = compiler.current_dir(&w.0).arg("X.java").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        String::from_utf8(result.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(jdk("javac")));
+}
+
+#[test]
 fn enum_methods_clash_with_the_generated_values_and_value_of() {
     compare_diagnostics(
         "enum-generated-methods",
@@ -1312,4 +1330,138 @@ fn eager_argument_diagnostics_precede_a_missing_receiver() {
 }"#)],
         &[],
     );
+}
+
+#[test]
+fn failed_receiver_diagnostics_follow_argument_attribution() {
+    compare_diagnostics(
+        "failed-receiver-chain",
+        &[("T.java", r#"class T {
+    void test() {
+        this.e.m.get(size);
+        this.x.f.call(a(), b, () -> c, d);
+        this.x.f.call(new A<>(), new B());
+        this.x.f.call(outer.f(inner), other);
+        null.call((a), b);
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn failed_receiver_diagnostics_keep_their_order_with_warnings() {
+    compare_diagnostics(
+        "failed-receiver-with-warnings",
+        &[("T.java", r#"class T {
+    static <X> X id(X x) { return x; }
+    void test(Object o) {
+        this.e.m.get(size);
+        this.missing.call((java.util.List<String>)o);
+        this.missing.call(id((java.util.List<String>)o));
+    }
+}"#)],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
+fn plain_missing_receiver_keeps_the_argument_diagnostics() {
+    let workspace = Workspace::new("plain-missing-receiver");
+    fs::write(workspace.0.join("T.java"), r#"class T {
+    void test() {
+        x.call(a);
+        this.e.m.get(size);
+        this.x.call(first(), second);
+        missing.field.call(index);
+        while (size >= 0) {
+            this.e.m.get(size);
+        }
+        do {
+            this.y.z.get(other);
+        } while (super.unknown);
+        int a = this.missing + 1;
+        int b = this.other + 1;
+    }
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "T.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(jdk("javac")));
+}
+
+#[test]
+fn a_chain_on_a_missing_parameter_type_does_not_make_the_outer_call_ambiguous() {
+    compare_diagnostics(
+        "missing-parameter-receiver",
+        &[("Test.java", r#"import some.nonexistent.Foo;
+class Test {
+    void test(Foo f) {
+        System.out.print(f.get(null).toUpperCase());
+    }
+}
+"#)],
+        &[],
+    );
+}
+
+#[test]
+fn missing_argument_types_do_not_hide_later_errors() {
+    compare_diagnostics(
+        "missing-argument-recovery",
+        &[("Test.java", r#"class Test {
+    static void f(String value) {}
+    static void f(char[] value) {}
+    void call(Missing value, String known) {
+        f(value);
+        f(value[0]);
+        f(known[0]);
+        f(unknown);
+        f(absent());
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn missing_functional_targets_preserve_lambda_body_diagnostics() {
+    let source = r#"class Test {
+    void f(p.Unknown x) {}
+    void g(Missing<String> x) {}
+    void overloaded(p.Unknown x) {}
+    void overloaded(Runnable... x) {}
+    void call() {
+        f(() -> 42);
+        g(() -> 42);
+        f(x -> x);
+        f(x -> { absent(); });
+        f(Integer::valueOf);
+        f(() -> absent());
+        overloaded(() -> { class Local {} new Local(); });
+    }
+}
+"#;
+    compare_diagnostics("missing-functional-target", &[("Test.java", source)], &[]);
+    let w = Workspace::new("plain-missing-functional-target");
+    fs::write(w.0.join("Test.java"), source).unwrap();
+    for flags in [&[][..], &["-Xdiags:verbose"]] {
+        let check = |mut compiler: std::process::Command| {
+            let output = compiler
+                .current_dir(&w.0)
+                .args(flags)
+                .arg("Test.java")
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(check(ravac()), check(jdk("javac")));
+    }
 }

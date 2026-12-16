@@ -11,6 +11,20 @@ pub(super) struct Deferred<'e> {
     pub(super) varargs: bool,
 }
 
+// Follow only nested conditionals with a single non-null arm at each
+// level. Switch expressions and other operands need their own checks.
+fn nested_conditional_call(mut value: &Expr) -> Option<&Expr> {
+    let mut depth = 0;
+    while let Expr::Conditional(_, a, b, _) = value {
+        value = match (a.as_ref(), b.as_ref()) {
+            (Expr::Null, other) | (other, Expr::Null) => other,
+            _ => return None,
+        };
+        depth += 1;
+    }
+    (depth >= 2 && matches!(value, Expr::Call(..))).then_some(value)
+}
+
 impl<'e> Deferred<'e> {
     pub(super) fn outer(expr: &'e Expr, formal: &Type) -> Self {
         Self {
@@ -91,20 +105,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S <: T› (JLS 18.2.3).
     pub(in crate::compile) fn subtype(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
-        if s == t {
+        // A direct inference variable cannot be proper. Avoid a structural
+        // comparison and a walk of the other bound during incorporation.
+        match (s, t) {
+            (Type::Inference(a), Type::Inference(b)) if a == b => return Ok(()),
+            (Type::Inference(_), _) | (_, Type::Inference(_)) => {}
+            _ => {
+                if s == t {
+                    return Ok(());
+                }
+                if proper(s) && proper(t) {
+                    return if self.assignable(s, t) {
+                        Ok(())
+                    } else {
+                        Err(())
+                    };
+                }
+            }
+        }
+        if matches!(s, Type::Null) {
             return Ok(());
         }
-        if proper(s) && proper(t) {
-            return if self.assignable(s, t) {
-                Ok(())
-            } else {
-                Err(())
-            };
-        }
-        if *s == Type::Null {
-            return Ok(());
-        }
-        if *t == Type::Null {
+        if matches!(t, Type::Null) {
             return Err(());
         }
         if self.trace.is_some()
@@ -305,7 +327,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return self.incorporating(|s_| s_.add_eq(a, s.clone()));
         }
         if proper(s) && proper(t) {
-            if self.classes.recover_missing && types::equal_with_missing(self.classes, s, t) {
+            if types::same_argument(self.classes, s, t).unwrap_or(false)
+                || self.classes.recover_missing && types::equal_with_missing(self.classes, s, t)
+            {
                 return Ok(());
             }
             return Err(());
@@ -372,18 +396,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// requires it.
     pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {
         if let Some(a) = ivar(r) {
-            let var = self.vars[a].clone();
-            let sources: Vec<&Type> = var.eq.iter().chain(&var.lower).collect();
+            let var = &self.vars[a];
+            let sources = || var.eq.iter().chain(&var.lower);
             let mut eager = false;
             if t.reference() && !wildcarded(t) {
-                eager |= sources.iter().any(|s| wildcarded(s));
-                for (i, x) in var.lower.iter().enumerate() {
-                    for y in var.lower.iter().skip(i + 1) {
-                        // Two different parameterizations of a shared generic supertype;
-                        // javac compares proper bounds only.
-                        if !proper(x) || !proper(y) {
-                            continue;
-                        }
+                eager |= sources().any(wildcarded);
+                // Compare only proper lower bounds. In a deep call chain most
+                // entries are lifted variables, not parameterized types.
+                let mut lower = var.lower.iter().filter(|t| proper(t));
+                while let Some(x) = lower.next() {
+                    for y in lower.clone() {
                         for name in self.generic_supertypes(x) {
                             if let (Some(p), Some(q)) =
                                 (self.supertype(x, &name), self.supertype(y, &name))
@@ -398,9 +420,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             if let Type::Parameterized(name, _) = t {
-                eager |= sources
-                    .iter()
-                    .any(|s| matches!(self.supertype(s, name), Some(Type::Object(_))));
+                eager |= sources().any(|s| matches!(self.supertype(s, name), Some(Type::Object(_))));
             }
             if !t.reference() {
                 eager |= var
@@ -553,6 +573,18 @@ impl<'e> Solver<'_, '_, 'e> {
             // A reference conditional pushes its target to both operands (JLS 18.2.1).
             let mut attempt = self.clone();
             let scopes = BranchScopes::collect(ctx, arg)?;
+            // A reference conditional with only null siblings has one
+            // contributing operand. Reduce it once, retaining the normal
+            // retry path when it cannot use the target.
+            if f.reference() && matches!(scopes, BranchScopes::Outer)
+                && let Some(call) = nested_conditional_call(arg)
+            {
+                if attempt.operand(ctx, call, f).is_some() {
+                    *self = attempt;
+                    return Some(None);
+                }
+                attempt = self.clone();
+            }
             if attempt.scoped_operand(ctx, yes, f, &scopes).is_some()
                 && attempt.scoped_operand(ctx, no, f, &scopes).is_some()
             {
@@ -634,6 +666,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
+        self.had_deferred = true;
         self.deferred.push(Deferred::outer(expr, formal));
     }
 
@@ -1146,6 +1179,27 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             other => other,
         };
+        // For adjacent <T> T id(T) calls the outer variable only
+        // forwards the inner lower bounds. Keep both calls for emission,
+        // and retain the full bound chain when tracing diagnostics.
+        if let [inner @ Expr::Call(_, _, nested, None, _)] = args.as_slice()
+            && matches!(nested.as_slice(), [Expr::Call(..)])
+            && self.trace.is_none() && self.origins.is_none()
+            && methods.len() == 1 && !method.raw_receiver && method.flags & VARARGS == 0
+            && method.generic() && matches!(method.params.as_slice(), [p] if p == &method.result)
+        {
+            let mut probe = Solver::new(ctx.classes);
+            if let Some(sig) = probe.method_type(method.owner, receiver_type.as_ref(), method)
+                && sig.thrown.is_empty() && probe.vars.len() == 1
+                && probe.vars[0].upper.iter().all(is_object)
+                && ivar(&sig.result) == Some(0)
+                && matches!(sig.params.as_slice(), [p] if p == &sig.result)
+                && identity_method(ctx, inner)
+            {
+                let result = self.lift_call(ctx, inner)?;
+                return accepts(&result).then(|| (result, std::ptr::from_ref(method.method) as usize, Box::default()));
+            }
+        }
         let first = self.vars.len();
         let MethodType { params, result, thrown } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
@@ -1191,6 +1245,16 @@ impl<'e> Solver<'_, '_, 'e> {
             root(&call.target);
             root(&call.actual);
         }
+        // When a supplier returns a call with a deferred callback, javac
+        // includes the returned call's result in the bounds it reports.
+        // Keep that variable as a root when minimizing the diagnostic.
+        if self.trace.is_some() && deferred < self.deferred.len()
+            && matches!(args.as_slice(), [Expr::Lambda(lambda)] if lambda.params.is_empty())
+            && let Some(r) = ivar(&result)
+            && (first..end).contains(&r)
+        {
+            roots.extend(self.vars[r].lower.iter().filter_map(ivar));
+        }
         roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
         self.minimize(first, roots);
         Some((result, std::ptr::from_ref(method.method) as usize, thrown))
@@ -1216,12 +1280,16 @@ impl<'e> Solver<'_, '_, 'e> {
         if all.len() < 2 || self.vars.iter_from(first).any(|v| v.capture.is_some()) {
             return;
         }
-        let me = |a: usize| inference(a);
         let mut reached = vec![false; self.vars.len()];
-        while let Some(a) = pending.pop() {
-            if !all.contains(&a) || std::mem::replace(&mut reached[a], true) {
-                continue;
+        // Mark variables when queued. Their bounds do not change during
+        // this search, so another path never needs to enqueue them again.
+        pending.retain(|&a| all.contains(&a) && !std::mem::replace(&mut reached[a], true));
+        let mut next = 0;
+        while let Some(&a) = pending.get(next) {
+            if pending.len() == all.len() {
+                return;
             }
+            next += 1;
             let var = &self.vars[a];
             // A declared recursive bound on a and the same bound propagated
             // to b refer to a, not to each variable in turn.
@@ -1234,17 +1302,19 @@ impl<'e> Solver<'_, '_, 'e> {
                 for bound in var.bounds(kind) {
                     match ivar(bound) {
                         Some(b) if all.contains(&b) => {
-                            if !reached[b] && (recursive || !self.equivalent(a, b, kind, &me)) {
+                            if !reached[b] && (recursive || !self.equivalent(a, b, kind)) {
+                                reached[b] = true;
                                 pending.push(b);
                             }
                         }
-                        _ => visit(bound, &mut |i| pending.push(i)),
+                        _ => visit(bound, &mut |i| {
+                            if all.contains(&i) && !std::mem::replace(&mut reached[i], true) {
+                                pending.push(i);
+                            }
+                        }),
                     }
                 }
             }
-        }
-        if all.clone().all(|a| reached[a]) {
-            return;
         }
         let redundant = |t: &Type| ivar(t).is_some_and(|b| all.contains(&b) && !reached[b]);
         for a in all.clone().filter(|&a| reached[a]) {
@@ -1262,7 +1332,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// javac `ReachabilityVisitor.isEquiv`: `b`, a `kind` bound of `a`, has the bounds of
     /// `a` but for their bounds on each other.
-    fn equivalent(&self, a: usize, b: usize, kind: Bound, me: &impl Fn(usize) -> Type) -> bool {
+    fn equivalent(&self, a: usize, b: usize, kind: Bound) -> bool {
         let complement = match kind {
             Bound::Eq => Bound::Eq,
             Bound::Upper => Bound::Lower,
@@ -1273,19 +1343,12 @@ impl<'e> Solver<'_, '_, 'e> {
         if self.vars[a].binary != self.vars[b].binary {
             return false;
         }
-        let (a_type, b_type) = (me(a), me(b));
         [Bound::Eq, Bound::Upper, Bound::Lower]
             .into_iter()
             .all(|k| {
                 let ours = self.vars[a].bounds(k);
                 let theirs = self.vars[b].bounds(k);
-                ours.iter().all(|t| {
-                    k == kind && *t == b_type
-                        || (k != complement || *t != a_type) && theirs.contains(t)
-                }) && theirs.iter().all(|t| {
-                    k == complement && *t == a_type
-                        || (k != kind || *t != b_type) && ours.contains(t)
-                })
+                ours.same_except(theirs, (k == kind).then_some(b), (k == complement).then_some(a))
             })
     }
 
@@ -1298,10 +1361,18 @@ impl<'e> Solver<'_, '_, 'e> {
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
     ) -> Option<&'m calls::Candidate<'a>> {
+        // A partially inferred sibling can rule out every overload if
+        // we solve its recursive bound while checking a lambda target.
+        let recursive_sibling = methods.len() > 1
+            && args.iter().any(|a| matches!(a, Expr::Lambda(_)))
+            && self.vars.iter_from(0).enumerate().any(|(i, v)| {
+                v.lower.is_empty() && v.eq.is_empty() && v.recursive_upper(i)
+            });
         let key = ctx.memo_key(
             args.as_ptr() as usize,
             (
                 "overload",
+                recursive_sibling,
                 // Empty argument lists share an address.
                 methods.first().map(|m| std::ptr::from_ref(m.method) as usize),
                 receiver,
@@ -1316,7 +1387,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(&cached) = probes.borrow().overloads.get(&key) {
             return cached.map(|i| &methods[i]);
         }
-        let chosen = self.choose_nested_overload(ctx, receiver, methods, args);
+        let chosen = self.choose_nested_overload(ctx, receiver, methods, args, recursive_sibling);
         let index = chosen.and_then(|m| methods.iter().position(|c| std::ptr::eq(c, m)));
         probes.borrow_mut().overloads.insert(key, index);
         chosen
@@ -1328,13 +1399,29 @@ impl<'e> Solver<'_, '_, 'e> {
         receiver: Option<&Type>,
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
+        recursive_sibling: bool,
     ) -> Option<&'m calls::Candidate<'a>> {
-        // Standalone arguments determine the overload independently of the
-        // enclosing invocation. Solving its unfinished bounds here can rule
-        // out a more specific method with a recursive type parameter.
+        // Select the overload without the enclosing bounds for standalone
+        // arguments and for lambdas whose result is still unconstrained.
         if methods.len() > 1
             && self.vars.len() != 0
-            && args.iter().all(|a| !poly_argument(ctx, a))
+            && args.iter().all(|a| {
+                if !poly_argument(ctx, a) { return true; }
+                let Expr::Lambda(lambda) = a else { return false };
+                let LambdaBody::Value(body) = &lambda.body else { return false };
+                // Check fixed-arity lambda targets before expanding varargs.
+                if !recursive_sibling && args.len() == 1 && methods.iter().any(|m| m.flags & VARARGS == 0)
+                    && methods.iter().any(|m| m.flags & VARARGS != 0)
+                {
+                    return true;
+                }
+                // A null result or a call with only null inputs contributes
+                // no concrete lower bound before the overload is chosen.
+                recursive_sibling && (matches!(body.expr, Expr::Null)
+                    || matches!(&body.expr, Expr::Call(_, _, inner, None, _)
+                        if inner.iter().all(|arg| matches!(arg, Expr::Null))
+                            && poly_argument(ctx, &body.expr)))
+            })
             && let Ok(Some((index, _, ambiguity))) = ctx.applicable_overload(receiver, methods, args)
         {
             return ambiguity.is_none().then(|| &methods[index]);
@@ -1476,7 +1563,22 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
     /// their instantiations as equality bounds.
     pub(super) fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
+        if wanted.is_empty() {
+            return Some(());
+        }
+        // A later callback may request the same input through a fixed
+        // variable. If the whole graph is fixed, no traversal can add
+        // a variable that needs solving.
+        if through_fixed && self.vars.iter().all(|v| v.eq.iter().any(proper)) {
+            return Some(());
+        }
         let mut set = wanted.to_vec();
+        // Collect the transitive dependencies in encounter order. A
+        // variable may occur in the bound lists of every other variable.
+        let mut seen = vec![false; self.vars.len()];
+        for &i in wanted {
+            seen[i] = true;
+        }
         let mut i = 0;
         while i < set.len() {
             let variable = set[i];
@@ -1484,10 +1586,13 @@ impl<'e> Solver<'_, '_, 'e> {
             if !through_fixed && self.vars[variable].eq.iter().any(proper) {
                 continue;
             }
-            for d in self.depends(variable) {
-                if !set.contains(&d) {
-                    set.push(d);
-                }
+            let var = &self.vars[variable];
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |d| {
+                    if !std::mem::replace(&mut seen[d], true) {
+                        set.push(d);
+                    }
+                });
             }
         }
         // A dependency with a proper equality bound resolves to it, and the variables
@@ -1554,11 +1659,8 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     pub(super) fn instantiate(&self, t: &Type) -> Type {
-        let values: Vec<Option<Type>> = self
-            .vars
-            .iter()
-            .map(|v| v.eq.iter().find(|t| proper(t)).cloned())
-            .collect();
-        substitute(t, &values)
+        crate::syntax::map_inference(t, &mut |i| {
+            self.vars.get(i as usize)?.eq.iter().find(|t| proper(t)).cloned()
+        })
     }
 }

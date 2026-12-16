@@ -432,7 +432,7 @@ impl<'u> Entered<'u> {
                     if phase == Phase::Declaration {
                         let mut slots = import_slots.borrow_mut();
                         let mut last = vec![0; source_checks.len()];
-                        for event in syntax::missing::declaration_order(&source_checks) {
+                        for event in syntax::missing::declaration_order(&source_checks, units) {
                             match event {
                                 EnterStep::Start(file) => {
                                     if !source_checks[file].class_bodies.is_empty() {

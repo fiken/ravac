@@ -419,7 +419,18 @@ impl<'a, 'c> FreshVariables<'a, 'c> {
                 return None;
             }
             others.append(&mut lowers);
-            return self.glb_all(others);
+            // A lower bound can reintroduce the same incompatible pair
+            // before the fold reaches it. Repeating that fold cannot
+            // produce a bound. Also stop indirect cycles.
+            if self.depth == DEPTH_LIMIT
+                || others.first() == Some(&a) && others.get(1) == Some(&b)
+            {
+                return None;
+            }
+            self.depth += 1;
+            let result = self.glb_all(others);
+            self.depth -= 1;
+            return result;
         }
         Some(Type::from_bounds(bounds))
     }

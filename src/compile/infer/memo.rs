@@ -25,6 +25,7 @@ pub(in crate::compile) struct LiftRecord {
     steps: usize,
     unchecked: bool,
     unchecked_bounds: bool,
+    had_deferred: bool,
     failure: Option<(usize, Bound, Bound)>,
     lifted_from: Option<usize>,
 }
@@ -53,6 +54,7 @@ pub(super) fn cached_argument_target(
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),
         ctx.pool.emitting,
+        ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
         method.owner.name.as_str(),
         method.name.as_str(),
@@ -130,6 +132,10 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
+        if let Some(callback) = self.factory_callback_site {
+            callback.hash(&mut hasher);
+        }
         for (name, ty) in self.locals.iter() {
             name.hash(&mut hasher);
             ty.hash(&mut hasher);
@@ -179,6 +185,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.declared_first,
                     self.unchecked,
                     self.unchecked_bounds,
+                    self.had_deferred,
                     self.captured_calls.is_some(),
                     self.lifted_from.is_some(),
                     self.incomplete_bounds.is_some(),
@@ -250,7 +257,16 @@ impl<'e> Solver<'_, '_, 'e> {
             && own(result)
             && thrown.iter().all(own)
             && self.vars.iter_from(first).all(|v| {
-                v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
+                v.capture.as_ref().is_none_or(|c| {
+                    // A simple wildcard over a local variable is closed over
+                    // this lift. Linked captures and compound bounds may
+                    // contain references that replay cannot renumber.
+                    !c.linked() && match &c.wildcard {
+                        Type::Super(t) => is_object(&c.upper) && ivar(t).is_some_and(|i| i >= first),
+                        Type::Extends(t) => **t == c.upper && ivar(t).is_some_and(|i| i >= first),
+                        _ => false,
+                    }
+                }) && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
             })
             && self.deferred[start.deferred..]
                 .iter()
@@ -278,6 +294,7 @@ impl<'e> Solver<'_, '_, 'e> {
             steps: self.steps - start.steps,
             unchecked: self.unchecked,
             unchecked_bounds: self.unchecked_bounds,
+            had_deferred: self.had_deferred,
             failure: if start.failure.is_none() {
                 self.failure
             } else {
@@ -297,23 +314,35 @@ impl<'e> Solver<'_, '_, 'e> {
         let moved = first != record.first;
         let own = record.first..record.first + record.vars.len();
         let map = |t: &Type| {
-            if moved {
-                crate::syntax::map_inference(t, &mut |i| {
-                    own.contains(&(i as usize)).then(|| inference(shift(i as usize)))
-                })
-            } else {
-                t.clone()
+            let mut replace = |i: u32| own.contains(&(i as usize)).then(|| inference(shift(i as usize)));
+            match t {
+                _ if !moved => t.clone(),
+                Type::Inference(i) => replace(*i).unwrap_or_else(|| t.clone()),
+                _ => crate::syntax::map_inference(t, &mut replace),
             }
         };
+        let renumber = |i| if own.contains(&i) { shift(i) } else { i };
         for var in &record.vars {
             if !moved {
                 self.vars.push(var.clone());
             } else {
-                let mut var = (**var).clone();
-                for list in [&mut var.eq, &mut var.upper, &mut var.lower] {
-                    *list = list.iter().map(map).collect();
-                }
-                self.vars.push(var.into());
+                self.vars.push(Var {
+                    diamond_parameter: var.diamond_parameter,
+                    projected_capture: var.projected_capture,
+                    binary: var.binary,
+                    name: var.name.clone(),
+                    eq: var.eq.remap(renumber, map),
+                    upper: var.upper.remap(renumber, map),
+                    declared_upper_count: var.declared_upper_count,
+                    lower: var.lower.remap(renumber, map),
+                    throws: var.throws,
+                    capture: var.capture.as_ref().map(|c| {
+                        let mut shifted = (**c).clone();
+                        shifted.wildcard = map(&c.wildcard);
+                        shifted.upper = map(&c.upper);
+                        std::rc::Rc::new(shifted)
+                    }),
+                }.into());
             }
         }
         for d in &record.deferred {
@@ -341,6 +370,7 @@ impl<'e> Solver<'_, '_, 'e> {
         self.steps += record.steps;
         self.unchecked |= record.unchecked;
         self.unchecked_bounds |= record.unchecked_bounds;
+        self.had_deferred |= record.had_deferred;
         if self.failure.is_none() {
             self.failure = record.failure.map(|(a, x, y)| (shift(a), x, y));
         }

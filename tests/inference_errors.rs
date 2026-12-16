@@ -3,6 +3,818 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn generic_competitor_keeps_the_ambiguity_and_the_failed_target() {
+    let source = r#"class Overloads {
+    interface Op<A,B> { B apply(A arg); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static Object pick(java.util.List<?> x) { return "list"; }
+    static <X extends String> Object pick(X x) { return x; }
+    static Object test() { return pick(id(call(any(), any(), x -> null))); }
+}"#;
+    let errors = compare_diagnostics("object-parent-ambiguous", &[("Overloads.java", source)], &[]);
+    assert!(errors.contains("compiler.err.ref.ambiguous") && errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
+    let mut lines = source.lines().collect::<Vec<_>>();
+    lines.swap(5, 6);
+    let reversed = lines.join("\n");
+    let errors = compare_diagnostics("object-parent-reversed", &[("Overloads.java", &reversed)], &[]);
+    assert!(errors.contains("compiler.err.ref.ambiguous") && errors.contains("compiler.err.prob.found.req"), "{errors}");
+    let selected = source.replace("java.util.List<?>", "CharSequence");
+    let errors = compare_diagnostics("object-parent-specific", &[("Overloads.java", &selected)], &[]);
+    assert!(!errors.contains("compiler.err.ref.ambiguous") && errors.contains("java.lang.String,java.lang.Object"), "{errors}");
+}
+
+#[test]
+fn identity_resolves_the_unconstrained_parent_before_the_outer_target() {
+    let source = r#"class Visible {
+    interface Op<A,B> { B apply(A arg); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static String pick(Object x) { return "o"; }
+    static String pick(Runnable x) { return "r"; }
+    static void test() {
+        String s = pick(id(call(any(), any(), x -> x)));
+        Runnable r = id(call(any(), null, x -> null));
+        Object o = id(call(any(), any(), x -> x));
+    }
+}"#;
+    let errors = compare_diagnostics("parent-object-target", &[("Visible.java", source)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, java.lang.Object"), "{errors}");
+    assert!(errors.contains("Visible.java:10:24: compiler.err.prob.found.req"), "{errors}");
+
+    let null_input = source.replace("call(any(),", "call(null,");
+    let errors = compare_diagnostics("parent-null-input", &[("Visible.java", &null_input)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, java.lang.Object"), "{errors}");
+    assert!(errors.contains("Visible.java:10:24: compiler.err.prob.found.req"), "{errors}");
+
+    let varargs = source.replace("pick(Object x)", "pick(java.io.Serializable x)")
+        .replace("pick(Runnable x)", "pick(Object... x)");
+    let errors = compare_diagnostics("parent-array-target", &[("Visible.java", &varargs)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Object[], java.lang.Object"), "{errors}");
+}
+
+#[test]
+fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
+    let source = r#"class Main {
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y pick(X x) { return null; }
+    static String pick(int[] a) { return "array"; }
+    static String test() {
+        return pick(call(value(), any(), x -> x));
+    }
+}"#;
+    let errors = compare_diagnostics("fresh-parent-argument", &[("Main.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    for (label, branch) in [
+        ("fresh-parent-conditional", "flag ? call(value(), any(), x -> x) : null"),
+        ("fresh-parent-switch", "switch (flag ? 1 : 0) { case 0 -> any(); default -> call(value(), any(), x -> x); }"),
+    ] {
+        let input = source.replace("test()", "test(boolean flag)").replace("call(value(), any(), x -> x)", branch);
+        let errors = compare_diagnostics(label, &[("Main.java", &input)], &[]);
+        assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+        let missing = input.replace("flag ?", "missing ?");
+        let errors = compare_diagnostics(&format!("{label}-missing"), &[("Main.java", &missing)], &[]);
+        assert!(errors.contains("kindname.variable, missing"), "{errors}");
+        assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    }
+    let invalid = source.replace("test()", "test(boolean flag)")
+        .replace("pick(call(value(), any(), x -> x))",
+            "pick(flag ? (missing ? call(value(), any(), x -> x) : null) : null)");
+    let errors = compare_diagnostics("fresh-parent-nested-condition", &[("Main.java", &invalid)], &[]);
+    assert!(errors.contains("kindname.variable, missing"), "{errors}");
+    let sibling = invalid.replace("missing ?", "flag ?").replace(" : null) :", " : missing) :");
+    let errors = compare_diagnostics("fresh-parent-missing-sibling", &[("Main.java", &sibling)], &[]);
+    assert!(errors.contains("kindname.variable, missing"), "{errors}");
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    let invalid = invalid.replace("missing ?", "1 ?");
+    let errors = compare_diagnostics("fresh-parent-condition-type", &[("Main.java", &invalid)], &[]);
+    assert!(errors.contains("inconvertible.types: int, boolean"), "{errors}");
+    let nested = source
+        .replace("static <X,Y> Y pick(X x) { return null; }",
+            "static <X> X id(X x) { return x; } static String pick(Object x) { return null; }")
+        .replace("pick(call(value(), any(), x -> x))", "pick(id(call(value(), any(), x -> x)))");
+    let errors = compare_diagnostics("fresh-parent-nested", &[("Main.java", &nested)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Object, <any>"), "{errors}");
+    let interface = nested.replace("pick(int[] a)", "pick(Runnable a)");
+    let errors = compare_diagnostics("fresh-parent-interface", &[("Main.java", &interface)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, <any>"), "{errors}");
+    let single = interface.replace("static String pick(Object x) { return null; }", "");
+    let errors = compare_diagnostics("fresh-parent-single", &[("Main.java", &single)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Runnable, <any>"), "{errors}");
+    let valid = source.replace("call(T t, T u,", "call(T t, U u,");
+    assert!(compare_diagnostics("fresh-parent-sibling", &[("Main.java", &valid)], &[]).is_empty());
+}
+
+#[test]
+fn an_alternate_target_can_supply_the_recursive_type_argument() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Parent extends Comparable<Child> {}
+    abstract static class Child implements Parent {}
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <T,U extends T,V extends U> V call(T a, U b, Function<Integer,V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Comparable<String> s) { return "typed"; }
+    static String raw(Object o) { return "object"; }
+    static String raw(Comparable s) { return "raw"; }
+    static String inherited(Object o) { return "object"; }
+    static String inherited(Parent p) { return "inherited"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(any(), null, x -> rec())));
+        System.out.println(raw(call(any(), null, x -> rec())));
+        System.out.println(inherited(call(any(), null, x -> rec())));
+    }
+}"#;
+    let output = compare_program("recursive-target-argument", source);
+    assert_eq!(output, b"typed\nraw\ninherited\n");
+}
+
+#[test]
+fn forwarded_callback_bounds_preserve_the_failing_invocation() {
+    let parent = r#"import java.util.function.Function;
+class Parent {
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static <X,Y extends X> X fwd(X x) { return x; }
+    static <X> X any() { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable o) { return "specific"; }
+    static String test(boolean flag) { return pick(call(deep(), any(), x -> flag ? fwd(num()) : null)); }
+}"#;
+    let errors = compare_diagnostics("forwarded-parent-conflict", &[("Parent.java", parent)], &[]);
+    assert!(errors.contains("incompatible.arg.types.in.lambda"), "{errors}");
+
+    let inner = r#"import java.util.function.Function;
+class Outer {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <T,U extends T,V extends U> V rev(T t, U u, Function<V,U> f) { return null; }
+    static <X extends Number,Y extends X> X wr(Y y) { return null; }
+    static <X extends java.util.HashMap<X,X>> X hm() { return null; }
+    static String pick(Object o) { return "object"; }
+    static String test() { return pick(rev(rec(), null, x -> wr(hm()))); }
+    static String other() { return pick(rev(rec(), null, x -> wr(rec()))); }
+}"#;
+    let errors = compare_diagnostics("inner-forwarding-conflict", &[("Outer.java", inner)], &[]);
+    assert!(errors.contains("kindname.method, wr,"), "{errors}");
+}
+
+#[test]
+fn recursive_callback_result_must_fit_the_alternate_target() {
+    let source = r#"import java.util.*;
+import java.util.function.Function;
+class Acceptance {
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <Z extends X,X> X simple(X x) { return x; }
+    static <T,U extends T,V extends U> V separate(T t, U u, Function<Integer,V> f) { return null; }
+    static String pick(Object value) { return "object"; }
+    static String pick(List<?> value) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(flag ? separate(fixed(), null, x -> { return simple(sup()); }) : null));
+    }
+}"#;
+    let errors = compare_diagnostics("callback-alternate-target", &[("Acceptance.java", source)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.util.List<?>"), "{errors}");
+}
+
+#[test]
+fn unbounded_siblings_preserve_fresh_callback_assignment_constraints() {
+    let source = r#"import java.util.function.Function;
+class Assignment {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X> X arr(X... xs) { return null; }
+    static <T,U extends T,V extends U> V call(T a, T b, Function<V,U> fn) { return null; }
+    static <T,U extends T,V extends U> V other(T a, U b, Function<? super V,? extends U> fn) { return null; }
+    void test() {
+        String a = call(val(), null, x -> any());
+        Comparable<?> b = call(val(), any(), x -> arr());
+        String c = other(val(), any(), x -> x);
+        Object d = call(val(), null, x -> arr());
+        String e = call(any(), null, x -> any());
+    }
+}"#;
+    let errors = compare_diagnostics("fresh-callback-assignment", &[("Assignment.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.lang.String,T,java.lang.Object,U"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.lang.Comparable<?>,T,java.lang.Object,U"));
+    assert!(errors.contains("3 errors"), "{errors}");
+}
+
+#[test]
+fn lifted_return_types_keep_the_applicable_interface_overload() {
+    let source = r#"package demo;
+public class Main {
+    interface F<X> {}
+    static <X extends F<Y>, Y extends X> Y value() { return null; }
+    static <T, U extends T> U m(T x) { return null; }
+    static <A> A id(A x) { return x; }
+    static <A> A first(A x, A y) { return x; }
+    static <T> String pick(T x) { return "generic"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(first(m(value()), null))));
+    }
+}"#;
+    assert_eq!(compare_program("pending-uppers-interface", source), b"specific\n");
+}
+
+#[test]
+fn lifted_interface_targets_preserve_cross_recursive_constraints() {
+    let source = r#"import java.util.function.Function;
+class Cross {
+    interface F<X> {}
+    interface C extends Comparable<Integer> {}
+    static <X extends F<Y>, Y extends X> Y child() { return null; }
+    static <X extends F<Y>, Y extends X> X parent() { return null; }
+    static <X extends Comparable<X>> X self() { return null; }
+    static <T, U extends T> U m(T x) { return null; }
+    static <T, U extends T> U mf(T x, Function<T,U> f) { return null; }
+    static <A> A id(A x) { return x; }
+    static void check(C c) {}
+    static void text(CharSequence s) {}
+    void test() {
+        check(id(mf(child(), x -> self())));
+        text(id(id(m(parent()))));
+    }
+}"#;
+    let w = common::Workspace::new("cross-recursive-interface");
+    std::fs::write(w.0.join("Cross.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Cross.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Cross.java:14:") && errors.contains("Cross.java:15:"), "{errors}");
+        assert!(errors.contains("2 errors"), "{errors}");
+    }
+}
+
+#[test]
+fn inherited_upper_bounds_do_not_create_a_second_forwarded_target() {
+    let source = r#"import java.util.function.Function;
+class Bounds {
+    static <X extends Enum<X>> X value() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U,W extends V> V call(T x, U y, Function<V,U> f) { return null; }
+    static void pick(Runnable[] a) {}
+    static void pick(java.io.Serializable x) {}
+    void test(boolean flag) { pick(flag ? call(value(), null, x -> low(null)) : null); }
+}"#;
+    let w = common::Workspace::new("inherited-upper-target");
+    std::fs::write(w.0.join("Bounds.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Bounds.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Bounds.java:8:") && errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
+fn nested_targets_with_two_pending_upper_bounds_have_no_glb() {
+    let source = r#"class Mini {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <A> A id1(A x) { return x; }
+    static <B> B id2(B x) { return x; }
+    static <C> C id3(C x) { return x; }
+    static <T,U extends T> U m(T a) { return null; }
+    Object good() { return id2(id1(m(value()))); }
+    Object bad() { return id3(id2(id1(m(value())))); }
+}"#;
+    let w = common::Workspace::new("nested-pending-uppers");
+    std::fs::write(w.0.join("Mini.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Mini.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("Mini.java:8:") && errors.contains("compiler.misc.incompatible.upper.bounds: U,"), "{errors}");
+        assert!(errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
+fn forwarding_lower_bounds_follow_incorporation_order() {
+    let source = r#"import java.util.function.Function;
+class ClassInput {
+    static <X extends Number> X value() { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Integer x) {}
+    static void pick(Object o) {}
+    static <Z extends X,C extends Z,A extends Z,B extends Y,W extends Y,X,Y extends X> X branch(X x) { return x; }
+    static <Y extends X,A extends W,W extends Z,X,Z extends Y,B extends A> X chain(X x) { return x; }
+    void test() {
+        pick(apply(value(), x -> branch("str")));
+        pick(apply(value(), x -> chain("str")));
+    }
+}"#;
+    let errors = compare_diagnostics("forward-order", &[("Order.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.String,Z,Y,B,W,C,A,X"));
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.String,Y,W,Z,B,A,X"));
+}
+
+#[test]
+fn recursive_lambda_result_constrains_parent_in_direct_and_branch_arguments() {
+    let source = r#"import java.util.function.Function;
+class Parent {
+    static <X extends Enum<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U> V call(T t, T u, Function<V,U> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "specific"; }
+    static void consume(String x) {}
+    static void test(boolean flag) {
+        consume(pick(call(val(), any(), x -> val())));
+        consume(pick(call(val(), null, x -> val())));
+        consume(pick(flag ? call(val(), any(), x -> val()) : null));
+        consume(pick(flag ? call(val(), null, x -> val()) : null));
+        consume(pick(switch (flag ? 1 : 0) {
+            case 1 -> call(val(), any(), x -> val());
+            default -> null;
+        }));
+    }
+}"#;
+    let errors = compare_diagnostics("branch-parent", &[("Parent.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,java.lang.Enum<X>"));
+    assert!(errors.contains("10 errors"));
+    let w = common::Workspace::new("branch-parent-plain");
+    std::fs::write(w.0.join("Parent.java"), source).unwrap();
+    for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&w.0).args([mode, "Parent.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn forwarded_recursive_result_reports_the_inferred_upper_bounds() {
+    let source = r#"import java.util.function.Function;
+import java.util.List;
+class Test {
+    static <T,U extends T,V extends U> V call(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends java.util.ArrayList<X>,Y extends X> X broken() { return null; }
+    static <X,Y extends X,Z extends Y,W> X forward(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void invalid() { pick(call(fixed(), null, x -> forward(list()))); }
+    void valid() { pick(call(fixed(), null, x -> forward(num()))); }
+    Integer direct() { return call(fixed(), null, x -> forward(list())); }
+    Integer priorError() { return call(fixed(), null, x -> forward(broken())); }
+}
+"#;
+    let errors = compare_diagnostics("recursive-forward", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.upper.bounds: Y, Z,java.lang.Integer,java.lang.Object"));
+    assert!(errors.contains("4 errors"));
+    let workspace = common::Workspace::new("recursive-forward-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, option: &str| {
+        let output = compiler.current_dir(&workspace.0).args([option, "Test.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for option in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        assert_eq!(run(common::ravac(), option), run(common::jdk("javac"), option));
+    }
+}
+
+#[test]
+fn nullary_calls_check_recursive_bounds_before_invocation_targets() {
+    let source = r#"class Pending {
+    static class A<X> {}
+    static <X extends A<X>, Y extends X> X factory() { return null; }
+    static <Y extends X, X extends A<X>> X reversed() { return null; }
+    static <X extends Comparable<X>, Y extends X> X byInterface() { return null; }
+    static <X extends Number & Comparable<X>, Y extends X> Y bounded() { return null; }
+    static Object bad() { return factory(); }
+    static Object good1() { return reversed(); }
+    static Object good2() { return byInterface(); }
+    static Object good3() { return bounded(); }
+}
+"#;
+    let errors = compare_diagnostics("nullary-recursive", &[("Pending.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, Pending.A<X>,X"));
+    let workspace = common::Workspace::new("nullary-recursive-plain");
+    std::fs::write(workspace.0.join("Pending.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Pending.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn nullary_calls_check_each_recursive_dependency_group() {
+    let source = r#"class Distinct {
+    static class C<X,Y> {}
+    static <Z extends C<Y,Y>, X extends C<X,Y>, Y extends X> Object ordered() { return null; }
+    static Object good() { return ordered(); }
+    static class A<W> {}
+    static <X extends Comparable<X>, Y extends X, W extends A<W>, Z extends W>
+        W factory() { return null; }
+    static void bad() { factory(); }
+}
+"#;
+    let errors = compare_diagnostics("nullary-distinct", &[("Distinct.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Z, Distinct.A<W>,W"));
+}
+
+#[test]
+fn nullary_references_skip_unsolvable_recursive_declarations() {
+    let output = compare_program("nullary-reference-overload", r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    static class A<X> {}
+    static class C extends A<C> {}
+    static <X extends A<X>, Y extends X> X f() { return null; }
+    static Object f(Object... args) { return "static"; }
+    <X extends A<X>, Y extends X> X g() { return null; }
+    Object g(Object... args) { return "instance"; }
+    public static void main(String[] args) {
+        Supplier<Object> a = Main::f;
+        Supplier<Object> b = new Main()::g;
+        Function<Main, Object> c = Main::g;
+        Supplier<C> d = Main::<C, C>f;
+        Supplier<C> e = new Main()::<C, C>g;
+        Function<Main, C> h = Main::<C, C>g;
+        System.out.println(a.get() + ":" + b.get() + ":" + c.apply(new Main()));
+        System.out.println(d.get() + ":" + e.get() + ":" + h.apply(new Main()));
+    }
+}
+"#);
+    assert_eq!(output, b"static:instance:instance\nnull:null:null\n");
+}
+
+#[test]
+fn nullary_references_report_the_unsolvable_declaration() {
+    let source = r#"class Ref {
+    static class A<X> {}
+    static <X extends A<X>, Y extends X> X f() { return null; }
+    static java.util.function.Supplier<Object> s = Ref::f;
+}
+"#;
+    let errors = compare_diagnostics("nullary-reference", &[("Ref.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, Ref.A<X>,X"));
+    let workspace = common::Workspace::new("nullary-reference-plain");
+    std::fs::write(workspace.0.join("Ref.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Ref.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn nested_recursive_callback_results_conflict_with_fresh_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class Linked {
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends java.util.ArrayList<X>> X arr() { return null; }
+    static <X extends Number,Y extends X> Y nums() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    static void pick(Object x) {}
+    static void pick(Runnable x) {}
+    void a() { pick(link(num(), null, x -> thru(nums()))); }
+    void b() { pick(link(num(), null, x -> bounded(num()))); }
+    void c() { pick(link(num(), null, x -> bounded(nums()))); }
+    void d() { pick(link(num(), null, x -> id(id(nums())))); }
+    void e() { pick(link(arr(), null, x -> bounded(null))); }
+    void valid() { pick(link(num(), null, x -> id(val()))); }
+}
+"#;
+    let errors = compare_diagnostics("linked-recursive", &[("Linked.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: Y, V,X"));
+    assert!(errors.contains("compiler.misc.incompatible.arg.types.in.lambda"));
+    assert!(errors.contains("10 errors"), "{errors}");
+    let workspace = common::Workspace::new("linked-recursive-plain");
+    std::fs::write(workspace.0.join("Linked.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Linked.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn recursive_supplier_result_uses_nearest_concrete_sibling() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Inward {
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static <T> T first(T x, T y) { return x; }
+    static <T> T abcde𐐀(T x, T y) { return x; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    Object bad() { return feed(1, () -> first(1, list())); }
+    Object swapped() { return feed("s", () -> first(list(), 1)); }
+    Object unicode() { return feed(1, () -> abcde𐐀(1, list())); }
+    Object valid() { return feed("s", () -> first(1, num())); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-nearest", &[("Inward.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,T"));
+    assert!(errors.contains("3 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-nearest-plain");
+    std::fs::write(workspace.0.join("Inward.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Inward.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn recursive_supplier_bounds_must_match_the_standalone_input() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Bounds {
+    static <T,U extends T> U feed(T x, Supplier<U> f) { return f.get(); }
+    static <T,U extends T,V extends U> V join(T x, U y, Supplier<V> f) { return f.get(); }
+    static <T> T id(T t) { return t; }
+    static <X extends List<X>> X list() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static void pick(Object x) {}
+    static void pick(Integer x) {}
+    void bad() { pick(feed(1, () -> id(list()))); }
+    Object alsoBad() { return join("s", null, () -> id(list())); }
+    Object direct() { return feed(1, () -> list()); }
+    Object valid() { return feed(1, () -> id(num())); }
+    void other() { pick(feed(1, () -> id(val()))); }
+    @SuppressWarnings("unchecked")
+    Object unchecked() { return feed((List) null, () -> list()); }
+    @SuppressWarnings("unchecked")
+    Object intersection() { return feed((Comparable) null, () -> id(num())); }
+    static <T,U extends T> U below(T t, U u) { return u; }
+    Object dependent(Object o) { return feed(o, () -> below("s", val())); }
+    static <T,U extends T,V extends U> V lowest(T t, V v) { return v; }
+    Object indirect(Number n) { return feed(n, () -> lowest(1, val())); }
+    Object branch(boolean f) { return feed(1, () -> f ? "s" : val()); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-recursive", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, U,T"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,U,T"));
+    assert!(errors.contains("3 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-recursive-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Bounds.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn concrete_supplier_siblings_are_checked_before_lifted_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Adopt {
+    static <T,U extends T,V extends U> V join(T t, U u, Supplier<V> f) { return null; }
+    static <T,U extends T,V extends U> V tied(T t, V v, Supplier<V> f) { return null; }
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X thru(X x) { return x; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static void pick(Object o) {}
+    static void pick(Integer x) {}
+    void bad() { pick(join(1, 1, () -> thru(list()))); }
+    Object other() { return tied(list(), 1, () -> bounded(null)); }
+    Object valid() { return tied("s", 1, () -> id(num())); }
+    void alsoValid() { pick(join("s", 1, () -> thru(num()))); }
+}
+"#;
+    let errors = compare_diagnostics("supplier-sibling", &[("Adopt.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, V"));
+    assert!(errors.contains("2 errors"), "{errors}");
+    let workspace = common::Workspace::new("supplier-sibling-plain");
+    std::fs::write(workspace.0.join("Adopt.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(options).arg("Adopt.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn supplier_results_must_fit_the_fresh_bound_after_rollback() {
+    let source = r#"import java.util.function.Supplier;
+class Fresh {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <T,U extends T> U feed(T first, Supplier<U> supplier) { return null; }
+    static <U extends T,T> U rev(T first, Supplier<? extends U> supplier) { return null; }
+    static <X,Y extends X> X forward(X x) { return x; }
+    static <X extends Number> X number() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <X extends Comparable<X>> X other() { return null; }
+    static <X> X id(X value) { return value; }
+    static void pick(Object value) {}
+    static void pick(Integer value) {}
+    void direct() { pick(feed(value(), () -> 1)); }
+    Object lifted() { return feed(value(), () -> id(1)); }
+    Object nullable(boolean b) { return rev(value(), () -> b ? 1 : null); }
+    void forwarded() { pick(feed(value(), () -> forward(1))); }
+    Object upper() { return feed(value(), () -> number()); }
+    Object works() { return feed(value(), () -> forward("s")); }
+    Object sibling() { return feed(first(1, 1), () -> first(other(), id(2L))); }
+    Object local() { return feed(id(1), () -> first(other(), 2L)); }
+    Object valid() { return rev(value(), () -> id("s")); }
+}
+"#;
+    let errors = compare_diagnostics("fresh-supplier-bounds", &[("Fresh.java", source)], &[]);
+    assert!(errors.contains("5 errors"), "{errors}");
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds:").count(), 2);
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: U"));
+    let workspace = common::Workspace::new("fresh-supplier-plain");
+    std::fs::write(workspace.0.join("Fresh.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Fresh.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn selected_argument_keeps_the_result_of_a_call_returned_by_a_lambda() {
+    let source = r#"import java.util.function.*;
+class Relay {
+    static <X extends Number> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static void pick(Object x) {}
+    static void pick(Iterable<?> x) {}
+    void valid() { pick(get(() -> first(map(null, x -> java.util.List.of()), null))); }
+    void test() { pick(get(() -> first(first(map(value(), x -> x), null), null))); }
+}
+"#;
+    let errors = compare_diagnostics("returned-callback-bounds", &[("Relay.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.upper.bounds: java.lang.Iterable<?>,T,T,java.lang.Object"));
+    let workspace = common::Workspace::new("returned-callback-plain");
+    std::fs::write(workspace.0.join("Relay.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Relay.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn fresh_callback_result_is_checked_against_the_selected_final_target() {
+    let source = r#"import java.util.function.Function;
+class Scoped {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U map(T t, U u, Function<? super U,? extends U> f) { return null; }
+    static void sink(Object x) {}
+    static void sink(String x) {}
+    static void accept(Object x) {}
+    static void accept(Integer x) {}
+    void valid(boolean flag) { accept(map(low("s"), null, x -> flag ? x : id(1))); }
+    void pattern(Object o) {
+        accept(map(low("s"), null, x -> o instanceof Integer i ? id(i) : x));
+        accept(map(low("s"), null, x -> switch (o.hashCode()) {
+            case 0 -> { Integer i = 1; yield id(i); }
+            default -> x;
+        }));
+    }
+    void test(boolean flag) { sink(map(low(1), null, x -> flag ? x : id(1))); }
+}
+"#;
+    let workspace = common::Workspace::new("fresh-callback-plain");
+    std::fs::write(workspace.0.join("Scoped.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Scoped.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_failed_lambda_result_does_not_reopen_overload_selection() {
+    let errors = compare_diagnostics(
+        "failed-selected-callback",
+        &[("Regression.java", r#"import java.util.function.Function;
+class Regression {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U map(T t, Function<T,U> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    static <T,U extends T,V extends U> V other(T t, V v, Function<V,U> f) { return null; }
+    void valid(boolean flag) { pick(other(low(1), null, x -> flag ? x : id(1))); }
+    void test() {
+        pick(map(low(1), x -> id(x)));
+        pick(map(low(1), x -> x));
+    }
+}
+"#)],
+        &[],
+    );
+    assert!(errors.contains("2 errors"), "{errors}");
+}
+
+#[test]
+fn fresh_dependent_parameter_reports_the_argument_or_the_call() {
+    let source = r#"class Pending {
+    static <X extends Number> X n() { return null; }
+    static <I extends java.io.IOException> I io() { return null; }
+    static <E extends Throwable, F extends E> F m(E x, F y) throws F { return y; }
+    static <A, B extends A> B select(A x, B y, B z) { return z; }
+    @SafeVarargs static <A, B extends A> B many(A x, B... ys) { return ys[0]; }
+    Object a = select(n(), null, "s");
+    Object b = many(n(), null, "s");
+    static Object test() { return m(io(), new RuntimeException()); }
+}
+"#;
+    let workspace = common::Workspace::new("fresh-dependent-parameter-plain");
+    std::fs::write(workspace.0.join("Pending.java"), source).unwrap();
+    for flags in [vec![], vec!["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(&flags)
+                .arg("Pending.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn incompatible_siblings_cannot_supply_a_fresh_dependent_parameter() {
+    let errors = compare_diagnostics(
+        "incompatible-dependent-parameter",
+        &[("Siblings.java", r#"class Siblings {
+    static <X extends java.io.IOException> X io() { return null; }
+    static <X extends Number> X num() { return null; }
+    static <T> T id(T x) { return x; }
+    static <E extends Throwable, F extends E> F checked(E x, F y) throws F { return y; }
+    static <A, B extends A> B select(A a, B b) { return b; }
+    static <B extends A, A> B reverse(A a, B b) { return b; }
+    static Object test() { return checked(io(), new RuntimeException()); }
+    Object a = select(num(), "s");
+    Object b = reverse(num(), "s");
+    Object c = id(select(num(), "s"));
+}
+"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types").count(), 4);
+}
+
+#[test]
+fn dependent_parameters_with_a_common_bound_remain_applicable() {
+    let output = compare_program(
+        "compatible-dependent-parameter",
+        r#"package demo;
+public class Main {
+    static <X extends Number> X num() { return null; }
+    static <A, B extends A> B select(A a, B b) { return b; }
+    public static void main(String[] args) {
+        Integer n = select(num(), 42);
+        String s = select((Number) null, "s");
+        System.out.println(n + s);
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"42s\n");
+}
+
+#[test]
 fn nested_generic_throws_use_the_enclosing_inference() {
     let source = r#"package demo;
 public class Main {
@@ -2945,8 +3757,10 @@ fn recursive_call_arguments_keep_both_unresolved_upper_bounds() {
     static <X extends Comparable<X>> X value() { return null; }
     static <U,S extends U> U map(S s) { return null; }
     static <U,S extends U> U join(S s, U u) { return u; }
+    static <R> R id(R r) { return r; }
     void test() {
         map(value());
+        id(map(value()));
         join(value(), 1);
     }
 }"#;
@@ -2969,4 +3783,1637 @@ class T {
     void test() { pick(map(value(), x -> null)); }
 }"#;
     compare_diagnostics("recursive-argument-bound-callback", &[("T.java", callback)], &[]);
+}
+
+#[test]
+fn recursive_sibling_bounds_reject_direct_and_lifted_lower_bounds() {
+    let source = r#"class Bounds {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V pick(T t, U u) { return null; }
+    @SafeVarargs static <A,B extends A> B many(A a, B... b) { return b[0]; }
+    void test() {
+        pick(text(), "ok");
+        pick(text(), id("ok"));
+        pick(text(), 1);
+        pick(text(), id(1));
+        many(text(), null, id(1));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-sibling-lower", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, U"));
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds: U, java.lang.Integer,V,X"));
+    let workspace = common::Workspace::new("recursive-sibling-lower-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Bounds.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn callback_does_not_hide_a_conflict_between_sibling_arguments() {
+    let errors = compare_diagnostics(
+        "recursive-sibling-callback",
+        &[("Bounds.java", r#"import java.util.function.Function;
+class Bounds {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V pick(T t, U u, Function<U,U> f) { return null; }
+    Object value = pick(list(), id(1), x -> x);
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.inferred.do.not.conform.to.lower.bounds"));
+}
+
+#[test]
+fn dependent_array_lower_bound_must_satisfy_its_siblings_upper_bound() {
+    let errors = compare_diagnostics(
+        "dependent-array-sibling",
+        &[("Arrays.java", r#"class Arrays {
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U pick(T x, U y) { return y; }
+    static <X extends CharSequence> X text() { return null; }
+    static <X extends Cloneable> X cloneable() { return null; }
+    Object a = pick(cloneable(), new Object[0]);
+    Object b = pick(text(), new Object[0]);
+    Object c = pick(text(), new int[0]);
+    Object d = pick(id(text()), new Object[0]);
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types").count(), 3);
+}
+
+#[test]
+fn lifted_supplier_bounds_apply_to_the_result_and_its_subtype() {
+    let source = r#"import java.util.function.Supplier;
+class S {
+    static <X extends Enum<X>> X en() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> X forward(X x) { return x; }
+    static <X,Y extends X,Z extends Y> X through(X x) { return x; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return null; }
+    static <T,U extends T,V extends U> V tied(T t, V v, Supplier<V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() {
+        pick(feed(val(), () -> forward(any())));
+        pick(tied(en(), null, () -> through(null)));
+    }
+}"#;
+    let errors = compare_diagnostics("supplier-result-subtype", &[("S.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+    let workspace = common::Workspace::new("supplier-result-subtype-plain");
+    std::fs::write(workspace.0.join("S.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("S.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn recursive_supplier_result_must_fit_the_input_bounds() {
+    let dir = common::Workspace::new("recursive-supplier-conflict");
+    std::fs::write(dir.0.join("Bad.java"), r#"import java.util.function.Supplier;
+class Bad {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    static void pick(Object x) {}
+    static void pick(CharSequence x) {}
+    void test() { pick(id(feed(list(), () -> text()))); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let result = compiler.current_dir(&dir.0)
+            .args(["-XDrawDiagnostics", "Bad.java"]).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(errors.contains("compiler.err.cant.apply.symbol: kindname.method, feed,"), "{errors}");
+        assert!(errors.contains("compiler.misc.incompatible.upper.bounds"), "{errors}");
+    }
+}
+
+#[test]
+fn a_nested_identity_call_preserves_the_supplier_input_constraint() {
+    let dir = common::Workspace::new("nested-supplier-input");
+    std::fs::write(dir.0.join("Nested.java"), r#"import java.util.function.Supplier;
+class Nested {
+    static <X extends java.util.List<X>> X list() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U feed(T t, Supplier<U> f) { return f.get(); }
+    Integer test() { return feed(num(), () -> low(id(list()))); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let result = compiler.current_dir(&dir.0).arg("Nested.java").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+    }
+}
+
+#[test]
+fn recursive_input_conflicts_with_a_fresh_supplier_below_two_dependent_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Chain {
+    static <X extends Comparable<X>> X recursive() { return null; }
+    static <X extends Comparable<X>> X one(X x) { return x; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T,V extends U> V join(T t, U u, Supplier<V> f) { return null; }
+    static <T,U extends T,V extends U> V chain(T t, Supplier<V> f) { return null; }
+    static void pick(String x) {}
+    static void pick(Object x) {}
+    void test() {
+        pick(join(recursive(), null, () -> id(id(any()))));
+        chain(recursive(), () -> low(any()));
+        pick(join(recursive(), null, () -> null));
+        pick(join(one("s"), null, () -> low(null)));
+        pick(chain(recursive(), () -> id("s")));
+    }
+}"#;
+    let errors = compare_diagnostics("deep-supplier-conflict", &[("Chain.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 2);
+    let workspace = common::Workspace::new("deep-supplier-conflict-plain");
+    std::fs::write(workspace.0.join("Chain.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Chain.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_recursive_supplier_input_can_constrain_a_separate_result() {
+    let source = r#"import java.util.function.Supplier;
+class Second {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y> Y consume(X x) { return null; }
+    static <T,U extends T,V extends U> V chain(T t, Supplier<V> f) { return null; }
+    void test() {
+        chain(1, () -> low(rec()));
+        chain(1, () -> consume(rec()));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-supplier-input", &[("Second.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 1);
+    let workspace = common::Workspace::new("recursive-supplier-input-plain");
+    std::fs::write(workspace.0.join("Second.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Second.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn lifted_argument_conflicts_are_reported_on_the_target_variable() {
+    let errors = compare_diagnostics(
+        "lifted-target-lower-order",
+        &[("Test.java", r#"class Test {
+    static class Field<B> {}
+    static <X> Field<X> field(X x) { return null; }
+    static <Y> Field<Y>[] fields(Y[] y) { return null; }
+    static <A> Field<A> pick(Field<A> f, A a) { return null; }
+    static <A> Field<A> rev(A a, Field<A> f) { return null; }
+    static <P> Field<P> first(P p) { return pick(field(p), "s"); }
+    static <P> Field<P> last(P p) { return rev("s", field(p)); }
+    static <P> Field<P> array(P p, P[] ps) { return pick(field(p), fields(ps)); }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds: A,").count(), 3);
+    assert_eq!(errors.matches("compiler.misc.lower.bounds: P,java.lang.String").count(), 2);
+}
+
+#[test]
+fn plain_lifted_bounds_distinguish_variables_and_qualified_names() {
+    let source = r#"class Test<T> {
+    static class Field<A> {}
+    static <T> Field<T> field(T x) { return null; }
+    static <T> Field<T> pick(Field<T> f, T x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T> Field<T> same(T t) { return pick(field(t), "s"); }
+    Field<T> outer(T t) { return pick(field(t), "s"); }
+    static Field<java.sql.Date> dates(java.sql.Date p) { return pick(field(p), new java.util.Date()); }
+    static <P> Field<? extends Integer> wild(P p) { return pick(field(p), id(p)); }
+}"#;
+    let errors = compare_diagnostics("lifted-bounds", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds: T,").count(), 4);
+    let workspace = common::Workspace::new("lifted-bounds-plain");
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn dependent_array_arguments_restore_their_dimensions_in_bound_errors() {
+    let source = r#"class Arrays {
+    static <X extends Number> X number() { return null; }
+    static <T,U extends T> U one(T t, U[] u) { return null; }
+    static <T,U extends T> U two(T t, U[][] u) { return null; }
+    static <T,U extends T> U mixed(T t, U u, U[] us) { return null; }
+    Object first() { return one(number(), new String[0]); }
+    Object second() { return two(number(), new String[0][]); }
+    Object third() { return mixed(number(), null, new String[0]); }
+}"#;
+    let errors = compare_diagnostics("dependent-components", &[("Arrays.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.String[], U[]").count(), 2);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[][]"));
+}
+
+#[test]
+fn a_fresh_array_projection_must_not_drop_the_target_of_the_sibling() {
+    let workspace = common::Workspace::new("fresh-array-projection-conflict");
+    let file = workspace.0.join("Conflict.java");
+    std::fs::write(&file, r#"class Conflict {
+    static <A> A take(Class<A> c) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,U extends T> U pick(T t, U[] u) { return null; }
+    String test(Class<?> any) { return pick(take(any), low(new Number[0])); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn array_targets_retry_the_dependent_input_unless_an_equality_fixes_it() {
+    let source = r#"class Bounds {
+    static <X extends Cloneable> X get() { return null; }
+    static <T,U extends T,V extends U> V pick(T t, U u) { return null; }
+    static <T,U extends T,V extends U> V element(T t, U[] u) { return null; }
+    static <T,U extends T,V extends U> V fixed(T t, U u, Class<U> type) { return null; }
+    static <T,U extends T,V extends U,W extends V,X extends W> X deep(T t, U u) { return null; }
+    static <T,U extends T,V extends U,W extends V> W middle(T t, U u, Class<V> type) { return null; }
+    Integer[] third() { return deep(null, new String[0]); }
+    Object[] pinned() { return middle(null, new String[0], Object.class); }
+    Object[] first() { return pick(get(), new int[0]); }
+    Integer[] second() { return element(null, new String[0][]); }
+    String[][] valid() { return fixed(null, new String[0], Object.class); }
+}"#;
+    let errors = compare_diagnostics("array-chain-target", &[("Bounds.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 3);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int[], U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[], U"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String[][], U[]"));
+    let workspace = common::Workspace::new("array-chain-plain");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    for options in [vec![], vec!["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(&options).arg("Bounds.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn multiple_lower_bounds_use_the_common_type_for_an_array_target() {
+    let source = r#"class Multiple {
+    static <T,U extends T,V extends U> V pick(T t, U a, U b) { return null; }
+    int[] rejected() { return pick("s", new Number[0], new Integer[0]); }
+    String[] accepted() { return pick(null, new String[0][], new Integer[0]); }
+}"#;
+    let errors = compare_diagnostics("array-common-target", &[("Multiple.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 1);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.Number[], U"));
+}
+
+#[test]
+fn recursive_argument_through_a_dependent_result_retries_the_outer_call() {
+    let workspace = common::Workspace::new("indirect-recursive-bound");
+    let file = workspace.0.join("Indirect.java");
+    std::fs::write(&file, r#"class Indirect {
+    static <X extends Comparable<X>> X rec() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X,Z extends Y> Z deep(X x) { return null; }
+    static <X,Y extends X> X upper(X x) { return x; }
+    static <X,Y extends X> Y two(X x, X y) { return null; }
+    static <T,U extends T> U pick(T t, U[] u) { return null; }
+    Integer bad() { return pick(low(rec()), new Integer[0]); }
+    Integer deeper() { return pick(deep(rec()), new Integer[0]); }
+    Integer good() { return pick(upper(rec()), new Integer[0]); }
+    Integer alsoGood() { return pick(two(rec(), 1), new Integer[0]); }
+    static <X,Y extends X> Y eq(X x, Class<X> c) { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    Integer pinned() { return pick(eq(sup(), Integer.class), new Integer[0]); }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
+        for line in [8, 9] {
+            assert!(errors.contains(&format!("Indirect.java:{line}:")), "{errors}");
+        }
+        assert_eq!(errors.matches("compiler.misc.inconvertible.types: java.lang.Integer[], U[]").count(), 2);
+    }
+}
+
+#[test]
+fn target_equality_rechecks_standalone_arguments_with_raw_lower_bounds() {
+    let source = r#"import java.util.*;
+class Check {
+    static <T> List<T> choose(Class<? extends T> type) { return null; }
+    static <T,U> List<T> copy(List<? extends T> list, U u) { return null; }
+    List<List> valid() { return choose(List.class); }
+    List<List<?>> literal() { return choose(List.class); }
+    List<Collection<String>> variable(List<ArrayList> values) { return copy(values, 1); }
+}
+"#;
+    let errors = compare_diagnostics("raw-lower", &[("Check.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 2);
+    let workspace = common::Workspace::new("raw-lower-plain");
+    std::fs::write(workspace.0.join("Check.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Check.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_fresh_supplier_failure_points_to_the_returned_value_before_boxing() {
+    let source = r#"import java.util.function.Supplier;
+class Scope {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <T,U extends T> U feed(T x, Supplier<U> s) { return null; }
+    static String k = "outer";
+    Object local() { return feed(value(), () -> { int k = 1; return k; }); }
+    Object pattern(Object o) { return feed(value(), () -> o instanceof Integer k ? k : null); }
+    Object block(boolean f) { return feed(value(), () -> { if (f) return 1; return 2; }); }
+    Object numeric(boolean f) { return feed(value(), () -> { return f ? 1 : 2L; }); }
+    Object mixed(boolean f) { return feed(value(), () -> f ? 1 : "s"); }
+    Object arm(int i) { return feed(value(), () -> switch (i) { case 1 -> null; default -> 1; }); }
+}
+"#;
+    let errors = compare_diagnostics("fresh-supplier-site", &[("Scope.java", source)], &[]);
+    assert!(errors.contains("6 errors"), "{errors}");
+    let workspace = common::Workspace::new("fresh-supplier-site-plain");
+    std::fs::write(workspace.0.join("Scope.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Scope.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn reversed_callback_bounds_conflict_in_conditional_switch_and_block_results() {
+    let errors = compare_diagnostics(
+        "reversed-callback-result-bounds",
+        &[("Reject.java", r#"import java.util.function.Function;
+class Reject {
+    @SafeVarargs static <X extends Number & Comparable<X>> X var(X... xs) { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <V extends U,U extends T,T> V rev(T t, U u, Function<U,V> f) { return f.apply(u); }
+    static void pick(Object o) {}
+    static void pick(Runnable r) {}
+    void run(boolean flag) {
+        pick(rev(var(), null, x -> flag ? num() : null));
+        pick(rev(var(), null, x -> { return num(); }));
+        pick(rev(var(), null, x -> switch (1) { case 0 -> null; default -> num(); }));
+    }
+}
+"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 3);
+}
+
+#[test]
+fn incompatible_callback_bounds_in_a_conditional_or_switch_argument() {
+    let source = r#"import java.util.function.Function;
+class Reject {
+    static <X extends Enum<X>> X first() { return null; }
+    static <X extends Enum<X>> X second(String s) { return null; }
+    static <T,U extends T,V extends U> V map(T t, Function<U,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(java.util.List<?> l) {}
+    void run(boolean flag) {
+        pick(flag ? map(first(), x -> flag ? second(null) : null) : null);
+        pick(switch (flag ? 1 : 0) { case 1 -> map(first(), x -> second(null)); default -> null; });
+    }
+}
+"#;
+    let errors = compare_diagnostics("callback-branch", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("4 errors"), "{errors}");
+    let workspace = common::Workspace::new("callback-branch-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Reject.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_failed_conditional_without_a_standalone_type_has_an_argument_position() {
+    let workspace = common::Workspace::new("failed-conditional-position");
+    std::fs::write(workspace.0.join("Reject.java"), r#"import java.util.function.Function;
+class Reject {
+    static <X extends Enum<X>> X en() { return null; }
+    static <T,U extends T,V extends U> V link(T t, U u, Function<U,V> f) { return null; }
+    static <X extends Number> X f(Object x) { return null; }
+    static void pick(Object o) {}
+    void run(boolean flag) { pick(flag ? link(en(), null, x -> f(1)) : null); }
+}
+"#).unwrap();
+    let diagnostic = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "Reject.java"]).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        errors.lines().find(|line| line.contains("kindname.method, pick,"))
+            .unwrap_or_else(|| panic!("{errors}")).to_owned()
+    };
+    assert_eq!(diagnostic(common::ravac()), diagnostic(common::jdk("javac")));
+}
+
+#[test]
+fn wildcard_upper_bounds_are_checked_after_applicability() {
+    let source = r#"class Reject {
+    interface Box<T> {}
+    interface I<T> {}
+    interface J<T> extends I<T> {}
+    interface K<T> extends I<java.util.List<T>> {}
+    static <T extends I<Integer>> void exact(Box<? super T> x) {}
+    static <T extends I<? super String>> void lower(Box<? super T> x) {}
+    static <T extends K<? super String>> void nested(Box<? super T> x) {}
+    void test(Box<J<?>> j, Box<I<? super Integer>> i, Box<K<? super Number>> k,
+              Box<? extends J<?>> unknown, Box<? extends J<String>> concrete) {
+        exact(j);
+        lower(i);
+        nested(k);
+        exact(unknown);
+        exact(concrete);
+    }
+}
+"#;
+    let errors = compare_diagnostics("wildcard-upper", &[("Reject.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 4);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 1);
+    let workspace = common::Workspace::new("wildcard-upper-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Reject.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_declared_subinterface_can_leave_a_wildcard_intersection_in_the_formal() {
+    let source = r#"class Reject<U> {
+    interface Box<X> {}
+    interface I<X> {}
+    interface J<X> extends I<X> {}
+    static <T extends J<Integer>> void pick(Box<? super T> a) {}
+    <T extends J<? super U>> void lower(Box<? super T> a) {}
+    void run(Box<I<? super String>> a, Box<I<? extends String>> b) {
+        pick(a);
+        lower(b);
+    }
+}
+"#;
+    let errors = compare_diagnostics("wildcard-intersection-formal", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("java.lang.Object&Reject.J<java.lang.Integer>&Reject.I<? super java.lang.String>"));
+    let workspace = common::Workspace::new("wildcard-intersection-plain");
+    std::fs::write(workspace.0.join("Reject.java"), source).unwrap();
+    for mode in ["-Xdiags:compact", "-Xdiags:verbose"] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args([mode, "Reject.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn captured_parent_conflicts_report_incompatible_upper_bounds() {
+    let source = r#"class Reject {
+    interface Box<X> {}
+    interface I<X> {}
+    interface J<X> extends I<java.util.List<X>> {}
+    static <T extends J<Integer>> void pick(Box<? super T> a) {}
+    void run(Box<? extends I<Integer>> a) { pick(a); }
+}
+"#;
+    let errors = compare_diagnostics("capture-parent-conflict", &[("Reject.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: T"));
+}
+
+#[test]
+fn identity_on_callback_parameter_or_factory_preserves_the_overload() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Self<? extends X>> X key() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U,W,Z> V many(T t,U u,Function<V,U> f) { f.apply(null); return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(Enum<?> x) { return "specific"; }
+    public static void main(String[] args) {
+        for (boolean flag : new boolean[] {true, false}) {
+            System.out.println(pick(many(key(), any(), x -> { return id(x); })));
+            System.out.println(pick(flag ? many(key(), any(), x -> flag ? id(x) : null) : null));
+            System.out.println(pick(many(key(), any(), x -> id(null))));
+            System.out.println(choose(flag ? null : many(up(), any(), x -> flag ? id(x) : val())));
+            System.out.println(pick(flag ? many(key(), any(), x -> flag ? id(up()) : null) : null));
+        }
+    }
+}"#;
+    assert_eq!(compare_program("callback-identity-parameter", source), b"object\n".repeat(10));
+}
+
+#[test]
+fn standalone_arguments_preserve_callback_bounds_in_generic_wrappers() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<? super X>> X sup() { return null; }
+    static <X> X any() { return null; }
+    static <X> X first(X x, X y) { return x; }
+    static <X> X take(X a, X b, X c) { return b; }
+    static <X,Y> Y second(X x, Y y) { return y; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Function<V,U> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Double x) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(first(call(num(), any(), x -> flag ? sup() : null), null)));
+        System.out.println(pick(first(call(num(), any(), x -> flag ? sup() : null), 1.0)));
+        System.out.println(pick(take(null, call(num(), any(), x -> flag ? sup() : null), (Double)null)));
+        System.out.println(pick(first(null, call(num(), any(), x -> flag ? sup() : null))));
+        System.out.println(pick(second(call(num(), any(), x -> flag ? sup() : null), null)));
+    }
+}"#;
+    assert_eq!(compare_program("identity-standalone-arguments", source), b"object\nobject\nobject\nobject\nspecific\n");
+}
+
+#[test]
+fn recursive_input_keeps_the_callback_parameter_and_result_fresh() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends Number> X bounded(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t,U u,Function<V,U> f) { return null; }
+    static <V extends U,U extends T,T> V rev(T t,U u,Function<V,U> f) { return null; }
+    static void pick(Object o) {}
+    Object good() { return bounded(value()); }
+    void bad(boolean flag) {
+        pick(call(num(), null, x -> bounded(x)));
+        pick(flag ? call(num(), null, x -> bounded(value())) : null);
+        pick(rev(num(), null, x -> bounded(value())));
+    }
+}
+"#;
+    let errors = compare_diagnostics("bounded-callback-input", &[("Test.java", source)], &[]);
+    assert!(errors.contains("5 errors"), "{errors}");
+    compare_plain_callback_error("bounded-callback-plain", source);
+}
+
+#[test]
+fn recursive_input_and_forwarded_result_conflict_before_the_branch_overload_is_chosen() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X,Y extends X> X extra(X x) { return x; }
+    static <X,Y extends X,Z extends Y> Z call(X t, Y u, Function<Integer,Z> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), null, x -> extra(any())) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("proper-input-branch", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
+    let identity = source.replace("<X,Y extends X> X extra", "<X> X extra");
+    let errors = compare_diagnostics("proper-input-identity", &[("Test.java", &identity)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+    let direct = source.replace("flag ? call", "call").replace(" : null);", ");");
+    let errors = compare_diagnostics("proper-input-direct", &[("Test.java", &direct)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: X, Z"));
+    for source in [source, identity.as_str(), direct.as_str()] {
+        compare_plain_callback_error("proper-input-branch-plain", source);
+    }
+}
+
+fn compare_plain_callback_error(name: &str, source: &str) {
+    let workspace = common::Workspace::new(name);
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Test.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn a_concrete_assignment_target_can_satisfy_both_recursive_bounds() {
+    compare_program("proper-input-target", r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, U u, Function<Object,V> f) { return null; }
+    static String test(boolean flag) {
+        return flag ? call(text(), null, x -> id(text())) : null;
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+    }
+}
+"#);
+}
+
+#[test]
+fn a_null_sibling_leaves_the_forwarded_result_unconstrained() {
+    let errors = compare_diagnostics("proper-input-null-sibling", &[("Test.java", r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X> X any() { return null; }
+    static <X> X first(X a, X b) { return a; }
+    static <T,U extends T,V extends U> V call(T t, Function<Integer,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), x -> first(any(), null)) : null);
+        pick(call(val(), x -> first(null, any())));
+    }
+}
+"#)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+}
+
+#[test]
+fn a_forwarded_subtype_can_fail_before_the_overload_target_is_known() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Comparable<X>> X val() { return null; }
+    static <U,V extends U> V low(U x) { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<Integer,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String x) {}
+    void test(boolean flag) {
+        pick(flag ? call(val(), x -> low(1)) : null);
+        pick(call(val(), x -> low(null)));
+    }
+}
+"#;
+    let errors = compare_diagnostics("proper-input-subtype", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object,U"));
+    compare_plain_callback_error("proper-input-subtype-plain", source);
+}
+
+#[test]
+fn recursive_inputs_must_fit_the_erased_parameter_before_an_overload_is_selected() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <R> R first(R a, R b) { return a; }
+    static <T extends U,U extends Number> String map(U y, T x) { return "chosen"; }
+    static Object map(Object a, Object b) { return "fallback"; }
+    static Object run() { return first(map(value(), list()), 1); }
+    public static void main(String[] args) { System.out.println(run()); }
+}
+"#;
+    let output = compare_program("recursive-input-descriptor", source);
+    assert_eq!(output, b"fallback\n");
+    let only = source.replace("    static Object map(Object a, Object b) { return \"fallback\"; }\n", "");
+    let errors = compare_diagnostics("recursive-input-no-overload", &[("Main.java", &only)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"));
+}
+
+#[test]
+fn branch_checks_the_callback_before_discarding_the_object_overload() {
+    let source = r#"import java.util.function.Function;
+class Branches {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Number> X n(Integer i) { return null; }
+    static <X, Y extends X> X forward(X x) { return x; }
+    static <T, U extends T, V extends U> V link(T t, U u, Function<U, V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Runnable x) {}
+    void test(boolean flag) {
+        pick(flag ? link(number(), null, x -> n(1)) : null);
+        pick(flag ? link(number(), null, x -> {
+            if (flag) return null;
+            return forward(n(1));
+        }) : null);
+        pick(missing ? link(number(), null, x -> n(1)) : null);
+        pick(flag ? link(number(), null, x -> { missing(); return n(1); }) : null);
+        pick(1 ? link(number(), null, x -> n(1)) : null);
+        final boolean fixed = true;
+        pick((fixed = flag) ? link(number(), null, x -> n(1)) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("branch-linked-result", &[("Branches.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds").count(), 6);
+    assert!(errors.contains("compiler.err.cant.assign.val.to.var"));
+    assert_eq!(errors.matches("compiler.err.cant.resolve.location").count(), 2);
+}
+
+#[test]
+fn check_nullary_lambda_results_against_recursive_input_bounds() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <X extends CharSequence & Comparable<X>> X text() { return null; }
+    static <X extends Number, Y extends X> Y nums() { return null; }
+    static <T, U extends T, V extends U> V call(T t, Function<Integer, V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(Integer i) {}
+    void test(boolean flag) {
+        pick(call(val(), x -> val()));
+        pick(call(val(), x -> any()));
+        pick(call(val(), x -> text()));
+        pick(flag ? call(val(), x -> nums()) : null);
+        pick(call(val(), x -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("nullary-lambda-result", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
+    assert_eq!(errors.matches("compiler.err.cant.apply.symbol").count(), 4);
+}
+
+#[test]
+fn an_independent_return_variable_still_has_to_fit_the_callback_result() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X, Y> Y consume(X x) { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T, V extends U> V call(T t, Function<Integer, V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String s) {}
+    void test(boolean flag) {
+        pick(call(value(), x -> consume(x)));
+        pick(call(value(), x -> consume(new Object())));
+        pick(flag ? call(value(), x -> consume("s")) : null);
+        pick(call(value(), x -> low(x)));
+    }
+}"#;
+    let errors = compare_diagnostics("independent-callback-return", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 4);
+}
+
+#[test]
+fn null_argument_can_leave_the_callback_wrapper_with_incompatible_upper_bounds() {
+    let source = r#"import java.util.function.Function;
+class NullWrap {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X extends Number> X narrow(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bounded() { pick(apply(value(), x -> narrow(null))); }
+    void bad() { pick(apply(value(), x -> id(null))); }
+}
+"#;
+    let errors = compare_diagnostics("null-wrap", &[("NullWrap.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,U,T,java.lang.Object"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: X, V,java.lang.Object,U,T,java.lang.Number"));
+    assert!(errors.contains("4 errors"), "{errors}");
+}
+
+#[test]
+fn fixed_callback_checks_the_unboxed_operand_against_recursive_input_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Proof {
+    interface H<S> {}
+    static class Raw implements H {}
+    static <X extends H<? super X>> X hs() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static <T,U extends T,V extends U> V raw(T t, Function<Raw,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad(boolean b) {
+        pick(apply(list(), x -> id(new Object())));
+        pick(b ? apply(list(), x -> id(1)) : null);
+        pick(apply(list(), x -> id(x)));
+        pick(apply(list(), x -> id(1L)));
+    }
+    @SuppressWarnings("unchecked")
+    void accepted() { pick(raw(hs(), x -> id(x))); }
+}
+"#;
+    let errors = compare_diagnostics("callback-fixed-argument", &[("Proof.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, X"));
+    assert!(errors.contains("8 errors"), "{errors}");
+    let w = common::Workspace::new("callback-fixed-argument-plain");
+    std::fs::write(w.0.join("Proof.java"), source).unwrap();
+    for options in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&w.0).args(options).arg("Proof.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            output.stderr
+        };
+        assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn a_forwarded_argument_cannot_share_two_unrelated_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class ClassInput {
+    static <X extends Number> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    void bad() { pick(apply(value(), x -> id("s"))); }
+    void good() { pick(apply(value(), x -> id(1))); }
+}
+"#;
+    let errors = compare_diagnostics("class-input", &[("ClassInput.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String, X"));
+    assert!(errors.contains("2 errors"), "{errors}");
+}
+
+#[test]
+fn disjoint_class_bounds_report_both_the_wrapper_and_the_competing_overload() {
+    let source = r#"import java.util.function.Function;
+class Specific {
+    static <X extends Number> X value() { return null; }
+    static <T> T id(T x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<String,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(Integer i) {}
+    static void other(Object o) {}
+    static void other(String s) {}
+    void test(boolean flag) {
+        pick(apply(value(), x -> id(x)));
+        other(flag ? apply(value(), x -> id(x)) : null);
+    }
+}
+"#;
+    let errors = compare_diagnostics("class-input-overload", &[("Specific.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.bounds: V"));
+    assert!(errors.contains("4 errors"), "{errors}");
+    let w = common::Workspace::new("class-input-overload-verbose");
+    std::fs::write(w.0.join("Specific.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).args(["-Xdiags:verbose", "Specific.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        output.stderr
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn forwarding_a_fresh_subtype_keeps_the_nested_parent_in_the_lambda_error() {
+    let source = r#"import java.util.function.Function;
+class Chain {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X,Y extends X> Y low(X t) { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> id(low(x)))); }
+}
+"#;
+    let errors = compare_diagnostics("forwarded-subtype-parent", &[("Chain.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.infer.no.conforming.assignment.exists: T,U,V,X,X,X,Y"));
+    assert!(errors.contains("2 errors"), "{errors}");
+}
+
+#[test]
+fn forwarding_method_checks_its_declared_result_after_dependent_variables() {
+    let source = r#"import java.util.function.Function;
+class Forwarded {
+    static <X extends java.util.List<X>> X value() { return null; }
+    static <Z extends X,X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> id((Number)null))); }
+    void inferred() { pick(apply(value(), x -> id(new Object()))); }
+}
+"#;
+    let diagnostics = compare_diagnostics("forwarded-result-order", &[("Forwarded.java", source)], &[]);
+    assert!(diagnostics.contains("compiler.misc.infer.no.conforming.assignment.exists: Z,X"));
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types: java.lang.Number, X"));
+    assert!(diagnostics.contains("4 errors"), "{diagnostics}");
+}
+
+#[test]
+fn direct_callback_result_must_satisfy_recursive_factory_bound() {
+    let source = r#"import java.util.function.Function;
+class DirectOperand {
+    static <X extends java.util.List<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void bad() { pick(apply(value(), x -> x)); }
+    void constant() { pick(apply(value(), x -> 1)); }
+}
+"#;
+    let errors = compare_diagnostics("direct-operand", &[("DirectOperand.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.Integer, V"));
+    assert!(errors.contains("compiler.misc.inconvertible.types: int, V"));
+    assert!(errors.contains("4 errors"), "{errors}");
+}
+
+#[test]
+fn direct_and_forwarded_results_cannot_combine_unrelated_class_bounds() {
+    let source = r#"import java.util.function.Function;
+class FixedOperand {
+    static <X extends java.util.ArrayList<String>> X value() { return null; }
+    static <X extends String & java.io.Serializable> X text() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Integer,V> fn) { return null; }
+    static void pick(Object o) {}
+    static void pick(String a) {}
+    void bad() { pick(apply(value(), x -> x)); }
+    void constant() { pick(apply(value(), x -> 1)); }
+    void forwarded() { pick(apply(text(), x -> id(1))); }
+}
+"#;
+    let errors = compare_diagnostics("fixed-operand", &[("FixedOperand.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.lower.bounds: java.lang.Integer)"));
+    assert!(errors.contains("6 errors"), "{errors}");
+}
+
+#[test]
+fn null_lambda_result_leaves_recursive_upper_bounds_unresolved() {
+    let source = r#"import java.util.function.Function;
+class Bounds {
+    static <V> V id(V x) { return x; }
+    static class A { interface H<X> {} }
+    static class B { interface H<X> {} }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T t, Function<B.H<?>,V> fn) { return null; }
+    static <T,U extends T,V extends U> V other(T t, U u, Function<Integer,V> fn) { return null; }
+    void test() {
+        A.H<?> collision = call(value(), x -> null);
+        A.H<?> simple = other(value(), null, x -> { return null; });
+        A.H<?> forwarded = other(value(), null, x -> id(null));
+        Object unresolved = call(value(), x -> id(null));
+        Object valid = call(value(), x -> null);
+    }
+}"#;
+    let errors = compare_diagnostics("null-callback", &[("Bounds.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, Bounds.A.H<?>,T,java.lang.Object,U"));
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, V,U,T,java.lang.Object"));
+    assert!(errors.contains("4 errors"), "{errors}");
+    let w = common::Workspace::new("null-callback-plain");
+    std::fs::write(w.0.join("Bounds.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&w.0).args(["-Xdiags:verbose", "Bounds.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn direct_callback_result_checks_both_the_factory_and_the_assignment() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Assignment {
+    interface H<S> {}
+    static class Raw implements H {}
+    static <X extends Comparable<String>> X text() { return null; }
+    static <X extends List<X>> X list() { return null; }
+    static <T,U extends T,V extends U> V raw(T t, Function<Raw,V> fn) { return null; }
+    void test() {
+        H value = raw(list(), x -> x);
+        H<?> wildcard = raw(list(), x -> (Raw)null);
+        Object block = raw(text(), x -> { missing(x); return 1; });
+        String incompatible = raw(list(), x -> x);
+    }
+}"#;
+    let errors = compare_diagnostics("direct-assignment", &[("Assignment.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: Assignment.Raw, V"));
+    assert!(errors.contains("compiler.misc.upper.bounds: java.lang.String,T,java.lang.Object,U"));
+    assert!(errors.contains("compiler.err.cant.resolve.location.args: kindname.method, missing"));
+    assert!(errors.contains("5 errors"), "{errors}");
+
+    let plain = source.replace("missing(x);", r#"int n="string";"#);
+    let w = common::Workspace::new("direct-assignment-plain");
+    std::fs::write(w.0.join("Assignment.java"), plain).unwrap();
+    let output = common::ravac().current_dir(&w.0).arg("Assignment.java").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    let body = text.find("String cannot be converted to int").unwrap();
+    assert!(text[body..].contains("cannot infer type-variable(s)"), "{text}");
+    assert!(text.contains("5 errors"), "{text}");
+}
+
+#[test]
+fn generic_fallback_checks_the_upper_bounds_from_other_branches() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String text(boolean flag) {
+        return use(flag ? call(any(), any(), x -> x) : "s");
+    }
+    static String capture(boolean flag) {
+        return use(switch (flag ? 0 : 1) {
+            case 0 -> (Comparable<?>) null;
+            default -> call(any(), null, x -> null);
+        });
+    }
+    static String mixed(boolean flag) {
+        return use(flag ? call(null, any(), x -> x) : flag ? 1 : "s");
+    }
+}"#;
+    let errors = compare_diagnostics("branch-upper-bounds", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("inferred.do.not.conform.to.upper.bounds").count(), 3, "{errors}");
+    compare_plain_callback_error("branch-upper-bounds-plain", source);
+    let valid = source.replace("use(Runnable x)", "use(String x)")
+        .replace("(Comparable<?>) null", "\"a\"")
+        .replace("flag ? 1 :", "flag ? \"b\" :");
+    assert!(compare_diagnostics("branch-fixed-target", &[("Test.java", &valid)], &[]).is_empty());
+}
+
+#[test]
+fn recursive_factory_in_the_other_arm_keeps_the_parent_conflict() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(value(), any(), x -> x) : value());
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-factory-sibling", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("recursive-factory-sibling-plain", source);
+}
+
+#[test]
+fn widening_a_mixed_branch_keeps_lambda_errors() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <T,U extends T,V extends U,W,Z> V call(T t, U u, Op<V,U> f) { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(CharSequence x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(job(), any(), x -> missing) : flag ? "s" : deep());
+    }
+}"#;
+    let errors = compare_diagnostics("mixed-branch-lambda", &[("Test.java", source)], &[]);
+    assert!(errors.contains("cant.resolve.location: kindname.variable, missing"), "{errors}");
+    compare_plain_callback_error("mixed-branch-lambda-plain", source);
+
+    let field = source.replace("static String test", "String test").replace("-> missing", "-> this.missing");
+    let workspace = common::Workspace::new("mixed-branch-missing-field");
+    std::fs::write(workspace.0.join("Test.java"), field).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0)
+            .args(["-XDexpectKeys=compiler.err.cant.resolve", "Test.java"]).output().unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
+
+#[test]
+fn recursive_sibling_keeps_an_unbounded_parent_fresh_only_on_the_generic_fallback() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X self() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(String[] x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(any(), any(), x -> null) : self());
+    }
+}"#;
+    let errors = compare_diagnostics("unbounded-recursive-sibling", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("unbounded-recursive-sibling-plain", source);
+    let valid = source.replace("String[] x", "Runnable x");
+    assert!(compare_diagnostics("recursive-fixed-target", &[("Test.java", &valid)], &[]).is_empty());
+}
+
+#[test]
+fn a_standalone_sibling_must_satisfy_the_recursive_factory_bound() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Comparable<X>> X comparable() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(null, null, x -> null) : flag ? "s" : deep());
+    }
+    static String other(boolean flag) {
+        return use(flag ? call(null, null, x -> null) : flag ? "s" : comparable());
+    }
+}"#;
+    let errors = compare_diagnostics("mixed-recursive-siblings", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: java.lang.Object, java.lang.String"), "{errors}");
+    compare_plain_callback_error("mixed-recursive-siblings-plain", source);
+}
+
+#[test]
+fn a_recursive_second_input_also_keeps_the_parent_pair_fresh() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X self() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(any(), self(), x -> null) : self());
+    }
+    static String other(boolean flag) {
+        return use(flag ? call(null, self(), x -> null) : self());
+    }
+}"#;
+    let errors = compare_diagnostics("second-recursive-input", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object").count(), 2, "{errors}");
+    compare_plain_callback_error("second-recursive-input-plain", source);
+}
+
+#[test]
+fn a_generic_identity_keeps_the_recursive_second_input_conflict() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static Object test(boolean flag) {
+        return id(flag ? call(any(), self(), x -> value()) : null);
+    }
+}"#;
+    let errors = compare_diagnostics("second-input-identity", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("second-input-identity-plain", source);
+}
+
+#[test]
+fn a_dependent_factory_variable_keeps_the_recursive_parent_conflict() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X extends Comparable<? super X>,Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(String[] x) { return "fixed"; }
+    static String test() {
+        return use(call(null, value(), x -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("dependent-factory-variable", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("dependent-factory-variable-plain", source);
+}
+
+#[test]
+fn a_lifted_result_inherits_its_parents_recursive_upper_bounds() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>,Y extends X> Y child(X x) { return null; }
+    interface Self<A> {}
+    static class Parent implements Self<Parent> {}
+    static class Child extends Parent {}
+    static <X extends Self<X>,Y extends X> Y recursive(X x) { return null; }
+    static <X extends Comparable<X>,Y extends X> X direct() { return null; }
+    static <T,U extends T> U choose(T t, U u) { return u; }
+    void test() {
+        choose(new Child(), recursive(null));
+        choose(null, direct());
+        choose(null, child(null));
+        choose(1, child(null));
+        choose(null, child(1));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-child-bounds", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,java.lang.Number,java.lang.Comparable<X>"), "{errors}");
+}
+
+#[test]
+fn recursive_inputs_check_the_outer_lower_bound_with_its_type_arguments() {
+    let source = r#"class Test {
+    interface Self<A> {}
+    static class Wrong implements Self<String> {}
+    static class Good implements Self<Good> {}
+    static class Child extends Good {}
+    static <X extends Self<X>, Y extends X> Y child(X x) { return null; }
+    static <X extends Self<X>> X direct(X x) { return null; }
+    static <T,U extends T> U pick(T a, U b) { return b; }
+    void test() {
+        pick(new Wrong(), child(null));
+        pick(new Wrong(), direct(null));
+        pick(new Good(), direct(null));
+        pick(new Child(), child(null));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-outer-lower", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,Test.Self<X>"), "{errors}");
+    assert!(errors.contains("incompatible.upper.bounds: X, U,T,java.lang.Object,Test.Self<X>"), "{errors}");
+}
+
+#[test]
+fn intermediate_recursive_calls_must_fit_the_outer_input() {
+    let source = r#"class Test {
+    interface Self<A> {}
+    static class Parent implements Self<Parent> {}
+    static class Left extends Parent {}
+    static class Right extends Parent {}
+    static <X extends Self<X>,Y extends X> Y child(X x) { return null; }
+    static <X extends Comparable<X>> X value(X x) { return null; }
+    static <T,U extends T> U pick(T t, U u) { return u; }
+    void test() {
+        pick(new Left(), pick(new Right(), child(null)));
+        pick(1L, pick("s", value(null)));
+        pick(new Parent(), pick(new Right(), child(null)));
+        pick((Object)null, pick("s", value(null)));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-intermediate-call", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,Test.Self<X>,X,java.lang.Object,T,U"), "{errors}");
+    assert!(errors.contains("incompatible.upper.bounds: X, U,T,java.lang.Comparable<X>,java.lang.Object,T,U"), "{errors}");
+}
+
+#[test]
+fn fixed_outer_types_leave_a_recursive_conflict_at_the_inner_call() {
+    let source = r#"class Test {
+    static <X extends Comparable<X>, Y extends X> Y child(X x) { return null; }
+    static <X extends Comparable<X>, Y extends X> X parent(X x) { return null; }
+    static <T,U extends T> U pick(T t, U u) { return u; }
+    static <T,U extends T> U lock(java.util.List<T> l, T a, U b) { return b; }
+    static <T,U extends T> U feed(T t, java.util.function.Supplier<U> f) { return f.get(); }
+    void test(java.util.List<Object> objects) {
+        lock(objects, 1L, pick(null, pick(1, child(null))));
+        feed(null, () -> pick(1, pick(new Object(), parent(null))));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-fixed-outer", &[("Test.java", source)], &[]);
+    assert!(errors.contains("Test.java:9:34: compiler.err.cant.apply.symbol"), "{errors}");
+    assert!(errors.contains("1 error"), "{errors}");
+}
+
+#[test]
+fn saved_branches_keep_wildcard_intersection_failures() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static void pick(Object x) {}
+    static void pick(Comparable<?> x) {}
+    void test(boolean flag) {
+        pick(first(flag ? value() : null, null));
+        pick(first(null, switch (flag ? 1 : 0) { case 0 -> null; default -> value(); }));
+    }
+}"#;
+    let errors = compare_diagnostics("saved-wildcard-branches", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds: X").count(), 2, "{errors}");
+    compare_plain_callback_error("saved-wildcard-branches-plain", source);
+}
+
+#[test]
+fn wildcard_intersections_follow_the_selected_varargs_arity() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T series(T... ts) { return null; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test(boolean flag) {
+        pick(series(value()));
+        pick(series(new Integer[0]));
+        pick(series(value(), "s"));
+    }
+}"#;
+    let errors = compare_diagnostics("wildcard-varargs-arity", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds: X").count(), 2, "{errors}");
+    compare_plain_callback_error("wildcard-varargs-arity-plain", source);
+}
+
+#[test]
+fn lambda_results_constrain_wildcard_intersections_before_rejection() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T fixed(T a, java.util.function.Function<String,T> f) { return a; }
+    @SafeVarargs static <T> T tail(T a, java.util.function.Function<String,T>... fs) { return a; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test() {
+        pick(fixed(value(), s -> 1));
+        pick(tail(value(), s -> 1, s -> 1));
+        pick(tail(value(), s -> null));
+    }
+}"#;
+    let errors = compare_diagnostics("wildcard-varargs-lambda", &[("Test.java", source)], &[]);
+    assert!(errors.contains("Test.java:10:13: compiler.err.cant.apply.symbol"), "{errors}");
+    assert!(errors.contains("1 error"), "{errors}");
+    compare_plain_callback_error("wildcard-varargs-lambda-plain", source);
+}
+
+#[test]
+fn a_supplier_result_must_fit_the_selected_overload_in_each_branch() {
+    let source = r#"import java.util.function.*;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Number o) { return "Number"; }
+    static String test(boolean flag) {
+        return pick(flag ? get(() -> first(map(value(), x -> x), 1)) : null);
+    }
+    static String second(int i) {
+        return pick(switch (i) { case 0 -> get(() -> first(map(value(), x -> x), 1)); default -> null; });
+    }
+    static String direct() {
+        return pick(get(() -> first(map(value(), x -> x), 1)));
+    }
+}
+"#;
+    compare_diagnostics("selected-supplier", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("selected-supplier-plain", source);
+}
+
+#[test]
+fn a_null_lambda_result_leaves_the_recursive_varargs_input_open() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T fixed(T a, java.util.function.Function<String,T> f) { return a; }
+    @SafeVarargs static <T> T tail(T a, java.util.function.Function<String,T>... fs) { return a; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test() {
+        pick(fixed(value(), s -> 1));
+        pick(tail(value(), s -> 1));
+        pick(tail(value(), s -> 1, s -> 1));
+        pick(tail(value(), s -> null));
+    }
+}
+"#;
+    compare_diagnostics("varargs-lambda-null", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("varargs-lambda-null-plain", source);
+}
+
+#[test]
+fn failed_wildcard_selection_reports_each_nested_invocation_once() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T series(T... ts) { return null; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test(boolean flag) {
+        pick(series(flag ? value() : null, null));
+        pick(series(flag ? value() : null, flag ? value() : null));
+        pick(series(switch (flag ? 1 : 0) { case 0 -> value(); default -> null; }, null));
+    }
+}
+"#;
+    compare_diagnostics("nested-wildcard-branches", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("nested-wildcard-branches-plain", source);
+}
+
+#[test]
+fn recursive_lambda_results_keep_the_enclosing_calls_bounds() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(java.util.function.Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <T> void take(T[]... xs) {}
+    static <T> void pair(T[] a, T[] b) {}
+    @SafeVarargs static <T> T pick(T[]... xs) { return null; }
+    Integer targeted() { return pick(array(s -> value()), null); }
+    void test() {
+        take(array(s -> value()), null);
+        pair(array(s -> value()), null);
+        Object o = pick(array(s -> value()), null);
+        var v = pick(array(s -> value()), null);
+        take(array(s -> 1), null);
+        take(array(s -> Test.<Integer>value()), null);
+    }
+}
+"#;
+    compare_diagnostics("recursive-array-result", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-array-result-plain", source);
+}
+
+#[test]
+fn a_supplier_in_one_arm_preserves_the_other_arms_invocation_diagnostic() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends CharSequence & Comparable<X>> X word() { return null; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] pair(Supplier<T> s, T[] x, List<T> y) { return x; }
+    static void check(Number[] xs) {}
+    void test(boolean flag, List<Number> list) {
+        check(flag ? array(() -> list.get(0)) : pair(() -> null, flag ? array(() -> word()) : null, list));
+    }
+}
+"#;
+    for (case, first) in [("null", "null"), ("get", "list.get(0)")] {
+        let test = source.replace("pair(() -> null", &format!("pair(() -> {first}"));
+        compare_diagnostics(&format!("supplier-arm-bounds-{case}"), &[("Test.java", &test)], &[]);
+        compare_plain_callback_error(&format!("supplier-arm-bounds-plain-{case}"), &test);
+    }
+}
+
+#[test]
+fn array_conflict_keeps_independent_branch_errors_in_attribution_order() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] lock(T[] x, List<T> list) { return x; }
+    static <T> T[] pair(Supplier<T> f, T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Number> list) {
+        pair(() -> { missing(); return null; }, flag ? array(() -> value()) : null, list);
+        pair(() -> missing(), flag ? array(() -> value()) : null, list);
+        lock(missing ? array(() -> value()) : null, list);
+        lock(1 ? array(() -> value()) : null, list);
+        lock(flag ? array(() -> { missing(); return value(); }) : null, list);
+    }
+}
+"#;
+    compare_plain_callback_error("array-conflict-independent-errors", source);
+}
+
+#[test]
+fn sibling_results_do_not_rescue_a_recursive_array_conflict() {
+    let source = r#"import java.util.List;
+import java.util.function.*;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] lock(Function<String,T> f, T[] x, List<T> list) { return x; }
+    static <T> T[] get(Supplier<T> f, T[] x, List<T> list) { return x; }
+    static <T> T[] pair(T t, T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Number> list) {
+        pair(1, flag ? array(() -> req(null)) : null, list);
+        get(() -> value(), flag ? array(() -> value()) : null, list);
+        lock(s -> s.length(), flag ? array(() -> value()) : null, list);
+        get(() -> 1, flag ? array(() -> req(null)) : null, list);
+    }
+}
+"#;
+    compare_diagnostics("array-sibling-lambda", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("array-sibling-lambda-plain", source);
+    // An unresolved sibling must not be obscured by the recovered list mismatch.
+    let missing = source.replace("pair(1, flag ? array(() -> req(null))", "pair(missing, flag ? array(() -> value())");
+    compare_plain_callback_error("array-sibling-unresolved", &missing);
+}
+
+#[test]
+fn recursive_array_results_inherit_the_wildcard_upper_bound() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] hold(T[] x, List<? super T> list) { return x; }
+    void test(boolean flag, List<Number> numbers, List<Runnable> tasks) {
+        hold(flag ? array(() -> req(null)) : null, numbers);
+        hold(flag ? array(() -> req(null)) : null, tasks);
+        hold(flag ? array(() -> req(1)) : null, numbers);
+    }
+}
+"#;
+    compare_diagnostics("recursive-array-super", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-array-super-plain", source);
+    let short = source.replace("flag", "b").replace("array(", "s(");
+    compare_plain_callback_error("recursive-array-super-short", &short);
+    let independent = source
+        .replace("flag ? array(() -> req(null)) : null, numbers", "missing ? array(() -> req(null)) : null, numbers")
+        .replace("flag ? array(() -> req(null)) : null, tasks", "1 ? array(() -> req(null)) : null, tasks")
+        .replace("req(1)", "{ missing(); return req(null); }");
+    compare_plain_callback_error("recursive-array-super-independent", &independent);
+}
+
+#[test]
+fn object_list_does_not_mask_recursive_bounds_on_array_callbacks() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    @SafeVarargs static <A> A[] map(java.util.function.Function<String,A> f, A... xs) { return xs; }
+    static <I> I id(I x) { return x; }
+    static <I> List<I> box(I x) { return null; }
+    static <J> J inner(J x) { return x; }
+    static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Object> objects) {
+        hold(1, flag ? array(() -> value()) : null, objects);
+        hold(1, flag ? array(() -> req(null)) : null, objects);
+        hold(1, flag ? map(s -> value()) : null, objects);
+        hold(1, flag ? map(s -> req(null)) : null, objects);
+        hold(1, flag ? map(s -> req(1)) : null, objects);
+        hold(id(1), flag ? array(() -> value()) : null, objects);
+        hold(id(1), flag ? array(() -> req(null)) : null, objects);
+        hold(id(id(1)), flag ? array(() -> value()) : null, objects);
+        hold(id(id(id(1))), flag ? array(() -> req(null)) : null, objects);
+        hold(id(inner(1)), flag ? map(s -> req(null)) : null, objects);
+        hold(id(inner(1)), flag ? map(s -> value()) : null, objects);
+        hold(req(1), flag ? array(() -> req(null)) : null, objects);
+        hold(req(1), flag ? map(s -> req(null)) : null, objects);
+        hold(req(1), flag ? map(s -> value()) : null, objects);
+        hold(id(value()), flag ? array(() -> 1) : null, objects);
+        hold(id(value()), flag ? array(() -> value()) : null, objects);
+        hold(id(1), flag ? map(s -> value()) : null, objects);
+        hold(id(1), flag ? map(s -> req(null)) : null, objects);
+        hold(id(1), flag ? map(s -> req(1)) : null, objects);
+        hold(1, missing ? map(s -> value()) : null, objects);
+        hold(1, flag ? map(s -> { missing(); return value(); }) : null, objects);
+    }
+}
+"#;
+    compare_diagnostics("object-list-array-callback", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("object-list-array-callback-plain", source);
+    // A method returning List<I> does not forward I as the array element.
+    let boxed = source.replace("hold(id(1), flag ? map", "hold(box(1), flag ? map");
+    compare_diagnostics("object-list-boxed-sibling", &[("Test.java", &boxed)], &[]);
+}
+
+#[test]
+fn invariant_array_target_conflicts_with_recursive_sibling() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <I> I id(I x) { return x; }
+    static <A> A[] make(Supplier<A> f) { return null; }
+    static <A> A[] map(java.util.function.Function<String,A> f) { return null; }
+    static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
+    static class Numbers<U> extends java.util.ArrayList<Number> {}
+    static class Integers<U> extends java.util.ArrayList<Integer> {}
+    double s;
+    void test(boolean flag, List<Number> numbers, List<Integer> integers,
+              Numbers<Integer> fixedNumbers, Integers<Number> fixedIntegers, List<Object> objects) {
+        hold(value(), flag ? make(() -> 1) : null, numbers);
+        hold(id(value()), flag ? make(() -> 1) : null, numbers);
+        hold(id(value()), flag ? make(() -> 1) : null, integers);
+        hold(id(value()), flag ? make(() -> 1) : null, fixedNumbers);
+        hold(id(value()), flag ? make(() -> 1) : null, fixedIntegers);
+        hold(value(), flag ? make(() -> 1) : null, objects);
+        hold(value(), flag ? make(() -> "value") : null, objects);
+        hold(value(), flag ? make(() -> null) : null, objects);
+        hold(value(), flag ? map(s -> 1) : null, objects);
+        hold(value(), flag ? map(s -> s) : null, objects);
+        hold(value(), flag ? map(s -> null) : null, objects);
+    }
+}
+"#;
+    compare_diagnostics("recursive-sibling-array-target", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-sibling-array-target-plain", source);
 }

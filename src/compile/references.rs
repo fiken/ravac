@@ -1326,8 +1326,13 @@ impl<'a> Context<'a, '_> {
         if self.probing_types || self.diagnostics.is_none() {
             return;
         }
+        self.check_untyped_lambda_body(lambda, inputs);
+    }
+
+    pub(super) fn check_untyped_lambda_body(&mut self, lambda: &Lambda, inputs: &[Type]) -> bool {
         let mut errors = vec![];
-        let mut pool = Pool::default();
+        let plain = self.diagnostics.is_none();
+        let mut pool = if plain { Pool::emitting() } else { Pool::default() };
         // A recovery descriptor has no return constraint and permits any thrown exception.
         let mut method = lambda_method(
             "<lambda>".into(),
@@ -1341,7 +1346,9 @@ impl<'a> Context<'a, '_> {
         probe.trace_resolution = self.trace_resolution;
         probe.lexical_method = self.lexical_method;
         probe.probing_types = false;
-        probe.diagnostics = Some(&mut errors);
+        if !plain {
+            probe.diagnostics = Some(&mut errors);
+        }
         probe.capture_context = CaptureKind::Lambda;
         probe.lambda_site = Some(lambda.offset);
         let inputs = if lambda.explicit_types.is_empty() {
@@ -1365,18 +1372,30 @@ impl<'a> Context<'a, '_> {
                 probe.mark_erroneous_local(index);
             }
         }
-        match &lambda.body {
+        let checked = match &lambda.body {
             LambdaBody::Value(body) => {
                 let _ = probe.check_erroneous_initializer(&body.expr);
+                true
             }
-            LambdaBody::Block(stmts) => {
-                let _ = probe.block(stmts);
-            }
+            LambdaBody::Block(stmts) => probe.block(stmts).is_ok(),
+        };
+        if let Some(out) = self.diagnostics.as_deref_mut() {
+            out.append(&mut errors);
         }
-        self.diagnostics.as_deref_mut().unwrap().append(&mut errors);
+        checked
     }
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
+        self.lambda_with_array(lambda, target, argument, None)
+    }
+
+    pub(super) fn lambda_with_array(
+        &mut self,
+        lambda: &Lambda,
+        target: &Type,
+        argument: bool,
+        site: Option<std::num::NonZeroUsize>,
+    ) -> Result<()> {
         if self.report_functional_target(target, lambda.offset, None)? {
             if !self.classes.erroneous_type(target)? {
                 self.recover_lambda_body(lambda, &[]);
@@ -1810,6 +1829,7 @@ impl<'a> Context<'a, '_> {
         inner.captured_variables = captured_variables;
         inner.captured_names = captured_names;
         inner.lambda_site = Some(lambda.offset);
+        inner.fresh_array_site = site;
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.defer_lambda_accesses();
         inner.lambda_argument = argument;
@@ -1845,6 +1865,9 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.probing_types = self.probing_types;
+        if self.branch_call_errors.is_some() {
+            inner.branch_call_errors = Some(Vec::new());
+        }
         inner.recover_ambiguous_calls = self.recover_ambiguous_calls;
         inner.trace_resolution = self.trace_resolution;
         inner.before_super = self.before_super;
@@ -1995,6 +2018,9 @@ impl<'a> Context<'a, '_> {
         }
         inner.finish_record_region(record_scope, false)?;
         inner.finish_lambda_accesses(0);
+        if let (Some(outer), Some(errors)) = (&mut self.branch_call_errors, inner.branch_call_errors.take()) {
+            outer.extend(errors);
+        }
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
             errors.append(uncaught);
         }
@@ -2443,6 +2469,15 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
+            // A zero-argument generic declaration may itself have an
+            // unsolvable dependency between its recursive upper bounds.
+            // Keep the failed candidate for the reference diagnostic.
+            if args.is_empty() && method.params.is_empty() && !constructor
+                && !method.fixed_parameters && method.generic()
+            {
+                method.driver_inapplicable =
+                    infer::unsolvable_bounds(self, &method, Some(receiver), &[]);
+            }
             if constructor && method.result == Type::Void {
                 method.result = owner_type.clone();
             }
@@ -2451,7 +2486,8 @@ impl<'a> Context<'a, '_> {
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for method in &candidates {
-                if let Some(params) = method.parameters_for(args.len(), expand)?
+                if method.driver_inapplicable.is_none()
+                    && let Some(params) = method.parameters_for(args.len(), expand)?
                     && self.compatible(args, &params, loose)?
                     && (super_target.is_some()
                         || constructor
@@ -2588,6 +2624,32 @@ impl<'a> Context<'a, '_> {
             ReferenceSearch::Inaccessible(reason) => return ReferenceError::Invalid(reason),
             ReferenceSearch::Failed(candidates) => candidates,
         };
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && args.is_empty() && let [method] = candidates.as_slice()
+            && method.driver_inapplicable.is_some()
+            && let Some(bounds) = infer::plain_reference_failure(self, method, Some(receiver), &[])
+        {
+            let kind = crate::messages::kind(false, "method");
+            let empty = msg!("compiler.misc.no.args");
+            let owner = crate::diagnostics::TypePrinter::new(self.classes).simple()
+                .class_name(&method.owner.name);
+            let detail = msg!("compiler.misc.cant.apply.symbol", kind, method.name, empty, empty,
+                crate::messages::kind(false, method.owner.diagnostic_kind()), owner, bounds.reason);
+            let reference = msg!("compiler.misc.invalid.mref", kind, detail);
+            let mut text = msg!("compiler.err.prob.found.req", reference);
+            text.push_str(&bounds.suffix);
+            return ReferenceError::Plain(text);
+        }
+        let raw_qualifier = owner_type != receiver && matches!(owner_type, Type::Object(_));
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && !args.is_empty() && explicit.is_none()
+            && let [method] = candidates.as_slice()
+            && let Some(message) = infer::plain_descriptor_failure(
+                self, method, receiver, raw_qualifier, args, shown, None,
+            )
+        {
+            return ReferenceError::Plain(message);
+        }
         // Build diagnostics only where they can be reported. Skip probes.
         if self.diagnostics.is_none()
             && (explicit.is_none() || self.probing_types || !self.pool.emitting)
@@ -2633,6 +2695,7 @@ impl<'a> Context<'a, '_> {
             .collect();
         match self.reference_inapplicable(
             (owner, receiver),
+            raw_qualifier,
             &candidates,
             (name, explicit),
             &captured,
@@ -2651,6 +2714,72 @@ impl<'a> Context<'a, '_> {
             },
             _ => fallback(),
         }
+    }
+
+    // An implicit lambda is checked after applicability. A failed
+    // reference in its result is an argument error of that inference.
+    pub(super) fn report_returned_reference(
+        &mut self,
+        outer: &calls::Candidate<'a>,
+        lambda: &Lambda,
+        target: &Type,
+        first_error: usize,
+        paren: usize,
+    ) -> bool {
+        let result = match &lambda.body {
+            LambdaBody::Value(value) => value,
+            LambdaBody::Block(body) => {
+                let [stmt] = body.as_slice() else { return false };
+                let Stmt::Return { value: Some(value), .. } = &stmt.kind else { return false };
+                value
+            }
+        };
+        let Expr::MethodReference(base, name, offset, None) = &result.expr else { return false };
+        let Some((vars, _)) = outer.binary_signature.as_deref().and_then(crate::signature::formals)
+            else { return false };
+        let variables = vars.into_iter().map(|(n, _)| n).collect::<Vec<_>>().join(",");
+        if let Some(errors) = self.diagnostics.as_deref_mut() {
+            let [error] = &mut errors[first_error..] else { return false };
+            let BodyError::TargetMismatch { site, reason, .. } = &error.kind else { return false };
+            if *site != lambda.offset || error.offset != *offset
+                || !reason.starts_with(concat!(
+                    "(compiler.misc.incompatible.ret.type.in.lambda: ",
+                    "(compiler.misc.invalid.mref: kindname.method,",
+                ))
+            {
+                return false;
+            }
+            error.offset = paren;
+            error.kind = BodyError::Inference(format!(
+                "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, {reason})"
+            ), String::new());
+            return true;
+        }
+        if !self.pool.emitting || self.classes.plain_failure.borrow().is_some() {
+            return false;
+        }
+        let Ok((_, inputs, result)) = self.functional_signature(target) else { return false };
+        let Ok((_, args, _)) = self.functional_signature(&result) else { return false };
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        for (n, ty) in lambda.params.iter().zip(&inputs) {
+            if probe.declare(n, ty).is_err() {
+                return false;
+            }
+        }
+        let Some(found) = probe.reference_candidates(base, name) else { return false };
+        let [method] = found.methods.as_slice() else { return false };
+        if !found.accessible || method.generic() || method.flags & VARARGS != 0
+            || found.qualified != (method.flags & STATIC != 0) || args.len() != method.params.len()
+        {
+            return false;
+        }
+        let caller = crate::diagnostics::where_clauses::Declaration(outer.owner, Some(outer.method));
+        let Some(message) = infer::plain_descriptor_failure(
+            self, method, &found.receiver, false, &args, &args, Some((caller, &variables)),
+        ) else { return false };
+        self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+        true
     }
 
     /// Methods reachable by a reference regardless of arity, with the receiver type and whether the

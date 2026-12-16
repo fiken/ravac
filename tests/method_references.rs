@@ -1385,3 +1385,119 @@ fn unbound_signature_polymorphic_references_report_descriptor_arity() {
         &[],
     );
 }
+
+#[test]
+fn raw_unbound_reference_reports_erased_parameters_but_captured_mismatch() {
+    let errors = compare_diagnostics(
+        "raw-unbound-reference",
+        &[("Test.java", r#"import java.util.function.BiFunction;
+class Test<T> {
+    interface A<X> { Object m(A<? super X> other); }
+    BiFunction<A<? super T>, A<? super T>, Object> raw = A::m;
+    BiFunction<A<Integer>, A<String>, Object> typed = A<Integer>::m;
+}
+"#)],
+        &[],
+    );
+    assert!(errors.contains("kindname.method, m, Test.A, Test.A<? super T>"));
+    assert!(errors.contains("kindname.method, m, Test.A<? super java.lang.Integer>"));
+    assert!(errors.contains("compiler.misc.type.captureof"));
+}
+
+#[test]
+fn linked_reference_equalities_name_the_declared_lower_bound() {
+    compare_diagnostics(
+        "mref-linked-equalities",
+        &[("Main.java", r#"import java.util.List;
+import java.util.function.*;
+class Main {
+    static <S extends U, U> List<S> f(List<S> a, List<U> b) { return a; }
+    <U, S extends U> List<S> g(List<U> a, List<S> b) { return b; }
+    static <S extends U, U extends Number> void bounded(List<S> a, List<U> b) {}
+    <T> void test(List<String> s, List<Integer> i, List<Number> n) {
+        BinaryOperator<List<? super T>> captures = Main::f;
+        BiFunction<List<Integer>, List<String>, Object> bound = this::g;
+        BiFunction<List<Integer>, List<Number>, Object> valid = Main::f;
+        f(s, i);
+        bounded(s, n);
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn plain_method_reference_errors_show_descriptor_and_capture_origins() {
+    let source = r#"import java.util.function.*;
+interface Join<T> {
+    default Join<T> next(Join<? super T> other) { return this; }
+    static <U> Join<U> pair(Join<U> a, Join<? super U> b) { return a; }
+    static <S extends U, U> Join<S> link(Join<S> a, Join<U> b) { return a; }
+    static <S> void fixed(Join<S> a, Join<String> b) {}
+    static <S> void both(Join<S> a, Join<S> b) {}
+    static <U extends Number> void lower(Join<? super U> a) {}
+}
+class Plain {
+    <T extends P, P> void test() {
+        BinaryOperator<Consumer<? super T>> a = Consumer::andThen;
+        BinaryOperator<Join<? super T>> b = Join::next;
+        BinaryOperator<Join<? super T>> c = Join::pair;
+        BinaryOperator<Join<? super T>> d = Join::link;
+        BinaryOperator<Join<T>> ok = Join::link;
+        BiConsumer<Join<Integer>, Join<String>> raw = Join::next;
+        BiConsumer<Join<Integer>, Join<String>> typed = Join<Integer>::next;
+        BiConsumer<Join<Integer>, Join<?>> fixed = Join::fixed;
+        BiConsumer<Join<Integer>, String> wrong = Join::both;
+        Consumer<Join<? extends T>> bounds = Join::lower;
+    }
+}"#;
+    compare_plain_reference_errors("mref-descriptor-captures", source);
+}
+
+#[test]
+fn implicit_lambda_reference_failure_is_reported_at_the_generic_call() {
+    let source = r#"import java.util.function.*;
+class Holder<T> {
+    <U> void apply(Function<T, Consumer<U>> fn) {}
+}
+class Box<U> {
+    void set(String value) {}
+    void accept(U value) {}
+}
+class Item {
+    <U> void capture(Function<Box<?>, Consumer<U>> fn) {}
+    <U extends Comparable<U>> void bound(Function<Box<U>, Consumer<Integer>> fn) {}
+    <U extends Comparable<U>> void fresh(Function<Box<String>, Consumer<U>> fn) {}
+    <U> void assign(Function<Box<U>, Consumer<U>> fn) {}
+    void set(String value) {}
+    static void label(String value) {}
+    void all(Object value) {}
+    void test() {
+        new Holder<Item>().apply(item -> item::set);
+        new Holder<Item>().apply(item -> { return item::set; });
+        new Holder<Item>().apply(item -> Item::label);
+        new Holder<Item>().apply(item -> item::all);
+        new Holder<Item>().apply((Item item) -> item::set);
+        assign(item -> item::set);
+        capture(item -> item::accept);
+        fresh(item -> item::set);
+        bound(item -> item::accept);
+    }
+}"#;
+    compare_diagnostics("mref-lambda-inference", &[("Plain.java", source)], &[]);
+    compare_plain_reference_errors("mref-lambda-inference", source);
+}
+
+fn compare_plain_reference_errors(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    fs::write(workspace.0.join("Plain.java"), source).unwrap();
+    for flags in [&[][..], &["-Xdiags:verbose"]] {
+        let run = |mut compiler: std::process::Command| {
+            let output = compiler.current_dir(&workspace.0).args(flags)
+                .arg("Plain.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(run(ravac()), run(jdk("javac")));
+    }
+}

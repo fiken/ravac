@@ -104,6 +104,82 @@ fn compiled_annotations(name: &str, source: &str, kinds: &[&str]) -> [Vec<String
 }
 
 #[test]
+fn type_parameter_indices_are_not_limited_by_the_annotation_encoding() {
+    let mut params: Vec<_> = (0..260).map(|i| format!("T{i}")).collect();
+    params[256] = "@A T256".into();
+    params[259] = "T259 extends @A CharSequence".into();
+    let params = params.join(", ");
+    let mut args = vec!["String"; 260];
+    args[2] = "@A String";
+    args[258] = "@A String";
+    let args = args.join(", ");
+    let source = format!(r#"package demo;
+import java.lang.annotation.*;
+@Target({{ElementType.TYPE_PARAMETER, ElementType.TYPE_USE}}) @interface A {{}}
+public class Main<{params}> {{
+    static <{params}> T259 last(T259 value) {{ return value; }}
+    Main<{args}> field;
+    static String value() {{ return Main.<{args}>last("ok"); }}
+}}"#);
+    let kinds = ["CLASS_TYPE_PARAMETER", "METHOD_TYPE_PARAMETER", "FIELD", "METHOD_INVOCATION_TYPE_ARGUMENT"];
+    let [expected, actual] = compiled_annotations("wide-parameter-indices", &source, &kinds);
+    assert_eq!(actual, expected);
+    assert_eq!(expected.len(), 8);
+}
+
+// Compare offsets as well as type indices, inspecting only Main even when
+// the bounds introduce hundreds of other class files.
+fn check_main_annotations(name: &str, source: &str, count: usize) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    let annotations = |name: &str, mut compiler: std::process::Command| {
+        let out = workspace.0.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        let listing = success(jdk("javap").args(["-v", "-cp"]).arg(out).arg("Main"));
+        String::from_utf8(listing.stdout).unwrap().lines()
+            .filter_map(|line| line.split_once("(): ").map(|(_, rest)| rest.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let expected = annotations("javac", jdk("javac"));
+    assert_eq!(annotations("ravac", ravac()), expected);
+    assert_eq!(expected.len(), count);
+}
+
+#[test]
+fn intersection_bounds_can_exceed_a_byte() {
+    let interfaces: String = (0..258).map(|i| format!("interface I{i} {{}}\n")).collect();
+    let mut bounds: Vec<_> = (0..258).map(|i| format!("I{i}")).collect();
+    bounds[257] = "@A I257".into();
+    let bounds = bounds.join(" & ");
+    let source = format!(r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {{}}
+{interfaces}
+class Main<T extends {bounds}> {{
+    static Object cast(Object value) {{ return ({bounds}) value; }}
+}}"#);
+    check_main_annotations("wide-bound-indices", &source, 2);
+}
+
+#[test]
+fn intersection_annotations_share_the_outer_cast_offset() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+interface I {}
+interface J {}
+interface K extends I {}
+class Main {
+    static Object ordinary(Object x) { return (@A I & @A J) x; }
+    static J converted(Object x) { return (@A I & @A J) x; }
+    static Object redundant(Object x) { return (@A I & @A K) x; }
+    static Object lambda() { return (@A Runnable & @A I) () -> {}; }
+    static Object reference() { return (@A Runnable & @A I) Main::run; }
+    static void run() {}
+}"#;
+    check_main_annotations("intersection-cast-offset", source, 10);
+}
+
+#[test]
 fn pattern_annotations_end_at_the_short_circuit_branch() {
     let [javac, ravac] = compiled_annotations(
         "pattern-annotation-scope",
@@ -712,4 +788,141 @@ public class X {
         &[("p/NN.java", annotation), ("p/Lib.java", library), ("X.java", source)],
         &[],
     );
+}
+
+#[test]
+fn method_invocation_type_arguments_follow_erased_reads() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface B {}
+class Main {
+    static <X> X id(X x) { return x; }
+    <X> X inst(X x) { return x; }
+    static Main receiver() { return null; }
+
+    Object raw() { return Main.<@A String>id("s"); }
+    String cast() { return receiver().<@A String>inst("s"); }
+    String nested() { return Main.<@A String>id(Main.<@A String>id("s")); }
+    Object mixed() { return Main.<@A @B Main>id(receiver()).<@A String>inst("s"); }
+}"#;
+    check_main_annotations("invocation-type-arguments", source, 7);
+}
+
+#[test]
+fn copied_finally_uses_the_last_instruction_and_catch_sites() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void sink(Object x) {}
+    static void method(boolean early) {
+        try {
+            if (early) return;
+            sink(new @A Object());
+        } finally {
+            try { sink(new @A Object()); }
+            catch (@A RuntimeException ex) {}
+        }
+    }
+}"#;
+    check_main_annotations("finally-annotation-sites", source, 3);
+}
+
+#[test]
+fn finally_locals_combine_ranges_and_retain_declaration_order() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void sink(Object x) {}
+    { @A String s = ""; sink(s); sink(new @A Object()); }
+    Main() { @A String s = ""; sink(s); sink(new @A Object()); }
+
+    static void method() {
+        try {
+            sink(new @A Object());
+        } catch (@A RuntimeException e) {
+            sink(e);
+        } finally {
+            @A String s = "", t = "";
+            @A String @A [] array = null;
+            sink(s); sink(t); sink(array);
+        }
+    }
+}"#;
+    check_main_annotations("finally-local-ranges", source, 10);
+}
+
+#[test]
+fn catch_targets_match_the_compressed_exception_table() {
+    let source = r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class Main {
+    static void work() {}
+    static void split(boolean early) {
+        try {
+            if (early) return;
+            work();
+        } catch (@A RuntimeException | @A Error ex) {
+            work();
+        } finally {
+            work();
+        }
+    }
+    static void compressed(boolean early) {
+        try {
+            try { if (early) return; work(); }
+            finally { work(); }
+            work();
+        } catch (@A RuntimeException ex) { work(); }
+    }
+    static void nested() {
+        try {
+            try { work(); } catch (RuntimeException inner) { work(); }
+        } catch (@A RuntimeException outer) { work(); }
+    }
+}"#;
+    check_main_annotations("catch-table-annotations", source, 4);
+}
+
+#[test]
+fn annotated_catch_does_not_leave_an_empty_handler_after_return() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+public class Main {
+    static int calls;
+    static void work() { calls++; }
+    static void call(boolean early) {
+        try {
+            work();
+            if (early) return;
+        } catch (@A RuntimeException ex) { work(); }
+        finally { work(); }
+    }
+    public static void main(String[] args) {
+        call(true);
+        call(false);
+        System.out.println(calls);
+    }
+}"#;
+    assert_eq!(compare_program("annotated-catch-empty-range", source), b"4\n");
+}
+
+#[test]
+fn annotated_catch_with_no_protected_instructions_has_no_target() {
+    // javac 21 and 25 assert in fillExceptionParameterPositions on this source.
+    let ws = Workspace::new("empty-annotated-handler");
+    let file = ws.0.join("Main.java");
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+public class Main {
+    public static void main(String[] args) {
+        try { return; }
+        catch (@A Error ex) { throw ex; }
+        finally { System.out.println("done"); }
+    }
+}"#;
+    std::fs::write(&file, source).unwrap();
+    success(ravac().arg("-d").arg(&ws.0).arg(&file));
+    assert_eq!(common::execute(&ws.0).stdout, b"done\n");
 }

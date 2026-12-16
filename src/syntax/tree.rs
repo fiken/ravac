@@ -418,7 +418,7 @@ impl Class {
             .is_some_and(|s| s.implicit_class)
     }
 
-    pub(crate) fn erroneous_formals(&self, method: Option<&Method>) -> &[u8] {
+    pub(crate) fn erroneous_formals(&self, method: Option<&Method>) -> &[usize] {
         let Some(source) = self
             .source
             .as_ref()

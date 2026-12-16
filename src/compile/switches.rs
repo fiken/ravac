@@ -1762,10 +1762,7 @@ impl Context<'_, '_> {
     /// its own type, so an erased read is cast to that type and not to the switch's.
     fn yielded_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         let expr = &value.expr;
-        let saved = std::mem::replace(&mut self.assignment_value_site, expr.member_offset());
-        let actual = self.target_expr(expr, ty);
-        self.assignment_value_site = saved;
-        let actual = actual?;
+        let actual = self.target_expr(expr, ty)?;
         self.coerce_own_read(expr)?;
         let actual = types::capture_value(self.classes, actual, expr);
         self.convert_assignment_at(&actual, ty, expr, value.offset)
@@ -2756,12 +2753,20 @@ impl Context<'_, '_> {
         } else {
             (Some(self.prepare_enum_map(switch)?), None)
         };
+        let scoped = self.scoped_locals.len();
+        let yields = self.yields.len();
+        let breaks = self.breaks.len();
         let result = self.switch_body_with_map(switch, context, map);
-        // Callers release the operands they hold before they look at the error.
-        if result.is_err()
-            && let Some(held) = held
-        {
-            self.code.restore_held(held);
+        if result.is_err() {
+            // Overload resolution may retry the argument in a fresh code buffer.
+            // Discard local ranges and jump targets belonging to the failed attempt.
+            self.scoped_locals.truncate(scoped);
+            self.yields.truncate(yields);
+            self.breaks.truncate(breaks);
+            // Callers release the operands they hold before they look at the error.
+            if let Some(held) = held {
+                self.code.restore_held(held);
+            }
         }
         self.truncate_locals(scope);
         result

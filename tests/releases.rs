@@ -403,3 +403,51 @@ fn release_nine_reads_signatures_in_jdk_eleven_layout() {
             .args(["--release", "9", "-d", "ours", "Use.java"]),
     );
 }
+
+#[test]
+fn preview_api_uses_mark_the_files_in_scope_when_the_use_is_checked() {
+    let release = common::javac_major();
+    let api = match release {
+        21 => "StringTemplate",
+        25 => "StableValue<?>",
+        _ => return,
+    };
+    let w = Workspace::new("preview-api-stages");
+    for (case, source, before) in [
+        ("member", "API x;", u16::MAX),
+        ("local", "static { @SuppressWarnings(\"preview\") API x = null; }", 0),
+        ("lambda", "Runnable r = () -> { @SuppressWarnings(\"preview\") API x = null; };", 0),
+        ("inner", "void run() { class Local { API field; } }", 0),
+        ("inner-field", "void run() { class Local { @SuppressWarnings(\"preview\") API field; } }", 0),
+    ] {
+        let text = format!("class Before {{}} class Test {{ {} }} class After {{}}", source.replace("API", api));
+        fs::write(w.0.join("Test.java"), text).unwrap();
+        let compile = |mut compiler: Command, out: &str| {
+            let output = success(compiler.current_dir(&w.0)
+                .args(["--enable-preview", "--release", &release.to_string(), "-Xlint:preview",
+                    "-XDrawDiagnostics", "-d", out, "Test.java"]));
+            for (name, minor) in [("Before", before), ("Test", u16::MAX), ("After", u16::MAX)] {
+                let bytes = fs::read(w.0.join(out).join(format!("{name}.class"))).unwrap();
+                assert_eq!(bytes[4..6], minor.to_be_bytes(), "{case} {out} {name}");
+            }
+            output.stderr
+        };
+        assert_eq!(compile(jdk("javac"), "reference"), compile(common::ravac(), "ours"), "{case}");
+    }
+}
+
+#[test]
+fn preview_api_method_flags_are_read_from_the_current_platform() {
+    let (release, source) = match common::javac_major() {
+        21 => ("21", "class T { boolean f(Class<?> c) { return c.isUnnamedClass(); } }"),
+        25 => ("25", "class T { Object f(javax.crypto.EncryptedPrivateKeyInfo i) throws Exception { return i.getKey(new char[0]); } }"),
+        _ => return,
+    };
+    let files = [("T.java", source)];
+    for extra in [vec![], vec!["--enable-preview"]] {
+        let mut flags = vec!["--release", release, "-Xlint:preview"];
+        flags.extend(extra);
+        let errors = common::compare_diagnostics("preview-api-method", &files, &flags);
+        assert!(errors.contains("is.preview"), "{errors}");
+    }
+}

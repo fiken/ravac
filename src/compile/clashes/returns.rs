@@ -483,10 +483,14 @@ impl Inheritance<'_> {
             {
                 continue;
             }
+            // Substituting an interface's type arguments can give distinct
+            // overloads the same signature, even within one source interface.
+            let source = a.owner.hierarchy_sites.is_some();
+            let generic = a.owner.signature.as_deref().is_some_and(|s| s.starts_with('<'));
             for (j, b) in group.iter().enumerate() {
-                let same_owner = a.owner.name == b.owner.name;
+                let same_source = source && a.owner.name == b.owner.name;
                 if i == j
-                    || same_owner && a.owner.hierarchy_sites.is_some()
+                    || same_source && !generic
                     || b.owner.flags & INTERFACE == 0
                     || b.method.flags & (PRIVATE | STATIC) != 0
                     || b.method.flags & ABSTRACT == 0 && j < i
@@ -500,6 +504,7 @@ impl Inheritance<'_> {
                     continue;
                 };
                 if !(l.subsignature(r) || r.subsignature(l))
+                    || same_source && a.erased_matches(b)
                     || self.shadowed(b, group, false)
                 {
                     continue;

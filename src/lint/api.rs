@@ -313,7 +313,7 @@ pub(super) struct ExpressionAnnotation {
 }
 
 // An innermost member's annotation wraps its qualifier, but its type arguments follow the qualifier.
-fn type_tree_order(mut left: &[[u8; 2]], mut right: &[[u8; 2]]) -> std::cmp::Ordering {
+fn type_tree_order(mut left: &[[u32; 2]], mut right: &[[u32; 2]]) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     loop {
         let l = left.iter().take_while(|step| **step == [1, 0]).count();
@@ -485,6 +485,15 @@ impl SourceWarnings {
         for (name, offset) in std::mem::take(&mut self.preview_imports) {
             if proprietary(classes, &name) {
                 self.events.push(proprietary_use(classes, &name, offset, None));
+            }
+            if classes.preview
+                && let Ok(Some(class)) = classes.find(&name)
+                && super::preview::api_marker(classes, &class.annotations, &class.name, true) == Some(false)
+            {
+                let mut marked = classes.preview_uses.borrow_mut();
+                for (name, _) in &self.top_levels {
+                    marked.insert(name.clone());
+                }
             }
             // javac suppresses the preview lint in imports. The error remains.
             if classes.historical_signatures()

@@ -76,7 +76,7 @@ pub(super) fn member_signature(
             crate::signature::qualified_parameters(signature, declarations, &enclosing, &|name| {
                 erroneous
                     .iter()
-                    .any(|&i| formals.get(usize::from(i)).is_some_and(|p| p.0 == name))
+                    .any(|&i| formals.get(i).is_some_and(|p| p.0 == name))
                     .then(|| crate::syntax::VariableDeclaration::incomplete(None))
             })
         else {
@@ -928,11 +928,11 @@ fn check_bounds(
     parameters: &[(&str, Vec<&str>)],
     vars: &Bindings<'_>,
     allow_pending: bool,
-    erroneous: &[u8],
+    erroneous: &[usize],
     scoped: &types::ScopedBounds<'_>,
 ) -> Option<()> {
     for (index, (name, bounds)) in parameters.iter().enumerate() {
-        if erroneous.contains(&(index as u8)) {
+        if erroneous.contains(&index) {
             continue;
         }
         check_argument_bounds(
@@ -1004,7 +1004,7 @@ pub(super) fn explicit_arguments(
     let erroneous = method.owner.erroneous_formals(Some(method));
     let scoped = types::ScopedBounds::method(classes, method.owner, method, receiver);
     for (i, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
-        if erroneous.contains(&(i as u8)) {
+        if erroneous.contains(&i) {
             continue;
         }
         if check_argument_bounds(

@@ -155,6 +155,7 @@ pub(crate) struct WhereClauses<'a> {
     captures: Vec<CapturedType>,
     /// Print class names in the plain format as javac's rich formatter does.
     pub(crate) simple_names: bool,
+    pub(crate) names: Option<Box<super::names::SimpleNames>>,
 }
 
 impl<'a> WhereClauses<'a> {
@@ -351,6 +352,56 @@ impl<'a> WhereClauses<'a> {
             .map(|ordinal| format!("{}#{ordinal}", self.variables[index].0))
     }
 
+    /// In an argument mismatch the wrapper's fresh result extends the fresh
+    /// callback result. Their declared counterparts have separate ordinals.
+    pub(crate) fn plain_fresh_chain(
+        &mut self, classes: &'a Classes<'_>, scope: Declaration<'a>, name: &str,
+        result: &str, bounds: impl Into<Vec<Type>>,
+    ) -> String {
+        let i = self.variables.len();
+        self.variables.push((name.to_owned(), Type::Void, Origin::Fresh(i.to_string())));
+        self.variables.push((result.to_owned(), Type::Void, Origin::Fresh((i + 1).to_string())));
+        self.formals(classes, scope);
+        let parent = self.plain_label(i + 1).unwrap_or_else(|| result.to_owned());
+        let upper = self.plain_type(&Type::Intersection(bounds.into()), scope);
+        self.variables[i].1 = Type::Variable(parent.into(), upper.clone().into());
+        self.variables[i + 1].1 = upper;
+        self.plain_label(i).unwrap_or_else(|| name.to_owned())
+    }
+
+    /// A failed conversion between fresh variables can mention the
+    /// declaration of the second variable in the bounds of the first.
+    /// Register both before assigning the ordinals in those bounds.
+    pub(crate) fn plain_fresh_pair(
+        &mut self,
+        scope: Declaration<'_>,
+        bounds: [(String, Type); 2],
+    ) -> [String; 2] {
+        let [(a, x), (b, y)] = bounds;
+        self.plain_fresh_pair_with(scope, [a, b], |_| [x, y])
+    }
+
+    // A recursive bound can refer to its own freshly allocated ordinal.
+    pub(crate) fn plain_fresh_pair_with(
+        &mut self,
+        scope: Declaration<'_>,
+        names: [String; 2],
+        bounds: impl FnOnce(&[String; 2]) -> [Type; 2],
+    ) -> [String; 2] {
+        let start = self.variables.len();
+        for name in names {
+            let id = self.variables.len().to_string();
+            self.variables.push((name, Type::Void, Origin::Fresh(id)));
+        }
+        let labels = [start, start + 1].map(|i| {
+            self.plain_label(i).unwrap_or_else(|| self.variables[i].0.clone())
+        });
+        for (i, bound) in bounds(&labels).iter().enumerate() {
+            self.variables[start + i].1 = self.plain_type(bound, scope);
+        }
+        labels
+    }
+
     /// Registers the fresh type variables of `ty`, which `candidate` tells apart from those
     /// of other candidates, and names them as the where clause does.
     pub(crate) fn plain_fresh(
@@ -395,6 +446,17 @@ impl<'a> WhereClauses<'a> {
         })
     }
 
+    /// A recursive bound can refer to the declared variable or its fresh
+    /// copy. Assign labels only after both have been registered.
+    pub(crate) fn label_fresh_bounds(&mut self, scope: Declaration<'_>) {
+        for i in 0..self.variables.len() {
+            let (_, bound, origin) = &self.variables[i];
+            if matches!(origin, Origin::Fresh(_)) {
+                self.variables[i].1 = self.plain_type(&self.plain_fresh_type(bound, 0), scope);
+            }
+        }
+    }
+
     /// A failed inference may mention both the declared variable and its
     /// fresh copy. Use the same labels in the bounds and the where clause.
     pub(crate) fn plain_inference_bounds(
@@ -424,17 +486,27 @@ impl<'a> WhereClauses<'a> {
         ty: &Type,
         scope: Declaration<'_>,
     ) -> String {
-        let ty = crate::syntax::map_variables(ty, &|name, bound| {
+        self.plain_printed(classes, &self.caller_type(classes, ty, scope))
+    }
+
+    pub(crate) fn caller_type(
+        &self,
+        classes: &Classes<'_>,
+        ty: &Type,
+        scope: Declaration<'_>,
+    ) -> Type {
+        crate::syntax::map_variables(ty, &|name, bound| {
             let (declaring, _) = scope.parameter(classes, name)?;
             self.plain_name(name, declaring)
                 .map(|label| Type::Variable(label.into(), bound.clone().into()))
-        });
-        self.plain_printed(classes, &ty)
+        })
     }
 
-    fn plain_printer<'c>(&self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
+    fn plain_printer<'c>(&'c self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
         let printer = TypePrinter::new(classes);
-        if self.simple_names {
+        if let Some(names) = &self.names {
+            printer.plain().names(names)
+        } else if self.simple_names {
             printer.simple()
         } else {
             printer.plain()
@@ -502,6 +574,10 @@ impl<'a> WhereClauses<'a> {
     }
 
     pub(crate) fn render_plain(&self, classes: &Classes<'_>) -> String {
+        self.render_plain_in(classes, None)
+    }
+
+    pub(crate) fn render_plain_in(&self, classes: &Classes<'_>, caller: Option<Declaration<'_>>) -> String {
         let mut text = String::new();
         if !self.variables.is_empty() {
             let name = |index: usize| {
@@ -561,15 +637,19 @@ impl<'a> WhereClauses<'a> {
             let key = format!("compiler.misc.where.description.captured{plural}");
             write!(text, "\n  {}", messages::text(&key, &[&names])).unwrap();
             for (i, capture) in self.captures.iter().enumerate() {
-                let upper = self.plain_printed(classes, &capture.upper);
+                let print = |ty: &Type| match caller {
+                    Some(scope) => self.plain_print(classes, ty, scope),
+                    None => self.plain_printed(classes, ty),
+                };
+                let upper = print(&capture.upper);
                 let (key, lower) = match &capture.wildcard {
                     Type::Super(lower) => (
                         "compiler.misc.where.captured",
-                        self.plain_printed(classes, lower),
+                        print(lower),
                     ),
                     _ => ("compiler.misc.where.captured.1", String::new()),
                 };
-                let wildcard = self.plain_printed(classes, &capture.wildcard);
+                let wildcard = print(&capture.wildcard);
                 let name = format!("CAP#{}", i + 1);
                 let args: [&dyn std::fmt::Display; 4] = [&name, &upper, &lower, &wildcard];
                 write!(text, "\n    {}", messages::text(key, &args)).unwrap();

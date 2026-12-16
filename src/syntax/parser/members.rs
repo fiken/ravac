@@ -24,7 +24,13 @@ impl<'a> Parser<'a> {
             self.local_signatures = Some((self.attribution_depth(), self.words[self.pos].0));
             self.local_owner = self.generic_owners.len();
         }
+        let start = self.warnings.deferred_type_uses.len();
         let class = self.with_annotation_anchor(None, |p| p.class_members(class, simple));
+        if self.in_local_class && !outer.1 {
+            for usage in &mut self.warnings.deferred_type_uses[start..] {
+                usage.in_body = true;
+            }
+        }
         (
             self.class_lambdas,
             self.in_local_class,
@@ -1354,10 +1360,16 @@ impl<'a> Parser<'a> {
                 if default_method || flags & !VARARGS != (PUBLIC | ABSTRACT) {
                     return Err(format!("invalid annotation element {name}"));
                 }
+                let start = self.words[self.pos].0;
                 def.elements.insert(
                     name.clone(),
                     self.annotation_element(&ty, return_offset, name_offset)?,
                 );
+                if self.source.preview && start < self.words[self.pos].0 {
+                    self.warnings.deferred_type_uses.push(Deferral::new(
+                        start..self.words[self.pos].0, declaration_start, 0,
+                    ));
+                }
             }
             let default_value = class.definition.is_none() && self.take("default");
             if default_value {

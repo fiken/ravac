@@ -786,7 +786,7 @@ impl Code {
         }
         for group in &mut self.type_annotations {
             group
-                .retain_mut(|a| relocate_annotation(a, &offsets, &live, &handler_indices, &ranges));
+                .retain_mut(|a| relocate_annotation(&mut a.bytes, &offsets, &live, &handler_indices, &ranges));
         }
         self.bytes = bytes;
         self.wide = false;
@@ -947,7 +947,8 @@ impl Code {
         }
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
-        for annotation in self.type_annotations.iter_mut().flatten() {
+        for entry in self.type_annotations.iter_mut().flatten() {
+            let annotation = &mut entry.bytes;
             if let 0x40 | 0x41 = annotation[0] {
                 let word = |i| u16::from_be_bytes([annotation[i], annotation[i + 1]]);
                 let start = usize::from(word(3));
@@ -1201,11 +1202,29 @@ impl Code {
         let live = vec![true; len + 1];
         let handlers: Vec<_> = (0..self.handlers.len() as u16).map(Some).collect();
         for group in &mut self.type_annotations {
-            group.retain_mut(|a| relocate_annotation(a, &offsets, &live, &handlers, &ranges));
+            group.retain_mut(|a| relocate_annotation(&mut a.bytes, &offsets, &live, &handlers, &ranges));
         }
         self.bytes = out;
         Ok(())
     }
+}
+
+// A blank local may already have several live ranges when a constructor
+// is rewritten after compaction. Switch padding can also change a length
+// without moving the start, so relocate both endpoints of every range.
+fn map_local_ranges(a: &mut [u8], map: impl Fn(usize) -> usize) -> bool {
+    let count = usize::from(u16::from_be_bytes([a[1], a[2]]));
+    let mut live = false;
+    for entry in a[3..3 + count * 6].chunks_exact_mut(6) {
+        let start = usize::from(u16::from_be_bytes([entry[0], entry[1]]));
+        let length = usize::from(u16::from_be_bytes([entry[2], entry[3]]));
+        let end = map(start + length);
+        let start = map(start);
+        entry[..2].copy_from_slice(&(start as u16).to_be_bytes());
+        entry[2..4].copy_from_slice(&((end - start) as u16).to_be_bytes());
+        live |= start < end;
+    }
+    live
 }
 
 fn relocate_annotation(
@@ -1221,7 +1240,7 @@ fn relocate_annotation(
             let start = word(3);
             let end = start + word(5);
             let slot = word(7);
-            if let Some(spans) = ranges.get(&(start, end, slot)) {
+            if word(1) == 1 && let Some(spans) = ranges.get(&(start, end, slot)) {
                 if spans.is_empty() {
                     return false;
                 }
@@ -1234,11 +1253,7 @@ fn relocate_annotation(
                 a.splice(1..9, table);
                 return true;
             }
-            let end = offsets[end];
-            let start = offsets[start];
-            a[3..5].copy_from_slice(&(start as u16).to_be_bytes());
-            a[5..7].copy_from_slice(&((end - start) as u16).to_be_bytes());
-            start < end
+            map_local_ranges(a, |pc| offsets[pc])
         }
         0x42 => {
             let Some(i) = handlers[word(1)] else {
@@ -1377,8 +1392,11 @@ impl Code {
             *from = map(*from);
             *to = map(*to);
         }
-        for annotation in self.type_annotations.iter_mut().flatten() {
-            if let 0x43..=0x4b = annotation[0] {
+        for entry in self.type_annotations.iter_mut().flatten() {
+            let annotation = &mut entry.bytes;
+            if let 0x40 | 0x41 = annotation[0] {
+                map_local_ranges(annotation, map);
+            } else if let 0x43..=0x4b = annotation[0] {
                 let pc = u16::from_be_bytes([annotation[1], annotation[2]]);
                 let pc = map(usize::from(pc)) as u16;
                 annotation[1..3].copy_from_slice(&pc.to_be_bytes());

@@ -19,37 +19,102 @@ pub(crate) fn same_type_reference(a: &Type, b: &Type) -> bool {
 }
 
 pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    same_instantiation_in(classes, false, left, right)
+}
+
+/// Compare invariant arguments, including arrays. A raw upper bound
+/// cannot be converted to a parameterization for this comparison.
+pub(crate) fn same_argument(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    same_instantiation_in(classes, true, left, right)
+}
+
+/// javac's firstIncompatibleTypeArg pairs a member's wildcards with
+/// formals of the entire type, starting at the outermost class. Retain
+/// the enclosing arguments to substitute bounds like Y extends X.
+fn member_upper(classes: &Classes<'_>, mut member: &Type, mut index: usize) -> Option<Type> {
+    let mut owners = vec![member];
+    while let Type::Member(parent, _) = member {
+        // Capturing a qualifier rebuilds the member with its own
+        // formals (javac Types.capture). Use the declaration's bound,
+        // without substituting a wildcard for an enclosing variable.
+        if parent.direct_wildcard().is_some() {
+            let class = classes.get(owners[0].declared_name()?).ok()?;
+            let scope = crate::diagnostics::where_clauses::Declaration(class, None);
+            let declared = instance_type_in(classes, class, Some(scope)).ok()?;
+            let formal = declared.direct_arguments().get(index)?;
+            return Some((*formal.variable_bound()?.resolved()).clone());
+        }
+        member = parent;
+        owners.push(member);
+    }
+    for owner in owners.into_iter().rev() {
+        let arity = owner.direct_arguments().len();
+        if index < arity {
+            let class = classes.get(owner.declared_name()?).ok()?;
+            let (parameters, _) = formals(class.signature.as_deref()?)?;
+            let vars = bindings(classes, class, owner).ok()?;
+            let bounds = &parameters.get(index)?.1;
+            return Some(Type::from_bounds(
+                bounds.iter().map(|sig| ty(&mut &**sig, &vars)).collect::<Option<_>>()?,
+            ));
+        }
+        index -= arity;
+    }
+    None
+}
+
+fn same_instantiation_in(
+    classes: &Classes<'_>,
+    argument: bool,
+    left: &Type,
+    right: &Type,
+) -> Result<bool> {
     if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
         return Ok(same_type_variable((a, x), (b, y)));
     }
     if left == right {
         return Ok(true);
     }
+    let same = |a: &Type, b: &Type| same_instantiation_in(classes, argument, a, b);
+    let (left, right, member) = match (left, right) {
+        (Type::Member(a, inner), Type::Member(b, other)) => {
+            if !same(a, b)? {
+                return Ok(false);
+            }
+            if !argument || inner == other {
+                return same(inner, other);
+            }
+            (inner.as_ref(), other.as_ref(), Some((left, right)))
+        }
+        _ => (left, right, None),
+    };
     match (left, right) {
         (Type::Array(a, _), Type::Array(b, _))
         | (Type::Super(a), Type::Super(b))
-        | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
-        (Type::Member(a, inner), Type::Member(b, other)) => {
-            Ok(same_instantiation(classes, a, b)? && same_instantiation(classes, inner, other)?)
-        }
+        | (Type::Extends(a), Type::Extends(b)) => same(a, b),
         (Type::Parameterized(name, a), Type::Parameterized(other, b))
             if name == other && a.len() == b.len() =>
         {
             for (index, (left, right)) in a.iter().zip(b).enumerate() {
-                if same_instantiation(classes, left, right)? {
+                if same(left, right)? {
                     continue;
                 }
-                let (wildcard, args, other) = if matches!(left, Type::Wildcard | Type::Super(_)) {
-                    (left, a, right)
+                let (wildcard, args, other, owner) = if matches!(left, Type::Wildcard | Type::Super(_)) {
+                    (left, a, right, member.map(|m| m.0))
                 } else {
-                    (right, b, left)
+                    (right, b, left, member.map(|m| m.1))
                 };
-                let upper = || wildcard_upper(classes, name, args, index);
+                let upper = || match owner {
+                    Some(owner) => member_upper(classes, owner, index),
+                    None => wildcard_upper(classes, name, args, index),
+                };
                 let equivalent = match (wildcard, other) {
                     (Type::Wildcard, Type::Extends(limit)) => {
                         matches!(limit.as_ref(), Type::Object(n) if n == "java/lang/Object")
                             || match upper() {
-                                Some(bound) => assignable(classes, &bound, limit)?,
+                                Some(bound) => {
+                                    subtype_check(classes, &bound, limit, None, !argument, true)?
+                                }
                                 None => false,
                             }
                     }
@@ -59,9 +124,9 @@ pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Typ
                             Type::Extends(_) | Type::Super(_) | Type::Wildcard
                         ) =>
                     {
-                        same_instantiation(classes, lower, concrete)?
+                        same(lower, concrete)?
                             && match upper() {
-                                Some(bound) => same_instantiation(classes, &bound, concrete)?,
+                                Some(bound) => same(&bound, concrete)?,
                                 None => false,
                             }
                     }

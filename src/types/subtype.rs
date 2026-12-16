@@ -57,7 +57,7 @@ pub(crate) fn erroneous_class_formal(
             .as_deref()
             .and_then(crate::signature::formals)
             .and_then(|(formals, _)| formals.iter().position(|(n, _)| *n == name))
-            .is_some_and(|i| erroneous.contains(&(i as u8)))
+            .is_some_and(|i| erroneous.contains(&i))
 }
 
 pub(crate) fn subtype_check(
@@ -212,7 +212,7 @@ pub(crate) fn subtype_check(
                                 || subtype(arg, bound)? && subtype(bound, arg)?
                         }
                         t => {
-                            same_type_reference(arg, t)
+                            same_argument(classes, arg, t)?
                                 || classes.recover_missing && equal_with_missing(classes, arg, t)
                         }
                     };

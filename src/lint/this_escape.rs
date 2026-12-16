@@ -28,32 +28,33 @@ impl Calls {
         owner: &Class,
         method: &Method,
     ) {
-        let target = Target {
-            owner: owner.name.clone(),
-            declaration: method.source_span.as_deref().map(|s| s.name),
-            flags: method.flags,
-            constructor: method.name == "<init>",
-            signature: method
-                .source_span
-                .as_deref()
-                .is_none()
-                .then(|| (method.name.clone(), method.descriptor())),
-        };
+        let declaration = method.source_span.as_deref().map(|s| s.name);
+        let constructor = method.name == "<init>";
         if let Some(log) = &mut self.log {
+            // Forked workers only send records to their parent. The parent
+            // builds the lookup tables for the later escape analysis.
             log.flag(true);
             log.text(&caller.name);
             log.number(site);
             log.flag(reference);
-            log.text(&target.owner);
-            log.option(target.declaration);
-            log.number(target.flags.into());
-            log.flag(target.constructor);
-            log.flag(target.signature.is_some());
-            if let Some((name, descriptor)) = &target.signature {
-                log.text(name);
-                log.text(descriptor);
+            log.text(&owner.name);
+            log.option(declaration);
+            log.number(method.flags.into());
+            log.flag(constructor);
+            log.flag(declaration.is_none());
+            if declaration.is_none() {
+                log.text(&method.name);
+                log.text(&method.descriptor());
             }
+            return;
         }
+        let target = Target {
+            owner: owner.name.clone(),
+            declaration,
+            flags: method.flags,
+            constructor,
+            signature: declaration.is_none().then(|| (method.name.clone(), method.descriptor())),
+        };
         self.targets
             .entry(caller.name.clone())
             .or_default()
@@ -65,6 +66,7 @@ impl Calls {
             log.flag(false);
             log.text(&class.name);
             log.number(var);
+            return;
         }
         self.iterables
             .entry(class.name.clone())

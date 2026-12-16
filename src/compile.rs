@@ -313,6 +313,54 @@ fn value_site(expr: &Expr) -> Option<usize> {
     }
 }
 
+/// javac attributes standalone arguments first. Checking the deferred
+/// arguments requires either a resolved call or a failed receiver lookup.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CallPhase {
+    Standalone(usize),
+    Receiver,
+    Deferred(usize),
+}
+
+pub(crate) struct FailedReceiver {
+    pub start: usize,
+    pub end: usize,
+    // Each argument's start position and whether it waits for lookup.
+    arguments: Vec<(usize, bool)>,
+}
+
+impl FailedReceiver {
+    pub fn phase(&self, offset: usize) -> CallPhase {
+        let i = self.arguments.partition_point(|&(p, _)| p <= offset);
+        if i == 0 {
+            CallPhase::Receiver
+        } else if self.arguments[i - 1].1 {
+            CallPhase::Deferred(i)
+        } else {
+            CallPhase::Standalone(i)
+        }
+    }
+}
+
+// A call's preferred position can be the opening parenthesis. For
+// ordering we need the earlier qualifier too, e.g. `e` in this.e.m.get(i).
+fn first_value_site(mut expr: &Expr) -> Option<usize> {
+    let mut start = bad_class_site(expr);
+    loop {
+        match expr {
+            Expr::Field(base, ..) | Expr::Index(base, ..)
+            | Expr::Call(Some(base), ..) | Expr::Conditional(base, ..)
+            | Expr::Binary(base, ..) | Expr::Compare(base, ..)
+            | Expr::And(base, ..) | Expr::Or(base, ..) | Expr::Matches(base, ..)
+            | Expr::Increment(base, ..) | Expr::InstanceOf(base, ..)
+            | Expr::Assign(base, ..) | Expr::Compound(base, ..)
+            | Expr::MethodReference(base, ..) | Expr::MemberNew(base, ..) => expr = base,
+            _ => return start,
+        }
+        start = bad_class_site(expr).or(start);
+    }
+}
+
 fn bad_class_site(expr: &Expr) -> Option<usize> {
     match expr {
         Expr::Call(.., Some(site)) => Some(site.selector),
@@ -433,6 +481,13 @@ enum ConditionalContext<'a> {
     StringOperand,
     /// javac's `Gen.pt` for a standalone numeric conditional.
     Coerce(&'a Type),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ArrayTarget {
+    Inferred,
+    Fixed,
+    Dependent,
 }
 
 #[derive(Clone, Copy)]
@@ -683,7 +738,6 @@ struct Context<'a, 'p> {
     class_path_value: Option<ClassPathValue>,
     /// javac resolves an inaccessible field to its symbol, so an assignment checks its value.
     inaccessible_write: Option<Type>,
-    assignment_value_site: Option<usize>,
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
@@ -720,6 +774,16 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    /// Argument list of the callback call immediately inside an overloaded identity.
+    factory_callback_site: Option<usize>,
+    free_callback_site: Option<usize>,
+    /// The enclosing generic invocation may still constrain this argument.
+    generic_parent: bool,
+    generic_arguments: bool,
+    /// Parenthesis of a nullary factory supplying the first input to a callback call.
+    callback_input_site: Option<std::num::NonZeroUsize>,
+    /// Parenthesis of the returned call whose empty varargs array erases to Object[].
+    fresh_array_site: Option<std::num::NonZeroUsize>,
     /// Source offset of the outermost lambda being compiled.
     outermost_lambda: Option<usize>,
     /// Access methods of call receivers, numbered once the arguments are, as in `Lower`.
@@ -730,6 +794,12 @@ struct Context<'a, 'p> {
     argument_call: Option<usize>,
     /// Selector of the enclosing invocation while checking a poly argument.
     argument_selector: Option<usize>,
+    /// A generic invocation checks an argument against a fixed formal.
+    /// The enclosing inference cannot supply a target variable for this argument.
+    fixed_generic_argument: bool,
+    array_target: ArrayTarget,
+    // A generic overload can supply further bounds on a nested callback.
+    generic_overload: bool,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
@@ -744,6 +814,9 @@ struct Context<'a, 'p> {
     /// no code for them without `-g`.
     virtual_locals: HashMap<String, usize>,
     probing_types: bool,
+    // A missing call never reaches emission of its actual arguments.
+    // Its argument probes perform the final check for these warnings.
+    argument_warnings: bool,
     /// A probe for the assignments of an expression, which a cached type skips.
     probing_assignments: bool,
     /// Whether a yielded condition, by address and position, assigns in one outcome only.
@@ -768,7 +841,7 @@ struct Context<'a, 'p> {
     /// Opening `(` of the call being resolved, where javac reports errors found during the
     /// post-selection check.
     call_parens: Vec<Option<usize>>,
-    branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
+    branch_call_errors: Option<Vec<BranchError>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
     target_errors: HashMap<usize, (String, String)>,
     /// Invocations whose type cannot be inferred against the target even if the result fits it.
@@ -878,7 +951,6 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             class_path_value: None,
             inaccessible_write: None,
-            assignment_value_site: None,
             own_result: false,
             super_leak: false,
             captured_calls: vec![],
@@ -902,12 +974,21 @@ impl<'a, 'p> Context<'a, 'p> {
             catches: vec![],
             lambda_throws: None,
             lambda_site: None,
+            callback_input_site: None,
+            factory_callback_site: None,
+            free_callback_site: None,
+            generic_parent: false,
+            generic_arguments: false,
+            fresh_array_site: None,
             outermost_lambda: None,
             access_frames: Vec::new(),
             lambda_argument: false,
             unchecked_argument: false,
             argument_call: None,
             argument_selector: None,
+            fixed_generic_argument: false,
+            array_target: ArrayTarget::Inferred,
+            generic_overload: false,
             loose_applicability: false,
             thrown: None,
             uncaught: None,
@@ -919,6 +1000,7 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::default(),
             virtual_locals: HashMap::default(),
             probing_types: false,
+            argument_warnings: false,
             probing_assignments: false,
             one_outcome: HashMap::default(),
             nested_argument_reason: None,
@@ -1118,7 +1200,9 @@ impl<'a, 'p> Context<'a, 'p> {
         initializer_annotations: &mut Option<([usize; 2], [usize; 2])>,
     ) -> Result<Option<&'p [Statement]>> {
         let method = self.method;
-        let parent = self.class.parent.as_deref().unwrap_or(&self.class.name);
+        // A hidden java.lang.Object declaration also has no superclass.
+        // Do not treat a recovered super() as delegation to this().
+        let parent = self.class.parent.as_deref().unwrap_or("java/lang/Object");
         let invocation = body
             .iter()
             .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
@@ -1357,11 +1441,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.instruction_annotations(&types.annotations)?;
             }
             let invalid_parent = !delegating
-                && self
-                    .class
-                    .hierarchy_sites
-                    .as_ref()
-                    .is_some_and(|s| s.invalid_parent);
+                && (self.class.parent.is_none()
+                    || self.class.hierarchy_sites.as_ref().is_some_and(|s| s.invalid_parent));
             let (args, qualifier) = if invalid_parent {
                 for arg in args.iter().filter(|arg| !calls::deferred_argument(arg)) {
                     self.diagnose_argument_expressions(std::slice::from_ref(arg), false);
@@ -1551,7 +1632,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             ArgumentStorage::Buffers
                         };
-                        saved = self.save_call_arguments(args, &params, storage)?;
+                        saved = self.save_call_arguments(args, &params, storage, &candidates, Some(&receiver))?;
                         saved.names.as_slice()
                     } else {
                         args
@@ -1612,7 +1693,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         && (!call.errors.invalid_value() && !saved.errors.invalid_value()
                             || call.recovered_names())
                     {
-                        call.report_warnings(self.classes, at, end, positions);
+                        call.report_warnings(self, at, end, positions, false);
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
@@ -2420,10 +2501,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         erased_target: &Type,
     ) -> Result<Type> {
-        let saved = std::mem::replace(&mut self.assignment_value_site, value.expr.member_offset());
-        let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty));
-        self.assignment_value_site = saved;
-        let actual = actual?;
+        let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty))?;
         let stacked = match self.take_erased_read(&value.expr) {
             Some(read) => self.coerce_read(&read, erased_target)?,
             None if actual == Type::Null => erased_target.clone(),
@@ -2472,6 +2550,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -2586,6 +2665,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         match (context, expr) {
             (ConditionalContext::BranchScopes(scopes), Expr::Switch(switch)) => {
+                // Inference revisits the switch itself before reducing its
+                // yields. Keep bindings introduced by the enclosing arm.
+                scopes.record(self, expr);
                 self.switch_value(switch, YieldContext::BranchScopes(scopes.clone()))
             }
             (ConditionalContext::BranchScopes(scopes), Expr::Conditional(c, a, b, site)) => {
@@ -2706,7 +2788,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
         let alive = self.code.alive();
-        let otherwise = self.condition_jumps(condition, reverse)?;
+        let otherwise = self.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))?;
         let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
@@ -3155,6 +3237,42 @@ impl<'a, 'p> Context<'a, 'p> {
                 .map(|scoped| &scoped.field.ty),
             _ => None,
         }
+    }
+
+    fn report_missing_field(
+        &mut self,
+        name: &str,
+        owner: &Class,
+        receiver: Option<&Expr>,
+        actual: Option<&Type>,
+        offset: usize,
+        usage: FieldUse,
+    ) -> Result<()> {
+        // A branch probe may be the only attribution of a lambda body.
+        // Carry its diagnostic back to the emitting context.
+        if self.diagnostics.is_none() && self.branch_call_errors.is_some() {
+            let message = self.missing_variable(name, owner, receiver, actual, false);
+            let raw = if self.classes.track_keys {
+                self.missing_variable(name, owner, receiver, actual, true)
+            } else {
+                String::new()
+            };
+            return self.plain_call_error(offset, message, &raw);
+        }
+        let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
+        let message = self.missing_variable(name, owner, receiver, actual, raw);
+        if !raw {
+            let key = || self.missing_variable(name, owner, receiver, actual, true);
+            // A missing read has an error type. Keep attributing the consuming
+            // expression and the rest of the body, as in raw diagnostics.
+            if usage == FieldUse::Write {
+                return Err(self.classes.plain_error(offset, message, key));
+            }
+            self.classes.plain_attr_error(offset, message, key);
+        } else {
+            self.case_error(offset, BodyError::Invocation(message))?;
+        }
+        Ok(())
     }
 
     fn missing_variable(
@@ -3949,18 +4067,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
-            let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
-            let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref(), raw);
-            if !raw {
-                let key =
-                    || self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true);
-                if usage == FieldUse::Write || self.assignment_value_site != Some(offset) {
-                    return Err(self.classes.plain_error(offset, message, key));
-                }
-                self.classes.plain_attr_error(offset, message, key);
-            } else {
-                self.case_error(offset, BodyError::Invocation(message))?;
-            }
+            self.report_missing_field(name, owner, receiver, receiver_type.as_ref(), offset, usage)?;
             if loaded {
                 self.code.op(0x57, -1);
             }
@@ -4404,7 +4511,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
-            self.read_cast(&result, &field.ty, offset)?;
+            self.read_cast(&result, &field.ty, offset, None)?;
         }
         Ok(result)
     }
@@ -4513,6 +4620,16 @@ impl<'a, 'p> Context<'a, 'p> {
     fn call(&mut self, receiver: Option<&Expr>, name: &str, args: &[Expr]) -> Result<Type> {
         self.target_call(receiver, name, args, None, None, CallContext::Infer)
     }
+    // Only the nearest overload set can constrain the target of
+    // this argument. A nested single call keeps the enclosing context.
+    fn has_generic_overload(&self, candidates: &[calls::Candidate<'_>]) -> bool {
+        if candidates.len() > 1 {
+            candidates.iter().any(|m| m.generic())
+        } else {
+            self.generic_overload
+        }
+    }
+
     fn branch_parameters(
         &mut self,
         owner: &'a Class,
@@ -4523,6 +4640,9 @@ impl<'a, 'p> Context<'a, 'p> {
         explicit: Option<&[Type]>,
         target: Option<&Type>,
     ) -> Result<Option<BranchParameters>> {
+        if self.pool.emitting && !self.probing_types && self.fixed_input_branch(owner, receiver_type, candidates, args)? {
+            return Ok(None);
+        }
         let check = calls::ArgumentCheck::Invocation {
             originals: None,
             unchecked: false,
@@ -4585,6 +4705,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     || args.iter().zip(&params.params).any(|(expr, ty)| {
                         let mut pool = Pool::default();
                         let mut ctx = self.type_probe(&mut pool);
+                        ctx.generic_overload = self.has_generic_overload(candidates);
                         ctx.captured_calls.extend(params.captured.iter().cloned());
                         ctx.checked_argument(expr, ty, None).is_err()
                     })
@@ -4694,8 +4815,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = probe.branch_call_errors.take()
             && !errors.is_empty()
         {
-            for (at, message, key) in errors {
-                self.plain_call_error(at, message, key)?;
+            for error in errors {
+                self.record_branch_error(error);
             }
             return Ok(None);
         }
@@ -4738,6 +4859,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     params[index] = own;
                 }
             }
+        }
+        if self.pool.emitting && !self.probing_types && call.method.generic()
+            && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            && let Some(at) = self.call_parens.last().copied().flatten()
+            && let Some(reason) = infer::branch_input_conflict(self, receiver_type.ty(), call.method, args, owner)
+        {
+            self.diagnose_branch_inputs(&args[0]);
+            if self.diagnostics.is_none() {
+                self.classes.plain_attr_error(at, reason, || "compiler.err.prob.found.req".into());
+            } else {
+                self.case_error(at, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(None);
         }
         let uncaptured = (0..args.len())
             .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
@@ -4793,17 +4927,56 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
+    // Both overload selection and branch emission need the same callback
+    // target when the generic fallback places no bound on its argument.
+    fn record_free_callback(
+        &mut self, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+    ) {
+        if self.generic_overload
+            && let Some(arg @ Expr::Call(_, _, _, None, Some(site))) = infer::free_result_argument(self, args)
+            && infer::free_result_overload(self, receiver, methods, arg)
+            && infer::free_callback_parent(self, arg)
+        {
+            self.free_callback_site = Some(site.arguments);
+            self.generic_overload = false;
+        }
+    }
+
     /// Compiles the arguments into `storage`. Held arguments stay held.
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
         parameters: &BranchParameters,
         storage: ArgumentStorage,
+        candidates: &[calls::Candidate<'_>],
+        receiver: Option<&Type>,
     ) -> Result<SavedCallArguments> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, parameters, storage);
+        let previous = self.generic_overload;
+        self.generic_overload = self.has_generic_overload(candidates);
+        let fixed = self.fixed_generic_argument;
+        // Preserve the context used by select_at while emitting a
+        // branch against the selected generic parameter.
+        if self.generic_overload && candidates.len() > 1
+            && parameters.selected.is_some_and(|i| candidates[i].generic() && candidates[i].fixed_parameters)
+        {
+            self.fixed_generic_argument = true;
+        }
+        // Branch arguments are emitted before select sees their saved
+        // values. Use the same callback target as the overload probe.
+        let callback = self.factory_callback_site;
+        let free = self.free_callback_site;
+        if matches!(args, [Expr::Conditional(..) | Expr::Switch(_)]) {
+            self.record_free_callback(receiver, candidates, args);
+        }
+        self.record_factory_callback(candidates, args);
+        let result = self.spill_call_arguments(args, parameters, storage, candidates);
+        self.free_callback_site = free;
+        self.factory_callback_site = callback;
+        self.fixed_generic_argument = fixed;
+        self.generic_overload = previous;
         self.captured_calls.truncate(start);
         result
     }
@@ -4812,6 +4985,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         parameters: &BranchParameters,
         storage: ArgumentStorage,
+        candidates: &[calls::Candidate<'_>],
     ) -> Result<SavedCallArguments> {
         let stacked = storage == ArgumentStorage::Buffers;
         if parameters.params.len() < args.len() {
@@ -4822,8 +4996,18 @@ impl<'a, 'p> Context<'a, 'p> {
         for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
+                let previous = ctx.array_target;
+                // A saved argument already has its instantiated parameter.
+                // Retain enclosing dependencies but scope fixed targets to
+                // the immediate argument that supplies the array.
+                if ArrayTarget::for_argument(ty, arg, candidates) == ArrayTarget::Fixed {
+                    ctx.array_target = ArrayTarget::Fixed;
+                } else if previous == ArrayTarget::Fixed {
+                    ctx.array_target = ArrayTarget::Inferred;
+                }
                 let (actual, unchecked) =
                     ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
+                ctx.array_target = previous;
                 let actual = actual.and_then(|actual| {
                     ctx.coerce_erased_read(arg, ty)?;
                     Ok(actual)
@@ -4908,7 +5092,39 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    // Record calls inside out, once both receiver and argument errors
+    // are known. The body loop merges these with missing-type diagnostics.
+    fn failed_receiver_order(&self, expr: &Expr, site: Option<CallSite>, args: &[Expr]) {
+        if self.probing_types || (self.diagnostics.is_none() && !self.pool.emitting) || args.is_empty() {
+            return;
+        }
+        let Some(site) = site else { return };
+        let start = first_value_site(expr).unwrap_or(site.selector);
+        let mut arguments = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let Some(p) = self.argument_position(i) else { return };
+            let deferred = !standalone_argument(arg) || self.grouped_argument(i)
+                || matches!(arg, Expr::Erroneous(_, _, true) | Expr::ArrayConstructor(..));
+            let position = if i == 0 {
+                site.arguments
+            } else {
+                first_value_site(arg).map_or(p, |s| s.min(p))
+            };
+            arguments.push((position, deferred));
+        }
+        self.classes.failed_receivers.borrow_mut().push(FailedReceiver {
+            start, end: site.end, arguments,
+        });
+    }
+
     fn unresolved_call_receiver(&mut self, error: BodyDiagnostic, args: &[Expr]) -> Result<()> {
+        if self.diagnostics.is_none() && self.pool.emitting && !self.probing_types
+            && matches!(error.kind, BodyError::MissingQualifier(_))
+        {
+            self.attribution_error(error.offset, error.kind);
+            self.diagnose_argument_expressions(args, false);
+            return Ok(());
+        }
         if args.is_empty() || self.diagnostics.is_none() {
             return self.case_error(error.offset, error.kind);
         }
@@ -4929,6 +5145,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = false;
             probe.diagnostics = Some(errors);
+            probe.argument_warnings = self.pool.emitting && !self.probing_types;
             if !probe.report_reference_argument_errors(arg) {
                 let _ = probe.check_erroneous_initializer(arg);
             }
@@ -5088,6 +5305,16 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return self.bootstrap_println(args);
         }
+        // javac's Gen.visitApply sets the offset before generating the receiver
+        // and arguments. A synthetic checkcast may update it after the call.
+        let annotations = if let Some(types) = types.filter(|t| !t.annotations.is_empty()) {
+            let start = self.code.annotation_counts();
+            self.instruction_annotations(&types.annotations)?;
+            let end = self.code.annotation_counts();
+            Some(Box::new(std::array::from_fn(|i| start[i]..end[i])))
+        } else {
+            None
+        };
         let qualifier = match receiver {
             None | Some(Expr::Super(..)) => None,
             Some(expr) => {
@@ -5111,6 +5338,7 @@ impl<'a, 'p> Context<'a, 'p> {
             site,
             context,
             (access_frames, own_result),
+            annotations,
         )
     }
     #[inline(never)]
@@ -5159,6 +5387,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
         (access_frames, own_result): (usize, bool),
+        annotations: Option<erasure::InvocationAnnotations>,
     ) -> Result<Type> {
         let class_path_receiver = self.class_path_value.as_ref()
             .filter(|v| receiver.and_then(value_site) == Some(v.site))
@@ -5204,6 +5433,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Qualifier::Missing(offset, kind) => {
                     self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
+                    self.failed_receiver_order(expr, site, args);
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value(ty) => {
@@ -5217,20 +5447,13 @@ impl<'a, 'p> Context<'a, 'p> {
                             },
                             args,
                         )?;
+                        self.failed_receiver_order(expr, Some(site), args);
                         self.code.op(0x57, -1);
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     if self.discard_missing_receiver(expr, &ty)? {
-                        if !self.probing_types && self.diagnostics.is_some()
-                            && let Some(site) = site
-                            && !args.is_empty()
-                            && args.iter().all(|a| standalone_argument(a)
-                                && !matches!(a, Expr::Erroneous(_, _, true) | Expr::ArrayConstructor(..)))
-                            && let Some(start) = value_site(expr)
-                        {
-                            self.classes.failed_receivers.borrow_mut().push((start, site.arguments, site.end));
-                        }
                         self.diagnose_argument_expressions(args, false);
+                        self.failed_receiver_order(expr, site, args);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
                     if (ty == Type::Null || !ty.reference())
@@ -5243,6 +5466,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             },
                             args,
                         )?;
+                        self.failed_receiver_order(expr, Some(site), args);
                         if ty.width() > 0 {
                             self.code
                                 .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
@@ -5268,12 +5492,6 @@ impl<'a, 'p> Context<'a, 'p> {
                                 for arg in &types.args {
                                     check_type(arg, self.classes)?;
                                 }
-                                self.code.annotate_instruction(
-                                    &types.annotations,
-                                    self.pool,
-                                    AnnotationScope::new(self.class, self.method.flags),
-                                    self.classes,
-                                )?;
                             }
                             // TransTypes casts the erased `Object` result to the array type
                             // only where the target needs it.
@@ -5283,7 +5501,12 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             if matches!(result, Type::Array(..)) {
                                 let object = Type::Object("java/lang/Object".into());
-                                self.read_cast(&result, &object, site.map(|s| s.arguments))?;
+                                self.read_cast(
+                                    &result,
+                                    &object,
+                                    site.map(|s| s.arguments),
+                                    annotations,
+                                )?;
                             }
                             return Ok(result);
                         }
@@ -5428,7 +5651,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     check_type(arg, self.classes)?;
                 }
             }
-            return self.polymorphic_call(method, args, site, types, context);
+            return self.polymorphic_call(method, args, site, context);
         }
         let selection_receiver = match receiver {
             None | Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => {
@@ -5566,7 +5789,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types, storage)?;
+            saved = self.save_call_arguments(
+                args, &parameter_types, storage, &candidates, selection_receiver.ty(),
+            )?;
             self.code.release(self.code.held_count() - held);
             branch_selected = parameter_types.selected;
             if let Some((slot, ty)) = receiver {
@@ -5681,7 +5906,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let positions = self.call_positions();
-            call.report_warnings(self.classes, site.arguments, site.end, positions);
+            call.report_warnings(self, site.arguments, site.end, positions, own_result);
             call.warn_identity(self, types, positions);
             call.warn_unsafe_varargs(self, args, positions);
         }
@@ -5739,6 +5964,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
             }
+        }
+        if self.pool.emitting || self.argument_warnings {
             crate::lint::api::method(
                 self.classes,
                 self.class,
@@ -5939,14 +6166,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.pool
                 .method(&binary_owner.name, name, &method.descriptor())
         };
-        if let Some(types) = types {
-            self.code.annotate_instruction(
-                &types.annotations,
-                self.pool,
-                AnnotationScope::new(self.class, self.method.flags),
-                self.classes,
-            )?;
-        }
         // Like javac's `visitApply`, assign the line of the opening `(` immediately before invoke.
         self.source_line(site.map(|s| s.arguments));
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
@@ -5993,11 +6212,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 && types::assignable(self.classes, &result, target)?
             {
                 if !types::assignable(self.classes, &method.ret.erased(), &target.erased())? {
-                    self.read_cast(target, &method.ret, site.map(|s| s.arguments))?;
+                    self.read_cast(target, &method.ret, site.map(|s| s.arguments), annotations)?;
                 }
                 return Ok(target.clone());
             }
-            self.read_cast(&result, &method.ret, site.map(|s| s.arguments))?;
+            self.read_cast(&result, &method.ret, site.map(|s| s.arguments), annotations)?;
         }
         if own_result && result.reference() && self.code.read_type().is_none() {
             self.code.set_read_type(result.erased());
@@ -6039,6 +6258,7 @@ impl<'a, 'p> Context<'a, 'p> {
         from: &Type,
         bounds: &[Type],
         target: Option<&Type>,
+        annotations: &[Annotation],
     ) -> Result<()> {
         let head = bounds[0].erased();
         let mut current = from.erased();
@@ -6052,8 +6272,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 current = bound;
             }
         }
+        // All components share the position of the outermost cast.
+        // When the consumer needs a different erasure, its checkcast
+        // follows the cast to the head of the intersection.
+        let outer = match target {
+            Some(t) if !annotations.is_empty() && t.reference() => !self.needless_checkcast(&head, t)?,
+            _ => false,
+        };
+        if !outer {
+            self.instruction_annotations(annotations)?;
+        }
         if !self.needless_checkcast(&current, &head)? {
             self.checkcast(&head)?;
+        }
+        if outer {
+            self.instruction_annotations(annotations)?;
         }
         Ok(())
     }
@@ -6127,12 +6360,12 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let stacked = !args.iter().any(Expr::contains_switch);
             if stacked {
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers, candidates, call_receiver.ty())?;
             } else {
                 let ty = Type::Object(binary.into());
                 let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals, candidates, call_receiver.ty())?;
                 self.code.load(slot, &ty)?;
                 self.code
                     .mark_uninitialized_local(self.slot_at(scope), allocation);
@@ -6246,7 +6479,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => &allocation_args.positions[..],
             };
             call.report_unchecked(
-                self.classes,
+                self,
                 allocation_args.offset,
                 allocation_args.end,
                 positions,
@@ -6268,7 +6501,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // constructor's parameters.
             let start = self.classes.warnings.borrow().len();
             call.report_unchecked(
-                self.classes,
+                self,
                 allocation_args.offset,
                 allocation_args.end,
                 &allocation_args.positions,
@@ -7081,6 +7314,10 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) -> bool {
+        self.diagnose_argument_values(args, probing_types, None)
+    }
+
+    fn diagnose_argument_values(&mut self, args: &[Expr], probing_types: bool, condition: Option<usize>) -> bool {
         let raw = self.diagnostics.is_some();
         if !raw && (self.probing_types || !self.pool.emitting) {
             return false;
@@ -7097,16 +7334,22 @@ impl<'a, 'p> Context<'a, 'p> {
             pool.emitting = !raw;
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = probing_types;
+            if !probing_types { probe.final_locals.clone_from(&self.final_locals); }
+            probe.argument_warnings = self.pool.emitting && !self.probing_types;
             probe.diagnostics = raw.then_some(&mut diagnostics);
+            let check = |ctx: &mut Context<'_, '_>| match condition {
+                Some(at) => ctx.condition_jumps_at(arg, false, Some(at)).map(|_| ()),
+                None => ctx.expr(arg).map(|_| ()),
+            };
             if raw {
                 if let Expr::Lambda(lambda) = arg {
                     probe.recover_lambda_body(lambda, &[]);
                 } else {
-                    let _ = probe.expr(arg);
+                    let _ = check(&mut probe);
                 }
             } else {
                 let saved = self.classes.plain_failure.take();
-                let result = probe.expr(arg);
+                let result = check(&mut probe);
                 if let Some((offset, error)) = self.classes.plain_failure.replace(saved)
                     && result.is_err()
                 {
@@ -8062,7 +8305,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(None);
             }
             _ => {
-                self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
+                if !self.classes.missing_type(&array) {
+                    self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
+                }
                 self.discard(&array);
                 self.checked_expr(index, &Type::Int)?;
                 self.discard(&Type::Int);
@@ -8345,7 +8590,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = value_type.read_type();
         if keep && result.descriptor() != field.ty.descriptor() {
-            self.read_cast(&result, &field.ty, site)?;
+            self.read_cast(&result, &field.ty, site, None)?;
             if !bridged
                 && let Some(read) = self.erased_read.as_mut().filter(|r| Some(r.offset) == site)
             {
@@ -9933,6 +10178,9 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.lexical_method = self.lexical_method;
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
+        probe.fixed_generic_argument = self.fixed_generic_argument;
+        probe.array_target = self.array_target;
+        probe.generic_overload = self.generic_overload;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.
         self.probes.get_or_init(Default::default);
@@ -10435,6 +10683,13 @@ pub fn synthetic_conflict(
         }
     }
     Ok(None)
+}
+
+struct BranchError {
+    order: usize,
+    site: Option<usize>,
+    message: crate::diagnostics::keys::Message,
+    compact: bool,
 }
 
 struct BranchParameters {

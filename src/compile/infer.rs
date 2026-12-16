@@ -44,9 +44,19 @@ fn ivar(t: &Type) -> Option<usize> {
     }
 }
 
+// Most bounds are either a direct inference variable or a simple class.
+// Keep those cases inline when visiting the bounds of many variables.
+#[inline]
 fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     match t {
         Type::Inference(i) => f(*i as usize),
+        Type::Object(_) => {}
+        _ => visit_nested(t, f),
+    }
+}
+
+fn visit_nested(t: &Type, f: &mut impl FnMut(usize)) {
+    match t {
         Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => visit(e, f),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().for_each(|a| visit(a, f));
@@ -157,6 +167,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
     deferred: Vec<Deferred<'e>>,
+    /// Remains true after reduction takes the deferred nodes from the queue.
+    had_deferred: bool,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
@@ -220,6 +232,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             lifted_from: None,
             captured_calls: None,
             deferred: vec![],
+            had_deferred: false,
             failure: None,
             fresh_prefix: None,
             uninferred_nodes: false,
@@ -237,7 +250,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         &mut self,
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
-        erroneous: &[u8],
+        erroneous: &[usize],
         scoped: &types::ScopedBounds<'_>,
     ) -> Option<Bindings<'a>> {
         let mut vars = outer.clone();
@@ -257,7 +270,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         for (i, (name, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
-            if erroneous.contains(&(i as u8)) {
+            if erroneous.contains(&i) {
                 let known = bounds
                     .iter()
                     .enumerate()
@@ -388,6 +401,14 @@ impl<'e> Solver<'_, '_, 'e> {
             &mut params,
             &mut result,
         );
+        if let [Type::Parameterized(_, args)] = params.as_slice()
+            && proper(&result)
+            && let [Type::Super(t)] = args.as_slice()
+            && let Some(i) = ivar(t)
+            && i >= first && self.vars[i].declared_upper_count == 1
+        {
+            self.vars[i].projected_capture = true;
+        }
         let thrown = parts
             .map(|mut t| ty(&mut t, &vars))
             .collect::<Option<Vec<_>>>()?;

@@ -158,18 +158,21 @@ fn type_location(position: &TypeUse, site: Site<'_>) -> Result<Vec<u8>> {
                 _ => unreachable!(),
             };
             let mut location = vec![tag, hi, lo];
-            location.extend(index);
+            location.extend(index.map(|i| i as u8));
             location
         }
-        TypeTarget::Parameter { method, index } => vec![u8::from(method), index],
+        // javac writes the low byte of type parameter and bound indices
+        // in target_info. The generic signature retains all declarations.
+        TypeTarget::Parameter { method, index } => vec![u8::from(method), index as u8],
         TypeTarget::Bound {
             method,
             index,
             bound,
-        } => vec![if method { 0x12 } else { 0x11 }, index, bound],
+        } => vec![if method { 0x12 } else { 0x11 }, index as u8, bound as u8],
     };
     out.push(u8::try_from(position.path.len()).map_err(|_| "type annotation path too deep")?);
-    out.extend(position.path.iter().flatten());
+    // Like target_info, a type_path encodes each type argument index in one byte.
+    out.extend(position.path.iter().flatten().map(|&part| part as u8));
     Ok(out)
 }
 
@@ -434,6 +437,15 @@ fn collect(
     Ok(())
 }
 
+pub(super) struct CodeAnnotation {
+    pub bytes: Vec<u8>,
+    /// Source order for variables and catch parameters. Instruction
+    /// annotations precede them and retain their existing order.
+    declaration: usize,
+    ordinal: usize,
+    initializer: bool,
+}
+
 impl super::Code {
     pub fn annotate_instruction(
         &mut self,
@@ -457,7 +469,7 @@ impl super::Code {
             return Ok(());
         }
         let offset = u16::try_from(position).map_err(|_| "instruction exceeds JVM code limit")?;
-        self.annotate_code(annotations, Site::Instruction(offset), pool, scope, classes)
+        self.annotate_code(annotations, Site::Instruction(offset), 0, pool, scope, classes)
     }
     pub fn annotate_catch(
         &mut self,
@@ -475,6 +487,7 @@ impl super::Code {
             self.annotate_code(
                 &alternative.annotations,
                 Site::Catch(index),
+                alternative.offset,
                 pool,
                 scope,
                 classes,
@@ -483,8 +496,33 @@ impl super::Code {
         Ok(())
     }
 
+    /// The synthetic cast inserted by TransTypes shares the invocation's
+    /// source position, so javac overwrites its type argument offsets here.
+    pub fn reposition_invocation(&mut self, ranges: &[std::ops::Range<usize>; 2]) -> Result<()> {
+        let offset = u16::try_from(self.position())
+            .map_err(|_| "instruction exceeds JVM code limit")?;
+        for (entries, range) in self.type_annotations.iter_mut().zip(ranges) {
+            let end = entries.len();
+            for entry in &mut entries[end - range.end..end - range.start] {
+                debug_assert_eq!(entry.bytes[0], 0x49);
+                entry.bytes[1..3].copy_from_slice(&offset.to_be_bytes());
+            }
+        }
+        Ok(())
+    }
+
     pub fn annotation_counts(&self) -> [usize; 2] {
         self.type_annotations.each_ref().map(Vec::len)
+    }
+
+    /// Repeated copies of finally share the same type annotations. javac
+    /// keeps the last instruction offset and catch index, but all local ranges.
+    pub fn discard_finally_copy_sites(&mut self, counts: [usize; 2]) {
+        for (annotations, from) in self.type_annotations.iter_mut().zip(counts) {
+            annotations
+                .extract_if(from.., |a| matches!(a.bytes[0], 0x42..=0x4b))
+                .count();
+        }
     }
 
     pub fn truncate_annotations(&mut self, counts: [usize; 2]) {
@@ -495,7 +533,9 @@ impl super::Code {
 
     pub fn move_initializer_annotations_last(&mut self, start: [usize; 2], end: [usize; 2]) {
         for ((annotations, from), to) in self.type_annotations.iter_mut().zip(start).zip(end) {
-            annotations[from..].rotate_left(to - from);
+            for entry in &mut annotations[from..to] {
+                entry.initializer = true;
+            }
         }
     }
 
@@ -516,6 +556,7 @@ impl super::Code {
         self.annotate_code(
             &local.annotations,
             Site::Local(local.ty.as_ref(), [start, length, slot], target),
+            local.name_offset,
             pool,
             scope,
             classes,
@@ -526,6 +567,7 @@ impl super::Code {
         &mut self,
         annotations: &[Annotation],
         site: Site<'_>,
+        declaration: usize,
         pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
@@ -538,16 +580,51 @@ impl super::Code {
         collect(annotations, site, &mut groups, constants, scope, classes)?;
         if !matches!(site, Site::Local(_, [_, 0, _], _)) {
             for (attrs, group) in self.type_annotations.iter_mut().zip(groups) {
-                attrs.extend(group.types);
+                attrs.extend(group.types.into_iter().enumerate().map(|(i, bytes)| {
+                    let ordinal = if declaration == 0 { 0 } else { i };
+                    CodeAnnotation { bytes, declaration, ordinal, initializer: false }
+                }));
             }
         }
         Ok(())
     }
 }
 
+/// javac emits one localvar_target per annotation, even when finally is
+/// inlined on several exits. Merge after compaction, since each copy can
+/// occupy a different slot and its range may itself have been split.
+fn order_code_annotations(entries: &mut Vec<CodeAnnotation>) -> Result<()> {
+    if entries.len() < 2 || entries.iter().all(|a| !a.initializer && a.declaration == 0) {
+        return Ok(());
+    }
+    let key = |a: &CodeAnnotation| (a.initializer, a.declaration, a.ordinal);
+    entries.sort_by_key(key);
+    for copies in entries.chunk_by_mut(|a, b| key(a) == key(b)) {
+        let [first, rest @ ..] = copies else { continue };
+        if rest.is_empty() || first.declaration == 0 || !matches!(first.bytes[0], 0x40 | 0x41) {
+            continue;
+        }
+        let count = |a: &[u8]| usize::from(u16::from_be_bytes([a[1], a[2]]));
+        let before = count(&first.bytes);
+        let total = before + rest.iter().map(|a| count(&a.bytes)).sum::<usize>();
+        let total = u16::try_from(total).map_err(|_| "class file limit exceeded")?;
+        let at = 3 + before * 6;
+        let more = rest.iter().flat_map(|a| {
+            a.bytes[3..3 + 6 * count(&a.bytes)].iter().copied()
+        });
+        first.bytes.splice(at..at, more);
+        first.bytes[1..3].copy_from_slice(&total.to_be_bytes());
+        for a in rest {
+            a.bytes.clear();
+        }
+    }
+    entries.retain(|a| !a.bytes.is_empty());
+    Ok(())
+}
+
 pub(super) fn write_code_type_attributes(
     data: &mut Vec<u8>,
-    types: [Vec<Vec<u8>>; 2],
+    types: [Vec<CodeAnnotation>; 2],
     pool: &mut ConstantPool,
     constants: Option<&ConstantPool>,
 ) -> Result<()> {
@@ -555,14 +632,16 @@ pub(super) fn write_code_type_attributes(
         return Ok(());
     }
     let constants = constants.ok_or("missing Code annotation constants")?;
-    for (name, entries) in TYPES.into_iter().zip(types) {
+    for (name, mut entries) in TYPES.into_iter().zip(types) {
         if entries.is_empty() {
             continue;
         }
+        order_code_annotations(&mut entries)?;
         let attribute_name = pool.utf(name);
         let mut body = vec![];
         super::count(&mut body, entries.len())?;
-        for entry in entries {
+        for annotation in entries {
+            let entry = annotation.bytes;
             let mut r = Reader(&entry);
             let target = r.u1()?;
             type_target(&mut r, target, TargetSite::Code)?;

@@ -178,7 +178,7 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order),
+                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order, None),
                 });
         }
         Ok(())
@@ -213,6 +213,9 @@ impl Context<'_, '_> {
             }
             _ => None,
         });
+        if infer::unresolved_array_component(from) {
+            return self.convert_at(&from.erased(), to, offset, Some(expr));
+        }
         self.convert_at(from, to, offset, Some(expr))
     }
 
@@ -479,6 +482,37 @@ impl Context<'_, '_> {
                 )),
                 result => result,
             };
+            let forced_array = || forced && to.direct_arguments().iter().any(|t| {
+                matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
+            });
+            // Replay the lifted bounds for the plain diagnostic only when
+            // neither overload selection nor varargs expansion is ambiguous.
+            if result.is_err() && !self.probing_types && !crate::console::raw()
+                && let Some(offset) = offset.filter(|o| self.target_errors.contains_key(o))
+                && let Some(Expr::Call(base, name, args, None, _)) = expr
+                && let Some((site, methods)) = infer::invoked_methods(self, base.as_deref(), name, args)
+                && let Some(method) = (match methods.as_slice() {
+                    [method] => Some(method),
+                    [_, _, ..] if forced_array() => match self.applicable_overload(site.as_ref(), &methods, args) {
+                        Ok(Some((index, _, None))) => Some(&methods[index]),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                && (method.flags & VARARGS == 0 || forced_array()
+                    && infer::applicable(self, method, site.as_ref(), args, infer::Phase::Loose) == Some(true))
+                && let Some((reason, suffix)) = infer::nested_target_error(
+                    self, method, site.as_ref(), args, to, infer::InvocationPhase::Selected { expanded: false },
+                )
+            {
+                let message = crate::messages::text("compiler.err.prob.found.req", &[&reason.replace('\n', "\n    ")]);
+                self.classes.plain_attr_error(offset, format!("{message}{suffix}"), || {
+                    msg!("compiler.err.prob.found.req", self.target_errors[&offset].0)
+                });
+                self.discard(from);
+                self.code.default_value(to);
+                return Ok(());
+            }
             if result.is_err()
                 && !self.probing_types
                 && !crate::console::raw()

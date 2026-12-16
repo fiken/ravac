@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) type InvocationAnnotations = Box<[std::ops::Range<usize>; 2]>;
+
 /// JVM type on the stack before the use context determines whether to cast.
 pub(super) struct ErasedRead {
     pub(super) offset: usize,
@@ -7,6 +9,7 @@ pub(super) struct ErasedRead {
     /// Type javac has on the stack: an assigned value keeps its own.
     pub(super) stacked: Type,
     actual: Type,
+    annotations: Option<InvocationAnnotations>,
 }
 
 impl Context<'_, '_> {
@@ -21,28 +24,40 @@ impl Context<'_, '_> {
         ty: &Type,
         declared: &Type,
         site: Option<usize>,
+        mut annotations: Option<InvocationAnnotations>,
     ) -> Result<()> {
         if let Some(site) = site.filter(|_| site == self.type_test_read) {
             self.type_test_declared = Some((site, declared.erased()));
             return Ok(());
         }
+        // An argument's code can be appended to a different Code before
+        // coercion. Record the ranges relative to its end, not its start.
+        if let Some(ranges) = &mut annotations {
+            for (range, count) in ranges.iter_mut().zip(self.code.annotation_counts()) {
+                *range = (count - range.end)..(count - range.start);
+            }
+        }
         // Like javac's TransTypes, a read whose consumer knows its target is cast to that target.
-        if self.pool.emitting && site.is_some() && site == self.deferred_read {
+        if self.pool.emitting
+            && let Some(offset) = site
+            && (site == self.deferred_read || self.inaccessible_read(ty)?)
+        {
             self.erased_read = Some(Box::new(ErasedRead {
-                offset: site.unwrap(),
+                offset,
                 descriptor: declared.erased(),
                 stacked: declared.erased(),
                 actual: ty.clone(),
+                annotations,
             }));
-            return Ok(());
-        }
-        if self.defer_inaccessible_read(ty, declared, site)? {
             return Ok(());
         }
         let declared = declared.erased();
         if self.needless_read_cast(&declared, ty)? {
             self.code.set_read_type(declared);
             return Ok(());
+        }
+        if let Some(ranges) = annotations {
+            self.code.reposition_invocation(&ranges)?;
         }
         self.checkcast(ty)
     }
@@ -67,25 +82,11 @@ impl Context<'_, '_> {
         result
     }
 
-    pub(super) fn defer_inaccessible_read(
-        &mut self,
-        ty: &Type,
-        declared: &Type,
-        site: Option<usize>,
-    ) -> Result<bool> {
-        if self.pool.emitting
-            && let Some(offset) = site
-            && let Type::Object(name) = ty.erased()
+    fn inaccessible_read(&self, ty: &Type) -> Result<bool> {
+        if let Type::Object(name) = ty.erased()
             && let Some(class) = self.classes.find(&name)?
-            && !self.type_accessible(class)?
         {
-            self.erased_read = Some(Box::new(ErasedRead {
-                offset,
-                descriptor: declared.erased(),
-                stacked: declared.erased(),
-                actual: ty.clone(),
-            }));
-            return Ok(true);
+            return Ok(!self.type_accessible(class)?);
         }
         Ok(false)
     }
@@ -135,6 +136,9 @@ impl Context<'_, '_> {
                 .erasure_errors
                 .borrow_mut()
                 .push((read.offset, message));
+        }
+        if let Some(ranges) = &read.annotations {
+            self.code.reposition_invocation(ranges)?;
         }
         self.checkcast(&target)?;
         self.code.set_read_type(target.clone());

@@ -239,6 +239,28 @@ public class Main { public static void main(String[] args) { P.main(); } }"#;
 }
 
 #[test]
+fn inherited_default_overloads_can_coincide_after_substitution() {
+    let errors = compare_diagnostics(
+        "inherited-default-overloads",
+        &[("X.java", r#"interface One<T, N extends Number> {
+    void m(N n);
+    default void m(T t) {}
+}
+interface Two<T, N extends Number> {
+    default void m(N n) {}
+    default void m(T t) {}
+}
+interface X extends One<Integer, Integer> {}
+abstract class Y implements Two<Integer, Integer> {}
+interface Distinct extends One<Integer, Double> {}
+class Resolved implements Two<Integer, Integer> { public void m(Integer x) {} }"#)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.incompatible.abstract.default"));
+    assert!(errors.contains("compiler.misc.incompatible.unrelated.defaults"));
+}
+
+#[test]
 fn subclasses_inherit_unresolved_default_conflicts() {
     compare_diagnostics(
         "inherited-default-conflict",

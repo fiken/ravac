@@ -1061,6 +1061,14 @@ pub(crate) fn map_inference(t: &Type, replace: &mut impl FnMut(u32) -> Option<Ty
     })
 }
 
+/// Map intersection components before their enclosing intersections.
+pub(crate) fn map_intersections(t: &Type, replace: &mut impl FnMut(&[Type]) -> Type) -> Type {
+    map_leaves(t, &mut |t| match t {
+        Type::Intersection(parts) => Some(replace(parts)),
+        _ => None,
+    })
+}
+
 fn map_leaves(t: &Type, replace: &mut impl FnMut(&Type) -> Option<Type>) -> Type {
     match t {
         Type::Variable(..) | Type::Inference(_) => replace(t).unwrap_or_else(|| t.clone()),
@@ -1069,7 +1077,8 @@ fn map_leaves(t: &Type, replace: &mut impl FnMut(&Type) -> Option<Type>) -> Type
             args.iter().map(|t| map_leaves(t, replace)).collect(),
         ),
         Type::Intersection(bounds) => {
-            Type::Intersection(bounds.iter().map(|t| map_leaves(t, replace)).collect())
+            let ty = Type::Intersection(bounds.iter().map(|t| map_leaves(t, replace)).collect());
+            replace(&ty).unwrap_or(ty)
         }
         Type::Member(outer, inner) => Type::Member(
             Box::new(map_leaves(outer, replace)),

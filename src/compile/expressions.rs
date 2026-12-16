@@ -319,7 +319,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("invalid cast from {class:?} to {ty:?}"));
                 }
                 if !typed {
-                    self.intersection_casts(&class, bounds, target.as_ref())?;
+                    self.intersection_casts(&class, bounds, target.as_ref(), annotations)?;
+                    return Ok(ty.clone());
                 }
             }
             self.instruction_annotations(annotations)?;
@@ -393,7 +394,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("invalid cast from {actual:?} to {ty:?}"));
         };
         self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
-        if self.pool.emitting && unchecked {
+        if (self.pool.emitting || self.argument_warnings) && unchecked {
             let from = types::capture_value(self.classes, actual.clone(), value);
             self.classes
                 .warnings
@@ -403,7 +404,6 @@ impl<'a, 'p> Context<'a, 'p> {
                     kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end),
                 });
         }
-        self.instruction_annotations(annotations)?;
         let mut stack = erased.unwrap_or_else(|| self.code.stack_type(&actual));
         if let Type::Intersection(bounds) = ty {
             // TransTypes keeps its cast to the erasure inside a parenthesized operand, but casts no
@@ -419,9 +419,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 stack = ty.erased();
             }
-            self.intersection_casts(&stack, bounds, target.as_ref())?;
-        } else if !self.needless_checkcast(&stack, ty)? {
-            self.code.indexed(0xc0, self.pool.class(&name), 0);
+            self.intersection_casts(&stack, bounds, target.as_ref(), annotations)?;
+        } else {
+            self.instruction_annotations(annotations)?;
+            if !self.needless_checkcast(&stack, ty)? {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+            }
         }
         Ok(ty.clone())
     }

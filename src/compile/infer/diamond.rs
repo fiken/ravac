@@ -169,7 +169,7 @@ fn diamond_applicable(
         return None;
     }
     // Resolution is left to the diamond's own instantiation, which knows uninferred defaults.
-    arguments_applicable(ctx, solver, args, &sig.params, phase, false)
+    arguments_applicable(ctx, solver, args, &sig.params, phase, Resolution::Diamond)
 }
 
 fn diamond_uncached(

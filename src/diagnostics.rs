@@ -434,6 +434,7 @@ impl DeclarationError {
                 | Self::MissingMemberArguments
                 | Self::IllegalModifier(_)
                 | Self::ConflictingModifiers(..)
+                | Self::LocalAnnotation
                 | Self::VoidParameter(_)
                 | Self::StaticReceiver
                 | Self::StaticMemberOfParameterizedType
@@ -1194,6 +1195,7 @@ pub enum BodyError {
     },
     Invocation(String),
     RewrittenInvocation(String),
+    InvocationAfterArguments(String, usize),
     AnonymousConstructor {
         message: String,
         after_super: usize,
@@ -1698,6 +1700,7 @@ impl BodyError {
             BodyError::MethodDeclaration(message)
             | BodyError::RecordPattern { message, .. }
             | BodyError::Invocation(message)
+            | BodyError::InvocationAfterArguments(message, _)
             | BodyError::RewrittenInvocation(message)
             | BodyError::AnonymousConstructor { message, .. }
             | BodyError::FlowException(message)

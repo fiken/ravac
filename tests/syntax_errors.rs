@@ -1022,3 +1022,37 @@ fn this_after_a_primary_is_not_an_enclosing_instance() {
         &[],
     );
 }
+
+#[test]
+fn modified_locals_are_parsed_before_their_types_and_modifiers_are_checked() {
+    compare(
+        "modified-locals-recovery",
+        "Test.java",
+        r#"class Test {
+    void run() {
+        @interface Marker {}
+        @Marker public void nested() throws Exception {}
+        final void another(int n) {}
+        @Marker static String text() {}
+    }
+}
+"#,
+        &[],
+    );
+    compare(
+        "modified-locals-validation",
+        "Test.java",
+        r#"@interface Marker {}
+class Test {
+    void run() {
+        @interface Local {}
+        @Marker public int i, j;
+        @Marker private class Nested {}
+        final public enum E {}
+        final void x;
+    }
+}
+"#,
+        &[],
+    );
+}

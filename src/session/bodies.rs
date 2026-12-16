@@ -762,7 +762,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         diagnostics::BodyError::AnonymousConstructor { after_super, .. } => {
                             after_super
                         }
-                        diagnostics::BodyError::TargetMismatch { order, .. }
+                        diagnostics::BodyError::InvocationAfterArguments(_, order)
+                        | diagnostics::BodyError::TargetMismatch { order, .. }
                         | diagnostics::BodyError::ConstructorPlacement(_, order) => order,
                         _ => error.offset,
                     };
@@ -800,13 +801,31 @@ impl<'c, 'd> Bodies<'c, 'd> {
             // javac attributes standalone arguments before the method receiver.
             // Both may contain missing types, so order them only after flushing
             // the parser diagnostics for this class.
-            for (start, arguments, end) in classes.failed_receivers.take() {
+            for call in classes.failed_receivers.take() {
+                use compile::CallPhase::Standalone;
                 let entries = &mut diagnostics[before_class..];
-                if let Some(first) = entries.iter().position(|&(f, p, _)| f == file && (start..arguments).contains(&p))
-                    && let Some(last) = entries.iter().rposition(|&(f, p, _)| f == file && (arguments..end).contains(&p))
-                    && first < last
+                let within = |f: usize, p| f == file && (call.start..call.end).contains(&p);
+                if let Some(first) = entries.iter().position(|&(f, p, _)| within(f, p))
+                    && let Some(last) = entries.iter().rposition(|&(f, p, _)| within(f, p))
                 {
-                    entries[first..=last].sort_by_key(|&(_, p, _)| p < arguments);
+                    let group = &mut entries[first..=last];
+                    if !group.iter().all(|&(f, p, _)| within(f, p)) {
+                        continue;
+                    }
+                    group.sort_by_key(|&(_, p, _)| call.phase(p));
+                    // Warning insertion sorts by position. Keep receiver and deferred errors
+                    // behind earlier arguments without changing their displayed positions.
+                    let mut previous = warnings[file].events.iter()
+                        .filter(|w| within(file, w.offset) && matches!(call.phase(w.offset), Standalone(_)))
+                        .map(|w| w.order().0.saturating_add(1).min(call.end))
+                        .max()
+                        .unwrap_or(0);
+                    for (_, p, _) in group {
+                        if !matches!(call.phase(*p), Standalone(_)) {
+                            *p = (*p).max(previous);
+                        }
+                        previous = previous.max(*p);
+                    }
                 }
             }
             // javac attributes a local class at its declaration in the host's body.
@@ -1001,7 +1020,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
         if session.ordered_output && schedule.is_none()
             && (!diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty()
                 || !erasure_errors.is_empty() || !pending.is_empty()
-                || classes.this_escape.is_some() && lint.werror
+                // The fast path publishes headers before classes. An
+                // obstructed path requires interleaving them in source order.
+                || (session.header_dir.is_some() || classes.this_escape.is_some() && lint.werror)
                     && super::native_headers::obstructed(session, units, origins, classes))
         {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));

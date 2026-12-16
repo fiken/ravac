@@ -41,10 +41,206 @@ pub(in crate::compile) fn more_specific(
     )
 }
 
+// An additional argument or a nested callback can still pin a
+// dependent result when the lambda is attributed against its target.
+fn simple_supplier(ctx: &Context<'_, '_>, lambda: &crate::syntax::Lambda) -> bool {
+    specificity::lambda_results(lambda).iter().all(|expr| {
+        specificity::all_results(expr, &mut |part| match part {
+            Expr::Null => true,
+            Expr::Call(_, _, args, None, _) => args.len() == 1 && !ctx.has_nested_callback(part),
+            _ => false,
+        })
+    })
+}
+
+fn applicability_solver<'c, 'l, 'e>(classes: &'c Classes<'l>) -> Solver<'c, 'l, 'e> {
+    let mut solver = Solver::new(classes);
+    solver.jls = true;
+    solver.applicability_only = true;
+    solver.infer_captures = true;
+    solver.fresh_prefix = Some(super::fresh_prefix("applicable."));
+    solver
+}
+
 impl Solver<'_, '_, '_> {
-    fn declared_parent(&self, i: usize) -> Option<usize> {
+    pub(super) fn declared_parent(&self, i: usize) -> Option<usize> {
         let var = &self.vars[i];
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
+    }
+
+    // In pick(A<? super T>, X) with X extends T, typing pick(a, id(null))
+    // can give id(null) the very capture that constrains T. Keep it as the
+    // lower bound of X. Widening it to its upper bound loses that identity.
+    fn sibling_capture(&self, capture: &Type, var: usize, actual: &[Type], params: &[Type]) -> bool {
+        actual.iter().zip(params).any(|(arg, param)| {
+            let (Type::Parameterized(n, args), Type::Parameterized(m, bounds)) = (arg, param) else {
+                return false;
+            };
+            n == m && args.iter().zip(bounds).any(|(arg, bound)| {
+                let Type::Super(t) = bound else { return false };
+                let Some(parent) = ivar(t) else { return false };
+                // A saved branch can have the inferred type ? super CAP,
+                // or a capture of it, instead of CAP itself.
+                let wildcard = match arg {
+                    Type::Capture(c) => &c.wildcard,
+                    _ => arg,
+                };
+                if arg != capture && !matches!(wildcard, Type::Super(x) if x.as_ref() == capture) {
+                    return false;
+                }
+                std::iter::successors(Some(var), |&i| self.declared_parent(i))
+                    .take(self.vars.len())
+                    .any(|i| i == parent)
+            })
+        })
+    }
+
+    // A null arm adds no constraints to a reference target. Inspect the
+    // other arm after reducing both, so scoped pattern bindings are kept.
+    fn supplier_output(
+        &self,
+        ctx: &Context<'_, '_>,
+        mut arg: &Expr,
+        result: Option<usize>,
+        target: &Type,
+    ) -> Option<(usize, usize)> {
+        if result.is_none() && !matches!(arg, Expr::Conditional(..)) {
+            return None;
+        }
+        while let Expr::Conditional(_, yes, no, _) = arg {
+            arg = match (&**yes, &**no) {
+                (Expr::Null, other) | (other, Expr::Null) => other,
+                _ => return None,
+            };
+        }
+        let Expr::Call(_, _, args, None, _) = arg else { return None; };
+        let mut callbacks = args.iter().filter(|a| poly(a));
+        let Expr::Lambda(lambda) = callbacks.next()? else { return None; };
+        if !lambda.params.is_empty() || callbacks.next().is_some() {
+            return None;
+        }
+        // A conditional has no lifted result of its own. Find its arm's
+        // result by the target propagated to U extends T.
+        let r = result.or_else(|| {
+            // A target can also reach U's children. None of them is
+            // declared directly below an unbounded variable.
+            let mut results = self.vars.iter().enumerate().filter(|(i, v)| {
+                !v.lower.is_empty() && v.upper.contains(target)
+                    && self.declared_parent(*i).is_some_and(|t| {
+                        self.vars[t].upper.iter().all(is_object)
+                    })
+            });
+            let (i, _) = results.next()?;
+            results.next().is_none().then_some(i)
+        })?;
+        let t = self.declared_parent(r)?;
+        if !self.vars[r].eq.is_empty() || !self.vars[t].eq.is_empty()
+            || !self.vars[t].upper.iter().all(is_object)
+        {
+            return None;
+        }
+        // Existing upper bounds may coincide with the new target.
+        // Inspect the cached lifted call before the target was added.
+        if matches!(target, Type::Array(..)) {
+            let mut probe = applicability_solver(ctx.classes);
+            let i = ivar(&probe.lift_call(ctx, arg)?)?;
+            let var = &probe.vars[i];
+            if var.upper.len() != var.declared_upper_count {
+                return None;
+            }
+        }
+        // With a conditional argument, a nested callback can still
+        // constrain the arm's result when its body is checked.
+        Some((t, self.shared_output(r, 0, true, || simple_supplier(ctx, lambda))
+            .or_else(|| self.free_supplier_result(r, r + 1).filter(|_| {
+                result.is_some() || !specificity::lambda_results(lambda).iter()
+                    .any(|expr| ctx.has_nested_callback(expr))
+            }))?))
+    }
+
+    // An independent result Y from <X,Y> Y consume(X x) is constrained
+    // by the target of the supplier, even if X has recursive bounds.
+    fn free_supplier_result(&self, result: usize, start: usize) -> Option<usize> {
+        let lower = &self.vars[result].lower;
+        if lower.len() != 1 || !self.unbounded_lower(result, start) {
+            return None;
+        }
+        let y = lower.first().and_then(ivar)?;
+        let var = &self.vars[y];
+        // Bounds inferred from the arguments of the inner invocation
+        // precede its link to the supplier. A later target may duplicate
+        // such a bound without making the result independent.
+        if !var.eq.is_empty() || !var.upper.iter()
+            .take_while(|t| ivar(t) != Some(result)).all(is_object)
+        {
+            return None;
+        }
+        Some(y)
+    }
+
+    // Neither a null result nor fwd(null) for <X,Y extends X> X fwd(X)
+    // supplies a concrete lower bound. In the latter case the two
+    // lifted variables are related only by the declaration.
+    fn empty_supplier_result(&self, result: usize, start: usize) -> Option<usize> {
+        let lower = &self.vars[result].lower;
+        if lower.is_empty() { return Some(result); }
+        if lower.len() != 2 { return None; }
+        lower.iter().filter_map(ivar).find(|&x| {
+            let v = &self.vars[x];
+            x >= start && v.eq.is_empty() && v.lower.len() == 1
+                && v.upper.iter().take(v.declared_upper_count).all(is_object)
+                && v.lower.iter().all(|l| lower.contains(l)
+                    && ivar(l).is_some_and(|i| self.declared_parent(i) == Some(x)
+                        && self.vars[i].lower.is_empty() && self.vars[i].eq.is_empty()))
+        })
+    }
+
+    // A result Y extends X from low(X x) may flow to U extends T
+    // through a supplier, and from there directly to the outer result.
+    // The arguments constrain X and T independently, not Y. Keep any
+    // additional lifted constraints for ordinary inference.
+    fn shared_output(
+        &self,
+        result: usize,
+        first: usize,
+        supplier: bool,
+        open: impl Fn() -> bool,
+    ) -> Option<usize> {
+        self.vars[result].lower.iter().filter_map(ivar).find(|&y| {
+            let output = &self.vars[y];
+            if !output.lower.is_empty() || !output.eq.is_empty() {
+                return false;
+            }
+            let Some(x) = self.declared_parent(y) else { return false; };
+            let input = &self.vars[x];
+            if x < first || !input.upper.iter().all(is_object)
+                || !(input.lower.len() == 2 && input.lower.iter().any(proper)
+                    || supplier && input.eq.iter().all(is_object) && input.lower.len() <= 2
+                        && input.lower.iter().all(|l| ivar(l).is_some_and(|i| self.vars[i].lower.is_empty())) && open()
+                        // An earlier bound, e.g. from Class<? super Y>,
+                        // constrains Y before it reaches the supplier.
+                        && output.upper.get(output.declared_upper_count).and_then(ivar) == Some(result))
+                || !input.lower.contains(&inference(y))
+            {
+                return false;
+            }
+            output.upper.iter().filter_map(ivar).any(|u| {
+                let Some(t) = self.declared_parent(u) else { return false; };
+                let link = &self.vars[u];
+                let root = &self.vars[t];
+                let independent = supplier && u == result && root.eq.is_empty();
+                t != x && root.upper.iter().all(is_object)
+                    && (u == result || link.upper.contains(&inference(result)))
+                    && link.upper.iter().filter_map(ivar).all(|i| i == t || i == result)
+                    && link.lower.iter().all(|b| ivar(b).is_some_and(|i| i == y
+                        || self.declared_parent(i) == Some(u) && self.vars[i].lower.is_empty()))
+                    && root.lower.iter().all(|b| match b {
+                        Type::Variable(n, _) => independent || !n.starts_with(crate::syntax::FRESH_VARIABLE),
+                        _ => ivar(b).is_none_or(|i| i == u || link.lower.contains(b)
+                            || independent && self.vars[i].lower.is_empty() && self.vars[i].eq.is_empty()),
+                    })
+            })
+        })
     }
 
     // A callback may supply the only lower bound for its result U extends T.
@@ -58,13 +254,87 @@ impl Solver<'_, '_, '_> {
         })
     }
 
+    // In <X, Y extends X, Z extends Y> X thru(X x), both dependent
+    // variables reach the callback result through X. Require a single
+    // result with this shape: two arms of a conditional may contribute
+    // unrelated variables with dependent bounds.
+    fn dependent_output(&self, r: usize) -> bool {
+        let lower = &self.vars[r].lower;
+        if lower.len() < 3 {
+            return false;
+        }
+        let root = lower.iter().filter_map(ivar).find(|&i| {
+            self.vars[i].lower.len() + 1 == lower.len()
+        });
+        let Some(root) = root else { return false };
+        let mut children = 0;
+        for ty in lower.iter() {
+            let Some(i) = ivar(ty).filter(|&i| i > r) else { return false };
+            if let Some(parent) = self.declared_parent(i) {
+                if parent == root || self.declared_parent(parent) == Some(root) {
+                    children += 1;
+                }
+            } else if !self.vars[i].upper.iter().take(self.vars[i].declared_upper_count).all(is_object) {
+                return false;
+            }
+        }
+        children >= 2
+    }
+
+    // A nested field(x) used as Field<? super A> contributes A <: X
+    // and x <: X. If a separate generic argument can take A's target,
+    // resolve it before picking X from x alone. Otherwise the two
+    // concrete types can appear to need a common subtype.
+    fn open_lower_with_sibling(&self, a: usize, start: usize) -> bool {
+        let var = &self.vars[a];
+        if self.vars.len() != start + 2 || var.lower.len() != 1 || !var.eq.is_empty()
+            || !var.upper.iter().take(var.declared_upper_count).all(is_object)
+            || !self.unbounded_lower(a, start)
+        {
+            return false;
+        }
+        let inferred = var.upper.iter().skip(var.declared_upper_count);
+        let upper = inferred.clone().filter_map(ivar).find(|&i| i >= start);
+        let mut concrete = inferred.filter(|t| proper(t) && !is_object(t));
+        matches!(concrete.next(), Some(Type::Object(_) | Type::Variable(..)))
+            && concrete.next().is_none()
+            && upper.is_some_and(|i| {
+                let input = &self.vars[i];
+                input.upper.iter().all(is_object) && input.lower.iter().any(proper)
+            })
+    }
+
+    fn independent_input(&self, params: &[Type], result: &Type) -> bool {
+        self.vars.len() == 2 && matches!(params, [p] if ivar(p) == Some(0))
+            && ivar(result) == Some(1) && self.vars.iter().all(|v| v.upper.iter().all(is_object))
+    }
+
+    // A proper result and a factory with a declared class bound can
+    // require a common supertype wider than the proper result alone.
+    fn mixed_branch_bounds(&self) -> bool {
+        let input = &self.vars[0];
+        input.eq.is_empty() && input.upper.iter().all(is_object)
+            && input.lower.iter().any(proper)
+            && input.lower.iter().filter_map(ivar).any(|i| {
+                let v = &self.vars[i];
+                v.lower.is_empty() && v.eq.is_empty() && v.upper.iter().take(v.declared_upper_count)
+                    .any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
+                        self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                    }))
+            })
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
-    fn dependent_chain(&self) -> bool {
+    fn dependent_chain(&self, result: Option<usize>) -> bool {
         self.vars.iter().enumerate().any(|(i, var)| {
             if var.has_upper_target() && var.lower.is_empty()
                 && let Some(mid) = self.declared_parent(i)
+                // A chain such as Z extends Y extends X can also come from
+                // a nested callback result. Its bounds already flow into the
+                // invocation result and do not constrain the callback input.
+                && result.is_none_or(|r| !self.vars[r].lower.contains(&inference(i)))
                 // An independent, unbounded callback result may also
                 // flow into the intermediate variable. A concrete upper
                 // bound there still needs ordinary resolution.
@@ -74,9 +344,29 @@ impl Solver<'_, '_, '_> {
                 && let Some(input) = self.declared_parent(mid)
             {
                 return self.vars[input].lower.iter().filter_map(ivar)
-                    .any(|x| self.vars[x].recursive_upper(x));
+                    .any(|x| self.vars[x].recursive_upper(x))
+                    || mid < i && self.recursive_callback_input(mid, i + 1);
             }
             false
+        })
+    }
+
+    // For () -> low(recursive()), the output Y extends X shares X
+    // with the recursive argument. An additional concrete constraint on
+    // X or its input fixes that variable before fresh bounds are needed.
+    pub(super) fn recursive_callback_input(&self, result: usize, start: usize) -> bool {
+        self.vars[result].lower.iter().filter_map(ivar).any(|output| {
+            if output < start || !self.vars[output].lower.is_empty() {
+                return false;
+            }
+            let Some(parent) = self.declared_parent(output) else { return false; };
+            let bounds = &self.vars[parent];
+            parent >= start && bounds.eq.is_empty() && !bounds.lower.iter().any(proper)
+                && bounds.lower.iter().filter_map(ivar).any(|x| {
+                    let v = &self.vars[x];
+                    x >= start && v.lower.is_empty() && v.eq.is_empty() && v.recursive_upper(x)
+                        && !self.vars[result].lower.contains(&inference(x))
+                })
         })
     }
 
@@ -89,8 +379,7 @@ impl Solver<'_, '_, '_> {
     }
 
     fn separate_input(&self, result: usize, input: usize, start: usize) -> bool {
-        self.vars[input].recursive_upper(input)
-            && !self.vars[result].lower.contains(&inference(input))
+        !self.vars[result].lower.contains(&inference(input))
             && self.vars[input].upper.iter().filter_map(ivar).any(|parent| {
                 parent >= start && self.vars[parent].lower.iter().filter_map(ivar).any(|output| {
                     self.declared_parent(output) == Some(parent)
@@ -110,7 +399,8 @@ impl Solver<'_, '_, '_> {
                     matches!(bound, Type::Object(name) if !is_object(bound)
                         && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
                         && !self.assignable(target, bound)
-                        && !result.is_some_and(|r| self.separate_input(r, start + i, start)))
+                        && !result.is_some_and(|r| var.recursive_upper(start + i)
+                            && self.separate_input(r, start + i, start)))
                 })
         })
     }
@@ -135,15 +425,54 @@ impl Solver<'_, '_, '_> {
         })
     }
 
+    // A lifted variable with a recursive interface bound may still
+    // acquire a concrete lower bound from a nested invocation.
+    fn check_lifted_interface(
+        &self, target: &Type, name: &str, var: &Var, index: usize, bound: &Type,
+    ) -> bool {
+        let Some(owner) = target.declared_name() else { return false };
+        if !self.classes.get(owner).is_ok_and(|class| class.flags & INTERFACE != 0) {
+            return false;
+        }
+        if self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0) {
+            return true;
+        }
+        if self.deferred.iter().any(|d| lambda_returns(d.expr, has_implicit_call_result)) {
+            return false;
+        }
+        // An additional upper bound after this interface leaves an
+        // intersection to check even without a deferred result.
+        if index + 1 < var.declared_upper_count {
+            return true;
+        }
+        self.deferred.iter().any(|d| implicit_lambda(d.expr))
+            && (matches!(bound.direct_arguments(), [Type::Super(_)])
+                || matches!(target.direct_arguments(), [Type::Extends(upper)]
+                    if !self.assignable(bound, upper) && var.upper.iter().take(index).all(|ty| {
+                        ty.declared_name().is_some_and(|n| n != name
+                            && self.classes.get(n).is_ok_and(|class| class.flags & INTERFACE != 0))
+                    })))
+    }
+
     // javac checks the inferred wildcard against an inherited bound.
     // For a lifted result, an intersection can also retain the wildcard
     // instead of the first declared parameterization. A concrete sibling
     // can fix the type before that happens.
     fn incompatible_wildcard(&self, start: usize, target: &Type) -> bool {
-        matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard))
+        let upper = match target.direct_arguments() {
+            [Type::Extends(upper)] if !is_object(upper) => upper.declared_name(),
+            _ => None,
+        };
+        (upper.is_some() || matches!(target, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard)))
             && self.repeats_bound(start, target, |i, var, index, bound, same| {
                 let links = || var.upper.iter().filter_map(ivar);
-                if same && (index + 1 == var.declared_upper_count || links().next().is_none()) {
+                if let Some(name) = upper {
+                    if !same || links().next().is_none() || !var.recursive_upper(i)
+                        || !self.check_lifted_interface(target, name, var, index, bound)
+                    {
+                        return false;
+                    }
+                } else if same && (index + 1 == var.declared_upper_count || links().next().is_none()) {
                     return false;
                 }
                 if !var.eq.is_empty() || !var.lower.is_empty() || self.assignable(target, bound) {
@@ -185,7 +514,17 @@ impl Solver<'_, '_, '_> {
                             sibling.instantiate(t)
                         };
                         let required = crate::syntax::map_inference(bound, &mut |_| Some(lower.clone()));
-                        self.assignable(&lower, target) && !self.assignable(&lower, &required)
+                        if !self.assignable(&lower, target) { return false; }
+                        if !self.assignable(&lower, &required) { return true; }
+                        // Comparable<X> fixes X to the sibling's type. With
+                        // Comparable<? super X>, X can still acquire additional
+                        // interfaces, but its class bound must be compatible.
+                        let contravariant = matches!(bound.direct_arguments(), [Type::Super(_)]);
+                        same && recursive && var.upper.iter().take(var.declared_upper_count).any(|b| {
+                            proper(b) && !self.assignable(&lower, b)
+                                && (!contravariant || b.declared_name().is_some_and(|name|
+                                    self.classes.get(name).is_ok_and(|class| class.flags & INTERFACE == 0)))
+                        })
                     })
                 })
             })
@@ -220,10 +559,48 @@ impl Solver<'_, '_, '_> {
     }
 }
 
+impl Solver<'_, '_, '_> {
+    // In <T, U extends T> U m(T, U[]) the second argument can be a
+    // fresh variable bounded by U[]. Its array bound does not itself
+    // supply a concrete component type. Keep the link to the first
+    // argument for the target check, before lifting any nested calls.
+    pub(super) fn linked_array_parent(
+        &self,
+        ctx: &Context<'_, '_>,
+        method: &Method,
+        result: &Type,
+        params: &[Type],
+        target: &Type,
+        args: &[Expr],
+    ) -> Option<usize> {
+        if !matches!(target, Type::Object(_)) || is_object(target)
+            || method.flags & VARARGS != 0 || self.vars.len() != 2
+        {
+            return None;
+        }
+        let [first, Type::Array(component, _)] = params else { return None };
+        let r = ivar(result)?;
+        let parent = self.declared_parent(r)?;
+        if ivar(first) != Some(parent) || ivar(component) != Some(r)
+            || self.vars[r].declared_upper_count != 1
+            || !self.vars[parent].upper.iter().all(is_object)
+            || !matches!(args, [a, Expr::Call(..)] if !a.branches())
+            || args.iter().any(|arg| nested_calls(arg, 1))
+            // A non-identity invocation can pin the sibling through
+            // equality (Class<X>) or combine several lower bounds.
+            || matches!(&args[0], Expr::Call(..)) && !identity_method(ctx, &args[0])
+        {
+            return None;
+        }
+        Some(parent)
+    }
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
 fn invocation(
+    sources: Option<(&Context<'_, '_>, &[Expr])>,
     classes: &Classes<'_>,
     owner: &Class,
     receiver: Option<&Type>,
@@ -269,11 +646,44 @@ fn invocation(
     let mut applicable = None;
     if actual.len() == params.len() {
         let mut attempt = solver.clone();
-        if actual
-            .iter()
-            .zip(&params)
-            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
-        {
+        if actual.iter().zip(&params).all(|(a, p)| {
+            // The typed argument of low(x) may be a fresh Y whose upper
+            // bound is already an array. Use its component for T[] only
+            // when no other argument still depends on a fresh variable.
+            // Projecting separate fresh bounds loses their constraints.
+            let fresh = |ty: &Type| {
+                matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+            };
+            if let Type::Variable(name, bound) = a
+                && name.starts_with(crate::syntax::FRESH_VARIABLE)
+                && matches!(array_variable(p), Some((_, 1..)))
+                // Do not project away a parameterized sibling: its
+                // type arguments can still conflict with the target.
+                && let dependent = ((matches!(actual[0], Type::Object(_) | Type::Array(..) | Type::Null)
+                    || !actual[0].reference()) && target.is_some_and(|t| {
+                        sources.is_some_and(|(ctx, args)| {
+                            solver.linked_array_parent(ctx, method, &result_type, &params, t, args).is_some()
+                        })
+                    }))
+                && (dependent || proper(&result_type)
+                    || !matches!(context, CallContext::Infer)
+                        && target.is_none_or(|t| *t == Type::Void || is_object(t)))
+                && let upper = bound.resolved()
+                && matches!(&*upper, Type::Array(..))
+                && (dependent || !upper.contains_variable(&fresh))
+                && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
+                && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
+            {
+                attempt.argument_compatible(&upper, p).is_ok()
+            } else if matches!(a, Type::Capture(_))
+                && let Some(var) = ivar(p)
+                && solver.sibling_capture(a, var, actual, &params)
+            {
+                attempt.compatible(a, p).is_ok()
+            } else {
+                attempt.argument_compatible(a, p).is_ok()
+            }
+        }) {
             applicable = Some((attempt, false));
         }
     }
@@ -366,7 +776,28 @@ fn invocation(
             }
         }
     }
-    let values = target_values.or_else(|| solver.solve())?;
+    let mut values = target_values.or_else(|| solver.solve())?;
+    // When the only component inferred for a returned varargs array is
+    // fresh, javac reifies the array using its target. Keep the declared
+    // constraints of the component, including secondary interface bounds.
+    if expanded && target_error.is_none() && params.last() == Some(&result_type)
+        && let Type::Array(element, _) = &result_type
+        && let Some(i) = ivar(element)
+        && solver.vars[i].upper.iter().take(solver.vars[i].declared_upper_count).all(|t| {
+            is_object(t) || ivar(t).is_some_and(|j| {
+                solver.vars[j].upper.iter().take(solver.vars[j].declared_upper_count).all(is_object)
+            })
+        })
+        && let Some(Type::Array(component, _)) = target
+        && !component.contains_variable(&|_| true)
+        && let ty @ Type::Variable(name, _) = &values[i]
+        && name.starts_with(crate::syntax::FRESH_VARIABLE)
+        && solver.assignable(ty, component)
+        && solver.vars[i].upper.iter().skip(solver.vars[i].declared_upper_count)
+            .all(|bound| solver.assignable(component, &Solver::apply(bound, &values)))
+    {
+        values[i] = (**component).clone();
+    }
     unchecked_bounds |= solver.unchecked_bounds;
     if unchecked || unchecked_bounds {
         let mut inferred: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();
@@ -394,12 +825,28 @@ fn invocation(
         .map(|(_, t)| t.clone())
         .collect();
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
+    // During attribution an enclosing call can still refine a wildcard.
+    // Before emitting a varargs array, its runtime class must fit the
+    // declared parameter even if the result is used only as Object[].
+    if expanded && sources.is_some_and(|(ctx, _)| ctx.pool.emitting && !ctx.probing_types)
+        && let Some(array) = inferred.last()
+        && unresolved_array_component(array)
+        && !solver.assignable(&array.erased(), &method.params.last()?.1.erased())
+    {
+        return None;
+    }
+    // Keep the provisional component while inferring an enclosing
+    // generic call. Check its erasure at the argument conversion.
+    let mut result = Solver::apply(&result_type, &values);
+    if argument && unresolved_array_component(&result) {
+        result = result.erased();
+    }
     let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
     Some(generics::InferredCall {
         unchecked: false,
         expanded,
         params: inferred,
-        result: Solver::apply(&result_type, &values),
+        result,
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
         forced_target,
@@ -472,11 +919,17 @@ pub(in crate::compile) fn undetermined_invocation(
     // In first(value(), "s"), with <X extends Number> X value(), String
     // conflicts with X's declared upper bound. Resolve T and X together
     // so the failed instantiation can roll back to Object.
+    // A deferred lambda can also add a lower bound. In
+    // first(map(value(), x -> x), "s"), x may resolve to Object
+    // even when value() declares a narrower upper bound.
     if known[..own].iter().all(|known| *known)
         && !ivar(&result).is_some_and(|r| solver.vars[r].lower.iter().filter_map(ivar).any(|x| {
             let var = &solver.vars[x];
             x >= own && !known[x]
-                && var.upper.iter().take(var.declared_upper_count).any(|t| !is_object(t))
+                && (var.upper.iter().take(var.declared_upper_count).any(|t| !is_object(t))
+                    || solver.deferred.iter().any(|d| {
+                        d.variables.contains(&x) && implicit_lambda(d.expr)
+                    }))
         }))
     {
         return None;
@@ -498,7 +951,8 @@ pub(in crate::compile) fn undetermined_invocation(
         .is_empty()
         .then_some(())?;
     let mut lower = None;
-    let mut values = solver.solve_with_lower(false, callback.is_some().then_some(&mut lower))?;
+    let mut values = solver.fixed_solution()
+        .or_else(|| solver.solve_with_lower(false, callback.is_some().then_some(&mut lower)))?;
     for arg in args {
         restore_array_wildcards(arg, &mut values);
     }
@@ -549,11 +1003,11 @@ pub(in crate::compile) fn poly_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bo
         Expr::New(_, _, true, _) | Expr::Switch(_) => true,
         Expr::Call(receiver, name, args, None, _) => {
             invoked_methods(ctx, receiver.as_deref(), name, args).is_some_and(|(receiver, methods)| {
-                if methods.iter().all(|m| generic_result(m)) {
-                    return true;
-                }
-                if !methods.iter().any(|m| generic_result(m)) {
-                    return false;
+                // Parse each signature once while testing for agreement.
+                let Some((first, rest)) = methods.split_first() else { return true };
+                let generic = generic_result(first);
+                if rest.iter().all(|m| generic_result(m) == generic) {
+                    return generic;
                 }
                 // The invoked method decides (JLS 15.12), when overload resolution settles it
                 // without a target.
@@ -676,7 +1130,12 @@ pub(in crate::compile) fn invoked_methods<'a>(
 
 /// Can an Object formal target this invocation without prematurely resolving
 /// a nested call that constrains its lambda result?
-pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg: &Expr, class_fallback: bool) -> bool {
+    if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+        return chain_argument(ctx, arg, if class_fallback {
+            ChainSite::ObjectPair { class: true }
+        } else { ChainSite::Branch(None) });
+    }
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let Some((Expr::Lambda(_), prefix)) = args.split_last() else { return false };
     if prefix.is_empty() {
@@ -700,6 +1159,9 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
     if chain_callback(ctx, args, &solver, &sig, r) {
         return true;
     }
+    if solver.vars.len() == 3 && !method.fixed_parameters && independent_parent_callback(ctx, &solver, &sig, args) {
+        return true;
+    }
     solver.vars.iter().all(|v| v.upper.iter().all(proper))
         && !sig.params.iter().take(prefix.len()).any(|p| {
             let mut linked = false;
@@ -708,31 +1170,153 @@ pub(in crate::compile) fn independent_callback_result(ctx: &Context<'_, '_>, arg
         })
 }
 
+enum ChainResult<'a> {
+    Nullary,
+    /// Fixed arity, with at most one forwarding call around the factory.
+    FixedNullary,
+    Unbounded,
+    Identity(&'a str),
+    Independent(&'a str),
+    /// The result has a separate upper-bounded variable and no input
+    /// depends on the lambda parameter.
+    Detached,
+    Branch(&'a str),
+}
+
 // A call with signature <X> X id(X) passes the same constraint on to
 // its argument. Follow that chain to the nullary result, unless a class
 // bound requires a separate compatibility check against the input.
-fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr) -> bool {
+fn forwarded_chain_result(ctx: &Context<'_, '_>, mut expr: &Expr, mode: ChainResult<'_>) -> bool {
     while let Expr::Call(receiver, name, args, None, _) = expr {
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
             else { return false };
         let [method] = methods.as_slice() else { return false };
+        // Widening a wildcard callback can change the array component
+        // observed at runtime even when the varargs tail is empty.
+        if matches!(mode, ChainResult::FixedNullary)
+            && (method.flags & VARARGS != 0 || args.iter().any(|arg| {
+                !matches!(arg, Expr::Null)
+                    && !matches!(arg, Expr::Call(_, _, inner, None, _) if inner.is_empty())
+            }))
+        {
+            return false;
+        }
         let mut solver = Solver::new(ctx.classes);
         let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
         let Some(result) = ivar(&sig.result) else { return false };
         if args.is_empty() {
+            if matches!(mode, ChainResult::Branch(_) | ChainResult::Unbounded) {
+                return solver.vars.len() == 1 && solver.vars[result].upper.iter().all(is_object);
+            }
+            if !matches!(mode, ChainResult::Nullary | ChainResult::FixedNullary) { return false; }
             return solver.vars[result].upper.iter().all(|bound| {
                 is_object(bound) || bound.declared_name().is_some_and(|name| {
                     solver.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
                 })
             });
         }
-        let [arg] = args.as_slice() else { return false };
+        // For <X> X first(X, X), a null sibling supplies no
+        // additional bound. Follow the remaining argument as for id.
+        let arg = match args.as_slice() {
+            [arg] => arg,
+            [arg, Expr::Null] | [Expr::Null, arg]
+                if solver.vars.len() == 1 && method.flags & VARARGS == 0
+                    && !method.raw_receiver && !method.fixed_parameters
+                    && sig.params.len() == 2 && sig.params.iter().all(|p| *p == sig.result)
+                    && solver.vars[result].upper.iter().all(is_object) =>
+            {
+                expr = arg;
+                continue;
+            }
+            _ => return false,
+        };
+        if matches!(mode, ChainResult::Unbounded) && solver.vars.len() != 1 {
+            return false;
+        }
+        if !matches!(mode, ChainResult::Nullary | ChainResult::FixedNullary) && !method.raw_receiver && !method.fixed_parameters
+            && method.flags & VARARGS == 0 && solver.vars.len() == 2
+            && let [param] = sig.params.as_slice()
+            && let Some(input) = ivar(param)
+            && input != result && solver.vars[input].upper.iter().all(is_object)
+            && solver.vars[result].upper.iter().all(|ty| is_object(ty) || ivar(ty) == Some(input))
+        {
+            // low(x) can return a fresh subtype of x. An identity call
+            // id(x) returns x itself and never enters this branch.
+            if let ChainResult::Independent(param) | ChainResult::Branch(param) = mode
+                && (matches!(arg, Expr::Name(n, _) if n == param)
+                    || matches!(arg, Expr::New(_, args, false, _) if args.values.is_empty())
+                    || matches!(arg, Expr::ReferenceCast(Type::Object(_), value, ..) if matches!(**value, Expr::Null)))
+            {
+                return true;
+            }
+            // For <X,Y> Y consume(X) or <X,Y extends X> Y low(X), literals
+            // and nullary calls cannot constrain the lambda parameter.
+            // Otherwise follow only calls forwarding the original parameter.
+            if matches!(arg, Expr::Null | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_)
+                | Expr::Long(_) | Expr::Float(_) | Expr::Double(_) | Expr::String(_))
+                || matches!(arg, Expr::Call(None, _, args, _, _) if args.is_empty())
+                || !ctx.generic_overload && fixed_factory(ctx, arg, FactoryUse::Forwarded)
+            {
+                return true;
+            }
+            expr = arg;
+            continue;
+        }
+        // A second variable bounded by X can still constrain X when
+        // the overload target reaches a nested identity invocation.
+        if matches!(mode, ChainResult::Branch(_)) && solver.vars.len() != 1 {
+            return false;
+        }
         if sig.params != [sig.result] || !solver.vars[result].upper.iter().all(is_object) {
             return false;
         }
         expr = arg;
     }
-    false
+    match mode {
+        ChainResult::Nullary | ChainResult::FixedNullary | ChainResult::Detached => false,
+        ChainResult::Identity(param) => matches!(expr, Expr::Name(n, _) if n == param),
+        ChainResult::Independent(_) | ChainResult::Branch(_) | ChainResult::Unbounded => matches!(expr, Expr::Null),
+    }
+}
+
+// A nullary <X> X factory supplies no proper lower bound to the middle
+// variable. A raw receiver or explicit instantiation loses that freedom.
+fn unconstrained_chain_input(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = expr else { return false };
+    if !args.is_empty() { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
+        else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters
+        || !generic_result(method) || method.flags & VARARGS != 0
+    {
+        return false;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    ivar(&sig.result).is_some_and(|r| solver.vars.len() == 1
+        && solver.vars[r].upper.iter().all(is_object))
+}
+
+// A trailing unbounded parameter absent from the invocation's inputs
+// does not constrain the three variables of the callback chain.
+fn simple_callback_vars(
+    solver: &Solver<'_, '_, '_>,
+    own: usize,
+    result: usize,
+    params: &[Type],
+) -> bool {
+    if own == 3 { return true; }
+    if own < 3 || result != 2 || !solver.vars.iter_from(3).take(own - 3).all(|v| {
+        v.upper.iter().all(is_object) && v.lower.is_empty() && v.eq.iter().all(is_object)
+    }) {
+        return false;
+    }
+    !params.iter().any(|p| {
+        let mut used = false;
+        visit(p, &mut |i| used |= i >= 3);
+        used
+    })
 }
 
 fn chain_callback(
@@ -744,10 +1328,9 @@ fn chain_callback(
 ) -> bool {
     let Some((Expr::Lambda(lambda), prefix)) = args.split_last() else { return false };
     let Some((formal, params)) = sig.params.split_last() else { return false };
-    let Some(input) = solver.declared_parent(result).and_then(|i| solver.declared_parent(i))
-        else { return false };
+    let Some(mid) = solver.declared_parent(result) else { return false };
+    let Some(input) = solver.declared_parent(mid) else { return false };
     if prefix.len() != params.len() || params.first().and_then(ivar) != Some(input)
-        || !prefix.iter().skip(1).all(|arg| matches!(arg, Expr::Null))
         || params.iter().any(|p| {
             let mut linked = false;
             visit(p, &mut |i| linked |= i == result);
@@ -757,7 +1340,115 @@ fn chain_callback(
         return false;
     }
     let Ok((_, inputs, output)) = ctx.functional_signature(formal) else { return false };
-    (ivar(&output) == solver.declared_parent(result)
+    let nullary = matches!(prefix.first(), Some(Expr::Call(_, _, args, None, _)) if args.is_empty());
+    // In U -> U, returning the argument (directly or through id) adds
+    // no new lower bound. Both checks below may need the same chain.
+    let identity = std::cell::LazyCell::new(|| {
+        nullary
+            && inputs.as_slice() == std::slice::from_ref(&output)
+            && lambda.explicit_types.is_empty()
+            && lambda.params.len() == 1
+            && specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    matches!(part, Expr::Null)
+                        || forwarded_chain_result(ctx, part, ChainResult::Identity(&lambda.params[0]))
+                })
+            })
+    });
+    // For U -> V with V extends U extends T, a result independent
+    // of the lambda input imposes no constraint on U before invocation
+    // typing. An additional declared bound can still constrain it.
+    if nullary && matches!(prefix, [_] | [_, Expr::Null])
+        && input < mid && mid < result
+        && solver.vars[input].upper.iter().all(is_object)
+        && solver.vars[mid].declared_upper_count == 1
+        && solver.vars[result].declared_upper_count == 1
+        && ivar(&output) == Some(result)
+        && inputs.len() == 1
+        && lambda.explicit_types.is_empty() && lambda.params.len() == 1
+    {
+        let results = specificity::lambda_results(lambda);
+        // A single result with a proper input type adds no bound
+        // through the parameter. Separate returns can constrain V
+        // independently, even when one of them returns null.
+        if proper(&inputs[0]) && results.len() == 1
+            || ivar(&inputs[0]) == Some(mid) && results.iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                })
+            })
+        {
+            return true;
+        }
+    }
+    let relaxed = prefix.iter().skip(1).any(|arg| !matches!(arg, Expr::Null));
+    if relaxed {
+        // For <T,U extends T,V extends U> V call(T,U,Function<P,U>),
+        // an unconstrained U argument behaves like null when the first
+        // call contributes no argument constraints. A different solving
+        // order or a dependent P may instead constrain U through V.
+        //
+        // For V -> U, a nullary result cannot constrain the input
+        // through the lambda parameter. A forwarding invocation also
+        // needs the simple signature for which the caller can widen
+        // matching fresh bounds when attributing the lambda.
+        // A second T supplied by an unconstrained factory also adds no
+        // lower bound for V -> U. Keep the ordinary check for mixed
+        // prefixes, multiple results and variable arity factories.
+        let repeated = matches!(params, [_, p] if ivar(p) == Some(input))
+            && matches!(inputs.as_slice(), [p] if ivar(p) == Some(result));
+        let independent = || {
+            if ctx.generic_overload || !lambda.explicit_types.is_empty() || lambda.params.len() != 1
+                || !matches!(inputs.as_slice(), [p] if ivar(p) == Some(result))
+            {
+                return false;
+            }
+            let results = specificity::lambda_results(lambda);
+            let simple = simple_callback_vars(solver, solver.vars.len(), result, &sig.params)
+                && matches!(results.as_slice(), [e] if sole_non_null_result(e).is_some());
+            if repeated && (!simple || !solver.vars[input].upper.iter().all(is_object)
+                || recursive_factory(ctx, &prefix[0]).is_none()) {
+                return false;
+            }
+            results.iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    if matches!(part, Expr::Null) { return true; }
+                    let direct = matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty());
+                    if !simple && !direct { return false; }
+                    let extra = solver.vars.len() > 3;
+                    let mode = if !direct && (extra || formal.direct_wildcard().is_some()) {
+                        // A branch may select a separate target. In the
+                        // extended chain keep a concrete first bound too.
+                        if !matches!(e, Expr::Call(..))
+                            || extra && (!solver.vars[input].upper.iter().all(is_object)
+                                || recursive_factory(ctx, &prefix[0]).is_none())
+                            || !forwarded_chain_result(ctx, &prefix[0], ChainResult::FixedNullary)
+                        {
+                            return false;
+                        }
+                        ChainResult::FixedNullary
+                    } else if repeated {
+                        ChainResult::FixedNullary
+                    } else {
+                        ChainResult::Nullary
+                    };
+                    forwarded_chain_result(ctx, part, mode)
+                })
+            })
+        };
+        if !(input < mid && mid < result)
+            || ivar(&output) != Some(mid)
+            || !inputs.iter().all(proper) && !*identity && !independent()
+            || !nullary
+            || !prefix.iter().zip(params).skip(1).all(|(arg, param)| {
+                matches!(arg, Expr::Null)
+                    || (ivar(param) == Some(mid) || repeated) && unconstrained_chain_input(ctx, arg)
+            })
+        {
+            return false;
+        }
+    }
+    (ivar(&output) == Some(mid)
         && (inputs.is_empty() || ivar(&output).is_some_and(|mid| {
             // A callback may constrain the middle variable independently
             // of the narrower invocation result. Preserve declaration
@@ -769,24 +1460,1269 @@ fn chain_callback(
             });
             input < mid && mid < result
                 && solver.vars[mid].lower.iter().all(|b| ivar(b) == Some(result))
-                && (!uses(mid) || uses(result))
+                && (!uses(mid) || uses(result) || *identity)
         })))
         || inputs.iter().any(|t| ivar(t) == Some(input))
         || specificity::lambda_results(lambda).iter().all(|e| {
             specificity::all_results(e, &mut |part| matches!(part, Expr::Null)
                 || matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty())
-                || forwarded_chain_result(ctx, part))
+                || forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                || !ctx.generic_overload && input < mid && mid < result && solver.vars.len() == 3
+                    && (params.len() == 1 || matches!(params, [_, u] if ivar(u) == Some(mid)))
+                    && fixed_factory(ctx, part, FactoryUse::Direct))
         })
 }
 
-fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+// A second level of argument constraints can fix the callback
+// independently of the target of the conditional or switch.
+fn simple_branch_result(ctx: &Context<'_, '_>, part: &Expr) -> bool {
+    let Expr::Call(None, name, args, None, _) = part else { return matches!(part, Expr::Null) };
+    match args.as_slice() {
+        [Expr::Null | Expr::Name(..) | Expr::Boolean(_) | Expr::Char(_)
+            | Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_)
+            | Expr::String(_)] => return true,
+        [arg @ Expr::Call(None, _, inner, None, _)]
+            if inner.is_empty() || !ctx.generic_overload && fixed_factory(ctx, arg, FactoryUse::Forwarded) => {}
+        _ => return false,
+    }
+    let Some((_, methods)) = invoked_methods(ctx, None, name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    let mut forward = Solver::new(ctx.classes);
+    let Some(sig) = forward.method_type(method.owner, None, method) else { return false };
+    let Some(x) = ivar(&sig.result) else { return false };
+    // low(X) or consume(X) introduces a separate output. For an
+    // identity X f(X), allow only direct children of X and their
+    // children. Additional variables may require fresh bounds.
+    if sig.params.as_slice() != std::slice::from_ref(&sig.result) {
+        return forward.vars.len() == 2;
+    }
+    if !forward.vars[x].upper.iter().all(is_object) { return false; }
+    (0..forward.vars.len()).all(|i| {
+        i == x || forward.declared_parent(i).is_some_and(|parent| {
+            parent == x || forward.declared_parent(parent) == Some(x)
+        })
+    })
+}
+
+// For id(call(..., lambda)), Object supplies no bounds of its own.
+// A class or array target can conflict with a fresh class bound.
+// An interface may participate in the glb, so keep ordinary resolution.
+pub(in crate::compile) fn identity_overloads(
+    ctx: &Context<'_, '_>,
+    methods: &[calls::Candidate<'_>],
+    arg: &Expr,
+) -> bool {
+    let Expr::Call(_, _, args, None, _) = arg else { return false };
+    if identity_operand(args).is_none() { return false; }
+    let mut fallback = false;
+    for m in methods {
+        let [param] = m.params.as_slice() else { return false };
+        if m.generic() || m.flags & VARARGS != 0 { return false; }
+        if is_object(param) {
+            fallback = true;
+        } else if !matches!(param, Type::Array(..)) {
+            let Some(name) = param.declared_name() else { return false };
+            if !proper_class(param) || !ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0) {
+                return false;
+            }
+        }
+    }
+    // A multi-argument call can also convert the nested result. Only
+    // treat it as transparent when all parameters use the result variable.
+    fallback && (args.len() == 1 || identity_signature(ctx, arg))
+}
+
+// A non-overloaded <X> X id(X) lifts the inner result into the lower
+// bounds of X without adding any constraints on the callback.
+pub(in crate::compile) fn identity_method(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    matches!(arg, Expr::Call(_, _, args, None, _) if args.len() == 1)
+        && identity_signature(ctx, arg)
+}
+
+fn identity_signature(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    forwarding_method(ctx, arg, false).is_some()
+}
+
+enum Forwarding { Fixed, Varargs }
+
+fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> Option<Forwarding> {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return None };
+    let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+    let [method] = methods.as_slice() else { return None };
+    forwarding_signature(ctx, site.as_ref(), method, args.len(), allow_varargs)
+}
+
+fn forwarding_signature(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
+    arity: usize, allow_varargs: bool,
+) -> Option<Forwarding> {
+    let varargs = method.flags & VARARGS != 0;
+    if method.raw_receiver || method.fixed_parameters || varargs && !allow_varargs {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() != 1 || ivar(&sig.result) != Some(0) || !solver.vars[0].upper.iter().all(is_object) {
+        return None;
+    }
+    if varargs {
+        return matches!(sig.params.as_slice(), [Type::Array(component, _)] if **component == sig.result)
+            .then_some(Forwarding::Varargs);
+    }
+    (sig.params.len() == arity && sig.params.iter().all(|p| *p == sig.result))
+        .then_some(Forwarding::Fixed)
+}
+
+// A recursive interface bound prevents the factory call from matching
+// the fixed array parameter. The single argument is a varargs element.
+fn fresh_element(ctx: &Context<'_, '_>, child: &Expr, forwarded: bool) -> bool {
+    // During attribution a dependent variable must retain the enclosing
+    // target. Substituting Object here can invalidate a forwarded call.
+    let position = if forwarded { FactoryPosition::Input } else { FactoryPosition::Element };
+    matches!(child, Expr::Call(None, _, _, None, _))
+        && factory_variable(ctx, child, position).is_some_and(|f| f.vars[0].recursive_upper(0))
+}
+
+fn identity_operand(args: &[Expr]) -> Option<&Expr> {
+    // Only one argument can supply fresh inference variables. Standalone
+    // siblings still contribute their lower bounds to the shared result.
+    let mut operand = None;
+    for arg in args {
+        match arg {
+            Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_))) => {
+                if operand.replace(arg).is_some() { return None; }
+            }
+            _ if !standalone_sibling(arg) => return None,
+            _ => {}
+        }
+    }
+    operand
+}
+
+fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let Some(inner) = identity_operand(args) else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let mode = match methods.as_slice() {
+        [method] if forwarding_signature(ctx, site.as_ref(), method, args.len(), false).is_some() =>
+            ChainSite::Identity,
+        [_, _] if array_identity_pair(ctx, site.as_ref(), &methods, args) => ChainSite::ArrayTarget,
+        _ => return false,
+    };
+    chain_argument(ctx, inner, mode)
+}
+
+// The fixed array overload and <X> X id(X) compete before the enclosing
+// call can use the identity result. Never assume an overloaded call is
+// transparent without checking its signature and the nested constraints.
+pub(in crate::compile) fn array_identity_pair(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [Expr::Call(_, _, inner, None, _)] = args else { return false };
+    if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
+    array_identity_signatures(ctx, receiver, methods)
+}
+
+// When V <: U <: T and the second argument contributes no bound on U,
+// resolving the fresh pair under an unbounded generic invocation can
+// leave U with V as an additional upper bound. A direct Object argument
+// does not introduce this extra inference step.
+pub(in crate::compile) fn fresh_parent_conflict(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
+) -> Option<ForwardConflict> {
+    let Expr::Call(_, _, args, None, _) = arg else { return None };
+    let [first, second, Expr::Lambda(_)] = args.as_slice() else { return None };
+    if methods.iter().any(|m| m.flags & VARARGS != 0) {
+        return None;
+    }
+    let mut generic = methods.iter().filter(|m| m.generic());
+    let method = generic.next()?;
+    if generic.next().is_some() || method.raw_receiver || method.fixed_parameters { return None; }
+    let mut outer = Solver::new(ctx.classes);
+    let ty = outer.method_type(method.owner, receiver, method)?;
+    if !matches!(ty.params.as_slice(), [p] if ivar(p) == Some(0))
+        || !matches!(outer.vars.len(), 1 | 2) || ivar(&ty.result) != Some(outer.vars.len() - 1)
+        || !outer.vars.iter().all(|v| v.upper.iter().all(is_object)) { return None; }
+    if recursive_sibling(ctx, first) { return fresh_parent_pair(ctx, arg); }
+    // With two T formals, either argument can supply the recursive
+    // input. The T,U form is still checked in declaration order.
+    if !recursive_sibling(ctx, second) { return None; }
+    fresh_parent_pair_ordered(ctx, arg, true)
+}
+
+// An unbounded factory contributes no proper input. When the second
+// argument also leaves U open, the identity invocation resolves to
+// Object before a more specific target can constrain V.
+pub(in crate::compile) fn object_parent_result(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+) -> bool {
+    let [input @ Expr::Call(_, _, nested, None, _)] = args else { return false };
+    let [first, _, Expr::Lambda(_)] = nested.as_slice() else { return false };
+    forwarding_signature(ctx, receiver, method, 1, false).is_some()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && fresh_parent_pair(ctx, input).is_some()
+}
+
+// When both T inputs are unbounded factories, the nested V resolves
+// to Object. A sibling can still force a narrower input on the generic
+// fallback. Only check this after a fixed overload has been ruled out.
+pub(in crate::compile) fn branch_input_conflict(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+    owner: &Class,
+) -> Option<String> {
+    let call @ Expr::Call(_, _, inner, None, _) = free_result_argument(ctx, args)? else { return None; };
+    let [first, _, Expr::Lambda(_)] = inner.as_slice() else { return None; };
+    if !free_result_signature(ctx, receiver, method)
+        || !(matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first)) { return None; }
+    let pair = fresh_parent_pair(ctx, call)?;
+
+    fn collect(ctx: &Context<'_, '_>, part: &Expr, bounds: &mut Vec<Type>) -> Option<()> {
+        match part {
+            Expr::Call(..) | Expr::Null => return Some(()),
+            Expr::Conditional(_, yes, no, _) if has_implicit_call_result(part) || !standalone_conditional(ctx, yes, no) => {
+                collect(ctx, yes, bounds)?;
+                return collect(ctx, no, bounds);
+            }
+            Expr::Switch(s) => {
+                for arm in specificity::switch_results(s) { collect(ctx, arm, bounds)?; }
+                return Some(());
+            }
+            _ => {}
+        }
+        let ty = ctx.probe_value_type(part)?;
+        let ty = boxed(&ty).unwrap_or(ty);
+        bounds.push(types::capture_conversion(ctx.classes, ty, part));
+        Some(())
+    }
+    let mut bounds = Vec::new();
+    collect(ctx, &args[0], &mut bounds)?;
+    let input = if bounds.is_empty() { None } else {
+        Some(types::common_reference_type(ctx.classes, &bounds)?)
+    };
+    // A recursive sibling keeps the parent pair fresh unless a
+    // standalone result supplies a usable bound for the sibling.
+    if specificity::all_results(&args[0], &mut |part| {
+        if std::ptr::eq(part, call) { return true; }
+        let Some((mut solver, result)) = sibling_factory(ctx, part) else { return true; };
+        !solver.vars[0].recursive_upper(0) || input.as_ref().is_some_and(|ty| {
+            solver.add_upper(result, ty.clone()).is_ok() && solver.solution().is_some()
+        })
+    }) {
+        return object_branch_conflict(ctx, &input?, owner);
+    }
+    Some(if ctx.diagnostics.is_some() {
+        pair.raw(ctx.classes, &object())
+    } else {
+        pair.plain(ctx.classes, &object(), owner, ctx.lambda_site.is_some())
+    })
+}
+
+fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
+    fresh_parent_pair_ordered(ctx, arg, false)
+}
+
+fn fresh_parent_pair_ordered(ctx: &Context<'_, '_>, arg: &Expr, swapped: bool) -> Option<ForwardConflict> {
+    let Expr::Call(site, name, args, None, _) = arg else { return None };
+    let [_, second, Expr::Lambda(l)] = args.as_slice() else { return None };
+    if l.params.len() != 1 || !l.explicit_types.is_empty() { return None; }
+    let (owner, calls) = invoked_methods(ctx, site.as_deref(), name, args)?;
+    let [callee] = calls.as_slice() else { return None };
+    if !callee.generic() || callee.fixed_parameters || callee.flags & VARARGS != 0 { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(callee.owner, owner.as_ref(), callee)?;
+    if solver.vars.len() <= 3 { return None; }
+    let sibling = if swapped { &args[0] } else { second };
+    let (t, u, v) = parent_chain_siblings(ctx, &solver, &sig, std::slice::from_ref(sibling), false)?;
+    if ivar(&sig.params[1]) != Some(t) && !matches!(second, Expr::Null) { return None; }
+    Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
+}
+
+fn standalone_sibling(expr: &Expr) -> bool {
+    !matches!(expr, Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_) | Expr::New(_, _, true, _)
+        | Expr::MemberNew(..) | Expr::Anonymous(..)) && !poly(expr)
+}
+
+// A null argument gives no lower bound, including in the fixed
+// arity invocation of a varargs factory. The upper bounds still
+// participate in applicability of the enclosing invocation.
+fn sibling_factory<'a>(ctx: &Context<'a, '_>, part: &Expr) -> Option<(Solver<'a, 'a, 'a>, usize)> {
+    let Expr::Call(site, name, args, None, _) = part else { return None };
+    if args.is_empty() {
+        return recursive_factory(ctx, part)
+            .or_else(|| factory_variable(ctx, part, FactoryPosition::Element))
+            .map(|solver| (solver, 0));
+    }
+    if !matches!(args.as_slice(), [Expr::Null]) { return None; }
+    let (owner, methods) = invoked_methods(ctx, site.as_deref(), name, args)?;
+    let [method] = methods.as_slice() else { return None };
+    if method.raw_receiver || method.fixed_parameters { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, owner.as_ref(), method)?;
+    let [param] = sig.params.as_slice() else { return None };
+    let param = match param {
+        Type::Array(t, _) if method.flags & VARARGS != 0 => t.as_ref(),
+        p => p,
+    };
+    if ivar(param) != Some(0) { return None; }
+    match (solver.vars.len(), ivar(&sig.result)) {
+        (1, Some(0)) => Some((solver, 0)),
+        // A target constrains Y, while the recursive bound belongs to X.
+        (2, Some(1)) if solver.declared_parent(1) == Some(0)
+            && solver.vars[1].declared_upper_count == 1 => Some((solver, 1)),
+        _ => None,
+    }
+}
+
+fn recursive_sibling(ctx: &Context<'_, '_>, part: &Expr) -> bool {
+    sibling_factory(ctx, part).is_some_and(|(s, _)| s.vars[0].recursive_upper(0))
+}
+
+pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
+    let [arg] = args else { return None };
+    match arg {
+        Expr::Call(..) => Some(arg),
+        Expr::Conditional(..) | Expr::Switch(_) => {
+            // Only one branch may supply callback bounds. Standalone
+            // siblings still contribute their ordinary lower bounds.
+            // A factory with no proper input contributes no proper lower bound.
+            let mut call = None;
+            let mut factories = false;
+            if !specificity::all_results(arg, &mut |part| match part {
+                _ if standalone_sibling(part) => true,
+                Expr::Call(_, _, inner, None, _) if matches!(inner.as_slice(), [] | [Expr::Null]) => {
+                    factories = true;
+                    true
+                }
+                Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_))) =>
+                    call.replace(part).is_none(),
+                _ => false,
+            }) { return None; }
+            let callback = call?;
+            if scoped_branch(arg) { return None; }
+            if factories && !specificity::all_results(arg, &mut |part| {
+                standalone_sibling(part) || std::ptr::eq(part, callback) || sibling_factory(ctx, part).is_some()
+            }) { return None; }
+            Some(callback)
+        }
+        _ => None,
+    }
+}
+
+// In a three-variable T,T chain the unbounded input can be
+// first. Selection and lambda attribution need the same factory.
+fn second_parent_input(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, first: &Expr,
+) -> bool {
+    solver.vars.len() == 3 && repeated_callback_input(ctx, solver, sig, first)
+}
+
+fn repeated_callback_input(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, first: &Expr,
+) -> bool {
+    (solver.vars.len() == 3 || !ctx.generic_parent)
+        && sig.params.first() == sig.params.get(1)
+        && parent_chain_siblings(ctx, solver, sig, std::slice::from_ref(first), false).is_some()
+}
+
+pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(site, name, inner, None, _) = arg else { return false };
+    let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, inner) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
+    parent_callback_variables(ctx, &solver, &sig, inner).is_some_and(|(_, mid, _)| ivar(&sig.params[1]) == Some(mid))
+        || matches!(inner.as_slice(), [first, second, _] if second_parent_input(ctx, &solver, &sig, first)
+            && recursive_sibling(ctx, second))
+}
+
+// In <X,Y> Y f(X), the invocation target constrains Y independently
+// of the argument. Such a fallback leaves the argument unbounded.
+pub(in crate::compile) fn free_result_overload(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
+) -> bool {
+    let Expr::Call(_, _, inner, None, _) = arg else { return false };
+    match inner.as_slice() {
+        [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] => {}
+        [Expr::Null, second, Expr::Lambda(_)] if recursive_sibling(ctx, second) => {}
+        _ => return false,
+    }
+    methods.iter().any(|m| free_result_signature(ctx, receiver, m))
+}
+
+pub(in crate::compile) fn identity_parent_input(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [method] = methods else { return false };
+    let [first, second, Expr::Lambda(_)] = args else { return false };
+    forwarding_signature(ctx, receiver, method, 1, false).is_some()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && recursive_sibling(ctx, second)
+}
+
+pub(in crate::compile) fn free_result_signature(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, m: &calls::Candidate<'_>,
+) -> bool {
+    if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(m.owner, receiver, m) else { return false };
+    solver.independent_input(&sig.params, &sig.result)
+}
+
+// An array cannot implement a recursive interface. Only the generic
+// identity can accept this factory, so a numeric return on the array
+// overload must not force a conditional into standalone attribution.
+pub(in crate::compile) fn recursive_identity_call(
+    ctx: &Context<'_, '_>, expr: &Expr, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let Expr::Call(None, _, args, None, _) = expr else { return false };
+    let [child] = args.as_slice() else { return false };
+    array_identity_signatures(ctx, None, methods)
+        && factory_variable(ctx, child, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
+}
+
+// For <X extends F<X>, Y extends X> X make(), Y has no lower bound.
+// Resolving Y together with a standalone identity parameter can reject
+// the only applicable overload. No array implements F<X>.
+pub(in crate::compile) fn dependent_identity_argument(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [arg @ Expr::Call(None, _, inner, None, _)] = args else { return false };
+    inner.is_empty() && array_identity_signatures(ctx, receiver, methods)
+        && factory_variable(ctx, arg, FactoryPosition::Element)
+            .is_some_and(|f| f.vars.len() == 2 && f.vars[0].recursive_upper(0))
+}
+
+// V <: U <: T. The independent factory in the callback supplies
+// a lower bound on U, not on V. Do not bind U to the first input's
+// fresh type. V can still be constrained by the invocation target.
+pub(in crate::compile) fn dependent_factory_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &[Expr], target: Option<&Type>,
+) -> Option<Type> {
+    let [first @ Expr::Call(..), Expr::Call(..), callback] = args else { return None };
+    if ctx.factory_callback_site.is_none() || ctx.call_parens.last().copied().flatten() != ctx.factory_callback_site
+        || !method.generic() || method.flags & VARARGS != 0 || !dependent_callback(ctx, callback, first) {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() <= 3 { return None; }
+    let (_, mid, result) = parent_callback_variables(ctx, &solver, &sig, args)?;
+    if ivar(&sig.params[1]) != Some(mid) || recursive_factory(ctx, first).is_none() { return None; }
+    let mut output = vec![object(); solver.vars.len()];
+    if let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference()
+    {
+        output[result] = t.clone();
+    }
+    Some(uncapture(&Solver::apply(&sig.params[2], &output), callback))
+}
+
+fn dependent_callback(ctx: &Context<'_, '_>, arg: &Expr, first: &Expr) -> bool {
+    let Expr::Lambda(l) = arg else { return false };
+    if l.params.len() != 1 || !l.explicit_types.is_empty() { return false; }
+    let mut results = specificity::lambda_results(l);
+    results.retain(|e| !matches!(e, Expr::Null));
+    let [result] = results.as_slice() else { return false };
+    if !isolated_callback(l, result) { return false; }
+    let Some(Expr::Call(None, name, items, None, _)) = sole_non_null_result(result) else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, None, name, items) else { return false };
+    if dependent_identity_argument(ctx, site.as_ref(), &methods, items) { return true; }
+    let [child] = items.as_slice() else { return false };
+    varargs_forwarder(ctx, site.as_ref(), &methods)
+        && factory_variable(ctx, first, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
+        && factory_variable(ctx, child, FactoryPosition::Element)
+            .is_some_and(|f| f.vars.len() == 2 && f.vars[0].recursive_upper(0))
+}
+
+// In a single-argument call to <A> A take(A...), the fresh result of
+// the nested factory supplies the component type of the synthetic array.
+fn varargs_forwarder(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let [method] = methods else { return false };
+    matches!(forwarding_signature(ctx, receiver, method, 1, true), Some(Forwarding::Varargs))
+}
+
+fn array_identity_signatures(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let [a, b] = methods else { return false };
+    let (generic, fixed) = if a.generic() { (a, b) } else { (b, a) };
+    generic.generic() && !fixed.generic() && fixed.flags & VARARGS == 0
+        && matches!(fixed.params.as_slice(), [Type::Array(..)])
+        && forwarding_signature(ctx, receiver, generic, 1, false).is_some()
+}
+
+pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
+    let result = sole_non_null_result(expr)?;
+    // The caller will look up the method in the enclosing scope.
+    (matches!(result, Expr::Call(..)) && !scoped_branch(expr)).then_some(result)
+}
+
+pub(super) fn sole_non_null_result(expr: &Expr) -> Option<&Expr> {
+    let mut result = None;
+    if !specificity::all_results(expr, &mut |part| {
+        matches!(part, Expr::Null) || result.replace(part).is_none()
+    }) {
+        return None;
+    }
+    result
+}
+
+// V extends U extends T with a single U -> V callback. Both target
+// typing and overload selection need the declaration order of T, U, V.
+pub(super) fn linked_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+) -> Option<(usize, usize, usize)> {
+    if sig.params.len() != 3 { return None; }
+    linked_callback_variables(ctx, solver, sig)
+}
+
+// The same dependency exists if the parameter of type U is omitted.
+pub(super) fn linked_callback_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+) -> Option<(usize, usize, usize)> {
+    let [first, middle @ .., formal] = sig.params.as_slice() else { return None; };
+    let r = ivar(&sig.result)?;
+    let mid = solver.declared_parent(r)?;
+    let t = solver.declared_parent(mid)?;
+    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+    if ivar(first) != Some(t) || middle.len() > 1 || middle.first().is_some_and(|p| ivar(p) != Some(mid))
+        || !matches!(inputs.as_slice(), [input] if ivar(input) == Some(mid)) || output != sig.result
+        || !solver.vars[t].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+    {
+        return None;
+    }
+    Some((t, mid, r))
+}
+
+// A superinterface may contribute another instantiation of an
+// existing recursive bound (for example Comparable<String>).
+pub(in crate::compile) fn plain_interface_target(ctx: &Context<'_, '_>, name: &str) -> bool {
+    ctx.classes.get(name).is_ok_and(|c| {
+        c.flags & INTERFACE != 0 && c.interfaces.is_empty()
+            && !c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+    })
+}
+
+enum ChainSite<'a> {
+    Ordinary,
+    Unbounded { array: bool },
+    Identity,
+    // None denotes the implicit Object target during argument typing.
+    Branch(Option<&'a Type>),
+    ObjectPair { class: bool },
+    Argument(&'a Type),
+    ArrayTarget,
+    FreeResult,
+}
+
+pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    let input = single_variable_factory(ctx, first)?;
+    input.vars[0].recursive_upper(0).then_some(input)
+}
+
+pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
+    factory_variable(ctx, first, FactoryPosition::Any)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FactoryPosition { Any, Input, FreeInput, Result, Element }
+
+// For a factory wrapped by an identity call we also need its invocation
+// mode and upper bounds. Check them on the same solver as the result.
+fn factory_variable<'a>(
+    ctx: &Context<'a, '_>, first: &Expr, position: FactoryPosition,
+) -> Option<Solver<'a, 'a, 'a>> {
+    let Expr::Call(receiver, name, inner, None, _) = first else { return None };
+    if !inner.is_empty() { return None; }
+    let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
+    let [factory] = methods.as_slice() else { return None };
+    if factory.raw_receiver || factory.fixed_parameters { return None; }
+    let mut input = Solver::new(ctx.classes);
+    let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
+    if ivar(&method.result) != Some(0) { return None; }
+    // For the element of an expanded identity call, a trailing Y extends X
+    // introduces no additional constraint on X in a nullary factory.
+    if input.vars.len() != 1 {
+        if position != FactoryPosition::Element || input.vars.len() != 2 { return None; }
+        let mut linked = false;
+        for bound in input.vars[0].upper.iter() {
+            visit(bound, &mut |v| linked |= v == 1);
+        }
+        if linked { return None; }
+        let dependent = &input.vars[1];
+        if !dependent.upper.iter().take(dependent.declared_upper_count).map(ivar).eq([Some(0)]) {
+            return None;
+        }
+    }
+    // The callback result can use the fresh varargs component. An
+    // independent first argument still needs its original erasure.
+    if matches!(position, FactoryPosition::Input | FactoryPosition::FreeInput | FactoryPosition::Element) && factory.flags & VARARGS != 0
+        && method.params.iter().any(|p| !proper(p))
+    {
+        return None;
+    }
+    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput) && !input.vars[0].upper.iter().all(|bound| {
+        is_object(bound) || bound.declared_name().is_some_and(|name| {
+            ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+        })
+    })
+    {
+        return None;
+    }
+    Some(input)
+}
+
+// Attribute the single result in the lambda's own scope. A call such
+// as id(x) forwards that type, whereas low(x) can have a fresh subtype
+// that still depends on its target.
+fn fits_recursive_input(
+    ctx: &Context<'_, '_>,
+    first: &Expr,
+    lambda: &Lambda,
+    inputs: &[Type],
+    sam: &Method,
+) -> Option<bool> {
+    let input = recursive_factory(ctx, first)?;
+    let results = specificity::lambda_results(lambda);
+    let [expr] = results.as_slice() else { return None };
+    let mut part = sole_non_null_result(expr)?;
+    if let Expr::Call(None, name, args, None, _) = part {
+        let (site, methods) = invoked_methods(ctx, None, name, args)?;
+        let [wrapper] = methods.as_slice() else { return None };
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(wrapper.owner, site.as_ref(), wrapper)?;
+        if sig.params.len() != args.len() || !sig.params.iter().all(|p| *p == sig.result) {
+            return None;
+        }
+        part = match args.as_slice() {
+            [p] | [p, Expr::Null] | [Expr::Null, p] => p,
+            _ => return None,
+        };
+    }
+    if !matches!(part, Expr::Name(n, _) if lambda.params.contains(n))
+        && !matches!(part, Expr::ReferenceCast(_, inner, ..) if matches!(inner.as_ref(), Expr::Null))
+        && !matches!(part, Expr::Int(_) | Expr::String(_) | Expr::Long(_) | Expr::Boolean(_)
+            | Expr::Char(_) | Expr::Float(_) | Expr::Double(_))
+    {
+        return None;
+    }
+    let returns = ctx.lambda_returns(lambda, inputs, sam, probes::ReturnMode::Inference)?;
+    Some(!returns.types.is_empty() && returns.diamonds.is_empty() && returns.types.iter().all(|ty| {
+        let ty = boxed(ty).unwrap_or_else(|| ty.clone());
+        matches!(&ty, Type::Object(_)) && !input.declared_conflict(0, &ty, &mut [None], false)
+    }))
+}
+
+// For V <: U <: T, return the chain when the callback consumes V but
+// returns U. Its result constrains the parent, not the invocation result.
+pub(super) fn parent_callback_variables(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+) -> Option<(usize, usize, usize)> {
+    if args.len() != 3 { return None; }
+    parent_callback_chain(ctx, solver, sig, args)
+}
+
+fn parent_callback_chain(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+) -> Option<(usize, usize, usize)> {
+    ordered_parent_chain(ctx, solver, sig, args, false)
+}
+
+pub(super) fn ordered_parent_chain(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    sig: &MethodType,
+    args: &[Expr],
+    reversed: bool,
+) -> Option<(usize, usize, usize)> {
+    let [_, siblings @ .., _] = args else { return None };
+    parent_chain_siblings(ctx, solver, sig, siblings, reversed)
+}
+
+fn parent_chain_siblings(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
+    siblings: &[Expr], reversed: bool,
+) -> Option<(usize, usize, usize)> {
+    let [first, middle @ .., formal] = sig.params.as_slice() else { return None };
+    let r = ivar(&sig.result)?;
+    let mid = solver.declared_parent(r)?;
+    let input = solver.declared_parent(mid)?;
+    let ordered = if reversed {
+        solver.vars.len() == 3 && (input, mid, r) == (2, 1, 0)
+    } else {
+        input < mid && mid < r
+    };
+    if !ordered
+        || !solver.vars[input].upper.iter().all(is_object)
+        || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+        || !simple_callback_vars(solver, solver.vars.len(), r, &sig.params)
+        || ivar(first) != Some(input)
+        || middle.len() > 1 || middle.len() != siblings.len()
+        || middle.first().is_some_and(|next| !matches!(ivar(next), Some(n) if n == mid || n == input))
+        || siblings.first().is_some_and(|sibling| !matches!(sibling, Expr::Null) && !unconstrained_chain_input(ctx, sibling))
+    {
+        return None;
+    }
+    let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+    (matches!(inputs.as_slice(), [p] if ivar(p) == Some(r)) && ivar(&output) == Some(mid))
+        .then_some((input, mid, r))
+}
+
+// With V <: U <: T and a recursive input, the return target of a V -> U
+// callback (or U -> V with a missing or null sibling) is fresh. Its erasure is
+// visible at runtime if the callback returns a generic varargs invocation.
+pub(in crate::compile) fn fresh_array_site(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<std::num::NonZeroUsize> {
+    let [first @ Expr::Call(_, _, inner, None, _), siblings @ .., Expr::Lambda(l)] = args else { return None };
+    if !inner.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
+        || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
+        || !matches!(siblings, [] | [Expr::Null]) && !matches!(siblings, [Expr::Call(_, _, a, None, _)] if a.is_empty())
+    {
+        return None;
+    }
+    let site = returned_varargs(ctx, l)?;
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    // parent_callback_chain checks that any extra type variables
+    // are unconstrained and absent from the parameter types.
+    parent_callback_chain(ctx, &solver, &sig, args).or_else(|| {
+        if solver.vars.len() != 3 || !matches!(siblings, [] | [Expr::Null]) { return None; }
+        linked_callback_variables(ctx, &solver, &sig).filter(|&(t, u, v)| t < u && u < v)
+    })?;
+    recursive_factory(ctx, first)?;
+    Some(site)
+}
+
+// A nullary factory (possibly forwarded through id) or an expanded
+// call with one fresh element. Class bounds need their own
+// erasure, so only Object and interface bounds qualify.
+fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::NonZeroUsize> {
+    let mut results = specificity::lambda_results(lambda).into_iter().filter(|e| !matches!(e, Expr::Null));
+    let mut leaf = sole_non_null_result(results.next()?)?;
+    if results.next().is_some() { return None; }
+    if let Expr::Call(None, _, args, None, site) = leaf
+        && let [child @ Expr::Call(_, _, tail, None, _)] = args.as_slice()
+        && tail.is_empty()
+    {
+        match forwarding_method(ctx, leaf, true)? {
+            Forwarding::Fixed => leaf = child,
+            Forwarding::Varargs if fresh_element(ctx, child, false) => {
+                return std::num::NonZeroUsize::new(site.as_ref()?.arguments);
+            }
+            _ => return None,
+        }
+    }
+    let Expr::Call(None, name, items, None, Some(site)) = leaf else { return None; };
+    if !items.is_empty() { return None; }
+    let (owner, methods) = invoked_methods(ctx, None, name, items)?;
+    let [vararg] = methods.as_slice() else { return None; };
+    if vararg.flags & VARARGS == 0 || !vararg.generic() || vararg.raw_receiver { return None; }
+    let mut returned = Solver::new(ctx.classes);
+    let ret = returned.method_type(vararg.owner, owner.as_ref(), vararg)?;
+    if returned.vars.len() != 1 || ivar(&ret.result) != Some(0)
+        || !matches!(ret.params.as_slice(), [array] if matches!(array_variable(array), Some((0, 1..))))
+        || !returned.vars[0].upper.iter().all(|b| is_object(b)
+            || b.declared_name().and_then(|n| ctx.classes.get(n).ok()).is_some_and(|c| c.flags & INTERFACE != 0))
+    {
+        return None;
+    }
+    std::num::NonZeroUsize::new(site.arguments)
+}
+
+// Reading an independent value in a guard does not constrain the
+// callback parameter. A direct null check is also valid for every
+// reference instantiation. Keep calls and assignments on the normal path.
+fn isolated_condition(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Boolean(_) | Expr::Int(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
+        | Expr::Char(_) | Expr::String(_) | Expr::Null | Expr::This(_) => true,
+        Expr::Name(name, _) => name != param,
+        Expr::Field(value, ..) | Expr::Unary(_, value, _) => isolated_condition(value, param),
+        Expr::Compare(a, Compare::Eq | Compare::Ne, b, _)
+            if matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))) => true,
+        Expr::Compare(a, _, b, _) | Expr::Binary(a, _, b, _) | Expr::Index(a, b, _)
+        | Expr::And(a, b, _) | Expr::Or(a, b, _) =>
+            isolated_condition(a, param) && isolated_condition(b, param),
+        _ => false,
+    }
+}
+
+fn isolated_result(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Null | Expr::Name(..) | Expr::Call(..) => true,
+        Expr::Conditional(test, a, b, _) => isolated_condition(test, param) && isolated_result(a, param) && isolated_result(b, param),
+        _ => false,
+    }
+}
+
+fn isolated_returns(body: &[Statement], param: &str) -> bool {
+    body.iter().all(|stmt| match &stmt.kind {
+        Stmt::Return { value: Some(value), .. } => isolated_result(&value.expr, param),
+        Stmt::If(test, a, b, _) => isolated_condition(test, param) && isolated_returns(a, param) && isolated_returns(b, param),
+        _ => false,
+    })
+}
+
+// An unbounded identity on the parameter or null adds no independent
+// bounds. A nested factory, even inside id(...), can introduce its own.
+fn forwarded_parameter<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<&'e Expr> {
+    let forwarded = |arg: &Expr| {
+        matches!(arg, Expr::Null) || matches!(arg, Expr::Name(n, _) if n == param)
+    };
+    if forwarded(expr) { return Some(expr); }
+    let Expr::Call(None, _, args, None, _) = expr else { return None };
+    let [arg] = args.as_slice() else { return None };
+    (forwarded(arg) && identity_method(ctx, expr)).then_some(arg)
+}
+
+// Fold only the constraints of a simple identity, never the actual
+// invocation. Two independent factories can constrain one another.
+pub(super) fn forwarded_arms<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<Vec<&'e Expr>> {
+    if !isolated_result(expr, param) { return None; }
+    let mut arms = Vec::new();
+    let mut forwarded = false;
+    let mut factory = false;
+    let simple = specificity::all_results(expr, &mut |part| {
+        if let Some(arg) = forwarded_parameter(ctx, part, param) {
+            forwarded |= matches!(part, Expr::Call(..));
+            arms.push(arg);
+        } else if !factory && matches!(part, Expr::Call(None, _, args, None, _) if args.is_empty())
+            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+        {
+            factory = true;
+            arms.push(part);
+        } else {
+            return false;
+        }
+        true
+    });
+    (simple && forwarded && factory).then_some(arms)
+}
+
+// At most one independent factory may constrain U. During attribution
+// only specialize the Object target when a forwarded result and a
+// factory meet. Returning V directly just repeats the declared V <: U.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParentCheck { Free, Selection, Wrapped, Forwarded, Target }
+
+fn isolated_callback(lambda: &Lambda, result: &Expr) -> bool {
+    let param = &lambda.params[0];
+    match &lambda.body {
+        LambdaBody::Value(_) => isolated_result(result, param),
+        LambdaBody::Block(body) => isolated_returns(body, param),
+    }
+}
+
+fn simple_parent_result(
+    ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, first: &Expr, check: ParentCheck,
+) -> bool {
+    let param = &lambda.params[0];
+    let mut factory = false;
+    let mut identity = false;
+    let mut wrapped_factory = false;
+    isolated_callback(lambda, result) && specificity::all_results(result, &mut |part| {
+        if forwarded_parameter(ctx, part, param).is_some() {
+            identity |= matches!(part, Expr::Call(..));
+            return true;
+        }
+        if factory { return false; }
+        factory = true;
+        if let Expr::Call(None, _, args, None, _) = part
+            && let [arg @ Expr::Call(None, _, inner, None, _)] = args.as_slice()
+            && inner.is_empty() && let Some(mode) = forwarding_method(ctx, part, true)
+        {
+            // Do not lift a second chain of dependent variables.
+            identity = true;
+            wrapped_factory = true;
+            return sole_non_null_result(result).is_some() && match mode {
+                Forwarding::Fixed => factory_variable(ctx, arg, FactoryPosition::Result).is_some(),
+                Forwarding::Varargs => fresh_element(ctx, arg, matches!(check, ParentCheck::Wrapped | ParentCheck::Forwarded)),
+            };
+        }
+        matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
+            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+    }) && (matches!(check, ParentCheck::Free | ParentCheck::Selection | ParentCheck::Wrapped) || identity && factory)
+        && if matches!(check, ParentCheck::Free) {
+            // The generic fallback puts no limit on the input. A
+            // wrapped result still needs the original varargs erasure.
+            if wrapped_factory && matches!(first, Expr::Call(_, _, a, None, _) if a.is_empty()) {
+                factory_variable(ctx, first, FactoryPosition::FreeInput)
+                    .or_else(|| factory_variable(ctx, first, FactoryPosition::Element))
+                    .is_some_and(|s| s.vars[0].recursive_upper(0))
+            } else {
+                recursive_sibling(ctx, first)
+            }
+        } else {
+            let position = if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any };
+            factory_variable(ctx, first, position).is_some_and(|s| s.vars[0].recursive_upper(0))
+        }
+}
+
+// The same test must drive overload resolution and argument attribution.
+// For a V -> U callback, null arms add no bound, and a factory returning
+// an interface-bounded variable can be checked against the fresh U.
+// A fourth variable may change the resolution order in an enclosing call.
+fn independent_parent_callback(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType, args: &[Expr],
+) -> bool {
+    let [first, _, Expr::Lambda(lambda)] = args else { return false };
+    if ctx.generic_overload || lambda.params.len() != 1
+        || !lambda.explicit_types.is_empty() || parent_callback_variables(ctx, solver, sig, args).is_none()
+        || recursive_factory(ctx, first).is_none()
+    {
+        return false;
+    }
+    // Expressions are checked directly. In a block an intervening use
+    // of the parameter (for example onlyNumber(x)) can add a bound.
+    let param = &lambda.params[0];
+    let isolated = match &lambda.body {
+        LambdaBody::Value(_) => true,
+        LambdaBody::Block(body) => isolated_returns(body, param),
+    };
+    if solver.vars.len() != 3 {
+        // With extra variables, resolution order can affect a nested
+        // identity or varargs result. Only follow a single fixed-arity
+        // forwarding call whose inputs are independent of the parameter.
+        if !isolated { return false; }
+        let results = specificity::lambda_results(lambda);
+        let [expr] = results.as_slice() else { return false; };
+        let Some(call @ Expr::Call(None, _, items, None, _)) = sole_non_null_result(expr) else { return false; };
+        return !items.is_empty() && !identity_method(ctx, call)
+            && forwarded_chain_result(ctx, call, ChainResult::FixedNullary);
+    }
+    if isolated && returned_varargs(ctx, lambda).is_some() {
+        return true;
+    }
+    let results = specificity::lambda_results(lambda);
+    // Returning the parameter itself only repeats V <: U. A null
+    // alternative or an identity call adds no independent lower bound.
+    let mut forwarded = false;
+    if isolated && results.iter().all(|expr| {
+        specificity::all_results(expr, &mut |part| {
+            forwarded = true;
+            forwarded_parameter(ctx, part, param).is_some()
+        })
+    }) && forwarded {
+        return true;
+    }
+    let mut seen = false;
+    results.iter().all(|result| {
+        specificity::all_results(result, &mut |part| {
+            if matches!(part, Expr::Null) { return true; }
+            seen = true;
+            !matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                && forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                || forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+        })
+    }) && seen
+}
+
+pub(in crate::compile) fn unbounded_callback_branch(ctx: &Context<'_, '_>, arg: &Expr, array: bool) -> bool {
+    chain_argument(ctx, arg, ChainSite::Unbounded { array })
+}
+
+fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> bool {
+    // Null arms add no bounds to the one invocation being targeted.
+    let Some(Expr::Call(receiver, name, args, None, call)) = sole_non_null_result(arg) else { return false };
+    let Some(Expr::Lambda(lambda)) = args.last() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
     let [method] = methods.as_slice() else { return false };
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
-    ivar(&sig.result).is_some_and(|r| chain_callback(ctx, args, &solver, &sig, r))
+    let Some(r) = ivar(&sig.result) else { return false };
+    if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
+        let [first, second @ Expr::Call(..), _] = args.as_slice() else { return false };
+        let first = if matches!(mode, ChainSite::FreeResult) && second_parent_input(ctx, &solver, &sig, first) {
+            second
+        } else {
+            let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false; };
+            if ivar(&sig.params[1]) != Some(mid) { return false; }
+            first
+        };
+        let mut results = specificity::lambda_results(lambda);
+        // A separate return null supplies no bounds, just like the null
+        // arm of a conditional. Keep the other return paths independent.
+        let multiple = results.len() > 1;
+        if multiple { results.retain(|r| !matches!(r, Expr::Null)); }
+        let [result] = results.as_slice() else { return false };
+        // A common recursive upper bound constrains both inputs to U.
+        // The array target cannot implement that bound. Independent
+        // intersections still need ordinary resolution.
+        if matches!(mode, ChainSite::ArrayTarget) && solver.vars.len() <= 3
+            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty() { return false; }
+        // A parameter, null or an independent nullary call supplies no
+        // nested argument bounds. Check the recursive input directly.
+        if matches!(mode, ChainSite::FreeResult) || specificity::all_results(result, &mut |part| {
+            !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
+                || forwarded_parameter(ctx, part, &lambda.params[0]).is_some()
+        }) {
+            let check = if matches!(mode, ChainSite::FreeResult) { ParentCheck::Free } else { ParentCheck::Selection };
+            return !multiple && simple_parent_result(ctx, lambda, result, first, check);
+        }
+        let Some(Expr::Call(None, wrapper, items, None, _)) = sole_non_null_result(result) else { return false };
+        let [child] = items.as_slice() else { return false };
+        let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };
+        let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
+        // The callback result and the first input can have independent
+        // recursive bounds. Neither factory can supply an array.
+        if input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
+            && isolated_callback(lambda, result)
+            && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
+            && (array_identity_signatures(ctx, owner.as_ref(), &candidates)
+                || element.vars.len() == 2 && varargs_forwarder(ctx, owner.as_ref(), &candidates))
+        {
+            return true;
+        }
+        return !multiple && input.vars[0].upper.iter().any(|a| {
+            a.declared_name().is_some_and(|name| !proper(a)
+                && element.vars[0].upper.iter().any(|b| !proper(b) && b.declared_name() == Some(name)))
+        }) && simple_parent_result(ctx, lambda, result, first, ParentCheck::Target);
+    }
+    // A free fourth variable changes the inference order for a generic
+    // fallback. Other statements in a block can constrain the input.
+    let mode = if let ChainSite::Unbounded { array } = mode {
+        if solver.vars.len() != 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+            || matches!(&lambda.body, LambdaBody::Block(body) if !isolated_returns(body, &lambda.params[0]))
+        { return false; }
+        // Class and interface targets can share bounds with the input.
+        // A nested invocation in a return arm can constrain that input
+        // even through an identity wrapper or a switch expression.
+        if !array {
+            return independent_parent_callback(ctx, &solver, &sig, args)
+                && specificity::lambda_results(lambda).iter().all(|expr| {
+                    specificity::all_results(expr, &mut |part| match part {
+                        Expr::Null | Expr::Name(..) => true,
+                        Expr::Call(None, _, args, None, _) => unconstrained_chain_input(ctx, part)
+                            || matches!(args.as_slice(), [Expr::Null | Expr::Name(..)]) && identity_method(ctx, part),
+                        _ => false,
+                    })
+                });
+        }
+        ChainSite::Branch(None)
+    } else { mode };
+    // If V is resolved first, a simple interface target need not
+    // constrain T. Defer the result check to invocation typing.
+    if let ChainSite::Argument(Type::Object(name)) = mode
+        && solver.vars.len() == 3 && matches!(args.as_slice(), [Expr::Call(_, _, a, None, _), Expr::Null, _] if a.is_empty())
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && solver.declared_parent(r).is_some_and(|mid| r < mid)
+        && let Some((t, mid, _)) = linked_variables(ctx, &solver, &sig)
+        && mid < t && plain_interface_target(ctx, name)
+        && specificity::lambda_results(lambda).iter().all(|e| {
+            specificity::all_results(e, &mut |part| {
+                matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                    || simple_branch_result(ctx, part)
+            })
+        })
+    {
+        return false;
+    }
+    // For V <: U <: T, the callback consumes V but returns a fresh subtype of U.
+    // A null or unconstrained second argument cannot fix the recursive first
+    // argument, so check the candidate against the fresh chain before solving.
+    if matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_) | ChainSite::Branch(None) | ChainSite::Identity)
+        && (solver.vars.len() == 3 || matches!(mode, ChainSite::Argument(_)))
+        && independent_parent_callback(ctx, &solver, &sig, args)
+    {
+        return true;
+    }
+    let wrapped = matches!(mode, ChainSite::Identity);
+    let pair = matches!(mode, ChainSite::ObjectPair { .. } | ChainSite::Argument(_));
+    let ordinary = pair || wrapped && solver.vars.len() == 3;
+    let fresh = solver.vars.len() > 3 && (pair || wrapped || matches!(mode, ChainSite::Branch(Some(_))))
+        && matches!(args.as_slice(), [_, Expr::Call(..), _]);
+    // The callback can return null on other paths. Match the sole
+    // contributing invocation by its source position in either phase.
+    if !ctx.generic_overload && fresh
+        && call.as_ref().is_some_and(|site| ctx.factory_callback_site == Some(site.arguments))
+        && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
+        && ivar(&sig.params[1]) == Some(mid)
+        && dependent_callback(ctx, &args[2], &args[0]) && recursive_factory(ctx, &args[0]).is_some()
+    {
+        return true;
+    }
+    if !ctx.generic_overload && (fresh || ordinary)
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
+        && let results = specificity::lambda_results(lambda)
+        && let [result] = results.as_slice()
+    {
+        // The parameter already satisfies V <: U. Returning it or null
+        // adds no bound, even when unused variables change resolution
+        // order. An identity wrapper can still link a repeated T to
+        // the target, so only propagate through it for a fresh U.
+        // Multiple factories in separate arms can jointly constrain U.
+        let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
+            && simple_parent_result(ctx, lambda, result, &args[0], if wrapped { ParentCheck::Wrapped } else { ParentCheck::Selection });
+        let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {
+            forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                || !wrapped && recursive_factory(ctx, part).is_some_and(|factory| {
+                    let upper = &factory.vars[0].upper;
+                    upper.len() == 1 && upper.iter().all(|t| matches!(t, Type::Parameterized(n, a)
+                        if a.iter().all(|ty| ivar(ty) == Some(0))
+                            && ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
+                })
+        });
+        if simple || forwarded() && recursive_factory(ctx, &args[0]).is_some() {
+            return true;
+        }
+    }
+    if wrapped || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+        let Some(mid) = solver.declared_parent(r) else { return false };
+        let Some(input) = solver.declared_parent(mid) else { return false };
+        // When V is declared first, the target of the branch can
+        // still impose a class bound on V. Interface targets may
+        // instead form a valid intersection with the input.
+        let reverse = r < mid && mid < input && solver.vars.len() == 3
+            && match mode {
+                ChainSite::ObjectPair { class: true } => true,
+                ChainSite::Branch(Some(Type::Object(name))) if name != "java/lang/Object" =>
+                    ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0),
+                _ => false,
+            };
+        if !(input < mid && mid < r || reverse) || lambda.params.len() != 1
+            || !solver.vars[input].upper.iter().all(is_object)
+            || solver.vars[mid].declared_upper_count != 1 || solver.vars[r].declared_upper_count != 1
+        {
+            return false;
+        }
+        let Some(formal) = sig.params.last() else { return false };
+        let Ok((sam, inputs, output)) = ctx.functional_signature(formal) else { return false };
+        let [param] = inputs.as_slice() else { return false };
+        if !matches!(args.as_slice(), [_, _] | [_, Expr::Null, _])
+            && !(ivar(param) == Some(r) && ivar(&output) == Some(mid)
+                && matches!(args.as_slice(), [_, u, _] if unconstrained_chain_input(ctx, u)))
+        {
+            return false;
+        }
+        // A lambda with a proper parameter can return null or a value
+        // that already satisfies the recursive input's declared bounds.
+        if !reverse && !wrapped && proper(param) && output == sig.result
+            && lambda.explicit_types.is_empty() && solver.vars.len() == 3
+            && sig.params.first().and_then(ivar) == Some(input)
+            && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+            && (specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| matches!(part, Expr::Null))
+            }) || fits_recursive_input(ctx, &args[0], lambda, &inputs, sam) == Some(true))
+        {
+            return chain_callback(ctx, args, &solver, &sig, r);
+        }
+        // With a V -> U callback the input is the invocation result.
+        // Resolve its dependency cycle before accepting a non-array target.
+        // An identity wrapper carries that same constraint to the overload.
+        if !reverse && matches!(mode, ChainSite::Branch(_) | ChainSite::ObjectPair { .. } | ChainSite::Identity)
+            // With an extra unused variable, only carry this dependency
+            // through id when the sibling contributes its own fresh
+            // variable. A literal null can change overload applicability.
+            && (solver.vars.len() == 3 || wrapped && !ctx.generic_overload
+                && matches!(args.as_slice(), [_, Expr::Call(..), _])
+                && parent_callback_variables(ctx, &solver, &sig, args).is_some()
+                && matches!(specificity::lambda_results(lambda).as_slice(), [expr]
+                    if matches!(sole_non_null_result(expr), Some(part @ Expr::Call(_, _, items, None, _))
+                        if items.is_empty() && forwarded_chain_result(ctx, part, ChainResult::FixedNullary))))
+            && ivar(param) == Some(r)
+            && ivar(&output) == Some(mid) && lambda.explicit_types.is_empty()
+            && sig.params.first().and_then(ivar) == Some(input)
+            && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+            && specificity::lambda_results(lambda).iter().all(|e| {
+                specificity::all_results(e, &mut |part| {
+                    forwarded_chain_result(ctx, part, ChainResult::Identity(&lambda.params[0]))
+                        || forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                        || forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                })
+            })
+            && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
+        {
+            return chain_callback(ctx, args, &solver, &sig, r);
+        }
+        if output != sig.result || !ivar(param).is_some_and(|i| i == input || i == mid) {
+            return false;
+        }
+        if wrapped || reverse {
+            // U -> V, V extends U extends T. No sibling or additional
+            // variable may constrain the result before invocation typing.
+            return solver.vars.len() == 3 && ivar(param) == Some(mid)
+                && sig.params.first().and_then(ivar) == Some(input)
+                && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+                && lambda.explicit_types.is_empty()
+                && matches!(args.first(), Some(Expr::Call(_, _, a, None, _)) if a.is_empty())
+                && specificity::lambda_results(lambda).iter().all(|e| {
+                    specificity::all_results(e, &mut |part| {
+                        if reverse && !matches!(mode, ChainSite::ObjectPair { class: true }) {
+                            // A forwarding call with its own lower bounds
+                            // can constrain V independently of the input.
+                            return matches!(part, Expr::Null)
+                                || matches!(part, Expr::Call(_, _, a, None, _)
+                                    if !a.is_empty() && a.iter().all(|arg| {
+                                        matches!(arg, Expr::Null)
+                                            || matches!(arg, Expr::Call(_, _, p, None, _) if p.is_empty())
+                                    }))
+                                    && forwarded_chain_result(ctx, part, ChainResult::Unbounded);
+                        }
+                        if reverse {
+                            // first(null, call()) contributes just the bounds of
+                            // call(). Nested arguments may add another chain.
+                            if matches!(part, Expr::Null) { return true; }
+                            let Expr::Call(_, _, a, None, _) = part else { return false };
+                            let sibling = matches!(a.as_slice(), [_, Expr::Null] | [Expr::Null, _])
+                                && a.iter().all(|arg| matches!(arg, Expr::Null)
+                                    || matches!(arg, Expr::Call(_, _, p, None, _) if p.is_empty()));
+                            return (sibling || simple_branch_result(ctx, part))
+                                && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                                    || forwarded_chain_result(ctx, part, ChainResult::Nullary));
+                        }
+                        if matches!(part, Expr::Call(_, _, args, None, _) if args.is_empty()) {
+                            return forwarded_chain_result(ctx, part, ChainResult::Nullary);
+                        }
+                        (simple_branch_result(ctx, part) || matches!(part,
+                            Expr::Call(_, _, args, None, _) if matches!(args.as_slice(), [Expr::New(..)])))
+                            && (forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
+                                || forwarded_chain_result(ctx, part, ChainResult::Nullary))
+                    })
+                });
+        }
+        if !specificity::lambda_results(lambda).iter().all(|e| {
+            specificity::all_results(e, &mut |part| {
+                simple_branch_result(ctx, part)
+                    || solver.vars.len() == 3 && !ctx.generic_overload
+                        && matches!(part, Expr::Call(_, _, args, None, _)
+                            if matches!(args.as_slice(), [Expr::New(..) | Expr::Call(..) | Expr::ReferenceCast(..)]))
+                        && forwarded_chain_result(ctx, part, ChainResult::Branch(&lambda.params[0]))
+                    || matches!(part, Expr::Call(_, _, args, None, _)
+                        if matches!(args.as_slice(), [_, Expr::Null] | [Expr::Null, _]))
+                        && (forwarded_chain_result(ctx, part, ChainResult::Nullary)
+                            || forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0])))
+                    || !ctx.generic_overload && solver.vars.len() == 3
+                        && (sig.params.len() == 2 || sig.params.get(1).and_then(ivar) == Some(mid))
+                        && fixed_factory(ctx, part, FactoryUse::Direct)
+                    || solver.vars.len() == 3
+                        && matches!(part, Expr::Call(_, _, a, None, _) if a.is_empty())
+                        && forwarded_chain_result(ctx, part, ChainResult::Nullary)
+            })
+        }) {
+            return false;
+        }
+    }
+    chain_callback(ctx, args, &solver, &sig, r)
 }
 
 /// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
@@ -819,13 +2755,24 @@ pub(in crate::compile) fn applicable(
     args: &[Expr],
     phase: Phase,
 ) -> Option<bool> {
+    candidate_applicable(ctx, method, receiver, args, phase, Resolution::Method)
+}
+
+pub(in crate::compile) fn candidate_applicable(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    phase: Phase,
+    resolution: Resolution,
+) -> Option<bool> {
     if args.is_empty() {
-        return applicable_uncached(ctx, method, receiver, args, phase);
+        return applicable_uncached(ctx, method, receiver, args, phase, resolution);
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
         (
-            "applicable",
+            "applicable", resolution,
             std::ptr::from_ref(method.method) as usize,
             phase as u8,
             method.fixed_parameters,
@@ -837,7 +2784,7 @@ pub(in crate::compile) fn applicable(
     if let Some(&cached) = probes.borrow().applicable.get(&key) {
         return cached;
     }
-    let result = applicable_uncached(ctx, method, receiver, args, phase);
+    let result = applicable_uncached(ctx, method, receiver, args, phase, resolution);
     probes.borrow_mut().applicable.insert(key, result);
     result
 }
@@ -848,6 +2795,7 @@ fn applicable_uncached(
     receiver: Option<&Type>,
     args: &[Expr],
     phase: Phase,
+    mut resolution: Resolution,
 ) -> Option<bool> {
     let expand = phase == Phase::Varargs;
     let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
@@ -856,13 +2804,16 @@ fn applicable_uncached(
     // An enum constructor's name and ordinal precede the arguments.
     let hidden = types::hidden_parameters(method.owner, method);
     let args = args.get(hidden..)?;
-    let mut solver = Solver::new(ctx.classes);
-    solver.jls = true;
-    solver.applicability_only = true;
-    solver.infer_captures = true;
-    solver.fresh_prefix = Some(super::fresh_prefix("applicable."));
+    let mut solver = applicability_solver(ctx.classes);
     let params = if method.generic() && !method.fixed_parameters {
-        let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+        let MethodType { mut params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+        if matches!(resolution, Resolution::Method)
+            && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            && method.flags & VARARGS == 0 && !method.raw_receiver
+            && solver.independent_input(&params, &result)
+        {
+            resolution = Resolution::IndependentInput;
+        }
         if params.len() + hidden != method.params.len() {
             return None;
         }
@@ -873,7 +2824,35 @@ fn applicable_uncached(
     } else {
         declared[hidden..].to_vec()
     };
-    arguments_applicable(ctx, solver, args, &params, phase, true)
+    arguments_applicable(ctx, solver, args, &params, phase, resolution)
+}
+
+#[derive(Clone, Copy, Hash)]
+pub(in crate::compile) enum BranchPair {
+    None,
+    Class,
+    Other,
+}
+
+#[derive(Clone, Copy, Hash)]
+pub(in crate::compile) enum Resolution {
+    Diamond,
+    Method,
+    FixedBranch(BranchPair),
+    ArrayIdentity,
+    IndependentInput,
+    FreeResult,
+}
+
+// Array constraints reduce to constraints on the innermost component.
+// Keep the rank so diagnostics can reconstruct the original argument.
+pub(super) fn array_variable(mut ty: &Type) -> Option<(usize, usize)> {
+    let mut rank = 0;
+    while let Type::Array(component, _) = ty {
+        ty = component;
+        rank += 1;
+    }
+    Some((ivar(ty)?, rank))
 }
 
 /// The argument checks of `applicable` against instantiated formals, then 18.5.1 resolution.
@@ -883,9 +2862,12 @@ pub(super) fn arguments_applicable<'e>(
     args: &'e [Expr],
     params: &[Type],
     phase: Phase,
-    resolve: bool,
+    resolution: Resolution,
 ) -> Option<bool> {
+    let resolve = !matches!(resolution, Resolution::Diamond);
+    let own = solver.vars.len();
     let mut nested_result = None;
+    let mut nested_parameter = false;
     for (arg, formal) in args.iter().zip(params) {
         // javac's error type accepts any argument.
         if ctx.classes.erroneous_type(formal).unwrap_or(false) {
@@ -950,9 +2932,28 @@ pub(super) fn arguments_applicable<'e>(
                 let ty = attempt.lifted_argument(ctx, arg, formal)?;
                 if args.len() == 1 {
                     nested_result = ty.as_ref().and_then(ivar);
+                    nested_parameter = solver.vars.len() == 0
+                        && matches!(formal.direct_arguments(), [Type::Extends(_)])
+                        && matches!(ty.as_ref().map(Type::direct_arguments), Some([Type::Inference(0)]));
                 }
                 Some(())
             });
+            // Lifting an entire branch expression can hide links between
+            // the result of a call and its recursive interface bounds.
+            // Check each arm in its own scope before selecting an overload.
+            if arg.branches()
+                && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Wildcard])
+                && let Some(scopes) = BranchScopes::collect(ctx, arg)
+                && !specificity::all_results(arg, &mut |arm| {
+                    !matches!(arm, Expr::Call(_, _, _, None, _)) || scopes.with_scope(ctx, arm, |ctx| {
+                        let mut probe = solver.clone();
+                        probe.lifted_argument(ctx, arm, formal).is_none()
+                            || !probe.incompatible_wildcard(solver.vars.len(), formal)
+                    })
+                })
+            {
+                return Some(false);
+            }
             if lifted == Some(None)
                 || lifted.is_some()
                     && (attempt.wildcard_intersection(formal, false).is_some()
@@ -973,6 +2974,7 @@ pub(super) fn arguments_applicable<'e>(
                 !strict || strict_results(ctx, arg, primitive)
             } else {
                 nested_result = None;
+                nested_parameter = false;
                 // An unchecked invocation has its erased standalone type (JLS 15.12.2.6).
                 let actual = ctx.evidence(arg)?;
                 let boxing = actual != Type::Null && actual.reference() == primitive;
@@ -1004,18 +3006,114 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
+    // A later retry on standalone argument types can lose X <: T <: U
+    // and select a descriptor whose class bound the argument cannot meet.
+    if reduced && resolve && own >= 2 && solver.vars.len() > own
+        && let Some((_, t)) = solver.recursive_input_conflict(own)
+        && params.iter().any(|p| ivar(p) == Some(t))
+    {
+        return Some(false);
+    }
+    // Exclude an overload with an incompatible array component before
+    // selecting it. A later retry on typed arguments can lose the
+    // constraints from a conditional or nested poly expression.
+    if reduced && resolve && own >= 2 && solver.vars.len() > own
+        && params.iter().any(|p| matches!(p, Type::Array(..)))
+        && let Some((i, _, _)) = solver.dependent_lower_conflict(own)
+        && params.iter().any(|p| matches!(array_variable(p), Some((v, 1..)) if v == i))
+    {
+        return Some(false);
+    }
     // Only one argument may contribute to this check. With siblings,
     // their independent variables must not participate in the same glb.
     if reduced && resolve && solver.vars.len() >= 4
-        && let [arg @ Expr::Call(_, _, inner, None, _)] = args
-        && matches!(inner.last(), Some(Expr::Lambda(_)))
-        && solver.dependent_chain()
-        && chain_argument(ctx, arg)
+        && let [arg] = args
+        && match arg {
+            Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
+                solver.dependent_chain(nested_result) && match resolution {
+                    Resolution::FixedBranch(_) => chain_argument(ctx, arg, ChainSite::Argument(&params[0])),
+                    _ => chain_argument(ctx, arg, ChainSite::Ordinary)
+                        || matches!(resolution, Resolution::FreeResult)
+                            && chain_argument(ctx, arg, ChainSite::FreeResult)
+                        || matches!(resolution, Resolution::ArrayIdentity)
+                            && chain_argument(ctx, arg, ChainSite::ArrayTarget),
+                },
+            Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
+                !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
+            Expr::Conditional(..) | Expr::Switch(_) if matches!(resolution, Resolution::FreeResult) =>
+                solver.dependent_chain(nested_result) && free_result_argument(ctx, args)
+                    .is_some_and(|call| chain_argument(ctx, call, ChainSite::FreeResult)),
+            _ => if let Resolution::FixedBranch(pair) = resolution {
+                let mode = match pair {
+                    BranchPair::Class | BranchPair::Other if !is_object(&params[0]) =>
+                        ChainSite::ObjectPair { class: matches!(pair, BranchPair::Class) },
+                    _ if matches!(params[0], Type::Object(_) | Type::Parameterized(..)) =>
+                        ChainSite::Branch(Some(&params[0])),
+                    _ => ChainSite::Ordinary,
+                };
+                solver.dependent_chain(nested_result) && chain_argument(ctx, arg, mode)
+            } else { false },
+        }
         && !fresh::FreshVariables::bounded(
             solver.classes, &solver.vars, 0, &vec![None; solver.vars.len()],
         )
     {
         return Some(false);
+    }
+    // Check an overloaded consumer against the same target as an
+    // assignment, before discarding its more specific candidate.
+    if reduced && resolve && nested_parameter
+        && let [arg @ Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..)])
+        && let [formal] = params
+        && solver.open_lower_with_sibling(0, 1)
+    {
+        return Some(solver.solution().is_some() || ctx.accepts_target(arg, formal));
+    }
+    // For feed(T, Supplier<U>) with U extends T, the array target
+    // constrains the result Y of low(X) with Y extends X. Check
+    // both inputs before a retry can widen them to Object. An array
+    // cannot implement a recursive bound such as Comparable<A>.
+    if reduced && resolve && own == 0 && solver.vars.len() >= 3
+        && let [formal @ Type::Array(..)] = params
+        && let [arg] = args
+        && let Some((t, y)) = solver.supplier_output(ctx, arg, nested_result, formal)
+    {
+        let conflict = |p: usize| {
+            let var = &solver.vars[p];
+            let mut concrete = var.lower.iter().filter(|l| proper(l));
+            if let Some(bound) = concrete.next() {
+                return concrete.next().is_none() && !matches!(bound, Type::Array(..))
+                    && types::glb(solver.classes, vec![bound.clone(), formal.clone()])
+                        .non_error().is_none();
+            }
+            var.lower.iter().filter_map(ivar).any(|i| {
+                let input = &solver.vars[i];
+                input.lower.is_empty() && input.eq.is_empty() && input.recursive_upper(i)
+            })
+        };
+        if conflict(t) || solver.declared_parent(y).is_some_and(conflict) {
+            return Some(false);
+        }
+    }
+    // A target on U must reach Y before X is fixed by the argument
+    // of low(X). A second functional argument may also constrain U.
+    if reduced && resolve && own == 0 && solver.vars.len() >= 4
+        && let [formal] = params
+        && formal.reference() && proper(formal) && !is_object(formal)
+        && !matches!(formal, Type::Array(..))
+        && let [arg] = args
+        && let Some((t, y)) = solver.supplier_output(ctx, arg, nested_result, formal)
+    {
+        // Check for a solution before selecting the overload. T can be
+        // Object, even when a recursive input would narrow it too early.
+        let mut attempt = solver.clone();
+        if attempt.add_eq(t, object()).is_ok()
+            && attempt.add_eq(y, formal.clone()).is_ok()
+            && attempt.solution().is_some()
+        {
+            return Some(true);
+        }
     }
     // A dependent result U extends T participates in overload selection
     // for a nullary callback. A separate constraint on U, or an intervening
@@ -1023,13 +3121,53 @@ pub(super) fn arguments_applicable<'e>(
     if reduced && resolve && let Some(r) = nested_result
         && let [Expr::Call(_, _, inner, None, _)] = args
         && matches!(inner.last(), Some(Expr::Lambda(l)) if l.params.is_empty())
-        && solver.vars[r].has_upper_target() && solver.vars[r].lower.len() == 1
+        && solver.vars[r].has_upper_target()
         && let Some(parent) = solver.declared_parent(r)
         && solver.declared_parent(parent).is_none()
         && solver.vars[parent].lower.iter().any(proper)
-        && solver.unbounded_lower(r, r + 1)
     {
-        return Some(solver.solve_all(true).is_some());
+        if solver.vars[r].lower.len() == 1 && solver.unbounded_lower(r, r + 1) {
+            return Some(solver.solve_all(true).is_some());
+        }
+        // With dependent outputs javac resolves the input before U.
+        // A single proper lower bound fixes T. For multiple inputs or
+        // conditional arms their common supertype may be wider.
+        if inner.len() == 2 && solver.dependent_output(r)
+            && solver.vars[parent].lower.iter().filter(|t| proper(t)).nth(1).is_none()
+        {
+            let bounds = solver.vars[r].upper.iter().chain(solver.vars[parent].lower.iter())
+                .filter(|t| proper(t)).cloned().collect();
+            if types::glb(solver.classes, bounds).non_error().is_none() {
+                return Some(false);
+            }
+        }
+    }
+    // When V is declared before both U and T, the proper target for V
+    // may still widen T. Keep that order for a linked callback before
+    // rejecting the more specific overload on the first argument alone.
+    if reduced && resolve && own == 0 && solver.vars.len() == 4
+        && let Some(r) = nested_result
+        && let Some(mid) = solver.declared_parent(r)
+        && let Some(t) = solver.declared_parent(mid)
+        && r < mid && r < t
+        && let [Expr::Call(receiver, name, inner, None, _)] = args
+        && matches!(inner.as_slice(), [Expr::Call(_, _, a, None, _), Expr::Null, Expr::Lambda(_)] if a.is_empty())
+        && let [formal @ Type::Object(_)] = params
+        && !is_object(formal)
+    {
+        if solver.clone().solution().is_some() { return Some(true); }
+        return Some(solver.solve_all(true).is_some()
+            && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(site, methods)| {
+                matches!(methods.as_slice(), [m]
+                    if matches!(linked_target(ctx, m, site.as_ref(), inner, formal, true), Some(Ok(_))))
+            }));
+    }
+    // In <X,Y> Y f(X), widening X cannot affect the result. Recheck
+    // every bound with that input before accepting the candidate.
+    if reduced && matches!(resolution, Resolution::IndependentInput)
+        && solver.mixed_branch_bounds() && free_result_argument(ctx, args).is_some()
+    {
+        return Some(solver.add_eq(0, object()).is_ok() && solver.solution().is_some());
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
@@ -1129,12 +3267,13 @@ pub(in crate::compile) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
-    invocation(classes, owner, receiver, method, actual, context, false)
+    invocation(None, classes, owner, receiver, method, actual, context, false)
 }
 
 /// `from_arguments` for a call that is an argument of an enclosing invocation.
 pub(in crate::compile) fn from_arguments_in(
-    classes: &Classes<'_>,
+    ctx: &Context<'_, '_>,
+    sources: &[Expr],
     owner: &Class,
     receiver: Option<&Type>,
     method: &Method,
@@ -1142,7 +3281,7 @@ pub(in crate::compile) fn from_arguments_in(
     context: CallContext,
     argument: bool,
 ) -> Option<generics::InferredCall> {
-    invocation(classes, owner, receiver, method, actual, context, argument)
+    invocation(Some((ctx, sources)), ctx.classes, owner, receiver, method, actual, context, argument)
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,
@@ -1471,6 +3610,155 @@ pub(in crate::compile) fn forwards(ctx: &Context<'_, '_>, params: &[String], e: 
     })
 }
 
+fn fresh_interface_bound(ctx: &Context<'_, '_>, ty: &Type) -> bool {
+    let Type::Variable(name, bound) = ty else { return false };
+    if !name.starts_with(crate::syntax::FRESH_VARIABLE) { return false; }
+    let interface = |ty: &Type| ty.declared_name().is_some_and(|name| {
+        ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+    });
+    match &*bound.resolved() {
+        Type::Intersection(bounds) => bounds.iter().all(interface),
+        ty => interface(ty),
+    }
+}
+
+// In array(box(factory())), the type variable of box can widen to
+// accommodate both the recursive factory result and the array component.
+// A concrete input instead gives the box its own lower bound.
+fn boxed_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [input] = args.as_slice() else { return false };
+    if recursive_factory(ctx, input).is_none() { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
+        && matches!(sig.result.direct_arguments(), [t] if ivar(t) == Some(0)
+            || matches!(t, Type::Super(u) if ivar(u) == Some(0)))
+}
+
+fn contravariant_array(params: &[Type], result: &Type) -> bool {
+    matches!(params, [first, last] if last == result
+        && matches!(result, Type::Array(t, _) if ivar(t) == Some(0))
+        && matches!(first.direct_arguments(), [Type::Super(t)] if ivar(t) == Some(0)))
+}
+
+// Every identity in a chain requests the same array target. Cache the
+// result for each suffix so that checking all wrappers takes one pass.
+fn boxed_array_target(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> Option<Type> {
+    let Expr::Call(_, _, args, None, _) = arg else { return None };
+    if !matches!(args.first(), Some(Expr::Call(..))) { return None; }
+    ctx.memo(std::ptr::from_ref(arg) as usize, "boxed array target", &[Some(target)], || {
+        if let [inner] = args.as_slice() && identity_method(ctx, arg) {
+            return boxed_array_target(ctx, inner, target);
+        }
+        boxed_array_call(ctx, arg).then(|| target.clone())
+    })
+}
+
+fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [first, rest @ ..] = args.as_slice() else { return false };
+    if !rest.iter().all(|a| matches!(a, Expr::Null)) || !boxed_factory(ctx, first) { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS == 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && contravariant_array(&sig.params, &sig.result)
+}
+
+// A wildcard left by an unresolved callback is not a component type.
+// An intersection with Number would otherwise let an Object[] pass a
+// Number[] conversion check and fail JVM verification.
+pub(in crate::compile) fn unresolved_array_component(ty: &Type) -> bool {
+    matches!(ty, Type::Array(component, _) if matches!(array_leaf(component),
+        Type::Intersection(bounds) if bounds.contains(&Type::Wildcard)))
+}
+
+fn array_leaf(mut ty: &Type) -> &Type {
+    while let Type::Array(component, _) = ty { ty = component; }
+    ty
+}
+
+// A nested array can be passed as either the entire varargs array or
+// one element. Standalone attribution may choose a different array rank.
+fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Some(mut call) = sole_non_null_result(arg) else { return false };
+    // A forwarding call may have other arguments, but they must
+    // contribute no additional bound to its result variable.
+    let (args, arity) = loop {
+        let Expr::Call(receiver, name, args, None, _) = call else { return false };
+        let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+        let [method] = methods.as_slice() else { return false };
+        if method.flags & VARARGS != 0 {
+            if !matches!(method.result, Type::Array(..)) || ctx.has_nested_callback(call)
+                && !matches!(args.as_slice(), [Expr::Lambda(l)] if l.params.is_empty())
+            {
+                return false;
+            }
+            break (args, method.params.len());
+        }
+        if method.raw_receiver || method.fixed_parameters || args.len() != method.params.len() { return false; }
+        let mut solver = Solver::new(ctx.classes);
+        let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+        if ivar(&sig.result).is_none() || !solver.vars.iter().all(|v| v.upper.iter().all(is_object)) {
+            return false;
+        }
+        let mut input = None;
+        for (param, arg) in sig.params.iter().zip(args) {
+            if matches!(arg, Expr::Null) { continue; }
+            if ivar(param).is_none() { return false; }
+            if *param == sig.result && input.replace(arg).is_some() { return false; }
+        }
+        let Some(next) = input.and_then(sole_non_null_result) else { return false };
+        call = next;
+    };
+    // With several elements their common type can itself depend on
+    // the enclosing bounds. Only use a single scalar input here.
+    if args.len() > 1 { return false; }
+    if args.len() < arity { return true; }
+    let [Expr::Call(receiver, name, inner, None, _)] = args.as_slice() else { return false };
+    inner.iter().all(|a| matches!(a, Expr::Null))
+        && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(_, methods)|
+            matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
+}
+
+// In f(V v, K k) and f(V v, K... rest) with V extends K, the sibling
+// supplies a lower bound for K. Other parameters such as List<K> can
+// fix K by equality unless the corresponding argument is null.
+pub(in crate::compile) fn independent_array_parameter(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+) -> bool {
+    if args.len() != method.params.len() { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, receiver, method) else { return false };
+    solver.independent_array_parent(&sig.params, &sig.result, args, method.flags & VARARGS != 0)
+}
+
+impl Solver<'_, '_, '_> {
+    fn independent_array_parent(&self, params: &[Type], result: &Type, args: &[Expr], varargs: bool) -> bool {
+        let [f, rest @ ..] = params else { return false };
+        if rest.is_empty() || args.len() != params.len() { return false; }
+        let Some(child) = ivar(f) else { return false };
+        let Some(parent) = self.declared_parent(child) else { return false };
+        let sibling = if varargs {
+            matches!(rest.last(), Some(Type::Array(t, _)) if ivar(t) == Some(parent))
+                && args[1..args.len() - 1].iter().all(|arg| matches!(arg, Expr::Null))
+        } else {
+            rest.iter().any(|p| ivar(p) == Some(parent))
+                && rest.iter().zip(&args[1..]).all(|(p, a)| ivar(p) == Some(parent) || ivar(p) == Some(child) || matches!(a, Expr::Null))
+        };
+        sibling && self.vars[parent].upper.iter().all(is_object)
+            && ivar(result).is_some_and(|i| i == parent || i == child)
+            && self.vars[child].declared_upper_count == 1
+    }
+}
+
 pub(super) fn argument_target_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -1505,6 +3793,11 @@ pub(super) fn argument_target_uncached(
     let expanded = varargs
         && force_expanded.unwrap_or_else(|| {
             total != params.len() || index + 1 >= params.len() && (poly(arg) || branch_lambda)
+                // A trailing lambda cannot target the array. Use its element
+                // type for earlier arguments too, unless a nested invocation
+                // still needs the surrounding target to infer its result.
+                || args.last().is_some_and(|last| matches!(last, Expr::Lambda(_))
+                    && !lambda_returns(last, has_implicit_call_result))
         });
     let component = match params.last() {
         Some(Type::Array(c, _)) if expanded => Some((**c).clone()),
@@ -1521,6 +3814,71 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // A fixed-arity sibling adds a lower bound to the parent. A
+    // more specific leaf type can still constrain the child directly.
+    // For Object arrays the assignability check below enforces the rank.
+    // Let an independent array-producing call retain its own component
+    // type. Callbacks with input parameters still need joint inference.
+    if index == 0 && !expanded
+        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(array_leaf(c))))
+        && solver.independent_array_parent(&params, &result_type, args, varargs)
+        && independent_array_call(ctx, arg)
+        && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
+        && !t.contains_variable(&|_| true)
+        && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))
+    {
+        return Some(t);
+    }
+    if index == 0 && varargs && expanded && solver.vars.len() == 1
+        && solver.vars[0].upper.iter().all(is_object)
+        && contravariant_array(&params, &result_type)
+        && let Some(Type::Array(component, _)) = method.inference_target.as_ref().or(target)
+        && boxed_factory(ctx, arg)
+        && args.iter().skip(1).all(|a| matches!(a, Expr::Null))
+    {
+        return Some(substitute(&f, &[Some((**component).clone())]));
+    }
+    let top_level = ctx.top_level_call();
+    let identity = total == 1 && !varargs && ivar(&f) == Some(0) && f == result_type
+        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object);
+    if let Some(t @ Type::Array(..)) = target.or(method.inference_target.as_ref())
+        && !varargs && f == result_type && params.len() == total
+        && let Some(result) = ivar(&f)
+        && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
+        && params.iter().enumerate().all(|(i, p)| i == index || !p.contains_variable(&|ty| ivar(ty) == Some(result)))
+        && let Some(array) = boxed_array_target(ctx, arg, t)
+    {
+        return Some(array);
+    }
+    // Preserve the invocation target through id(chain(...)) when
+    // the callback returns another overloaded identity of a factory.
+    if identity && let Some(site) = ctx.factory_callback_site
+        && let Expr::Call(_, _, inner, None, Some(call)) = arg
+        && call.arguments == site
+        && let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference() && !is_object(t)
+        && matches!(inner.as_slice(), [first, .., last] if dependent_callback(ctx, last, first))
+        && chain_argument(ctx, arg, ChainSite::ArrayTarget)
+    {
+        return Some(t.clone());
+    }
+    // In a direct assignment to id(make()), the identity can pass the
+    // target through before the factory's Y extends X fixes X. A further
+    // enclosing call must still incorporate its own argument bounds.
+    if top_level && identity
+        && let Some(t) = target.or(method.inference_target.as_ref())
+        && proper(t) && t.reference() && !is_object(t)
+        && let Some(factory) = factory_variable(ctx, arg, FactoryPosition::Element)
+        && factory.vars.len() == 2 && factory.vars[0].recursive_upper(0)
+        // A subtype such as List<?> also constrains Collection<X>
+        // through its inherited type arguments. Keep those constraints.
+        && let Some(name) = t.declared_name()
+        && factory.vars[0].upper.iter().all(|bound| bound.declared_name().is_some_and(|parent| {
+            name == parent || !ctx.classes.is_subtype(name, parent).unwrap_or(true)
+        }))
+    {
+        return Some(t.clone());
+    }
     if method.name == "<init>" && proper(&f) && matches!(f, Type::Parameterized(..)) {
         return Some(f);
     }
@@ -1530,7 +3888,6 @@ pub(super) fn argument_target_uncached(
     // a recursive bound to Object can make an invalid overload applicable.
     // A nullary lambda has no input to constrain. A concrete, non-generic
     // target can still constrain its result through a nested invocation.
-    let top_level = ctx.top_level_call();
     let nullary = matches!(arg, Expr::Lambda(l) if l.params.is_empty());
     let unconstrained = target.is_none() && method.inference_target.is_none();
     let direct_results = |allow_calls: bool| matches!(arg, Expr::Lambda(l)
@@ -1557,8 +3914,72 @@ pub(super) fn argument_target_uncached(
         // A callback with no non-null result adds no lower bound. Keep recursive
         // inputs fresh even in a top-level probe, or its standalone
         // Object result can discard a valid overload.
-        && direct_results(!top_level || ctx.pool.emitting);
-    let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_))))
+        && (direct_results(!top_level || ctx.pool.emitting)
+            // The independent output may also be a standalone value. Resolve each
+            // arm of a conditional or switch without forwarding the input variable.
+            || matches!(prefix, [Type::Variable(n, b)]
+                if n.starts_with(crate::syntax::FRESH_VARIABLE)
+                    && matches!(&**b, Type::Parameterized(..) | Type::Intersection(..)))
+                && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e|
+                    specificity::all_results(e, &mut |r| !poly_argument(ctx, r)
+                        && !matches!(r, Expr::Name(n, _) if l.params.contains(n))))));
+    // An array supplier can also carry constraints through the
+    // component's generic supertypes. For example, IS extends I<String>
+    // restricts a factory returning X[] with X extends I<? super X>.
+    let independent_component = |component: &Type, rank: usize| {
+        let Some(component_name) = component.declared_name() else { return false };
+        let Expr::Lambda(l) = arg else { return false };
+        specificity::lambda_results(l).iter().all(|expr| specificity::all_results(expr, &mut |part| {
+            if matches!(part, Expr::Null) { return true; }
+            let Expr::Call(receiver, name, args, None, _) = part else { return false };
+            if !args.is_empty() { return false; }
+            let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+            let [factory] = methods.as_slice() else { return false };
+            let mut input = Solver::new(ctx.classes);
+            let Some(sig) = input.method_type(factory.owner, site.as_ref(), factory) else { return false };
+            input.vars.len() == 1 && array_variable(&sig.result) == Some((0, rank))
+                && input.vars[0].upper.iter().all(|u| !matches!(u, Type::Parameterized(..))
+                    || u.declared_name().is_some_and(|parent| {
+                        if component_name == parent {
+                            return input.vars[0].upper.len() == 1
+                                && component.direct_arguments().iter().all(|t| matches!(t, Type::Wildcard));
+                        }
+                        !ctx.classes.is_subtype(component_name, parent).unwrap_or(true)
+                    }))
+        }))
+    };
+    // In <A extends Bound> A[] make(Supplier<A>, A...), a target
+    // Bound[] adds nothing to a direct supplier result. A nested poly
+    // result or another variable still requires joint inference.
+    let direct_supplier_bound = |component: &Type| {
+        expanded && total == 1 && params.last() == Some(&result_type)
+            && matches!(&result_type, Type::Array(t, _) if ivar(t) == Some(0))
+            && solver.vars.len() == 1 && solver.vars[0].upper.len() == 1
+            && solver.vars[0].upper.contains(component) && direct_results(true)
+            && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
+                inputs.is_empty() && matches!(array_variable(&result), Some((0, rank))
+                    if rank == 0 || independent_component(component, rank)))
+    };
+    // A nullary or explicitly typed lambda with fixed descriptor inputs cannot
+    // constrain the array through its parameters. Keep its result fresh
+    // in a nested call until an enclosing argument supplies a target.
+    // A contravariant output also needs the original lower bound to
+    // determine the rank of the varargs array.
+    let fresh_array_callback = expanded && total == 1
+        && matches!(arg, Expr::Lambda(l) if l.params.is_empty() || !l.explicit_types.is_empty())
+        && matches!(array_variable(&result_type), Some((0, 1..)))
+        && solver.vars.len() == 1
+        && (!top_level && unconstrained && solver.vars[0].upper.iter().all(is_object) && direct_results(true)
+            || f.direct_arguments().iter().any(|a| matches!(a, Type::Super(t) if matches!(array_variable(t), Some((0, _))))))
+        && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
+            inputs.iter().all(proper) && matches!(array_variable(&result), Some((0, _))));
+    // A fixed array parameter determines the supplier's target. For an
+    // inferred parameter, siblings may still constrain the component.
+    let standalone = fresh_array_callback || nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
+        || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
+            if ctx.array_target == crate::compile::ArrayTarget::Fixed
+                || ctx.array_target == crate::compile::ArrayTarget::Inferred
+                    && (is_object(array_leaf(t)) || direct_supplier_bound(t))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
         || implicit_lambda(arg) && target.is_some()
@@ -1672,6 +4093,7 @@ pub(super) fn argument_target_uncached(
             }
         }
     }
+    let lifted_start = solver.vars.len();
     let mut lifted = None;
     if !poly(arg) && !branch_lambda && !bare_branch {
         if ctx.pertinent_reference_branch(arg) {
@@ -1680,6 +4102,7 @@ pub(super) fn argument_target_uncached(
             lifted = solver.lifted_argument(ctx, arg, &f)?;
         }
     }
+    let lifted_end = solver.vars.len();
     // An exact method reference is pertinent to applicability: it is reduced before the
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
@@ -1844,11 +4267,71 @@ pub(super) fn argument_target_uncached(
                 ivar(b).is_some_and(|i| i >= original_vars && solver.vars[i].eq.is_empty()
                     && solver.declared_parent(i).and_then(|p| solver.declared_parent(p)).is_none())
             }));
+    let other_input = |r, allow_null| params.iter().enumerate().any(|(i, param)| {
+        if i == index || allow_null && prefix.get(i) == Some(&Type::Null) { return false; }
+        let mut mentions = false;
+        visit(param, &mut |v| mentions |= v == r);
+        mentions
+    });
+    // For id(mine(1, () -> low("s"))), fixing T and X to Integer
+    // and String first can leave the supplier result without a common
+    // subtype. Check the target for Y before choosing either input.
+    if !ctx.fixed_generic_argument && solver.vars.len() > original_vars
+        && let Some(t) = target.filter(|t| t.reference() && proper(t) && !matches!(t, Type::Array(..)))
+        && let Some(r) = ivar(&result_type)
+        && (f == result_type || nullary && ctx.functional_signature(&f)
+            .is_ok_and(|(_, _, output)| output == result_type))
+        && let Some(y) = solver.shared_output(r, original_vars,
+            nullary && ctx.argument_call.is_some() && solver.vars[r].eq.is_empty()
+                && !args.iter().skip(1).any(poly)
+                && !params.iter().take(index).any(|p| matches!(p, Type::Parameterized(..))),
+            || (!ctx.probing_types || ctx.argument_selector.is_some())
+                && matches!(arg, Expr::Lambda(l) if simple_supplier(ctx, l)))
+    {
+        let mut attempt = solver.clone();
+        // If X has only variable inputs, its other bounds may still
+        // rule out the proposed target. Keep the ordinary solution then.
+        let open = solver.declared_parent(y).is_some_and(|x| !solver.vars[x].lower.iter().any(proper));
+        if (!open || !other_input(r, true)) && attempt.add_eq(y, t.clone()).is_ok()
+            && (!open || attempt.clone().solution().is_some())
+        {
+            solver = attempt;
+        }
+    }
+    // Recheck the selected supplier with the independent result fixed
+    // to its target. A speculative target (including a varargs element)
+    // or another argument that mentions the result can still change it.
+    if nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+        && !ctx.fixed_generic_argument && (!ctx.probing_types || ctx.argument_selector.is_some())
+        && let Some(t) = target.filter(|t| !is_object(t) && proper(t) && t.reference()
+            && !matches!(t, Type::Array(..)))
+        && let Some(r) = ivar(&result_type)
+        && let Some(a) = solver.declared_parent(r)
+        && solver.vars[a].upper.iter().all(is_object)
+        && solver.vars[a].eq.is_empty() && solver.vars[r].eq.is_empty()
+        && let Some(y) = solver.free_supplier_result(r, original_vars)
+            .or_else(|| solver.empty_supplier_result(r, original_vars))
+        && !other_input(r, false)
+        && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == result_type)
+    {
+        let mut attempt = solver.clone();
+        if attempt.add_eq(a, object()).is_ok() && attempt.add_eq(y, t.clone()).is_ok() {
+            solver = attempt;
+        }
+    }
     // Resolve a lifted, unbounded lower variable against the target
     // before fixing the enclosing input at its first lower bound. A
     // nullary callback has no input constraints of its own. Only a
     // variable that actually flows to its result can influence the call.
-    let values = if nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+    let open_argument = original_vars == 1 && !recursive_result && prefix.is_empty()
+        && matches!(args, [Expr::Call(..), Expr::Call(..)])
+        && target.is_some_and(|t| matches!(t.direct_arguments(), [Type::Extends(_)]))
+        && matches!(result_type.direct_arguments(), [r] if *r == f)
+        && params.get(1).is_some_and(|p| {
+            matches!(p.direct_arguments(), [Type::Super(a)] if **a == f)
+        })
+        && ivar(&f).is_some_and(|i| solver.open_lower_with_sibling(i, original_vars));
+    let values = if open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
         && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))
@@ -1860,6 +4343,37 @@ pub(super) fn argument_target_uncached(
         solver.solution()
     };
     let Some(values) = values else {
+        // For V -> U with V extends U extends T, two independent
+        // interface bounds can be widened together. A lambda returning
+        // a nullary call does not use its parameter to constrain U.
+        if original_vars >= 3 && args.len() == 1 && implicit_lambda(arg)
+            && target.is_none_or(is_object)
+            && let Some(result) = ivar(&result_type)
+            && simple_callback_vars(&solver, original_vars, result, &params)
+            && let Some(mid) = solver.declared_parent(result)
+            && let Some(input) = solver.declared_parent(mid)
+            && input < mid && mid < result && params.first().and_then(ivar) == Some(input)
+            && solver.vars[input].upper.iter().take(solver.vars[input].declared_upper_count).all(is_object)
+            && solver.vars[mid].declared_upper_count == 1 && solver.vars[result].declared_upper_count == 1
+            && (matches!(prefix, [v] | [v, Type::Null] if fresh_interface_bound(ctx, v))
+                || matches!(prefix, [v, u] if v == u && fresh_interface_bound(ctx, v)))
+            && let Expr::Lambda(l) = arg
+            && let results = specificity::lambda_results(l)
+            && let [expr] = results.as_slice()
+            && let Some(part) = sole_non_null_result(expr)
+            && (original_vars == 3 && f.direct_wildcard().is_none() || matches!(expr, Expr::Call(..)))
+            && forwarded_chain_result(ctx, part, if original_vars > 3 || f.direct_wildcard().is_some() {
+                ChainResult::FixedNullary
+            } else {
+                ChainResult::Nullary
+            })
+            && ctx.functional_signature(&f).is_ok_and(|(_, inputs, output)| {
+                inputs.as_slice() == std::slice::from_ref(&result_type) && ivar(&output) == Some(mid)
+            })
+        {
+            let formal = Solver::apply(&f, &[object(), object(), object()]);
+            if ctx.accepts_target(arg, &formal) { return Some(formal); }
+        }
         // A lifted recursive lambda result can conflict with the enclosing
         // invocation even though the callback already has a proper target.
         // Verify the whole lambda against that target before giving up.
@@ -1923,12 +4437,43 @@ pub(super) fn argument_target_uncached(
     let mut values = values;
     restore_array_wildcards(arg, &mut values);
     let formal = Solver::apply(&f, &values);
+    // A declared T extends U anywhere in the lifted argument contributes
+    // one edge. Limit the search to its own variables so a sibling cannot
+    // trigger rechecking an unrelated call such as id(value()).
+    let linked = recursive_result && (lifted_start..lifted_end).any(|i| {
+        solver.declared_parent(i).is_some_and(|j| j >= lifted_start)
+    });
+    let recheck = |args: &[Expr]| {
+        if recursive_result {
+            // An explicit input can satisfy the recursive bounds itself,
+            // even if the enclosing overload supplies a different target.
+            if linked && args.iter().any(|a| {
+                let Expr::Lambda(l) = a else { return false };
+                let [ty] = l.explicit_types.as_slice() else { return false };
+                proper(ty) && !is_object(ty)
+                    && (original_vars..solver.vars.len()).all(|i| {
+                        !solver.vars[i].recursive_upper(i)
+                            || solver.vars[i].upper.contains(ty)
+                                && !solver.declared_conflict(i, ty, &mut vec![None; solver.vars.len()], false)
+                    })
+            }) {
+                return false;
+            }
+            args.iter().any(|arg| {
+                ctx.has_nested_callback(arg) || nested_calls(arg, if linked { 0 } else { 1 })
+            })
+        } else {
+            // A sibling callback body can introduce further bounds on
+            // an explicitly typed input. Check the lifted invocation
+            // before committing to the enclosing call's solution.
+            args.len() > 1 && args.iter().any(explicit_lambda)
+                && args.iter().any(|arg| matches!(arg, Expr::Lambda(l) if l.explicit_types.is_empty()))
+        }
+    };
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
-            && !(recursive_result && args.iter().any(|arg| {
-                ctx.has_nested_callback(arg) || nested_calls(arg, 1)
-            }))
+            && !recheck(args)
             && let Some(lifted) = solver.lifted_method(call)
         {
             let key = covered_key(ctx, lifted.method, args, target);
@@ -1985,7 +4530,11 @@ pub(super) fn argument_target_uncached(
             return Some(target);
         }
     }
+    // A fresh result can hide the array shape required when checking
+    // a conditional or a call against its inferred component type.
     let mut targets = own
+        .filter(|t| !(matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+            && matches!(&formal, Type::Array(..))))
         .into_iter()
         .chain([formal])
         .map(|t| uncapture(&t, arg))
@@ -2020,6 +4569,63 @@ pub(in crate::compile) struct Rejection {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    // A proper lower bound on the outer variable can supply a
+    // recursive interface through a supertype, e.g. Child2 extends
+    // Child implements Self<Child>. A class bound on X still leaves
+    // Y with two independent class bounds during incorporation.
+    fn open_recursive_input(&self, outer: usize, parent: usize, inherited: bool) -> bool {
+        let root = &self.vars[outer];
+        if !root.eq.is_empty() || root.capture.is_some() { return false; }
+        let var = &self.vars[parent];
+        let bounds = var.upper.iter().take(var.declared_upper_count);
+        if inherited && bounds.clone().any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
+            self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+        })) {
+            return true;
+        }
+        let mut values = vec![None; self.vars.len()];
+        let Some(ty) = self.candidate(outer, &values) else { return false };
+        if !self.declared_conflict(parent, &ty, &mut values, true) { return false; }
+        if !inherited { return true; }
+        !bounds.filter_map(|b| b.declared_name()).any(|name| {
+            let Some(Type::Parameterized(_, args)) = types::as_super(self.classes, &ty, name).ok().flatten()
+                else { return false };
+            let mut pending: Vec<_> = args.iter().collect();
+            while let Some(arg) = pending.pop() {
+                if proper(arg) && self.assignable(&ty, arg)
+                    && !self.declared_conflict(parent, arg, &mut values, true)
+                {
+                    return true;
+                }
+                match arg {
+                    Type::Array(elem, _) | Type::Extends(elem) | Type::Super(elem) => pending.push(elem),
+                    _ => pending.extend(arg.direct_arguments()),
+                }
+            }
+            false
+        })
+    }
+
+    // When an intermediate call resolves the recursive variable, the
+    // enclosing call must also accommodate that call's actual input.
+    fn recursive_lower_conflict(&self, x: usize, inherited: Option<usize>, own: usize, outer: usize) -> bool {
+        let var = &self.vars[x];
+        let parent = inherited.unwrap_or(x);
+        let root = &self.vars[outer];
+        if !root.eq.is_empty() || root.capture.is_some() { return false; }
+        for inner in var.upper.iter().filter_map(ivar).filter(|&i| i >= own && Some(i) != inherited) {
+            let lower = &self.vars[inner].lower;
+            if !lower.iter().any(proper) { continue; }
+            // A failed inner constraint belongs to that invocation.
+            // A more distant call cannot supply its input instead.
+            if self.open_recursive_input(inner, parent, inherited.is_some()) { return false; }
+            return root.lower.iter().filter(|b| proper(b)).any(|outer|
+                lower.iter().filter(|b| proper(b)).any(|inner|
+                    !self.assignable(inner, outer) && !self.assignable(outer, inner)));
+        }
+        !root.lower.iter().any(proper) || self.open_recursive_input(outer, parent, inherited.is_some())
+    }
+
     // With X extends Comparable<X> and X <: T <: U, javac replaces the
     // fresh X before T in Infer.replaceTypeVarsInBounds. T still mentions
     // the original U, so the closure used by Types.glb contains two
@@ -2034,18 +4640,25 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         for x in (own..self.vars.len()).rev() {
             let var = &self.vars[x];
-            if !var.recursive_upper(x) || !open(x) {
-                continue;
-            }
+            // For <X extends Comparable<X>, Y extends X> the lifted
+            // result Y inherits the same open recursive bound from X.
+            let inherited = self.declared_parent(x)
+                .filter(|&p| p >= own && open(p) && self.vars[p].recursive_upper(p));
+            if !open(x) || inherited.is_none() && !var.recursive_upper(x) { continue; }
             for t in var.upper.iter().filter_map(ivar).filter(|&i| i < own) {
-                if !open(t) {
+                // When X itself was passed, incorporation also gives Y
+                // every upper bound of X. Report the direct argument X.
+                if !open(t) || inherited.is_some_and(|p| self.vars[p].upper.contains(&inference(t))) {
                     continue;
                 }
                 let parent = &self.vars[t];
                 if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
                     && u < own
-                    && open(u)
-                    && self.vars[u].upper.iter().all(is_object)
+                    && self.recursive_lower_conflict(x, inherited, own, u)
+                    && self.vars[u].upper.iter().all(|ty| is_object(ty)
+                        || matches!(ty, Type::Object(name)
+                            if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                            && self.declared_conflict(x, ty, &mut vec![None; self.vars.len()], true)))
                     && var.upper.contains(&inference(u))
                 {
                     return Some((x, t));
@@ -2061,12 +4674,12 @@ impl<'e> Solver<'_, '_, 'e> {
         &self,
         ctx: &Context<'_, '_>,
         method: &calls::Candidate<'_>,
-        params: &[Type],
+        declared: &[Type],
         args: &'e [Expr],
     ) -> Option<std::result::Result<(Self, Vec<Type>, bool), Rejection>> {
         let mut rejection = Rejection::default();
         for expand in [false, true] {
-            let mut params = params.to_vec();
+            let mut params = declared.to_vec();
             if expand {
                 if method.flags & VARARGS == 0 {
                     break;
@@ -2094,17 +4707,95 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            if declared.is_empty() && let Some((failed, i)) = attempt.declared_node_failure() {
+                rejection = Rejection {
+                    reason: failed.failure_message(),
+                    plain: failed.plain_reference_bounds(i, None, &params, None),
+                    unsolvable: true,
+                };
+                continue;
+            }
+            if !ctx.probing_types
+                && let Some((i, actual, fresh)) = attempt.dependent_lower_conflict(self.vars.len())
+                && let Some((index, rank)) = params.iter().zip(args)
+                    .position(|(p, arg)| ivar(p) == Some(i) && !matches!(arg, Expr::Null))
+                    .map(|index| (index, 0))
+                    .or_else(|| params.iter().zip(args).enumerate().find_map(|(index, (p, arg))| {
+                        let (v, rank) = array_variable(p)?;
+                        (v == i && !matches!(arg, Expr::Null)).then_some((index, rank))
+                    }))
+                    .or_else(|| params.iter().position(|p| ivar(p) == Some(i)).map(|index| (index, 0)))
+            {
+                let vararg = expand && index + 1 >= declared.len();
+                let child = &attempt.vars[i];
+                let own = self.vars.len();
+                if child.lower.iter().filter_map(ivar).any(|j| j >= own)
+                    && matches!(args[index], Expr::Call(..))
+                {
+                    // For a lifted argument such as id(1), javac reports
+                    // all lower bounds on the fresh parameter, including
+                    // those from the declaration and the nested call.
+                    let _ = attempt.incorporate_declared(0..own);
+                    let reason = attempt.lifted_lower_error(i, own);
+                    let child = &attempt.vars[i];
+                    let source = attempt.origins.as_ref().and_then(|_| {
+                        args.iter().zip(declared).enumerate().find_map(|(index, (arg, param))| {
+                            if !child.upper.contains(param) {
+                                return None;
+                            }
+                            Some((index, ctx.diagnostic_standalone_type(arg)?))
+                        })
+                    });
+                    rejection = Rejection {
+                        reason: Some(reason),
+                        plain: attempt.plain_reference_bounds(i, Some(&fresh), declared, source),
+                        unsolvable: true,
+                    };
+                    continue;
+                }
+                let actual = types::wrapper_primitive(&actual).and_then(|prim| {
+                    (ctx.type_probe(&mut Pool::default()).expr(&args[index]).ok()? == prim).then_some(prim)
+                }).unwrap_or(actual);
+                let actual = actual.array_of(rank);
+                let fresh = fresh.array_of(rank);
+                let detail = format!(
+                    "(compiler.misc.inconvertible.types: {}, {})",
+                    attempt.show(&actual), attempt.show(&params[index]),
+                );
+                rejection = Rejection {
+                    reason: Some(argument_inference_error(
+                        &attempt.vars, vararg, detail,
+                    )),
+                    plain: attempt.plain_dependent_mismatch(Some(index), declared, &actual, &fresh, vararg, None),
+                    unsolvable: true,
+                };
+                continue;
+            }
             // Commit the rejection during attribution. A probe for a nested
             // argument must not silently discard the enclosing overload.
             if !ctx.probing_types
                 && let Some((i, t)) = attempt.recursive_input_conflict(self.vars.len())
             {
+                // Incorporation appended the parent's declared bounds
+                // after its name. Keep that group in declaration order.
+                let inherited = attempt.declared_parent(i)
+                    .filter(|&p| p >= self.vars.len() && attempt.vars[p].recursive_upper(p))
+                    .map_or(0, |p| attempt.vars[p].declared_upper_count);
+                let own = self.vars.len();
+                let nested = attempt.vars[i].upper.iter().filter_map(ivar)
+                    .any(|j| j >= own && attempt.vars[j].lower.iter().any(proper));
                 let v = &mut attempt.vars[i];
                 // The fresh variable's declared bounds appear in reverse
                 // order after the inferred bounds in javac's diagnostic.
-                if v.declared_upper_count > 1 {
+                let count = v.declared_upper_count + inherited;
+                if (nested || count > 1) && count <= v.upper.len() {
                     let mut upper: Vec<_> = v.upper.iter().cloned().collect();
-                    upper[..v.declared_upper_count].reverse();
+                    upper[..count].reverse();
+                    // A resolved inner call contributes its own bounds
+                    // as one group before the enclosing invocation.
+                    if nested && let Some(end) = upper.iter().position(|b| ivar(b).is_some_and(|j| j < own)) {
+                        upper[..end].reverse();
+                    }
                     v.upper = upper.into();
                 }
                 attempt.failure = Some((i, Bound::Upper, Bound::Upper));
@@ -2123,18 +4814,62 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            // Success returns the original constraints. A common class
+            // lower bound needs neither fresh variables nor a solved copy.
+            if attempt.common_lower().is_some() {
+                return Some(Ok((attempt, params, expand)));
+            }
+            // Repeat the same input widening during invocation typing.
+            // A deferred node may be lifted again below.
+            let widen = matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+                && self.vars.len() == 2 && attempt.mixed_branch_bounds()
+                && free_result_signature(ctx, None, method) && free_result_argument(ctx, args).is_some();
+            if widen { attempt.add_eq(0, object()).ok()?; }
             let mut solved = attempt.clone();
-            let values = solved.solve();
+            let values = solved.solve().or_else(|| {
+                // A diagnostic trace delays incorporating X extends T. If an
+                // unbounded nested result acquired conflicting upper bounds,
+                // retry with the capture constraining T propagated to X.
+                let own = self.vars.len();
+                if attempt.trace.is_some()
+                    && let Some((i, Bound::Upper, Bound::Upper)) = solved.failure
+                    && i >= own
+                    && let child = &attempt.vars[i]
+                    && child.upper.iter().take(child.declared_upper_count).all(is_object)
+                    && !expand
+                    && child.upper.iter().any(|u| matches!(u, Type::Capture(_))
+                        && child.upper.iter().all(|v| ivar(v).is_some() || proper(v) && attempt.assignable(u, v)))
+                {
+                    let mut retry = attempt.clone();
+                    retry.incorporate_declared(0..own)?;
+                    return retry.solve();
+                }
+                None
+            });
             if attempt.trace.is_some() && attempt.vars.len() > self.vars.len()
                 && values.as_ref().is_none_or(|values| values.iter().skip(self.vars.len())
                     .any(|t| matches!(t, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))))
                 && let Some((reason, plain)) = args.iter().zip(&params).find_map(|(arg, param)| {
-                    if !matches!(arg, Expr::MethodReference(..)) || !pertinent(ctx, arg, param) {
+                    let lambda = explicit_lambda(arg);
+                    if !(lambda || matches!(arg, Expr::MethodReference(..))) || !pertinent(ctx, arg, param) {
                         return None;
                     }
                     let (_, inputs, _) = ctx.functional_signature(param).ok()?;
                     input_variables(&inputs).into_iter().find_map(|i| {
-                        attempt.reference_node_failure(i, self.vars.len(), values.as_deref(), &params)
+                        if lambda && !attempt.vars[i].eq.iter().any(proper) {
+                            return None;
+                        }
+                        let (reason, variable, lower) =
+                            attempt.callback_input_failure(i, self.vars.len(), values.as_deref(), lambda)?;
+                        let actual = attempt.origins.as_ref().and_then(|_| {
+                            if !lambda || lower.is_some() { return None; }
+                            args.iter().enumerate().find_map(|(at, arg)| {
+                                let ty = ctx.diagnostic_standalone_type(arg)?;
+                                matches!(&ty, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+                                    .then_some((at, ty))
+                            })
+                        });
+                        Some((reason, attempt.plain_reference_bounds(variable, lower.as_ref(), &params, actual)))
                     })
                 })
             {
@@ -2149,6 +4884,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 node = self.clone();
                 node.overload_phase = true;
                 lift(&mut node);
+                if widen { node.add_eq(0, object()).ok()?; }
             }
             node.uninferred_nodes = true;
             // Solving can add a concrete upper bound from a sibling
@@ -2170,6 +4906,12 @@ impl<'e> Solver<'_, '_, 'e> {
             let lifted = clean && failed_solve
                 && matches!(node.failure, Some((i, Bound::Upper, Bound::Upper)) if linked.contains(&i));
             let failed = if node.uninferred_upper || lifted { &node } else { &solved };
+            if failed.failure.is_none() && own == 1 && !expand
+                && let Some(conflict) = failed.array_upper_conflict(&params, args)
+            {
+                rejection = conflict;
+                continue;
+            }
             rejection = Rejection {
                 reason: failed.failure_message(),
                 plain: None,
@@ -2178,6 +4920,701 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         Some(Err(rejection))
     }
+}
+
+enum FactoryUse {
+    Direct,
+    Recursive,
+    Forwarded,
+}
+
+// A proper parameter cannot contribute inference bounds to a
+// factory's independent return variable. Calls with that shape
+// can be checked like a factory with no arguments.
+fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, usage: FactoryUse) -> bool {
+    let recursive = matches!(usage, FactoryUse::Recursive);
+    let Expr::Call(None, call, a, None, _) = part else { return false; };
+    if !(recursive && a.is_empty())
+        && !matches!(a.as_slice(), [Expr::Int(_) | Expr::String(_) | Expr::Null])
+        && !matches!(a.as_slice(), [Expr::Call(None, _, args, None, _)] if args.is_empty())
+    {
+        return false;
+    }
+    let Some((site, methods)) = invoked_methods(ctx, None, call, a) else { return false; };
+    let [method] = methods.as_slice() else { return false };
+    if !a.is_empty() && method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    if ivar(&sig.result) != Some(0) || solver.vars.len() != 1
+        || !a.is_empty() && !sig.params.iter().all(proper)
+    {
+        return false;
+    }
+    let result = &solver.vars[0];
+    // With a separate output variable in the forwarding call, a
+    // proper class bound can stay local to its input.
+    if matches!(usage, FactoryUse::Forwarded) && !matches!(a.as_slice(), [Expr::Null])
+        && result.upper.iter().all(proper)
+    {
+        return true;
+    }
+    (!recursive || result.recursive_upper(0)) && result.upper.iter().all(|ty| {
+        !recursive && is_object(ty) || ty.declared_name().and_then(|n| ctx.classes.get(n).ok())
+            .is_some_and(|c| c.flags & INTERFACE != 0)
+    })
+}
+
+// When inferring without a target, keep the same callback descriptor
+// as the unbounded Object candidate. Otherwise a forwarded factory
+// may be inferred against the recursive input before U is widened.
+pub(in crate::compile) fn inferred_parent_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
+) -> Option<Type> {
+    if matches!(args, [Expr::Null | Expr::Call(..), _, Expr::Lambda(_)])
+        && let Some(formal) = unconstrained_callback_target(ctx, method, receiver, args, &object(), false)
+    {
+        return Some(formal);
+    }
+    let [first, Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args else { return None; };
+    let free = ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site;
+    if !(matches!(first, Expr::Null)
+        || matches!(first, Expr::Call(_, _, prefix, None, _) if matches!(prefix.as_slice(), [] | [Expr::Null])))
+        || !matches!(middle.as_slice(), [] | [Expr::Null]) || l.params.len() != 1 || !l.explicit_types.is_empty()
+        || ctx.generic_overload || method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if free || repeated_callback_input(ctx, &solver, &sig, first) {
+        return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Free);
+    }
+    let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
+    forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
+}
+
+fn forwarded_parent_target(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
+    args: &[Expr], first: &Expr, lambda: &Lambda, check: ParentCheck,
+) -> Option<Type> {
+    if !matches!(args[1], Expr::Call(..))
+        || solver.vars.len() <= 3 && !matches!(check, ParentCheck::Free)
+    {
+        return None;
+    }
+    let results = specificity::lambda_results(lambda);
+    let [result] = results.as_slice() else { return None; };
+    let first = if matches!(check, ParentCheck::Free) && repeated_callback_input(ctx, solver, sig, first) {
+        &args[1]
+    } else {
+        parent_callback_variables(ctx, solver, sig, args)?;
+        first
+    };
+    if !simple_parent_result(ctx, lambda, result, first, check) { return None; }
+    Some(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()]))
+}
+
+// For <T,U extends T,V extends U> V link(T, U, Function<U,V>),
+// null supplies no lower bound on U. A lambda returning f(factory())
+// independently of its parameter can use the joint invocation target.
+// The standalone type of the first argument can be too narrow for U.
+pub(in crate::compile) fn linked_callback_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<std::result::Result<Type, ForwardConflict>> {
+    linked_target(ctx, method, receiver, args, target, false)
+}
+
+fn value_or_allocation(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Boolean(_) | Expr::Int(_) | Expr::Long(_) | Expr::Double(_)
+        | Expr::Float(_) | Expr::Char(_) | Expr::String(_) | Expr::New(..) => true,
+        Expr::Conditional(test, a, b, _) => isolated_condition(test, param)
+            && (matches!(**a, Expr::Null) || value_or_allocation(a, param))
+            && (matches!(**b, Expr::Null) || value_or_allocation(b, param)),
+        _ => false,
+    }
+}
+
+// With unconstrained inputs, the invocation target applies only to V.
+// A callback V -> U contributes a lower bound to U. Its return type
+// can still be Object when V has a more specific target.
+pub(super) fn unconstrained_callback_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &[Expr], target: &Type, forwarded: bool,
+) -> Option<Type> {
+    if let [first, Expr::Call(..) | Expr::Null, Expr::Lambda(l)] = args
+        && target.reference() && proper(target)
+        && method.generic() && !method.fixed_parameters && method.flags & VARARGS == 0
+        && l.params.len() == 1 && l.explicit_types.is_empty()
+        && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
+        && let [body] = specificity::lambda_results(l).as_slice()
+        && (value_or_allocation(body, &l.params[0])
+            || isolated_callback(l, body) && matches!(sole_non_null_result(body), Some(Expr::Call(..))))
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        if let Some((_, mid, r)) = parent_callback_variables(ctx, &solver, &sig, args)
+            // With two T inputs, an intervening generic invocation
+            // can fix U before the target reaches V.
+            && (solver.vars.len() == 3 || is_object(target)
+                || matches!(args[1], Expr::Call(..)) && ivar(&sig.params[1]) == Some(mid)
+                || !forwarded && !(ctx.generic_parent && ctx.generic_overload))
+        {
+            let mut values = vec![Some(object()); solver.vars.len()];
+            values[r] = Some(target.clone());
+            return Some(substitute(sig.params.last()?, &values));
+        }
+    }
+    None
+}
+
+// An identity invocation forwards the target to its only non-null
+// argument. A second contributing argument would add its own bounds.
+pub(super) fn unconstrained_callback_site<'e>(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &'e [Expr], target: &Type,
+) -> Option<(&'e Expr, Type)> {
+    if let [_, _, callback @ Expr::Lambda(_)] = args {
+        return Some((callback, unconstrained_callback_target(ctx, method, receiver, args, target, false)?));
+    }
+    forwarding_signature(ctx, receiver, method, args.len(), false)?;
+    let mut input = args;
+    loop {
+        let mut arguments = input.iter().filter(|arg| !matches!(arg, Expr::Null));
+        let Expr::Call(site, name, inner, None, _) = arguments.next()? else { return None };
+        if arguments.next().is_some() { return None; }
+        let (owner, candidates) = invoked_methods(ctx, site.as_deref(), name, inner)?;
+        let [callee] = candidates.as_slice() else { return None };
+        if let [_, _, callback @ Expr::Lambda(_)] = inner.as_slice() {
+            let formal = unconstrained_callback_target(ctx, callee, owner.as_ref(), inner, target, true)?;
+            return Some((callback, formal));
+        }
+        forwarding_signature(ctx, owner.as_ref(), callee, inner.len(), false)?;
+        input = inner;
+    }
+}
+
+fn linked_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    overload: bool,
+) -> Option<std::result::Result<Type, ForwardConflict>> {
+    if let Some(formal) = unconstrained_callback_target(ctx, method, receiver, args, target, false) {
+        return Some(Ok(formal));
+    }
+    // An independent factory call constrains U, while the enclosing
+    // return target constrains V. For V <: U <: T with a proper first
+    // upper bound, both T and U can accommodate V and the fresh result.
+    if let [first, _, Expr::Lambda(l)] = args
+        && (matches!(first, Expr::Call(_, _, prefix, None, _) if matches!(prefix.as_slice(), [] | [Expr::Null]))
+            || matches!(first, Expr::Null) && is_object(target))
+        && l.params.len() == 1 && l.explicit_types.is_empty()
+        && !ctx.generic_overload && !method.fixed_parameters && method.flags & VARARGS == 0
+        && matches!(target, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))
+        && proper(target) && !target.contains_variable(&|_| true)
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let check = if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site
+            || is_object(target) && repeated_callback_input(ctx, &solver, &sig, first) {
+            ParentCheck::Free
+        } else { ParentCheck::Target };
+        if is_object(target)
+            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
+        {
+            return Some(Ok(formal));
+        }
+        if solver.vars.len() == 3 && is_object(target) && independent_parent_callback(ctx, &solver, &sig, args) {
+            return Some(Ok(substitute(sig.params.last()?, &[Some(object()), Some(object()), Some(object())])));
+        }
+        if solver.vars.len() == 3
+            && let LambdaBody::Value(body) = &l.body
+            && matches!(&body.expr, Expr::Call(None, _, values, None, _) if values.is_empty())
+            && let Some((_, _, r)) = parent_callback_variables(ctx, &solver, &sig, args)
+            && single_variable_factory(ctx, first).is_some_and(|f| f.vars[0].upper.iter().all(proper))
+            && recursive_factory(ctx, &body.expr).is_some()
+        {
+            let mut values = vec![Some(object()); solver.vars.len()];
+            values[r] = Some(target.clone());
+            return Some(Ok(substitute(sig.params.last()?, &values)));
+        }
+    }
+    let (first_arg, lambda) = match args {
+        [first, Expr::Lambda(lambda)] | [first, Expr::Null, Expr::Lambda(lambda)] => (first, lambda),
+        _ => return None,
+    };
+    let numeric = matches!(first_arg, Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_));
+    if !matches!(first_arg, Expr::Call(_, _, a, None, _) if a.is_empty())
+        && !(numeric && !is_object(target))
+    {
+        return None;
+    }
+    // A proper input to the callback lets the result of id(low(x))
+    // be checked against the selected interface instead of a fresh V.
+    // A recursive first argument still needs joint bound resolution.
+    if !numeric && !ctx.generic_overload && method.flags & VARARGS == 0
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let [body @ Expr::Call(None, _, nested, None, _)] = specificity::lambda_results(lambda).as_slice()
+        && let [leaf @ Expr::Call(None, _, inner, None, _)] = nested.as_slice()
+        && matches!(inner.as_slice(), [arg] if !matches!(arg, Expr::Call(..) | Expr::Null))
+        && target.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0))
+        // Concrete type arguments may constrain an inherited generic
+        // supertype of the operand. Arrays also need joint inference.
+        && match target {
+            Type::Object(n) => plain_interface_target(ctx, n),
+            Type::Parameterized(_, a) => a.iter().all(Type::unbounded_wildcard),
+            _ => false,
+        }
+        && identity_method(ctx, body)
+        && forwarded_chain_result(ctx, leaf, ChainResult::Independent(&lambda.params[0]))
+        && let Expr::Call(site, input, prefix, None, _) = first_arg
+    {
+        let (owner, methods) = invoked_methods(ctx, site.as_deref(), input, prefix)?;
+        let [factory] = methods.as_slice() else { return None; };
+        let mut from = Solver::new(ctx.classes);
+        if factory.fixed_parameters || factory.raw_receiver || factory.flags & VARARGS != 0 {
+            return None;
+        }
+        ivar(&from.method_type(factory.owner, owner.as_ref(), factory)?.result)?;
+        if from.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i)) { return None; }
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let formal = sig.params.last()?;
+        let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+        if solver.vars.len() == 3 && ivar(&sig.result) == Some(2) && sig.params.len() == args.len()
+            && solver.declared_parent(2) == Some(1) && solver.declared_parent(1) == Some(0)
+            && (args.len() == 2 || ivar(&sig.params[1]) == Some(1))
+            && ivar(&sig.params[0]) == Some(0) && solver.vars[0].upper.iter().all(is_object)
+            && matches!(inputs.as_slice(), [Type::Object(_)]) && output == sig.result
+        {
+            return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(target.clone())])));
+        }
+    }
+    // In <V extends U, U extends T, T>, V may be checked against
+    // an unbounded wildcard interface before U and T are fixed. Avoid
+    // imposing the standalone type of the first call on the callback.
+    if let Type::Parameterized(name, types) = target {
+        if args.len() != 3 || numeric || method.flags & VARARGS != 0
+            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+            || !types.iter().all(|t| *t == Type::Wildcard)
+            || ctx.classes.get(name).ok()?.flags & INTERFACE == 0
+        {
+            return None;
+        }
+        let LambdaBody::Value(body) = &lambda.body else { return None };
+        let leaf = sole_non_null_result(&body.expr)?;
+        let Expr::Call(None, _, inner, None, _) = leaf else { return None };
+        let [Expr::Call(None, factory, a, None, _)] = inner.as_slice() else { return None };
+        if !a.is_empty() { return None; }
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let (t, mid, r) = linked_variables(ctx, &solver, &sig)?;
+        if solver.vars.len() != 3 || !(r < mid && mid < t) || !simple_branch_result(ctx, leaf) {
+            return None;
+        }
+        if !forwarded_chain_result(ctx, leaf, ChainResult::Independent(&lambda.params[0])) {
+            if !forwarded_chain_result(ctx, leaf, ChainResult::Nullary) { return None; }
+            // An identity call preserves the factory's bounds. A
+            // common generic supertype can constrain its arguments.
+            let (_, methods) = invoked_methods(ctx, None, factory, a)?;
+            let [first] = methods.as_slice() else { return None };
+            let mut from = Solver::new(ctx.classes);
+            let x = ivar(&from.method_type(first.owner, None, first)?.result)?;
+            if from.vars.len() != 1 || !from.vars[x].upper.iter().all(|bound| {
+                is_object(bound) || bound.declared_name().is_some_and(|parent| {
+                    !ctx.classes.is_subtype(name, parent).unwrap_or(true)
+                })
+            }) {
+                return None;
+            }
+        }
+        let mut values = vec![Some(object()); 3];
+        values[r] = Some(target.clone());
+        return Some(Ok(substitute(sig.params.last()?, &values)));
+    }
+    let Type::Object(name) = target else { return None; };
+    // The Object target adds no bound. A recursive factory result
+    // can coexist with the lifted input, as can a fresh Y from
+    // <X,Y extends X> Y low(X) when X is independent of the lambda.
+    let mut seen = false;
+    if !ctx.generic_overload && is_object(target) && !numeric && method.flags & VARARGS == 0
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && specificity::lambda_results(lambda).iter().all(|expr| {
+            specificity::all_results(expr, &mut |part| {
+                if matches!(part, Expr::Null) { return true; }
+                seen = true;
+                fixed_factory(ctx, part, FactoryUse::Recursive)
+                    || forwarded_chain_result(ctx, part, ChainResult::Detached)
+            })
+        }) && seen
+        && let Expr::Call(qual, input, prefix, None, _) = first_arg
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let (t, mid, r) = linked_callback_variables(ctx, &solver, &sig)?;
+        if sig.params.len() != args.len() || solver.vars.len() != 3 || !(t < mid && mid < r) {
+            return None;
+        }
+        let formal = sig.params.last()?;
+        let (site, methods) = invoked_methods(ctx, qual.as_deref(), input, prefix)?;
+        let [first] = methods.as_slice() else { return None };
+        let mut from = Solver::new(ctx.classes);
+        let x = ivar(&from.method_type(first.owner, site.as_ref(), first)?.result)?;
+        if from.vars.len() != 1 || !from.vars[x].recursive_upper(x) { return None; }
+        return Some(Ok(substitute(formal, &[Some(object()), Some(object()), Some(object())])));
+    }
+    // In <T,U extends T,V extends U> V call(T, Function<T,V>),
+    // the independent result f(factory()) can share the interface
+    // target of the generic overload without constraining T to it.
+    if args.len() == 2 && ctx.generic_overload && ctx.fixed_generic_argument
+        && plain_interface_target(ctx, name)
+        && lambda.params.len() == 1 && lambda.explicit_types.is_empty()
+        && let LambdaBody::Value(body) = &lambda.body
+        && let Some(expr) = sole_non_null_result(&body.expr)
+        && matches!(expr, Expr::Call(_, _, inner, None, _) if inner.len() == 1)
+        && forwarded_chain_result(ctx, expr, ChainResult::Nullary)
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let r = ivar(&sig.result)?;
+        if r == 2 && solver.vars.len() == 3 && chain_callback(ctx, args, &solver, &sig, r)
+            && solver.declared_parent(r) == Some(1) && solver.declared_parent(1) == Some(0)
+            && solver.vars[0].upper.iter().all(is_object)
+            && ctx.functional_signature(sig.params.last()?).is_ok_and(|(_, inputs, output)|
+                matches!(inputs.as_slice(), [t] if ivar(t) == Some(0)) && output == sig.result)
+        {
+            let values = [Some(object()), Some(object()), Some(target.clone())];
+            return Some(Ok(substitute(sig.params.last()?, &values)));
+        }
+    }
+    if args.len() != 3 { return None; }
+    let LambdaBody::Value(body) = &lambda.body else { return None; };
+    let leaf = sole_non_null_result(&body.expr)?;
+    let Expr::Call(None, call, values, None, _) = leaf else { return None; };
+    if lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+        || method.flags & VARARGS != 0
+        || !(matches!(values.as_slice(), [Expr::Null])
+            || matches!(values.as_slice(), [Expr::Call(None, _, a, None, _)] if a.is_empty()))
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let (t, mid, r) = linked_variables(ctx, &solver, &sig)?;
+    let formal = sig.params.last()?;
+    let reversed = solver.vars.len() == 3 && r < mid && mid < t && plain_interface_target(ctx, name);
+    if !reversed && !std::ptr::eq(leaf, &body.expr) { return None; }
+    // A concrete or array result already constrains T. Only a lifted
+    // result variable can be solved jointly with the callback here.
+    let recursive_input = if let Expr::Call(receiver, name, args, None, _) = first_arg {
+        let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+        let [input] = methods.as_slice() else { return None; };
+        let mut first = Solver::new(ctx.classes);
+        let i = ivar(&first.method_type(input.owner, site.as_ref(), input)?.result)?;
+        first.vars[i].recursive_upper(i)
+    } else { false };
+    if !is_object(target) {
+        // Parameterized bounds on X in <X> X f(X) can constrain the
+        // inner call independently, even when the enclosing target fits.
+        let (site, methods) = invoked_methods(ctx, None, call, values)?;
+        let [forward] = methods.as_slice() else { return None; };
+        let mut probe = Solver::new(ctx.classes);
+        let sig = probe.method_type(forward.owner, site.as_ref(), forward)?;
+        let x = ivar(&sig.result)?;
+        if sig.params.as_slice() != std::slice::from_ref(&sig.result)
+            || !probe.vars[x].upper.iter().all(|ty| matches!(ty, Type::Object(_)))
+        {
+            return None;
+        }
+        // A raw target can constrain a forwarded result once a parent
+        // is resolved. If V is resolved first, or the forwarding method
+        // has additional proper bounds, retain ordinary inference.
+        let raw = ctx.classes.get(name).ok()?.signature.as_deref().is_some_and(|s| s.starts_with('<'));
+        if raw && r < t && r < mid
+            || (raw || overload)
+                && !probe.vars.iter().all(|v| v.upper.iter().all(|t| is_object(t) || ivar(t).is_some()))
+        {
+            return None;
+        }
+        // A proper first argument contributes a lower bound that can
+        // conflict with Z extends Y extends X in the forwarding call.
+        // Keep ordinary inference unless that input is itself lifted.
+        if let Some(z) = (0..probe.vars.len()).find(|&i| {
+            probe.declared_parent(i).and_then(|j| probe.declared_parent(j)) == Some(x)
+        }) {
+            if !probe.vars[x].upper.iter().all(is_object) { return None; }
+            if numeric { return None; }
+            // In W extends Z extends Y extends X, resolving Z before
+            // W can conflict with the recursive input to X. Substituting
+            // the outer target first would erase that dependency.
+            let deeper = (0..probe.vars.len()).any(|w| {
+                let Some(z) = probe.declared_parent(w) else { return false };
+                z < w && probe.declared_parent(z).and_then(|y| probe.declared_parent(y)) == Some(x)
+            });
+            // An unrelated W also leaves the input unresolved, but a
+            // compatible target (including unchecked conversion) can
+            // still instantiate its recursive bound.
+            let separate = (0..probe.vars.len())
+                .any(|w| w != x && probe.vars[w].upper.iter().all(is_object));
+            if (deeper || separate)
+                && let [Expr::Call(None, leaf, a, None, _)] = values.as_slice()
+                && let Some((_, leaves)) = invoked_methods(ctx, None, leaf, a)
+                && let [leaf] = leaves.as_slice()
+            {
+                let mut solver = Solver::new(ctx.classes);
+                if let Some(ty) = solver.method_type(leaf.owner, None, leaf)
+                    && let Some(i) = ivar(&ty.result)
+                    && solver.vars[i].recursive_upper(i)
+                    && (deeper || solver.declared_conflict(i, target, &mut vec![None; solver.vars.len()], true))
+                {
+                    // With an independent variable and no recursive input,
+                    // the failed instantiation is the middle of Z <: Y <: X.
+                    // Preserve the fresh pair for reporting after selection.
+                    if !recursive_input && separate && probe.vars.len() == 4
+                        && matches!(&body.expr, Expr::Call(..))
+                    {
+                        let y = probe.declared_parent(z)?;
+                        return Some(Err(ForwardConflict {
+                            inferred: probe.vars[y].name.clone(),
+                            child: probe.vars[z].name.clone(),
+                        }));
+                    }
+                    return None;
+                }
+            }
+        }
+        if reversed && !numeric && simple_branch_result(ctx, leaf)
+            && forwarded_chain_result(ctx, leaf, ChainResult::Nullary)
+        {
+            let mut values = vec![None; solver.vars.len()];
+            values[t] = Some(object());
+            values[mid] = Some(object());
+            values[r] = Some(target.clone());
+            return Some(Ok(substitute(formal, &values)));
+        }
+        if !std::ptr::eq(leaf, &body.expr) { return None; }
+        return driver_argument_target(ctx, method, receiver, args, target, 2).map(Ok);
+    }
+    // An Object target adds no constraints. Use it throughout the
+    // chain only when the inner call can forward its input unchanged.
+    // A reversed declaration can still select a more specific overload
+    // in ordinary inference, even with the same subtype constraints.
+    if !(t < mid && mid < r) || !forwarded_chain_result(ctx, &body.expr, ChainResult::Nullary) {
+        return None;
+    }
+    let mut values = vec![None; solver.vars.len()];
+    for i in [t, mid, r] { values[i] = Some(object()); }
+    let substituted = substitute(formal, &values);
+    proper(&substituted).then_some(Ok(substituted))
+}
+
+// In <T,U extends T,V extends U> V call(T,Function<U,U>), the
+// callback input and output constrain an intermediate variable. Do
+// not fix it using the standalone type of the first invocation.
+pub(in crate::compile) fn dependent_callback_input(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Expr],
+) -> bool {
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, receiver, method) else { return false };
+    let Some(mid) = ivar(&sig.result).and_then(|r| solver.declared_parent(r)) else { return false };
+    solver.declared_parent(mid).is_some_and(|i| sig.params.first().and_then(ivar) == Some(i))
+        && sig.params.get(prefix.len()).is_some_and(|p| {
+            ctx.functional_signature(p).is_ok_and(|(_, inputs, output)| {
+                ivar(&output) == Some(mid) && inputs.as_slice() == std::slice::from_ref(&output)
+            })
+        })
+        && prefix.iter().zip(&sig.params).skip(1).all(|(arg, param)| {
+            matches!(arg, Expr::Null)
+                || ivar(param) == Some(mid) && unconstrained_chain_input(ctx, arg)
+        })
+}
+
+// For <T,U extends T> U feed(T, Supplier<U>), the first argument can
+// leave T dependent on a fresh X extends F<X>. If joint inference did
+// not instantiate the supplier, try the selected overload's target for
+// U before using the standalone type of the first argument.
+pub(in crate::compile) fn supplier_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<Type> {
+    let [Expr::Call(_, _, first, None, _), Expr::Lambda(l)] = args else { return None };
+    if !first.is_empty() || !l.explicit_types.is_empty() || method.flags & VARARGS != 0
+        || !matches!(target, Type::Object(_))
+        || !is_object(target) && !l.params.is_empty()
+        // A branch of an argument may see Object before its enclosing
+        // overload is known. Only use the final target for this fallback.
+        || is_object(target) && ctx.argument_call.is_some() && ctx.argument_selector.is_none()
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [input, formal] = sig.params.as_slice() else { return None };
+    let (sam, mut inputs, output) = ctx.functional_signature(formal).ok()?;
+    if inputs.len() != l.params.len() { return None; }
+    let r = ivar(&output)?;
+    // For V extends U and U -> U, the callback constrains U directly.
+    if !l.params.is_empty() {
+        if inputs.as_slice() != std::slice::from_ref(&output)
+            || ivar(&sig.result).and_then(|i| solver.declared_parent(i)) != Some(r)
+        {
+            return None;
+        }
+    } else if output != sig.result {
+        return None;
+    }
+    let parent = solver.declared_parent(r)?;
+    if parent >= r || ivar(input) != Some(parent) || !solver.vars[parent].upper.iter().all(is_object)
+        || solver.vars[r].declared_upper_count != 1
+    {
+        return None;
+    }
+    let first_result = solver.lifted_argument(ctx, &args[0], input)??;
+    let x = ivar(&first_result)?;
+    if !solver.vars[x].recursive_upper(x) {
+        return None;
+    }
+    let start = solver.vars.len();
+    if is_object(target) {
+        // Replay the body with the proposed SAM inputs in scope, including
+        // when a lambda parameter shadows a field of the enclosing class.
+        inputs.fill(object());
+        solver.lambda_results(ctx, l, &inputs, sam, &output)?;
+        // Y extends X from low(X) also flows to U extends T. A fresh
+        // T and a proper lower bound on X do not fix Y. Let both
+        // inputs widen before checking the callback against Object.
+        solver.shared_output(r, start, true, || false)?;
+    } else {
+        for e in specificity::lambda_results(l) {
+            solver.branch_operands(ctx, e, &output)?;
+        }
+    }
+    // An unbounded factory or a separate subtype Y in <X,Y extends X>
+    // Y low(X) can take that target. An extra lower bound from a nested
+    // call such as low(id(x)) still requires joint resolution.
+    if solver.vars[r].lower.iter().any(proper) {
+        return None;
+    }
+    let mut constrained = (start..solver.vars.len()).filter(|&i| !solver.vars[i].lower.is_empty());
+    let input = constrained.next();
+    if constrained.next().is_some() || input.is_some_and(|i| {
+        let lower = &solver.vars[i].lower;
+        lower.len() > 1 && !lower.iter().filter_map(ivar).any(|j| solver.declared_parent(j) == Some(i))
+    }) {
+        return None;
+    }
+    for i in start..solver.vars.len() {
+        let var = &solver.vars[i];
+        if let Some(p) = solver.declared_parent(i) {
+            if !solver.separate_output(r, i) || solver.vars[p].upper.contains(&output)
+                || input != Some(p)
+            {
+                return None;
+            }
+        } else if !var.upper.iter().take(var.declared_upper_count).all(is_object)
+            && !(solver.separate_input(r, i, start)
+                && (var.recursive_upper(i) || var.lower.is_empty() && var.eq.is_empty()))
+        {
+            return None;
+        }
+    }
+    let formal = crate::syntax::map_inference(formal, &mut |i| (i as usize == r).then(|| target.clone()));
+    if proper(&formal) && ctx.accepts_target(&args[1], &formal) { Some(formal) } else { None }
+}
+
+// A concrete input can fix T and U before checking a lambda that
+// returns <X,Y extends X> Y low(X x). Choosing X from x first can
+// conflict with V even though Y has no lower bounds. Recheck the
+// lambda against the driver's proper formal, without guessing T.
+pub(in crate::compile) fn proper_callback_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    prefix: &[Type],
+) -> Option<Type> {
+    let index = prefix.len();
+    if method.flags & VARARGS == 0 && index + 1 == args.len()
+        && matches!(&args[..index], [Expr::Call(..)] | [Expr::Call(..), Expr::Null])
+        && implicit_lambda(&args[index])
+    {
+        // The standalone type of the first call may not fit the type
+        // inferred jointly with the callback. Only replace the fallback
+        // if the whole invocation solves, including deferred arguments.
+        return joint_argument_target(ctx, method, receiver, args, target, index, false);
+    }
+    let first = prefix.first()?;
+    if method.flags & VARARGS != 0 || index + 1 != args.len()
+        || !matches!(&args[..index], [_] | [_, Expr::Null])
+        || !implicit_lambda(&args[index])
+        // Array and parameterized bounds can conflict independently
+        // of the lambda (e.g. List<String> and Collection<? super Integer>).
+        || !(first.numeric() || matches!(first, Type::Object(_) | Type::Null | Type::Boolean))
+        || !target.direct_arguments().iter().all(Type::unbounded_wildcard)
+        || matches!(&args[0], Expr::Call(..)) || poly_argument(ctx, &args[0])
+    {
+        return None;
+    }
+    let Expr::Lambda(lambda) = &args[index] else { return None };
+    let results = specificity::lambda_results(lambda);
+    let [result] = results.as_slice() else { return None };
+    let Expr::Call(None, name, inner, None, _) = sole_non_null_result(result)? else { return None };
+    let [arg] = inner.as_slice() else { return None };
+    match arg {
+        Expr::Call(_, _, a, None, _) if a.is_empty() => (),
+        Expr::Call(..) => return None,
+        _ if poly_argument(ctx, arg) => return None,
+        _ => (),
+    }
+    let mut outer = Solver::new(ctx.classes);
+    let sig = outer.method_type(method.owner, receiver, method)?;
+    let r = ivar(&sig.result)?;
+    let u = outer.declared_parent(r)?;
+    let t = outer.declared_parent(u)?;
+    let (_, inputs, output) = ctx.functional_signature(sig.params.last()?).ok()?;
+    if outer.vars.len() != 3 || ivar(sig.params.first()?) != Some(t)
+        || index == 2 && sig.params.get(1).and_then(ivar) != Some(u)
+        || !outer.vars[t].upper.iter().all(is_object)
+        || !matches!(inputs.as_slice(), [input] if ivar(input) == Some(t) || ivar(input) == Some(u))
+        || output != sig.result
+    {
+        return None;
+    }
+    let (site, methods) = invoked_methods(ctx, None, name, inner)?;
+    let [callee] = methods.as_slice() else { return None };
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(callee.owner, site.as_ref(), callee)?;
+    let x = ivar(sig.params.first()?)?;
+    let y = ivar(&sig.result)?;
+    if callee.flags & VARARGS != 0 || solver.vars.len() != 2 || x == y
+        || !solver.vars[x].upper.iter().all(is_object)
+        || !solver.vars[y].upper.iter().all(|b| is_object(b) || ivar(b) == Some(x))
+    {
+        return None;
+    }
+    // Different inherited instantiations of the same generic type
+    // still require joint inference for the input and result.
+    if outer.generic_supertypes(first).iter().any(|name| {
+        outer.supertype(target, name).is_some_and(|t| outer.supertype(first, name).as_ref() != Some(&t))
+    }) {
+        return None;
+    }
+    let formal = driver_argument_target(ctx, method, receiver, args, target, index)?;
+    ctx.accepts_target(&args[index], &formal).then_some(formal)
 }
 
 /// The formal of `args[index]` instantiated by the driver (JLS 18.5.2), or by the equality
@@ -2189,6 +5626,18 @@ pub(in crate::compile) fn driver_argument_target(
     args: &[Expr],
     target: &Type,
     index: usize,
+) -> Option<Type> {
+    joint_argument_target(ctx, method, receiver, args, target, index, true)
+}
+
+fn joint_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    index: usize,
+    recover: bool,
 ) -> Option<Type> {
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
@@ -2202,7 +5651,7 @@ pub(in crate::compile) fn driver_argument_target(
     }
     solver.incorporate_declared(0..own)?;
     let formal = params.get(index)?;
-    let partial = |solver: &Solver| Some(solver.instantiate(formal)).filter(proper);
+    let partial = |solver: &Solver| recover.then(|| solver.instantiate(formal)).filter(proper);
     if solver.return_compatible(&result, target).is_err() {
         return partial(&solver);
     }
@@ -2218,13 +5667,13 @@ pub(in crate::compile) fn driver_argument_target(
     {
         return partial(&solver);
     }
-    let reached = solver.clone();
+    let reached = recover.then(|| solver.clone());
     match solver.solve() {
         Some(values) => {
             let formal = substitute(formal, &values.into_iter().map(Some).collect::<Vec<_>>());
             proper(&formal).then_some(formal)
         }
-        None => partial(&reached),
+        None => partial(&reached?),
     }
 }
 

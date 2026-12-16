@@ -776,7 +776,7 @@ impl<'a> Parser<'a> {
                     checks.extend(first..self.checks.enter_issues.len());
                     let mut bounds = vec![ty];
                     while self.take("&") {
-                        let index = u8::try_from(bounds.len()).map_err(|_| "too many bounds")?;
+                        let index = u16::try_from(bounds.len()).map_err(|_| "too many bounds")?;
                         let bound_start = self.pos;
                         let bound = self.locate_type_arguments(None, |p| {
                             p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)

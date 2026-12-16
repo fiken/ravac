@@ -34,6 +34,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// `a` and the unresolved variables it depends on transitively.
     pub(super) fn cycle(&self, a: usize, remaining: &[usize]) -> Vec<usize> {
+        self.walk_cycle(a, remaining, |_, _| {})
+    }
+
+    fn walk_cycle(
+        &self,
+        a: usize,
+        remaining: &[usize],
+        mut edge: impl FnMut(usize, usize),
+    ) -> Vec<usize> {
         let mut available = vec![false; self.vars.len()];
         for &i in remaining {
             available[i] = true;
@@ -46,6 +55,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
                 visit(t, &mut |d| {
                     if d < available.len() && std::mem::take(&mut available[d]) {
+                        edge(b, d);
                         set.push(d);
                     }
                 });
@@ -55,18 +65,78 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         set
     }
 
+    // In gather(factory(), integerArray), the factory may return A[]
+    // where A depends on a recursive result X. Resolve that cycle before
+    // the concrete sibling fixes the enclosing variable to Integer[].
+    fn array_component_cycle(&self, a: usize, remaining: &[usize]) -> Option<usize> {
+        let var = &self.vars[a];
+        if !var.lower.iter().all(|t| matches!(t, Type::Array(..)) || ivar(t).is_some()) || !var.upper.iter().all(is_object) {
+            return None;
+        }
+        var.lower.iter().find_map(|bound| {
+            let Type::Array(t, _) = bound else { return None };
+            let i = ivar(t)?;
+            if i == a || !remaining.contains(&i) {
+                return None;
+            }
+            let component = &self.vars[i];
+            if component.lower.len() != 1 || !component.upper.iter().all(is_object) {
+                return None;
+            }
+            let recursive = ivar(&component.lower[0])?;
+            let result = self.vars.get(recursive)?;
+            if !result.recursive_upper(recursive) {
+                return None;
+            }
+            // A lower bound inherited through V extends T still belongs
+            // to V. If it is the sole input of V, solve the closed array
+            // component cycle before joining it with the sibling of T.
+            if let Some(child) = remaining.iter().copied().find(|&v| self.declared_parent(v) == Some(a)
+                && self.vars[v].lower.contains(bound))
+            {
+                let v = &self.vars[child];
+                // A forwarding variable such as the result of id(array(...))
+                // can appear alongside the same incorporated array bound.
+                let forwarded = |t: &Type| ivar(t).is_some_and(|f| {
+                    let input = &self.vars[f];
+                    input.eq.is_empty() && input.lower.len() == 1 && input.lower.contains(bound)
+                        && input.upper.iter().take(input.declared_upper_count).all(is_object)
+                });
+                return (v.lower.iter().all(|t| t == bound || forwarded(t))
+                    && var.lower.iter().all(|t| matches!(t, Type::Array(..)) || forwarded(t))
+                    && v.eq.is_empty() && v.declared_upper_count == 1
+                    && self.closed_cycle(i, remaining)).then_some(i);
+            }
+            if var.lower.iter().any(|t| ivar(t).is_some()) { return None; }
+            let fits = var.lower.iter().any(|t| {
+                matches!(t, Type::Array(c, _) if proper(c)
+                    && result.upper.iter().filter(|u| proper(u)).all(|u| self.assignable(c, u)))
+            });
+            (fits && self.closed_cycle(i, remaining)).then_some(i)
+        })
+    }
+
     /// Every unresolved dependency of a must also reach a. Paths back
     /// may pass through resolved variables, so reverse the full graph once.
     fn closed_cycle(&self, a: usize, remaining: &[usize]) -> bool {
         // A dense bound set often has a direct path back from every remaining variable.
+        let direct = |d: usize, target: &Type| {
+            let v = &self.vars[d];
+            v.upper.contains(target) || v.lower.contains(target) || v.eq.contains(target)
+        };
         let me = inference(a);
-        if remaining.iter().all(|&d| {
-            d == a || self.vars[d].upper.contains(&me) || self.vars[d].lower.contains(&me)
-                || self.vars[d].eq.contains(&me)
-        }) {
+        if remaining.iter().all(|&d| d == a || direct(d, &me)) {
             return true;
         }
-        let cycle = self.cycle(a, remaining);
+        // In a chain of plain bounds each edge has a reverse. Test the
+        // discovery edges first: they alone give every variable a path back.
+        let mut reciprocal = true;
+        let cycle = self.walk_cycle(a, remaining, |from, to| {
+            reciprocal = reciprocal && direct(to, &inference(from));
+        });
+        if reciprocal {
+            return true;
+        }
         if cycle.len() <= 3 {
             return cycle[1..].iter().all(|&d| self.depends_on(d, a));
         }
@@ -264,7 +334,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if !lower.is_empty() {
             if let Some(top) = lower
                 .iter()
-                .find(|t| lower.iter().all(|o| self.assignable(o, t)))
+                .find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)))
                 // javac's `lub` of different types orders the bounds of an intersection.
                 && (!matches!(top, Type::Intersection(_))
                     || lower.iter().all(|o| self.assignable(top, o)))
@@ -297,10 +367,55 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         types::glb(self.classes, upper).non_error()
     }
 
+    /// After resolving callback inputs, many variables can already be
+    /// fixed to classes. If the rest can only resolve to Object, verify
+    /// all bounds directly instead of replaying those instantiations.
+    pub(super) fn fixed_solution(&self) -> Option<Vec<Type>> {
+        if self.vars.len() < 8 || self.vars[0].eq.is_empty() || self.incomplete_bounds.is_some() {
+            return None;
+        }
+        let values = self.vars.iter().map(|v| {
+            if v.capture.is_some() || v.throws || v.eq.len() > 1 {
+                return None;
+            }
+            match v.eq.first() {
+                Some(t @ Type::Object(_)) => Some(t.clone()),
+                None => Some(object()),
+                _ => None,
+            }
+        }).collect::<Option<Vec<_>>>()?;
+        // A class may be a lower bound of a variable fixed to Object.
+        // For an open variable a narrower lower bound can determine its
+        // instantiation instead, so require Object on both sides.
+        for (v, ty) in self.vars.iter().zip(&values) {
+            for t in &v.upper {
+                let upper = match ivar(t) {
+                    Some(i) => values.get(i)?,
+                    None => t,
+                };
+                if upper != ty && !is_object(upper) {
+                    return None;
+                }
+            }
+            for t in &v.lower {
+                let lower = match ivar(t) {
+                    Some(i) => values.get(i)?,
+                    None => t,
+                };
+                if lower != ty
+                    && (v.eq.is_empty() || !is_object(ty) || !matches!(lower, Type::Object(_)))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(values)
+    }
+
     /// When only the result is needed, a common concrete lower bound
     /// determines every variable if the remaining constraints can only
     /// relate those variables to each other, that type or Object.
-    pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
+    pub(super) fn common_lower(&self) -> Option<&Type> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
         if self.vars.len() > 1
             && let Some(t @ Type::Object(_)) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
@@ -310,6 +425,234 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     && v.upper.iter().all(|b| b == t || is_object(b) || variable(b))
             })
         {
+            return Some(t);
+        }
+        None
+    }
+
+    // Two wildcarded parameterizations need not produce an equality
+    // constraint during incorporation. Their inferred instantiation can
+    // still violate the other upper bound at the end of applicability.
+    pub(super) fn wildcard_upper_conflict(&self) -> Option<(usize, &Type, &Type)> {
+        self.vars.iter().enumerate().find_map(|(i, v)| {
+            if v.upper.len() != 2 || v.declared_upper_count != 1 || !v.eq.is_empty()
+                || !matches!(v.upper[0], Type::Parameterized(..))
+            {
+                return None;
+            }
+            self.wildcard_upper_pair(i, v).map(|(a, b)| (i, a, b))
+        })
+    }
+
+    // javac substitutes the wildcard through all inherited declarations.
+    // Prefer the last interface path, including over a redundant direct
+    // edge to the same parent. Visit each declaration at most once.
+    fn wildcard_owner<'a>(&'a self, source: &'a str, parent: &str) -> Option<&'a str> {
+        let mut pending = vec![(source, false)];
+        let mut visited = HashSet::default();
+        while let Some((name, direct)) = pending.pop() {
+            if direct { return Some(name); }
+            if name == "java/lang/Object" || !visited.insert(name) { continue; }
+            let class = self.classes.get(name).ok()?;
+            if let Some(base) = class.parent.as_deref().filter(|b| *b != parent) {
+                pending.push((base, false));
+            }
+            if class.parent.as_deref() == Some(parent) || class.interfaces.iter().any(|n| n == parent) {
+                pending.push((name, true));
+            }
+            pending.extend(class.interfaces.iter().filter(|n| *n != parent).map(|n| (n.as_str(), false)));
+        }
+        None
+    }
+
+    pub(super) fn capture_source<'t>(&self, upper: &'t Type, parent: &str) -> Option<std::borrow::Cow<'t, Type>> {
+        use std::borrow::Cow;
+        let Type::Parameterized(name, args) = upper else { return None; };
+        if !wildcarded(upper) || name == parent { return Some(Cow::Borrowed(upper)); }
+        let last = self.wildcard_owner(name, parent)?;
+        if last == name.as_str() { return Some(Cow::Borrowed(upper)); }
+        let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
+        Some(Cow::Owned(Self::apply(&self.supertype(&template, last)?, args)))
+    }
+
+    // A nested ? keeps its implicit upper bound in an invariant
+    // argument. For ? super X only use that bound in a subtype check.
+    fn align_nested_wildcards(&self, actual: &mut Type, projected: &Type, expected: &Type, subtype: bool) {
+        match (actual, projected, expected) {
+            (a @ (Type::Wildcard | Type::Super(_)), Type::Extends(bound), Type::Extends(target))
+                if (subtype || matches!(a, Type::Wildcard))
+                    && types::cast_assignable(self.classes, bound, target).unwrap_or(false) =>
+            {
+                *a = expected.clone();
+            }
+            (Type::Extends(a), Type::Extends(b), Type::Extends(c))
+            | (Type::Super(a), Type::Super(b), Type::Super(c)) => {
+                self.align_nested_wildcards(a, b, c, false);
+            }
+            (Type::Parameterized(a, xs), Type::Parameterized(b, ys), target) if a == b => {
+                let ty = match target {
+                    Type::Super(t) | Type::Extends(t) => t.as_ref(),
+                    _ => target,
+                };
+                if let Type::Parameterized(c, zs) = ty && b == c {
+                    for ((x, y), z) in xs.iter_mut().zip(ys).zip(zs) {
+                        self.align_nested_wildcards(x, y, z, matches!(target, Type::Extends(_)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn capture_projection(&self, upper: &Type, declared: &Type) -> Option<Type> {
+        let (Type::Parameterized(name, args), Type::Parameterized(parent, _)) = (upper, declared)
+            else { return None; };
+        if name == parent || !args.contains(&Type::Wildcard) { return self.supertype(upper, parent); }
+        let upper = Type::Parameterized(name.clone(), args.iter().map(|t| {
+            if matches!(t, Type::Super(_)) { Type::Wildcard } else { t.clone() }
+        }).collect());
+        let projected = self.supertype(&upper, parent)?;
+        let template = Type::Parameterized(name.clone(), (0..args.len()).map(inference).collect());
+        let mut preserved = Self::apply(&self.supertype(&template, parent)?, args);
+        if let Type::Parameterized(_, actual) = &mut preserved {
+            for ((a, b), c) in actual.iter_mut().zip(projected.direct_arguments()).zip(declared.direct_arguments()) {
+                self.align_nested_wildcards(a, b, c, true);
+            }
+        }
+        Some(preserved)
+    }
+
+    pub(super) fn reverse_capture_conflict(&self, declared: &Type, upper: &Type) -> bool {
+        let (Type::Parameterized(child, _), Type::Parameterized(parent, args)) = (declared, upper)
+            else { return false; };
+        if child == parent || !self.classes.is_subtype(child, parent).unwrap_or(false) { return false; }
+        let Some(source) = self.capture_source(declared, parent) else { return false; };
+        let Type::Parameterized(name, actual) = source.as_ref() else { return false; };
+        let template = Type::Parameterized(name.clone(), (0..actual.len()).map(inference).collect());
+        let Some(mut projected) = self.supertype(&template, parent) else { return false; };
+        self.align_capture_template(&mut projected, upper, name, actual);
+        let projected = Self::apply(&projected, actual);
+        projected.direct_arguments().iter().zip(args)
+            .any(|(a, b)| !wildcard(a) && !wildcard(b) && !types::same_argument(self.classes, a, b).unwrap_or(true))
+    }
+
+    // Preserve the source formal's bound while substituting through
+    // another declaration. List<X> and List<? extends X> treat a
+    // wildcard X differently, even when both have the same upper bound.
+    fn align_capture_template(&self, ty: &mut Type, target: &Type, owner: &str, args: &[Type]) {
+        let formal_bound = |i: usize| {
+            let class = self.classes.get(owner).ok()?;
+            let instance = types::instance_type(self.classes, class).ok()?;
+            Some((*instance.direct_arguments().get(i)?.variable_bound()?.resolved()).clone())
+        };
+        let upper = |i| formal_bound(i).unwrap_or_else(object);
+        let nested = |a: &mut Type, b| self.align_capture_template(a, b, owner, args);
+        match ty {
+            Type::Parameterized(_, xs) => {
+                for (x, y) in xs.iter_mut().zip(target.direct_arguments()) { nested(x, y); }
+            }
+            Type::Array(x, _) => {
+                if let Type::Array(y, _) = target { nested(x, y); }
+            }
+            Type::Extends(x) => {
+                if let Some(i) = ivar(x) && let Some(arg) = args.get(i) {
+                    **x = match arg {
+                        Type::Wildcard | Type::Super(_) => upper(i),
+                        Type::Extends(b) => (**b).clone(),
+                        b => b.clone(),
+                    };
+                } else if let Type::Extends(y) = target { nested(x, y); }
+            }
+            Type::Super(x) => {
+                if let Some(i) = ivar(x) && let Some(arg) = args.get(i) {
+                    *ty = match arg {
+                        Type::Wildcard | Type::Extends(_) => Type::Wildcard,
+                        Type::Super(_) => arg.clone(),
+                        _ => Type::Super(arg.clone().into()),
+                    };
+                } else if let Type::Super(y) = target { nested(x, y); }
+            }
+            Type::Inference(index) => {
+                let i = *index as usize;
+                match (args.get(i), target) {
+                    (Some(Type::Wildcard), Type::Extends(y))
+                        if types::cast_assignable(self.classes, &upper(i), y).unwrap_or(false) =>
+                    {
+                        *ty = target.clone();
+                    }
+                    (Some(Type::Super(x)), y) if types::same_type(x, y) && types::same_type(x, &upper(i)) => {
+                        *ty = y.clone();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn wildcard_upper_pair<'v>(&self, i: usize, v: &'v Var) -> Option<(&'v Type, &'v Type)> {
+        // A declared child X extends T is not itself a concrete
+        // argument of T. Wait for any actual arguments of X.
+        if !v.lower.iter().all(|t| ivar(t).is_some_and(|j| {
+            j < self.vars.len() && self.declared_parent(j) == Some(i)
+                && self.vars[j].declared_upper_count == 1
+                && self.vars[j].lower.is_empty() && self.vars[j].eq.is_empty()
+        })) || !v.upper.iter().all(proper) {
+            return None;
+        }
+        let (declared, inferred) = (&v.upper[0], &v.upper[1]);
+        let Type::Parameterized(parent, _) = declared else { return None; };
+        let upper = match inferred {
+            Type::Capture(c) if matches!(c.wildcard, Type::Wildcard | Type::Extends(_)) => &c.upper,
+            Type::Parameterized(..) if self.vars.len() == 1 && v.upper.iter().any(wildcarded) => inferred,
+            _ => return None,
+        };
+        let Type::Parameterized(name, _) = upper else { return None; };
+        if !self.classes.is_subtype(name, parent).ok()? {
+            // A captured superinterface can also constrain the declared
+            // subtype. Only invariant arguments force equality here.
+            if matches!(inferred, Type::Capture(_))
+                && self.reverse_capture_conflict(declared, upper)
+            {
+                return Some((inferred, declared));
+            }
+            return None;
+        }
+        if matches!(inferred, Type::Capture(_)) {
+            let source = self.capture_source(upper, parent)?;
+            let upper = source.as_ref();
+            if types::cast_assignable(self.classes, upper, declared).ok()?
+                || types::same_type(&self.supertype(upper, parent)?, declared)
+            {
+                return None;
+            }
+            if upper.direct_arguments().contains(&Type::Wildcard)
+                && types::cast_assignable(self.classes, &self.capture_projection(upper, declared)?, declared).ok()?
+            {
+                return None;
+            }
+            if upper.direct_arguments().iter().any(|a| matches!(a, Type::Wildcard | Type::Super(_))) {
+                // Preserve explicit extends bounds. Only the other
+                // wildcards need the upper bound of their formal.
+                let mut captured = types::capture_at(self.classes, upper.clone(), CaptureSite::of(upper));
+                if let Type::Parameterized(_, args) = &mut captured {
+                    for (arg, original) in args.iter_mut().zip(upper.direct_arguments()) {
+                        if matches!(original, Type::Extends(_)) {
+                            *arg = original.clone();
+                        }
+                    }
+                }
+                if types::cast_assignable(self.classes, &captured, declared).ok()? { return None; }
+            }
+        } else if self.assignable(upper, declared) || self.assignable(declared, upper) {
+            return None;
+        }
+        Some((inferred, declared))
+    }
+
+    pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
+        let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
+        if let Some(t) = self.common_lower() {
             return Some(vec![t.clone(); self.vars.len()]);
         }
         // With only variable dependencies and Object as the sole proper
@@ -344,7 +687,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             values.push(t.clone());
             return Some(values);
         }
-        self.solve()
+        self.fixed_solution().or_else(|| self.solve())
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
@@ -361,6 +704,32 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<Vec<Type>> {
+        self.solve_with_trace(resolve_lower_dependencies, lower.map(ResolutionTrace::Lower))
+    }
+
+    // Retain a conflict on a lifted array bound when diagnosing a fixed
+    // invocation. The arguments themselves still get their recovery types.
+    pub(super) fn solve_for_target(
+        &mut self,
+        expanded: bool,
+        target: &Type,
+        pending: &mut bool,
+    ) -> Option<Vec<Type>> {
+        if let Some(t) = self.common_lower() {
+            return Some(vec![t.clone(); self.vars.len()]);
+        }
+        let array = !expanded && target.direct_arguments().iter().any(|t| {
+            matches!(t, Type::Extends(upper) if matches!(&**upper, Type::Array(..)))
+        });
+        self.solve_with_trace(false, array.then_some(ResolutionTrace::PendingArray(pending)))
+    }
+
+    fn solve_with_trace(
+        &mut self,
+        resolve_lower_dependencies: bool,
+        trace: Option<ResolutionTrace<'_>>,
+    ) -> Option<Vec<Type>> {
+        if self.wildcard_upper_conflict().is_some() { return None; }
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
@@ -374,7 +743,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         let all = (0..self.vars.len()).collect();
-        self.solve_set_with_lower(all, resolve_lower_dependencies, lower)?
+        self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?
             .into_iter()
             .collect()
     }
@@ -387,6 +756,179 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             parent.upper.iter().take(parent.declared_upper_count)
                 .any(|t| proper(t) && self.assignable(t, bound))
         })
+    }
+
+    /// If a sibling forces A to an incompatible class bound, javac rolls
+    /// back the whole node. B extends A then becomes a fresh variable and
+    /// a proper argument of B may no longer fit. Check the original node
+    /// before resolving individual variables loses that dependency.
+    pub(super) fn dependent_lower_conflict(&self, own: usize) -> Option<(usize, Type, Type)> {
+        match self.dependent_conflict(own)? {
+            Uninferred::Lower(i, actual, fresh) if i < own => Some((i, actual, fresh)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn declared_conflict(
+        &self,
+        i: usize,
+        t: &Type,
+        values: &mut [Option<Type>],
+        allow_unchecked: bool,
+    ) -> bool {
+        let var = &self.vars[i];
+        let old = values[i].replace(t.clone());
+        let mut conflict = false;
+        for b in var.upper.iter().take(var.declared_upper_count) {
+            let bound = substitute(b, values);
+            if !proper(&bound) || self.assignable(t, &bound) {
+                continue;
+            }
+            // An unchecked invocation need not satisfy each bound in a
+            // recursive intersection, e.g. Comparable and X extends Number & Comparable<X>.
+            if allow_unchecked && types::unchecked_conversion(self.classes, t, &bound).unwrap_or(false) {
+                conflict = false;
+                break;
+            }
+            conflict = true;
+            if !allow_unchecked {
+                break;
+            }
+        }
+        values[i] = old;
+        conflict
+    }
+
+    // With no argument constraints, X extends A<X>, Y extends X may
+    // need fresh bounds together, even before checking the call target.
+    // When Y is completed before X, the pending X and the inherited
+    // class A<X> have no glb. An independent proper class bound on X
+    // can break that cycle, so leave it to ordinary resolution.
+    pub(super) fn declared_node_failure(&self) -> Option<(Self, usize)> {
+        let own = self.vars.len();
+        if own < 2 { return None; }
+        let mut parents = (0..own).filter_map(|i| self.declared_parent(i)).filter(|&p| {
+            let v = &self.vars[p];
+            v.recursive_upper(p) && !v.upper.iter().any(|t| {
+                proper(t) && !is_object(t) && t.declared_name().is_some_and(|n| {
+                    self.classes.get(n).is_ok_and(|c| c.flags & crate::syntax::INTERFACE == 0)
+                })
+            })
+        }).peekable();
+        parents.peek()?;
+        let mut trial = self.clone();
+        trial.incorporate_declared(0..own)?;
+        let all: Vec<_> = (0..own).collect();
+        // A predecessor outside the merged node can determine which
+        // of its variables javac visits first. Discover over the whole
+        // signature, then keep only this node's variables.
+        let mut rank = vec![0; own];
+        for (index, i) in trial.node_order(&all).into_iter().enumerate() {
+            rank[i] = index;
+        }
+        let mut checked = vec![false; own];
+        for p in parents {
+            if checked[p] { continue; }
+            let mut node = trial.merged_node(p, &all);
+            node.sort_unstable_by_key(|&i| rank[i]);
+            for &i in &node { checked[i] = true; }
+            if let Err(Uninferred::Upper(failed)) = trial.clone()
+                .uninferred_cycle(&node, vec![None; own], true, CycleCheck::Declared)
+            {
+                let index = failed.0;
+                trial.uninferred_bounds(failed);
+                return Some((trial, index));
+            }
+        }
+        None
+    }
+
+    pub(super) fn dependent_conflict(&self, own: usize) -> Option<Uninferred> {
+        self.dependent_argument_conflict(own, None)
+    }
+
+    pub(super) fn dependent_argument_conflict(&self, own: usize, middle: Option<usize>) -> Option<Uninferred> {
+        if own < 2 || self.vars.len() <= own
+            || !(0..own).any(|i| {
+                let child = &self.vars[i];
+                child.lower.iter().any(proper)
+                    && child.upper.iter().take(child.declared_upper_count).any(|u| ivar(u).is_some())
+            })
+        {
+            return None;
+        }
+        let mut values = self.proper_lowers();
+        let bad = self.upper_glb_violation(&values, true).or_else(|| {
+            // For X <: A with X extends Comparable<X>, the proper bounds
+            // alone need not conflict. Check the recursive bound with the
+            // value imposed on A by the sibling before committing to it.
+            (own..self.vars.len()).find(|&i| {
+                let var = &self.vars[i];
+                if !var.lower.is_empty() || !var.eq.is_empty() || !var.recursive_upper(i) {
+                    return false;
+                }
+                // In pick(low(recursive()), array), low's result Y extends X
+                // links X to the outer parameter without imposing an upper
+                // bound on X itself. A proper lower or equality on X lets it resolve
+                // independently, as does returning X instead of Y.
+                let mut parents = var.upper.iter().filter_map(ivar);
+                if let Some(p) = parents.next()
+                    && p >= own && parents.next().is_none()
+                    && self.vars[p].eq.is_empty() && self.vars[p].upper.iter().all(is_object)
+                    && !self.vars[p].lower.iter().any(proper)
+                    && self.vars[p].lower.iter().filter_map(ivar).any(|q| {
+                        self.declared_parent(q).is_some() && self.vars[q].upper.contains(&inference(p))
+                            && self.vars[q].upper.iter().filter_map(ivar)
+                                .any(|j| j < own && values[j].is_some())
+                    })
+                {
+                    return true;
+                }
+                var.upper.iter().filter_map(ivar).filter(|&p| p < own).any(|p| {
+                    // For X <: V <: U <: T a concrete argument of U can fix X
+                    // more precisely than the common supertype of T's inputs.
+                    if middle.is_some_and(|i| p != i && var.upper.contains(&inference(i))) {
+                        return false;
+                    }
+                    let Some(t) = values[p].clone() else { return false };
+                    self.declared_conflict(i, &t, &mut values, false)
+                })
+            })
+        })?;
+        if bad < own || !self.vars[bad].lower.is_empty() {
+            return None;
+        }
+        // A concrete argument preceding the supplier is checked against
+        // its fresh declaration before the supplier's own bounds fail.
+        if middle.is_some() {
+            let node = (0..own).collect::<Vec<_>>();
+            let empty = vec![None; self.vars.len()];
+            return self.clone().uninferred_cycle(&node, empty, true, CycleCheck::BoundsOnly).err();
+        }
+        let all = (0..self.vars.len()).collect::<Vec<_>>();
+        let mut node = self.merged_node(bad, &all);
+        // The node is checked in reverse order. Report the outer
+        // parameter before a lower bound lifted from its argument.
+        node.sort_by_key(|i| *i < own);
+        // For id(text()), check the fresh parameter's lower bound before
+        // the stale upper bounds of the nested calls. If another argument
+        // constrains an intermediate call, as in first(text(), 1), it can
+        // determine the variable independently. Keep the full node check.
+        let check = if node.iter().any(|&i| i >= own && self.vars[i].lower.iter().any(proper)) {
+            CycleCheck::Merged
+        } else {
+            CycleCheck::BoundsOnly
+        };
+        let empty = vec![None; self.vars.len()];
+        self.clone().uninferred_cycle(&node, empty, true, check).err()
+    }
+
+    // Without a proper lower bound there is no candidate to substitute
+    // first. Check the unresolved node in its original discovery order.
+    pub(super) fn merged_conflict(&self, result: usize) -> Option<Uninferred> {
+        let node = self.merged_node(result, &(0..self.vars.len()).collect::<Vec<_>>());
+        let empty = vec![None; self.vars.len()];
+        self.clone().uninferred_cycle(&node, empty, true, CycleCheck::Merged).err()
     }
 
     // A defaulted F extends E must not fix E before its other lower bounds
@@ -491,18 +1033,41 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
     ) -> Option<Vec<Option<Type>>> {
-        self.solve_set_with_lower(remaining, resolve_lower_dependencies, None)
+        self.solve_set_with_trace(remaining, resolve_lower_dependencies, None)
+    }
+
+    // With only direct dependencies, Object and a single class K, both
+    // lub and glb choose either Object or K. Incorporation can only pass
+    // these bounds to another variable. No two upper bounds can clash.
+    fn uniform_bounds(&self) -> bool {
+        if self.incomplete_bounds.is_some() {
+            return false;
+        }
+        let mut class = None;
+        self.vars.iter().all(|v| {
+            !v.throws && v.capture.is_none()
+                && v.upper.iter().chain(&v.lower).chain(&v.eq).all(|t| match t {
+                    Type::Inference(_) => true,
+                    Type::Object(n) => is_object(t) || *class.get_or_insert(n) == n,
+                    _ => false,
+                })
+        })
     }
 
     /// A nested callback can contribute a lower bound to a node that
     /// javac rolls back when it cannot solve a recursive upper bound.
     /// Keep the failed conversion for the invocation check.
-    fn solve_set_with_lower(
+    fn solve_set_with_trace(
         &mut self,
         mut remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
-        mut lower: Option<&mut Option<LowerConflict>>,
+        trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Option<Type>>> {
+        let (mut lower, pending) = match trace {
+            Some(ResolutionTrace::Lower(lower)) => (Some(lower), None),
+            Some(ResolutionTrace::PendingArray(pending)) => (None, Some(pending)),
+            None => (None, None),
+        };
         // Check the original bounds before substitution makes a resolved
         // variable indistinguishable from a concrete exception argument.
         let mut throws_parents = Vec::new();
@@ -533,7 +1098,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // The dependency graph node to solve next, when the one picked depends on it.
         let mut node: Vec<usize> = vec![];
         let mut started: Vec<Started<Self>> = vec![];
+        let mut uniform = remaining.len() >= 8 && self.uniform_bounds();
         'nodes: while !remaining.is_empty() {
+            // Retain the shortcut only for ordinary resolutions, not after
+            // retrying a cycle, rolling back or introducing fresh variables.
+            let mut simple = std::mem::take(&mut uniform);
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
             // that the first one depends on transitively).
@@ -562,6 +1131,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .copied()
                             .find(|&a| self.vars[a].lower.iter().any(proper))
                             .map(|a| {
+                                if let Some(i) = self.array_component_cycle(a, remaining) {
+                                    return i;
+                                }
                                 if !resolve_lower_dependencies && !throws_parents.contains(&a) {
                                     return a;
                                 }
@@ -660,14 +1232,25 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && let set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
                 && self.dependent_callback_result(&set)
-                && let Ok((solver, saved)) = self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
             {
-                *self = solver;
-                values = saved;
-                remaining.retain(|&r| values[r].is_none());
-                self.substitute_resolved(&values, &remaining)?;
-                started.retain(|(first, _)| !set.contains(first));
-                continue;
+                if self.open_upper_chain(&set)
+                    && let Err(Uninferred::Upper(failed @ (_, None))) =
+                        self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::Merged)
+                    && self.forwarded_upper_bound(failed.0)
+                {
+                    self.uninferred_bounds(failed);
+                    return None;
+                }
+                if let Ok((solver, saved)) =
+                    self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
+                {
+                    *self = solver;
+                    values = saved;
+                    remaining.retain(|&r| values[r].is_none());
+                    self.substitute_resolved(&values, &remaining)?;
+                    started.retain(|(first, _)| !set.contains(first));
+                    continue;
+                }
             }
             let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
@@ -708,7 +1291,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     self.vars[a].eq.push(value);
                 } else {
                     let mut attempt = self.clone();
-                    if attempt.add_eq(a, value).is_ok() {
+                    let success = attempt.add_eq(a, value).is_ok();
+                    simple &= success;
+                    if success {
                         *self = attempt;
                     } else if let Some(node) = self.roll_back(a, &started, &remaining, lower.as_deref_mut()) {
                         (*self, values, remaining) = match node {
@@ -792,17 +1377,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             // javac's `SubstBounds` checks that the proper upper bounds of every variable have a
             // glb once another variable is instantiated.
-            if let Some(bad) = self.upper_glb_violation(&values, cyclic) {
+            uniform = simple;
+            debug_assert!(!uniform || self.upper_glb_violation(&values, cyclic).is_none());
+            if !uniform && let Some(bad) = self.upper_glb_violation(&values, cyclic) {
                 // javac's GraphSolver rolls a failed dependency cycle back and instantiates it
                 // with `instantiateAsUninferredVars`.
-                if let Some((solver, saved, rest)) = &before
-                    && let set = solver.cycle(batch[0], rest)
-                    && let Ok((solver, saved)) = solver.clone().uninferred_cycle(&set, saved.clone(), true, CycleCheck::BoundsOnly)
-                {
-                    *self = solver;
-                    values = saved;
-                    remaining = rest.iter().copied().filter(|&r| values[r].is_none()).collect();
-                    continue;
+                if let Some((solver, saved, rest)) = &before {
+                    let set = solver.cycle(batch[0], rest);
+                    if (solver.applicability_only || pending.is_some())
+                        && let Some(i) = solver.pending_array_bound(bad, batch[0], &set)
+                    {
+                        if let Some(failed) = pending {
+                            *failed = true;
+                            *self = solver.clone();
+                            self.report_pending_array(i, bad);
+                        }
+                        return None;
+                    }
+                    if let Ok((solver, saved)) = solver.clone().uninferred_cycle(
+                        &set, saved.clone(), true, CycleCheck::BoundsOnly,
+                    ) {
+                        *self = solver;
+                        values = saved;
+                        remaining = rest.iter().copied().filter(|&r| values[r].is_none()).collect();
+                        continue;
+                    }
                 }
                 // Array conflicts can trigger a retry, but if that fails
                 // leave them to subtype reduction for argument diagnostics.
@@ -969,6 +1568,40 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.failure = Some((a, Bound::Upper, Bound::Upper));
     }
 
+    // When a result flows into several still-open targets, their order
+    // matters. Before taking the bounds-only shortcut, check the glb in
+    // reverse discovery order: two pending targets may not both bound the result.
+    fn open_upper_chain(&self, set: &[usize]) -> bool {
+        for &a in set {
+            let var = &self.vars[a];
+            for (index, bound) in var.upper.iter().enumerate() {
+                if is_object(bound) || ivar(bound).is_some() { continue; }
+                if proper(bound) { return false; }
+                // A deferred callback may still constrain another variable
+                // mentioned in a declared bound such as X extends F<Y>.
+                if self.had_deferred && index < var.declared_upper_count {
+                    let mut cross = false;
+                    visit(bound, &mut |i| cross |= i != a);
+                    if cross { return false; }
+                }
+            }
+        }
+        let open = |&p: &usize| set.contains(&p) && self.vars[p].upper.iter().any(|t| ivar(t).is_some());
+        set.iter().any(|&a| self.vars[a].upper.iter().filter_map(ivar).filter(open).nth(1).is_some())
+    }
+
+    // Leave conflicts already present in a call's declared bounds to its
+    // own applicability check. A forwarded target adds a bound not inherited
+    // from the declared parent.
+    fn forwarded_upper_bound(&self, a: usize) -> bool {
+        let var = &self.vars[a];
+        let parent = self.declared_parent(a);
+        var.upper.iter().all(|t| is_object(t) || ivar(t).is_some())
+            && var.upper.iter().any(|t| ivar(t).is_some_and(|i| {
+                parent.is_none_or(|p| i != p && !self.vars[p].upper.contains(t))
+            }))
+    }
+
     // U extends T and another argument X extends F<X> constrains T.
     // Instantiating T to Object before checking X would lose the fresh
     // U that the deferred callback must return.
@@ -986,7 +1619,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             || matches!(bound, Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard));
         for &u in set {
             let var = &self.vars[u];
-            if array.map_or_else(|| !var.upper.iter().all(open), |a| a != u) {
+            if array.is_some_and(|a| a != u) { continue; }
+            // An interface target can join a lifted result's fresh glb
+            // unless a deferred operand can still contribute constraints.
+            let interface = array.is_none() && !var.upper.iter().all(open);
+            if interface && (self.had_deferred || var.upper.iter().filter_map(ivar).nth(1).is_none()
+                || !var.upper.iter().all(|t| open(t) || matches!(t, Type::Object(n)
+                    if self.classes.get(n).is_ok_and(|c| c.flags & crate::syntax::INTERFACE != 0))))
+            {
                 continue;
             }
             for t in var.upper.iter().take(var.declared_upper_count).filter_map(ivar) {
@@ -1011,6 +1651,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     for bound in bounds {
                         visit(bound, &mut |i| recursive |= i == x);
                     }
+                    // If both X and its declared parent flow into T, the
+                    // parent cannot be ignored when checking the target.
+                    if interface && self.declared_parent(x).is_some_and(|p| input.lower.iter().any(|t| ivar(t) == Some(p)))
+                    {
+                        continue;
+                    }
                     if recursive && set.contains(&x) {
                         return true;
                     }
@@ -1020,9 +1666,58 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         false
     }
 
+    // In take(any(), box(1)) with take(A, Box<? super A>) the lifted
+    // variables satisfy X <: A <: Y. If instantiating Y conflicts with
+    // an array target on A, javac retries the node in reverse discovery
+    // order. A still pending when X is bounded has no glb with the array.
+    fn pending_array_bound(&self, a: usize, y: usize, set: &[usize]) -> Option<usize> {
+        let array = |var: &Var| var.upper.iter().any(|t| matches!(t, Type::Array(..)) && proper(t));
+        let var = &self.vars[a];
+        if !array(var) || var.lower.is_empty() || !set.contains(&a)
+            || !var.upper.iter().skip(var.declared_upper_count).any(|t| ivar(t) == Some(y))
+        {
+            return None;
+        }
+        self.node_order(set).into_iter().rev().take_while(|&i| i != a).find(|&x| {
+            let input = &self.vars[x];
+            input.upper.contains(&inference(a)) && input.upper.contains(&inference(y)) && array(input)
+        })
+    }
+
+    // javac lists the pending variable before its other inferred
+    // variable bounds, directly after the conflicting array.
+    fn report_pending_array(&mut self, i: usize, parent: usize) {
+        let var = &mut self.vars[i];
+        let mut bounds = var.upper.to_vec();
+        if let Some(inferred) = bounds.get_mut(var.declared_upper_count..)
+            && let Some(start) = inferred.iter().position(|u| ivar(u) == Some(parent))
+        {
+            let vars = &mut inferred[start..];
+            let n = vars.iter().take_while(|u| ivar(u).is_some()).count();
+            vars[..n].rotate_left(1);
+            var.upper = bounds.into();
+        }
+        self.failure = Some((i, Bound::Upper, Bound::Upper));
+    }
+
     fn upper_glb_violation(&self, values: &[Option<Type>], retry: bool) -> Option<usize> {
         (0..self.vars.len()).find(|&v| {
             if self.vars[v].capture.is_some() || self.vars[v].upper.len() < 2 {
+                return false;
+            }
+            // A single concrete class among resolved direct bounds cannot
+            // produce a glb conflict. Keep the general path for nested types.
+            let mut class = None;
+            if self.vars[v].upper.iter().all(|t| {
+                let bound = if let Some(i) = ivar(t) {
+                    let Some(Some(value)) = values.get(i) else { return true };
+                    value
+                } else {
+                    t
+                };
+                let Type::Object(name) = bound else { return false };
+                is_object(bound) || *class.get_or_insert(name) == name
+            }) {
                 return false;
             }
             use std::borrow::Cow;
@@ -1070,16 +1765,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
-    /// Check the entire dependency node after an exact method reference
+    /// Check the entire dependency node after a pertinent callback
     /// constrains a lifted invocation. Resolving only the remaining variables
     /// can lose an incompatible bound on a previously instantiated input.
-    pub(super) fn reference_node_failure(
+    pub(super) fn callback_input_failure(
         &mut self,
         input: usize,
         own: usize,
         values: Option<&[Type]>,
-        params: &[Type],
-    ) -> Option<(String, Option<Box<PlainBounds>>)> {
+        lambda: bool,
+    ) -> Option<(String, usize, Option<Type>)> {
         let n = self.vars.len();
         let node = self.merged_node(input, &(0..n).collect::<Vec<_>>());
         // An unrelated sibling can require a fresh type or make the
@@ -1109,11 +1804,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {lower})",
                     self.vars[i].name
                 );
-                return Some((raw, self.plain_reference_bounds(i, Some(&fresh), params, None)));
+                return Some((raw, i, Some(fresh)));
             }
             let variable = failed.0;
+            let mut failed = failed;
+            // An explicit parameter introduces an equality during applicability.
+            // Show the original bounds before resolution substituted the fresh
+            // variables. javac reports the callback input followed by its equality
+            // and inherited bounds, then the lifted declaration.
+            let var = &self.vars[variable];
+            if lambda && variable >= own && var.upper.contains(&inference(input)) {
+                let mut upper = var.upper.iter().rev().cloned().collect::<Vec<_>>();
+                upper.sort_by_key(|bound| {
+                    if ivar(bound) == Some(input) { 0 }
+                    else if !is_object(bound) && self.vars[input].eq.contains(bound) { 1 }
+                    else if ivar(bound).is_some() { 2 }
+                    else if is_object(bound) { 3 }
+                    else { 4 }
+                });
+                failed.1 = Some(upper);
+            }
             self.uninferred_bounds(failed);
-            return Some((self.failure_message()?, self.plain_reference_bounds(variable, None, params, None)));
+            return Some((self.failure_message()?, variable, None));
         }
         None
     }
@@ -1176,7 +1888,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let fresh = if node {
-                let mut order = self.node_order(set);
+                let mut order = if check == CycleCheck::Declared {
+                    set.to_vec()
+                } else {
+                    self.node_order(set)
+                };
                 order.retain(|a| mentioning.contains(a));
                 self.fresh_variables_checked(&order, true)
             } else {
@@ -1394,6 +2110,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.fresh_variables_checked(set, false).ok()
     }
 
+    // For Y extends X, incorporation copies the target class from X to Y.
+    // If X extends Self<X> and the target has no Self supertype, the
+    // target is already part of the pending intersection for X. It is
+    // not a second, independent class bound on Y. A shared supertype
+    // still needs its type arguments checked, as in ArrayList<?> and
+    // Collection<X>.
+    fn inherits_target_class(&self, parent: usize, target: &Type) -> bool {
+        let Some(name) = target.declared_name() else { return false };
+        let var = &self.vars[parent];
+        proper(target) && var.recursive_upper(parent)
+            && var.upper.iter().skip(var.declared_upper_count).any(|t| t == target)
+            && var.upper.iter().take(var.declared_upper_count).all(|u| {
+                u.declared_name().is_some_and(|n| !self.classes.is_subtype(name, n).unwrap_or(true))
+            })
+    }
+
     /// `fresh_variables`, failing with the variable whose bound has no glb.
     fn fresh_variables_checked(
         &self,
@@ -1474,7 +2206,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                 }
                 if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
-                    return Err(Some(a));
+                    let inherited = classes.len() == 2 && self.declared_parent(a).is_some_and(|p| {
+                        set.contains(&p) && !complete.contains(&p)
+                            && classes.iter().any(|t| self.inherits_target_class(p, t))
+                    });
+                    if !inherited { return Err(Some(a)); }
                 }
                 complete.push(a);
                 let upper = if upper.is_empty() {
@@ -1517,6 +2253,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 enum CycleCheck {
     BoundsOnly,
     Merged,
+    /// Declaration-only applicability supplies the full discovery order.
+    Declared,
     /// Exact reference applicability checks lifted inputs in discovery order.
     ExactReference,
 }
@@ -1540,8 +2278,13 @@ type NoGlb = (usize, Option<Vec<Type>>);
 /// Variable index, proper lower bound and incompatible fresh instantiation.
 type LowerConflict = (usize, Type, Type);
 
+enum ResolutionTrace<'a> {
+    Lower(&'a mut Option<LowerConflict>),
+    PendingArray(&'a mut bool),
+}
+
 /// Why `uninferred_cycle` failed.
-enum Uninferred {
+pub(super) enum Uninferred {
     Other,
     /// An instantiation that fails an equality bound.
     Eq(Type, Type),

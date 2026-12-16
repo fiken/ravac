@@ -1302,3 +1302,131 @@ class Main<T> {
         assert!(host.contains("THROWS, type_index=0\n"));
     }
 }
+
+#[test]
+fn catch_annotations_in_overloaded_call_arguments_keep_their_handler_indices() {
+    let w = Workspace::new("catch-argument");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+@Target(ElementType.TYPE_USE) @interface B {}
+class Main {
+    static int id(int x) { return x; }
+    static long id(long x) { return x; }
+    static int f(String text) {
+        int x;
+        try { x = Integer.parseInt(text); }
+        catch (NumberFormatException e) { return -2; }
+        return id(1 + switch (x) {
+            default -> {
+                try {
+                    if (x < 0) throw new IllegalArgumentException();
+                    yield 12 / x;
+                } catch (@A ArithmeticException | java.lang.@B IllegalArgumentException e) {
+                    yield -1;
+                }
+            }
+        });
+    }
+    public static void main(String[] args) {
+        System.out.println(f("x") + "," + f("-1") + "," + f("0") + "," + f("3"));
+    }
+}
+"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"-2,0,0,5\n");
+        let dump = String::from_utf8(
+            success(
+                jdk("javap")
+                    .args(["-v", "-classpath"])
+                    .arg(&out)
+                    .arg("demo.Main"),
+            )
+            .stdout,
+        )
+        .unwrap();
+        let mut lines = dump.lines();
+        let mut caught = Vec::new();
+        while let Some(line) = lines.next() {
+            if let Some((_, index)) = line.split_once("EXCEPTION_PARAMETER, exception_index=") {
+                caught.push((index, lines.next().unwrap().trim()));
+            }
+        }
+        caught.sort_unstable();
+        assert_eq!(caught, [("1", "demo.A"), ("2", "demo.B")]);
+    }
+}
+
+#[test]
+fn local_annotation_ranges_follow_switch_padding_and_constructor_edits() {
+    let w = Workspace::new("local-range-relocation");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface Visible {}
+@Target(ElementType.TYPE_USE) @interface Hidden {}
+class Main {
+    static int add(int a, int b) { return a + b; }
+    static long add(long a, long b) { return a + b; }
+    static int calc(int n) {
+        return add(3, switch (n) {
+            case 1 -> { @Hidden String word = "abc"; yield word.length(); }
+            case 2 -> 20;
+            default -> 30;
+        });
+    }
+    class Inner {
+        Inner(boolean b) {
+            @Visible String msg;
+            if (b) msg = "foo"; else msg = "bar";
+            System.out.println(msg);
+        }
+    }
+    public static void main(String[] args) {
+        new Main().new Inner(calc(1) == 6);
+    }
+}
+"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [
+        ("javac", jdk("javac")),
+        ("ravac", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"foo\n");
+        for (class, local, count) in [("demo.Main", "word", 1), ("demo.Main$Inner", "msg", 2)] {
+            let dump = String::from_utf8(
+                success(jdk("javap").args(["-v", "-cp"]).arg(&out).arg(class)).stdout,
+            )
+            .unwrap();
+            let ranges: Vec<_> = dump
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let (start, length, slot) = (fields.next()?, fields.next()?, fields.next()?);
+                    (fields.next()? == local && fields.next()? == "Ljava/lang/String;")
+                        .then(|| format!("start_pc={start}, length={length}, index={slot}"))
+                })
+                .collect();
+            assert_eq!(ranges.len(), count, "{dump}");
+            let expected = format!("LOCAL_VARIABLE, {{{}}}", ranges.join("; "));
+            assert!(dump.contains(&expected), "{dump}");
+        }
+    }
+}

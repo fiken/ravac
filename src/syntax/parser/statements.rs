@@ -260,24 +260,14 @@ impl<'a> Parser<'a> {
         &mut self,
         annotations: &mut annotations::ModifierAnnotations,
     ) -> Result<u16> {
+        // These tokens start a declaration in javac's blockStatement.
+        // Once started, read the complete modifier list before checking flags.
+        if !matches!(self.peek(), "@" | "final" | "abstract" | "strictfp") {
+            return Ok(0);
+        }
         self.declaration_annotations(annotations)?;
         let mut flags = 0;
-        loop {
-            let flag = match self.peek() {
-                "final" => FINAL,
-                "abstract" => ABSTRACT,
-                "strictfp" => STRICTFP,
-                "static"
-                    if (!annotations.parsed.is_empty() || flags != 0)
-                        && matches!(
-                            self.words[self.pos + 1].1,
-                            "class" | "interface" | "enum" | "record"
-                        ) =>
-                {
-                    STATIC
-                }
-                _ => break,
-            };
+        while let Some(&(_, flag)) = patterns::MODIFIERS.iter().find(|(m, _)| *m == self.peek()) {
             if flags & flag != 0
                 || flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0
             {
@@ -299,11 +289,21 @@ impl<'a> Parser<'a> {
         let outer = std::mem::replace(&mut self.annotation_anchor, anchor);
         let modifiers = self.statement_modifiers(&mut annotations);
         self.annotation_anchor = outer;
-        let flags = modifiers?;
+        let mut flags = modifiers?;
         if matches!(self.peek(), "class" | "enum" | "interface")
             || self.record_declaration_start()
             || self.annotation_declaration()
         {
+            let allowed = match self.peek() {
+                "enum" => STATIC,
+                "record" => STATIC | FINAL,
+                _ => STATIC | FINAL | ABSTRACT,
+            };
+            if let Some(error) = modifiers::checked(&mut flags, allowed)
+                && !self.annotation_declaration()
+            {
+                self.declaration_errors.push((self.words[self.pos].0, error));
+            }
             if let Some(name) = self.local_class(offset, flags, annotations)? {
                 statements.push(Stmt::LocalClass(name).at(offset));
             }
@@ -311,10 +311,23 @@ impl<'a> Parser<'a> {
             if flags & (ABSTRACT | STRICTFP) != 0 {
                 return Err("invalid local variable modifier".into());
             }
+            let error = modifiers::checked(&mut flags, FINAL);
             let local = self
                 .local_after_modifiers(annotations.parsed, flags == FINAL, false)?
                 .ok_or("expected local variable")?;
             let kind = self.local_declarations(local, false, offset)?;
+            if let Some(DeclarationError::IllegalModifier(names)) = error
+                && let Stmt::Locals(locals) = &kind
+            {
+                for stmt in locals {
+                    if let Stmt::Local(local, _) = &stmt.kind {
+                        self.declaration_errors.push((
+                            local.name_offset,
+                            DeclarationError::IllegalModifier(names.clone()),
+                        ));
+                    }
+                }
+            }
             if self.peek().is_empty() {
                 return Err(self.expected(&[";"]));
             }
@@ -1470,6 +1483,9 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.var_dimensions(var, &mut annotations)?;
             None
+        } else if (!annotations.is_empty() || readonly) && self.take_void_parameter(type_start) {
+            // In type-only mode javac defers rejection of void to Check.
+            Some(Type::Object("java/lang/Object".into()))
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
             self.restricted_names = RestrictedNames::Name;
             let ty = self.locate_type_arguments(None, |p| {
@@ -1524,10 +1540,11 @@ impl<'a> Parser<'a> {
         if let Some(first) = annotations.iter().filter_map(|a| a.offset).min()
             && first < type_start
         {
-            self.warnings.deferred_type_uses.extend([
-                Deferral::new(type_start..name_offset, first, 0),
-                Deferral::new(first..type_start, first, 1),
-            ]);
+            let mut ty = Deferral::new(type_start..name_offset, first, 0);
+            ty.in_body = true;
+            let mut modifiers = Deferral::new(first..type_start, first, 1);
+            modifiers.in_body = true;
+            self.warnings.deferred_type_uses.extend([ty, modifiers]);
         }
         // javac warns about these type names at the local variable's name.
         for (offset, warning) in &mut self.checks.parse_warnings[warnings..] {

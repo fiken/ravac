@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Var {
     pub(super) diamond_parameter: bool,
+    /// The method's only formal is A<? super T> and no result depends on T.
+    pub(super) projected_capture: bool,
     /// Declared in a class file.
     pub(super) binary: bool,
     pub(super) name: String,
@@ -17,14 +19,60 @@ pub(super) struct Var {
     pub(super) capture: Option<std::rc::Rc<CapturedType>>,
 }
 
+// A single direct variable can occur in thousands of bound lists. Share
+// common indices without allocating an Rc or copying the full Type.
+const DIRECT: &[Type; 512] = &{
+    let mut list = [const { Type::Inference(0) }; 512];
+    let mut i = 0;
+    while i < list.len() {
+        if let Type::Inference(n) = &mut list[i] {
+            *n = i as u32;
+        }
+        i += 1;
+    }
+    list
+};
+
+#[derive(Clone)]
+pub(super) enum Entry {
+    Direct(&'static Type),
+    Other(std::rc::Rc<Type>),
+}
+
+impl Entry {
+    fn new(t: Type) -> Self {
+        match t {
+            Type::Inference(i) => Self::variable(i as usize),
+            _ => Self::Other(std::rc::Rc::new(t)),
+        }
+    }
+
+    fn variable(i: usize) -> Self {
+        match DIRECT.get(i) {
+            Some(v) => Self::Direct(v),
+            None => Self::Other(std::rc::Rc::new(inference(i))),
+        }
+    }
+
+    fn ty(&self) -> &Type {
+        match self {
+            Self::Direct(ty) => ty,
+            Self::Other(ty) => ty,
+        }
+    }
+}
+
 /// The bounds of one kind on a variable, with the plain inference variables among them
 /// indexed: incorporation asks again and again whether it already has one. The list lies in
 /// shared chunks, so a solver copy that adds a bound copies at most one chunk.
 #[derive(Clone, Default)]
 pub(super) struct Bounds {
-    chunks: Vec<std::rc::Rc<Vec<Type>>>,
+    chunks: Vec<std::rc::Rc<Vec<Entry>>>,
     len: usize,
-    variables: Vec<u64>,
+    // Most methods infer fewer than 64 variables. Keep their membership
+    // bits inline, including when a shared bound list is copied.
+    first: u64,
+    rest: Box<[u64]>,
 }
 
 impl Bounds {
@@ -32,6 +80,7 @@ impl Bounds {
         if let Some(i) = ivar(&t) {
             self.index(i);
         }
+        let t = Entry::new(t);
         match self.chunks.last_mut() {
             Some(chunk) if chunk.len() < CHUNK => std::rc::Rc::make_mut(chunk).push(t),
             _ => {
@@ -45,21 +94,104 @@ impl Bounds {
         self.len += 1;
     }
 
-    fn index(&mut self, i: usize) {
-        if self.variables.len() <= i / 64 {
-            self.variables.resize(i / 64 + 1, 0);
-        }
-        self.variables[i / 64] |= 1 << (i % 64);
+    #[inline]
+    fn word(&self, i: usize) -> u64 {
+        if i == 0 { self.first } else { self.rest.get(i - 1).copied().unwrap_or_default() }
     }
 
-    pub(super) fn contains(&self, t: &Type) -> bool {
-        match ivar(t) {
-            Some(i) => self
-                .variables
-                .get(i / 64)
-                .is_some_and(|w| w & (1 << (i % 64)) != 0),
-            _ => self.chunks.iter().any(|c| c.contains(t)),
+    #[inline]
+    fn index(&mut self, i: usize) {
+        let word = i / 64;
+        let bit = 1 << (i % 64);
+        if word == 0 {
+            self.first |= bit;
+        } else {
+            if self.rest.len() < word {
+                self.grow(word);
+            }
+            self.rest[word - 1] |= bit;
         }
+    }
+
+    fn grow(&mut self, words: usize) {
+        let mut bits = vec![0; words.max(2 * self.rest.len())];
+        bits[..self.rest.len()].copy_from_slice(&self.rest);
+        self.rest = bits.into_boxed_slice();
+    }
+
+    /// Rebuild a lifted list at a different variable offset. Preserve chunk
+    /// boundaries, so indexing and the next push see the same layout.
+    pub(super) fn remap(&self, shift: impl Fn(usize) -> usize, map: impl Fn(&Type) -> Type) -> Self {
+        if self.first == 0 && self.rest.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
+            return self.clone();
+        }
+        let mut result = Self {
+            chunks: Vec::with_capacity(self.chunks.len()),
+            len: self.len,
+            first: 0,
+            rest: vec![0; self.rest.len()].into_boxed_slice(),
+        };
+        for chunk in &self.chunks {
+            let copy: Vec<_> = chunk.iter().map(|t| {
+                if let Type::Inference(i) = t.ty() {
+                    let j = shift(*i as usize);
+                    result.index(j);
+                    Entry::variable(j)
+                } else if matches!(t.ty(), Type::Object(_)) {
+                    t.clone()
+                } else {
+                    Entry::new(map(t.ty()))
+                }
+            }).collect();
+            result.chunks.push(copy.into());
+        }
+        result
+    }
+
+    #[inline]
+    pub(super) fn contains(&self, t: &Type) -> bool {
+        if let Some(i) = ivar(t) {
+            self.word(i / 64) & (1 << (i % 64)) != 0
+        } else {
+            self.contains_other(t)
+        }
+    }
+
+    #[inline(never)]
+    fn contains_other(&self, t: &Type) -> bool {
+        if let Type::Object(n) = t {
+            // Object is usually declared first. A concrete target is often
+            // appended after the variables that forwarded the constraint.
+            let same = |u: &Entry| matches!(u.ty(), Type::Object(m) if n == m);
+            if n == "java/lang/Object" {
+                self.chunks.iter().any(|c| c.iter().any(same))
+            } else {
+                self.chunks.iter().rev().any(|c| c.iter().rev().any(same))
+            }
+        } else {
+            self.iter().any(|u| u == t)
+        }
+    }
+
+    /// Compare the bound sets, disregarding the reciprocal edges of
+    /// the variables being minimized. Direct variables are already indexed.
+    pub(super) fn same_except(
+        &self,
+        other: &Self,
+        skip: Option<usize>,
+        other_skip: Option<usize>,
+    ) -> bool {
+        let word = |bounds: &Self, i: usize, except: Option<usize>| {
+            let mut bits = bounds.word(i);
+            if let Some(n) = except && n / 64 == i {
+                bits &= !(1 << (n % 64));
+            }
+            bits
+        };
+        (0..=self.rest.len().max(other.rest.len()))
+            .all(|i| word(self, i, skip) == word(other, i, other_skip))
+            && self.iter().all(|t| ivar(t).is_some() || other.contains(t))
+            && other.iter().all(|t| ivar(t).is_some() || self.contains(t))
     }
 
     pub(super) fn len(&self) -> usize {
@@ -73,11 +205,11 @@ impl Bounds {
     pub(super) fn iter(
         &self,
     ) -> impl DoubleEndedIterator<Item = &Type> + Clone + '_ {
-        self.chunks.iter().flat_map(|c| c.iter())
+        self.chunks.iter().flat_map(|c| c.iter()).map(Entry::ty)
     }
 
     pub(super) fn get(&self, i: usize) -> Option<&Type> {
-        self.chunks.get(i / CHUNK)?.get(i % CHUNK)
+        self.chunks.get(i / CHUNK)?.get(i % CHUNK).map(Entry::ty)
     }
 
     pub(super) fn first(&self) -> Option<&Type> {
@@ -115,7 +247,7 @@ impl Bounds {
 impl std::ops::Index<usize> for Bounds {
     type Output = Type;
     fn index(&self, i: usize) -> &Type {
-        &self.chunks[i / CHUNK][i % CHUNK]
+        self.chunks[i / CHUNK][i % CHUNK].ty()
     }
 }
 
@@ -137,13 +269,17 @@ impl FromIterator<Type> for Bounds {
 
 impl<'a> IntoIterator for &'a Bounds {
     type Item = &'a Type;
-    type IntoIter = std::iter::FlatMap<
-        std::slice::Iter<'a, std::rc::Rc<Vec<Type>>>,
-        std::slice::Iter<'a, Type>,
-        fn(&'a std::rc::Rc<Vec<Type>>) -> std::slice::Iter<'a, Type>,
+    type IntoIter = std::iter::Map<
+        std::iter::FlatMap<
+            std::slice::Iter<'a, std::rc::Rc<Vec<Entry>>>,
+            std::slice::Iter<'a, Entry>,
+            fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry>,
+        >,
+        fn(&'a Entry) -> &'a Type,
     >;
     fn into_iter(self) -> Self::IntoIter {
-        self.chunks.iter().flat_map(|c| c.iter())
+        let entries: fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry> = |c| c.iter();
+        self.chunks.iter().flat_map(entries).map(Entry::ty)
     }
 }
 
@@ -346,8 +482,21 @@ pub(super) enum Bound {
 impl<'c, 'l> Solver<'c, 'l, '_> {
     // Incorporation (JLS 18.3.1).
 
-    fn bound_subtype(&mut self, from: &Type, to: &Type) -> Outcome {
+    fn bound_subtype(&mut self, i: usize, from: &Type, to: &Type) -> Outcome {
         self.subtype(from, to).or_else(|()| {
+            // The argument has already been captured. Project its upper
+            // bound by substitution for this declared bound, without
+            // capturing M<?> again before projecting it to I<List<?>>.
+            if self.vars[i].projected_capture
+                && self.vars[i].upper.first() == Some(to)
+                && let Type::Capture(c) = from
+                && matches!(to, Type::Parameterized(..))
+                && wildcarded(&c.upper)
+                && proper(from) && proper(to)
+                && types::cast_assignable(self.classes, &c.upper, to).unwrap_or(false)
+            {
+                return Ok(());
+            }
             if proper(from)
                 && proper(to)
                 && let Some(warn) = types::unchecked_bound(self.classes, from, to)
@@ -432,11 +581,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             for l in ordered(&var.lower) {
-                self.bound_subtype(&l, &t)
+                self.bound_subtype(a, &l, &t)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in ordered(&var.upper) {
-                self.bound_subtype(upper_source(&u), &u)
+                self.bound_subtype(a, upper_source(&u), &u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
@@ -448,11 +597,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             for l in &var.lower {
-                self.bound_subtype(l, &t)
+                self.bound_subtype(a, l, &t)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in &var.upper {
-                self.bound_subtype(upper_source(u), u)
+                self.bound_subtype(a, upper_source(u), u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
@@ -516,6 +665,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// Whether `add_upper` or `add_lower` would find the bound already there.
+    #[inline(always)]
     pub(super) fn known(&self, a: usize, kind: Bound, t: &Type) -> bool {
         (!self.infer_captures || self.vars[a].capture.is_none())
             && (ivar(t) == Some(a)
@@ -548,34 +698,54 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars[a].upper.push(t.clone());
         let var = self.vars[a].clone();
         for e in &var.eq {
-            self.bound_subtype(e, &t)
+            self.bound_subtype(a, e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
-        let lower: &mut dyn Iterator<Item = &Type> = if self.trace.is_some() {
-            &mut var.lower.iter().rev()
-        } else {
-            &mut var.lower.iter()
+        let traced = self.trace.is_some();
+        let check = |l: &Type| {
+            self.bound_subtype(a, l, &t)
+                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))
         };
-        for l in lower {
-            self.bound_subtype(l, &t)
-                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+        if traced {
+            var.lower.iter().rev().try_for_each(check)?;
+        } else {
+            var.lower.iter().try_for_each(check)?;
+        }
+        if let Some(b) = ivar(&t) {
+            let me = inference(a);
+            if !self.vars[b].lower.contains(&me) {
+                self.add_lower(b, me)?;
+            }
+            return Ok(());
         }
         // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
         // non-wildcard arguments.
         let compared = |u: &Type| {
             proper_class(u) || self.variable_supertypes && matches!(u, Type::Variable(..))
         };
+        if !compared(&t) {
+            return Ok(());
+        }
         let others: Vec<&Type> = var
             .upper
             .iter()
-            .filter(|u| **u != t && compared(u))
+            .filter(|u| compared(u) && **u != t)
             .collect();
-        if !others.is_empty() && compared(&t) {
+        if !others.is_empty() {
             for name in self.generic_supertypes(&t) {
                 let Some(Type::Parameterized(_, args)) = self.supertype(&t, &name) else {
                     continue;
                 };
                 for u in &others {
+                    // K<?> and K<String> share K as their most specific
+                    // supertype. Projecting K<X> to I<List<X>> here would
+                    // turn the wildcard into a spurious equality constraint.
+                    if t.declared_name() == u.declared_name()
+                        && t.declared_name() != Some(name.as_str())
+                        && (wildcarded(&t) || wildcarded(u))
+                    {
+                        continue;
+                    }
                     if let Some(Type::Parameterized(_, other)) = self.supertype(u, &name)
                         && other.len() == args.len()
                     {
@@ -588,12 +758,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     }
                 }
-            }
-        }
-        if let Some(b) = ivar(&t) {
-            let me = inference(a);
-            if !self.vars[b].lower.contains(&me) {
-                self.add_lower(b, me)?;
             }
         }
         Ok(())
@@ -635,11 +799,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         for &pass in passes {
             let included = |b: &Type| pass.is_none_or(|p| proper(b) == p);
             for e in var.eq.iter().filter(|b| included(b)) {
-                self.bound_subtype(&t, e)
+                self.bound_subtype(a, &t, e)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in var.upper.iter().filter(|b| included(b)) {
-                self.bound_subtype(&t, u)
+                self.bound_subtype(a, &t, u)
                     .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
             }
         }
@@ -657,5 +821,63 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn bound_error(&mut self, a: usize, first: Bound, second: Bound) -> Outcome {
         self.failure.get_or_insert((a, first, second));
         Err(())
+    }
+}
+
+#[test]
+fn equivalent_bounds_mask_only_the_reciprocal_variables() {
+    let object = Type::Object("java/lang/Object".into());
+    let mut a: Bounds = vec![inference(63), object.clone(), inference(128)].into();
+    let mut b: Bounds = vec![object.clone(), inference(64), inference(128)].into();
+    assert!(a.same_except(&b, Some(63), Some(64)));
+    assert!(!a.same_except(&b, Some(64), Some(63)));
+    b.retain(|ty| *ty != inference(128));
+    assert!(!a.same_except(&b, Some(63), Some(64)));
+    a.split_off(2);
+    assert!(a.same_except(&b, Some(63), Some(64)));
+    a.push(inference(64));
+    assert!(!a.same_except(&b, Some(63), Some(64)));
+    assert!(a.same_except(&b, Some(63), None));
+    b.retain(|ty| *ty != object);
+    assert!(!a.same_except(&b, Some(63), None));
+}
+
+#[test]
+fn renumbering_bounds_across_the_shared_variable_range() {
+    let end = DIRECT.len();
+    let start = end - CHUNK;
+    let mut bounds: Bounds = (start..end + 2).map(inference).collect();
+    let snapshot = bounds.clone();
+    let object = Type::Object("java/lang/Object".into());
+    bounds.push(object.clone());
+    assert!(!snapshot.contains(&object));
+    assert_eq!(snapshot.len(), CHUNK + 2);
+
+    let shifted = bounds.remap(|n| n + CHUNK, Clone::clone);
+    assert!(!shifted.contains(&inference(end - 1)));
+    assert_eq!(shifted[0], inference(end));
+    assert!(shifted.contains(&object));
+    let restored = shifted.remap(|n| n - CHUNK, Clone::clone);
+    assert_eq!(restored.to_vec(), bounds.to_vec());
+    for n in start..end + 2 {
+        assert!(restored.contains(&inference(n)));
+        assert!(shifted.contains(&inference(n + CHUNK)));
+    }
+}
+
+#[test]
+fn bound_indices_follow_shifts_between_inline_and_extra_words() {
+    let mut b: Bounds = [0, 3, 63].into_iter().map(inference).collect();
+    let shifted = b.remap(|i| i + 65, Clone::clone);
+    assert!(!shifted.contains(&inference(63)));
+    assert!(shifted.contains(&inference(65)));
+    assert!(shifted.contains(&inference(128)));
+    let restored = shifted.remap(|i| i - 65, Clone::clone);
+    assert!(restored.same_except(&b, None, None));
+    b.push(inference(64));
+    b.push(inference(129));
+    b.push(inference(270));
+    for i in 0..310 {
+        assert_eq!(b.contains(&inference(i)), matches!(i, 0 | 3 | 63 | 64 | 129 | 270));
     }
 }

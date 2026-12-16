@@ -301,7 +301,7 @@ pub struct Code {
     /// The offset of the `try` whose handlers come next.
     pub try_site: usize,
     blanks: branches::BlankLocals,
-    type_annotations: [Vec<Vec<u8>>; 2],
+    type_annotations: [Vec<annotations::CodeAnnotation>; 2],
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
@@ -321,6 +321,24 @@ pub struct Code {
     constant_push: Option<(usize, crate::constant::Constant)>,
     /// Position of the last instruction emitted by `op`.
     last_op: Option<usize>,
+}
+
+#[test]
+fn append_keeps_the_existing_frame_at_a_shared_boundary() {
+    for count in [2, 32, 64] {
+        let mut outer = Code::default();
+        outer.op(0, 0);
+        let join = outer.mark(vec![Type::Int]);
+        let mut inner = Code::default();
+        for _ in 0..count {
+            inner.mark(vec![Type::Long]);
+            inner.op(0, 0);
+        }
+        outer.append_expression(inner).unwrap();
+        assert_eq!(outer.frames.len(), count);
+        assert_eq!(outer.frames[&join].locals, [Type::Int]);
+        assert_eq!(outer.frames[&(join + count - 1)].locals, [Type::Long]);
+    }
 }
 
 impl Code {
@@ -371,6 +389,7 @@ impl Code {
         if !expression.bytes.is_empty() {
             self.read = read.map(|(_, ty)| (base + expression.position(), ty));
         }
+        let handler_base = self.handlers.len();
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
             .extend(expression.handlers.into_iter().map(|h| Handler {
@@ -388,13 +407,28 @@ impl Code {
                 .ok_or("record pattern outside its region")?
                 .extend(ranges.into_iter().map(|(s, e)| (s + base, e + base)));
         }
-        for (pc, mut frame) in expression.frames {
+        // Bulk loading avoids a tree search per frame in deep expressions.
+        // Rebuild only when the incoming map dominates the cost, so a
+        // sequence of small appends cannot keep rebuilding a large map.
+        let bulk = expression.frames.len() >= 32 && self.frames.len() <= expression.frames.len() / 4
+            && self.frames.last_key_value().is_none_or(|(&pc, _)| pc <= base);
+        let skip_join = bulk && self.frames.contains_key(&base) && expression.frames.contains_key(&0);
+        let frames = expression.frames.into_iter().map(|(pc, mut frame)| {
             frame.relocate(|at| at + base);
             // Exception dispatch clears the operand stack.
-            if !entries.contains(&pc) && !expression.attached {
+            if !self.held.is_empty() && !expression.attached && !entries.contains(&pc) {
                 frame.held.splice(0..0, self.held.iter().cloned());
             }
-            self.frames.entry(base + pc).or_insert(frame);
+            (base + pc, frame)
+        });
+        if bulk {
+            // The maps are ordered and can only overlap at the join.
+            // Retain the enclosing frame there, as with or_insert below.
+            self.frames = std::mem::take(&mut self.frames).into_iter()
+                .chain(frames.skip(usize::from(skip_join)))
+                .collect();
+        } else {
+            for (pc, frame) in frames { self.frames.entry(pc).or_insert(frame); }
         }
         for (pc, mut frame) in expression.wide_frames {
             frame.relocate(|at| at + base);
@@ -423,17 +457,20 @@ impl Code {
             .iter_mut()
             .zip(expression.type_annotations)
         {
-            for mut annotation in batch {
-                let at = match annotation[0] {
-                    0x43..=0x4b => 1,
-                    0x40 | 0x41 if annotation[1..3] == [0, 1] => 3,
+            for mut entry in batch {
+                let annotation = &mut entry.bytes;
+                let (at, origin) = match annotation[0] {
+                    0x43..=0x4b => (1, base),
+                    0x40 | 0x41 if annotation[1..3] == [0, 1] => (3, base),
+                    // A catch_target stores an exception table index.
+                    0x42 => (1, handler_base),
                     _ => return Err("unsupported local scope inside call argument".into()),
                 };
                 let relative = u16::from_be_bytes([annotation[at], annotation[at + 1]]);
-                let offset = u16::try_from(base + usize::from(relative))
+                let offset = u16::try_from(origin + usize::from(relative))
                     .map_err(|_| "instruction exceeds JVM code limit")?;
                 annotation[at..at + 2].copy_from_slice(&offset.to_be_bytes());
-                attrs.push(annotation);
+                attrs.push(entry);
             }
         }
         let below = if expression.attached { 0 } else { self.held_width };
@@ -1275,6 +1312,42 @@ impl Code {
             self.op(0x5f, 0);
         }
     }
+    /// javac's Code.compressCatchTable and fillExceptionParameterPositions.
+    fn compress_catch_table(&mut self) -> Result<()> {
+        let entries: Vec<usize> = self.handlers.iter().map(|h| h.entry).collect();
+        let keep = |h: &Handler| {
+            h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
+        };
+        if self.type_annotations.iter().flatten().any(|a| a.bytes[0] == 0x42) {
+            let mut first = HashMap::default();
+            let mut last = HashMap::default();
+            for (i, h) in self.handlers.iter().filter(|h| keep(h)).enumerate() {
+                if h.exception.is_empty() { continue; }
+                // Nested catches can protect the same start and type. javac
+                // finds the first such entry after compressing the table.
+                let i = u16::try_from(i).map_err(|_| "too many exception handlers")?;
+                let index = *first.entry((h.start, &h.exception)).or_insert(i);
+                // Inlined finally blocks split a protected region. Gen.genCatch
+                // sets the position on each range, leaving the last one.
+                last.insert((h.entry, &h.exception), index);
+            }
+            for group in &mut self.type_annotations {
+                group.retain_mut(|a| {
+                    let bytes = &mut a.bytes;
+                    if bytes[0] != 0x42 { return true; }
+                    let i = usize::from(u16::from_be_bytes([bytes[1], bytes[2]]));
+                    let Some(h) = self.handlers.get(i) else { return false };
+                    // A completely empty protected region leaves no target.
+                    let Some(index) = last.get(&(h.entry, &h.exception)) else { return false };
+                    bytes[1..3].copy_from_slice(&index.to_be_bytes());
+                    true
+                });
+            }
+        }
+        self.handlers.retain(keep);
+        Ok(())
+    }
+
     fn attribute(
         mut self,
         pool: &mut ConstantPool,
@@ -1282,17 +1355,7 @@ impl Code {
         coverage: bool,
     ) -> Result<Vec<u8>> {
         self.compact()?;
-        // javac's `Code.compressCatchTable`.
-        let entries: Vec<usize> = self.handlers.iter().map(|h| h.entry).collect();
-        if self
-            .type_annotations
-            .iter()
-            .all(|batch| batch.iter().all(|a| a[0] != 0x42))
-        {
-            self.handlers.retain(|h| {
-                h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
-            });
-        }
+        self.compress_catch_table()?;
         if self.far || !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
         }
@@ -2405,7 +2468,7 @@ pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
     if class.source.as_ref().is_some_and(|source| source.preview)
         || classes.preview
             && classes
-                .primitive_pattern_classes
+                .preview_uses
                 .borrow()
                 .contains(&class.name)
     {

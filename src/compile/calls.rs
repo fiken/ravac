@@ -141,6 +141,7 @@ pub(super) enum RejectedCandidates<'m, 'a> {
     InaccessibleReceiver(&'m [Candidate<'a>], Option<&'m [Type]>),
     Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
+    RawMethodReference(&'m [Candidate<'a>]),
     RawConstructorReference(references::RawConstructor),
 }
 
@@ -290,6 +291,8 @@ pub(super) struct Candidate<'a> {
     pub(super) method: &'a Method,
     pub(super) raw_receiver: bool,
     pub(super) unchecked_inference: bool,
+    /// Unchecked conversion during invocation type inference, after applicability.
+    unchecked_target: Option<Box<[Type]>>,
     abstract_arity: AbstractArity,
     pub(super) imported: bool,
     pub(super) fixed_parameters: bool,
@@ -305,10 +308,45 @@ pub(super) struct Candidate<'a> {
     pub(super) inference_target: Option<Type>,
     /// Whether an argument of the call with `inference_target` is a conditional or switch.
     pub(super) branch_arguments: bool,
+    /// Object selected over a single, fixed class parameter for a poly branch.
+    class_fallback: bool,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
     pub(super) target_error: Option<String>,
     /// `target_error` comes from inferring the invocation type, not from the result's fit.
     pub(super) forced_target_error: bool,
+}
+
+impl ArrayTarget {
+    // A fixed array can target a supplier in an immediate result expression.
+    // Do not pass that target through a further generic invocation.
+    pub(super) fn for_argument(target: &Type, arg: &Expr, methods: &[Candidate<'_>]) -> Self {
+        if !matches!(target, Type::Array(..)) {
+            return Self::Inferred;
+        }
+        if methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
+            .is_some_and(|sig| sig.contains(":T")))
+        {
+            return Self::Dependent;
+        }
+        if methods.iter().all(|m| !m.generic())
+            && !matches!(arg, Expr::Null)
+            && specificity::all_results(arg, &mut |part| {
+                if matches!(part, Expr::Null) {
+                    return true;
+                }
+                let Expr::Call(_, _, args, None, _) = part else { return false };
+                // Only the supplier contributes a value. Other operands
+                // of the factory could impose their own type constraints.
+                let mut inputs = args.iter().filter(|a| !matches!(a, Expr::Null));
+                matches!(inputs.next(), Some(Expr::Lambda(l)) if l.params.is_empty()
+                    && inputs.next().is_none()
+                    && specificity::lambda_results(l).iter().any(|r| matches!(r, Expr::Call(..))))
+            })
+        {
+            return Self::Fixed;
+        }
+        Self::Inferred
+    }
 }
 
 impl Candidate<'_> {
@@ -433,11 +471,13 @@ impl SelectedCall<'_, '_> {
 
     pub(super) fn report_warnings(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         positions: &[usize],
+        lifted: bool,
     ) {
+        let classes = ctx.classes;
         self.method.report_raw_call_at(
             classes,
             offset,
@@ -447,7 +487,14 @@ impl SelectedCall<'_, '_> {
                 offset
             },
         );
-        self.report_unchecked(classes, offset, end, positions);
+        // An enclosing invocation owns the warning for a poly argument.
+        if !lifted && self.unchecked.is_none()
+            && let Some(actual) = &self.method.unchecked_target
+        {
+            self.method.warn_unchecked_arguments(ctx, actual, offset, end, positions, |_| None);
+        } else {
+            self.report_unchecked(ctx, offset, end, positions);
+        }
         self.warn_varargs_creation(classes, offset, end);
     }
 
@@ -516,7 +563,7 @@ impl SelectedCall<'_, '_> {
     /// javac's `unchecked.meth.invocation.applied` and the unchecked argument conversions.
     pub(super) fn report_unchecked(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         positions: &[usize],
@@ -524,7 +571,7 @@ impl SelectedCall<'_, '_> {
         let method = self.method;
         if self.unchecked.is_some() {
             method.warn_unchecked_arguments(
-                classes,
+                ctx,
                 self.recovered_actual.as_deref().unwrap_or(&self.actual),
                 offset,
                 end,
@@ -796,13 +843,14 @@ impl<'a> Candidate<'a> {
 
     pub(super) fn warn_unchecked_arguments<'p>(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         actual: &[Type],
         offset: usize,
         end: usize,
         positions: &[usize],
         parameter: impl Fn(usize) -> Option<(&'p Type, bool)>,
     ) {
+        let classes = ctx.classes;
         use crate::lint::{Warning, WarningKind};
         let method = self;
         // Without the name and ordinal of an enum constructor.
@@ -832,11 +880,15 @@ impl<'a> Candidate<'a> {
                     .map(|(_, t)| t.clone())
                     .collect()
             });
+        let declaration = crate::lint::WarningScopes::shared(
+            method.owner, method.method, ctx.class, ctx.lexical_method, actual,
+        );
         let mut warnings = classes.warnings.borrow_mut();
         warnings.push(Warning {
             offset,
             kind: WarningKind::UncheckedCall {
                 end,
+                declaration: declaration.clone(),
                 name: method.name.clone(),
                 formals: declared.clone(),
                 actuals: actual.iter().map(shown_argument).collect(),
@@ -864,7 +916,7 @@ impl<'a> Candidate<'a> {
             if types::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
-                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end),
+                    kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end, declaration.clone()),
                 });
             }
         }
@@ -992,7 +1044,7 @@ impl<'a> Candidate<'a> {
                     .as_deref()
                     .and_then(crate::signature::formals)
                     .and_then(|(formals, _)| formals.iter().position(|(n, _)| **n == **name))
-                    .is_some_and(|i| erroneous.contains(&(i as u8)))
+                    .is_some_and(|i| erroneous.contains(&i))
         });
         self.result = if erroneous {
             self.method.ret.clone()
@@ -1093,6 +1145,10 @@ impl<'a> Candidate<'a> {
     }
 }
 
+fn expected_signature(err: &str) -> Option<&str> {
+    Some(err.strip_prefix("expected ")?.split_once(", found ")?.0)
+}
+
 /// javac shows a captured argument by its bound.
 fn shown_argument(ty: &Type) -> Type {
     match ty {
@@ -1148,7 +1204,7 @@ impl<'a> std::ops::Deref for Candidate<'a> {
 }
 
 impl<'a> Context<'a, '_> {
-    fn grouped_argument(&self, index: usize) -> bool {
+    pub(super) fn grouped_argument(&self, index: usize) -> bool {
         self.class
             .source
             .as_ref()
@@ -1562,6 +1618,7 @@ impl<'a> Context<'a, '_> {
                 let erroneous = super::erroneous_superclass(owner, &supers);
                 owners.extend(supers);
                 if owner.name != "java/lang/Object"
+                    && owner.parent.is_some()
                     && !erroneous
                     && let Some(object) = self.classes.find("java/lang/Object")?
                 {
@@ -1728,10 +1785,12 @@ impl<'a> Context<'a, '_> {
                         driver_inapplicable: None,
                         raw_receiver: false,
                         unchecked_inference: false,
+                        unchecked_target: None,
                         abstract_arity: AbstractArity::Both,
                         imported: false,
                         inference_target: None,
                         branch_arguments: false,
+                        class_fallback: false,
                         target_error: None,
                         forced_target_error: false,
                         inferred_exceptions: generics::receiver_throws(
@@ -1891,7 +1950,6 @@ impl<'a> Context<'a, '_> {
         method: &Candidate<'_>,
         args: &[Expr],
         site: Option<CallSite>,
-        types: Option<&InvocationTypes>,
         context: CallContext<'_>,
     ) -> Result<Type> {
         let polymorphic_result = matches!(&method.ret, Type::Object(n) if n == "java/lang/Object");
@@ -1963,9 +2021,6 @@ impl<'a> Context<'a, '_> {
                 Type::Object(name.clone().into()),
                 site.map(|s| s.arguments),
             ))?;
-        }
-        if let Some(types) = types {
-            self.instruction_annotations(&types.annotations)?;
         }
         let index = self
             .pool
@@ -2244,7 +2299,8 @@ impl<'a> Context<'a, '_> {
         let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
         let mut results = methods.iter().map(Candidate::boolean_or_numeric_result);
         let first = results.next()??;
-        results.all(|result| result == Some(first)).then_some(first)
+        if results.all(|result| result == Some(first)) { return Some(first); }
+        infer::recursive_identity_call(self, expr, &methods).then_some(false)
     }
 
     /// Whether the enclosing inference sees the type of `arg` uncaptured: a nested generic call
@@ -2550,10 +2606,13 @@ impl<'a> Context<'a, '_> {
         methods.push(selected);
         Ok(())
     }
-    /// An erroneous `var` local, or a member of one, which has javac's error type.
+    /// A local or a member of one with javac's error type.
     pub(super) fn erroneous_argument(&self, arg: &Expr) -> bool {
         match arg {
-            Expr::Name(name, _) => self.erroneous_local(name),
+            Expr::Name(name, _) => self.local_index(name).is_some_and(|i| {
+                let ty = &self.locals[i].1;
+                ty.is_error() || self.classes.missing_type(ty)
+            }),
             Expr::Erroneous(..) => true,
             // A field of a missing type.
             Expr::Field(base, ..) => {
@@ -2896,8 +2955,21 @@ impl<'a> Context<'a, '_> {
         check: ArgumentCheck,
     ) -> Result<Option<EvaluatedArguments>> {
         let saved = self.deferred_read.take();
+        let input = self.callback_input_site;
+        let enclosing = self.generic_parent;
+        self.generic_parent = self.generic_arguments;
+        self.generic_arguments = matches!(methods, [method] if method.generic());
+        if self.pool.emitting
+            && let [Expr::Call(_, _, inner, None, Some(site)), .., Expr::Lambda(_)] = args
+            && inner.is_empty()
+        {
+            self.callback_input_site = std::num::NonZeroUsize::new(site.arguments);
+        }
         let result =
             self.argument_code_inner(owner, receiver, methods, args, context, offset, check);
+        self.generic_arguments = self.generic_parent;
+        self.generic_parent = enclosing;
+        self.callback_input_site = input;
         self.deferred_read = saved;
         result
     }
@@ -3173,8 +3245,34 @@ impl<'a> Context<'a, '_> {
             if !method.fixed_parameters
                 && (declared || guessed)
                 && let Some(target) = match context {
+                    _ if index == 2 && let Some(t) = infer::dependent_factory_target(
+                        self, method, receiver_type, args, invocation_target,
+                    ) => Some(t),
                     CallContext::Target(target) if method.generic() => {
-                        infer_target(Some(target)).or_else(|| infer_target(None))
+                        // The standalone type of the first call may be narrower
+                        // than the type inferred jointly with a lambda. Keep
+                        // the selected overload's target while lifting that call.
+                        let linked = infer::linked_callback_target(self, method, receiver_type, args, target)
+                            .and_then(|check| check.ok());
+                        linked.or_else(|| infer_target(Some(target))).or_else(|| {
+                            if index > 0 && matches!(args[0], Expr::Call(..))
+                                && let Expr::Lambda(l) = arg
+                                && (l.params.is_empty()
+                                        && (index == 1 || index == 2 && args.len() == 3 && matches!(args[1], Expr::Null))
+                                    || index + 1 == args.len() && !l.params.is_empty()
+                                        && method.flags & VARARGS == 0
+                                        && infer::dependent_callback_input(self, method, receiver_type, &args[..index]))
+                            {
+                                return infer::driver_argument_target(
+                                    self, method, receiver_type, args, target, index,
+                                ).or_else(|| infer::supplier_target(self, method, receiver_type, args, target));
+                            }
+                            infer::proper_callback_target(self, method, receiver_type, args, target, &actual)
+                        }).or_else(|| infer_target(None))
+                    }
+                    CallContext::Infer if index == 2 => {
+                        infer::inferred_parent_target(self, method, receiver_type, args)
+                            .or_else(joint_target).or_else(|| infer_target(None))
                     }
                     _ => joint_target().or_else(|| infer_target(None)),
                 }
@@ -3340,6 +3438,22 @@ impl<'a> Context<'a, '_> {
                 )
             });
         let param = recovered.as_ref().unwrap_or(param);
+        if matches!(check, ArgumentCheck::Invocation { .. })
+            && args.len() == 1
+            && !self.probing_types
+            && (self.pool.emitting || self.diagnostics.is_some())
+            && self.classes.missing_type(param)
+            && let [method] = &*methods
+            && !method.generic() && method.flags & VARARGS == 0 && method.name != "<init>"
+            && let Some(pos) = offset
+            // Overload pruning may already have discarded another viable
+            // descriptor, e.g. when the alternative is a varargs method.
+            && self.lookup_candidates(owner, receiver_type, &method.name, Some(1))
+                .is_ok_and(|all| all.len() == 1)
+            && self.report_missing_functional_target(method, param, arg, pos)?
+        {
+            return Ok(TypedArgument::Abort);
+        }
         Ok(TypedArgument::Type(
             if deferred && matches!(check, ArgumentCheck::Applicability) {
                 let compatible = match arg {
@@ -3369,7 +3483,33 @@ impl<'a> Context<'a, '_> {
                 }
                 param.clone()
             } else {
-                match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
+                let attempt = if self.pool.emitting && matches!(index, 1 | 2) && index + 1 == args.len()
+                    && let Expr::Lambda(l) = arg
+                    && let [method] = &*methods
+                    && let Some(site) = infer::fresh_array_site(self, method, receiver_type, args)
+                {
+                    self.lambda_with_array(l, param, true, Some(site)).map(|_| param.clone())
+                } else {
+                    self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)
+                };
+                if (attempt.is_err() || self.diagnostic_count() > first_error)
+                    // Multiple arguments or an enclosing call can contribute
+                    // an independent error. Keep their normal recovery.
+                    && !self.probing_types && args.len() == 1
+                    && let [method] = &*methods
+                    && method.generic() && !method.fixed_parameters && method.flags & VARARGS == 0
+                    // An incompatible invocation target can force an earlier
+                    // failure while resolving the method's result bounds.
+                    && (invocation_target.is_none_or(|t| infer::is_object(t) || *t == Type::Void)
+                        || !infer::generic_result_signature(method.binary_signature.as_deref()))
+                    && let Expr::Lambda(lambda) = arg
+                    && !lambda.params.is_empty() && lambda.explicit_types.is_empty()
+                    && let [Some(paren)] = self.call_parens.as_slice()
+                    && self.report_returned_reference(method, lambda, param, first_error, *paren)
+                {
+                    return Ok(TypedArgument::Abort);
+                }
+                match attempt {
                     Ok(ty) => ty,
                     Err(error) => {
                         // A failed exact reference may be a consequence of rejecting
@@ -3693,7 +3833,12 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 if specialized {
-                    if accepts(element) {
+                    // Once fixed arity has failed, a standalone probe can lose
+                    // the Object target needed to type a nested callback.
+                    let object_branch = methods.len() == 1 && !m.generic() && infer::is_object(element)
+                        && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                        && self.has_nested_callback(arg);
+                    if object_branch || accepts(element) {
                         return Some((**element).clone());
                     }
                     if m.fixed_parameters || !infer::functional_branch(arg) {
@@ -3711,6 +3856,9 @@ impl<'a> Context<'a, '_> {
             }
             // Trailing variable-arity arguments take the element type.
             let (param, declared) = match (m.params.get(index), m.method.params.get(index)) {
+                (Some(Type::Array(param, _)), Some((_, Type::Array(declared, _))))
+                    if m.flags & VARARGS != 0 && index + 1 == m.params.len()
+                        && args.len() > m.params.len() => (&**param, &**declared),
                 (Some(param), Some((_, declared))) => (param, declared),
                 _ if m.flags & VARARGS != 0 => match (m.params.last(), m.method.params.last()) {
                     (Some(Type::Array(param, _)), Some((_, Type::Array(declared, _)))) => {
@@ -3797,7 +3945,9 @@ impl<'a> Context<'a, '_> {
                     || matches!(t, Type::Object(name) if name != "java/lang/Object"
                         // Object can still trigger eager inference when sibling
                         // arguments supply different parameterizations (JLS 18.5.2.1).
-                        || !m.generic() && (infer::independent_callback_result(self, arg)
+                        || !m.generic() && (infer::independent_callback_result(self, arg, m.class_fallback)
+                            || methods.len() == 1 && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                && self.has_nested_callback(arg)
                             || matches!(arg, Expr::Call(_, _, inner, None, _)
                                 if inner.len() > 1 && inner.iter().any(|n| self.has_nested_callback(n))))
                         || (infer::functional_branch(arg) && m.inferred_parameter(index))
@@ -3965,21 +4115,39 @@ impl<'a> Context<'a, '_> {
                 && methods.iter().any(|m| m.inferred_parameter(index));
             let before = self.diagnostic_count();
             let outer = std::mem::replace(&mut self.argument_selector, offset);
+            let fixed = std::mem::replace(
+                &mut self.fixed_generic_argument,
+                !self.own_result && selected.is_some_and(|m| m.generic()),
+            );
+            let previous = self.array_target;
+            self.array_target = ArrayTarget::for_argument(target, arg, methods);
+            if self.array_target == ArrayTarget::Dependent && index == 0
+                && let [method] = &*methods
+                && infer::independent_array_parameter(self, receiver_type, method, args)
+            {
+                self.array_target = ArrayTarget::Fixed;
+            }
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            self.array_target = previous;
             self.argument_selector = outer;
+            self.fixed_generic_argument = fixed;
             self.own_result = false;
             // A deferred callback can fail against a fixed parameter even
             // when the standalone argument type happens to fit it.
             let forced_error = matches!(arg, Expr::Call(_, _, _, None, Some(site))
                 if self.forced_target_errors.contains(&site.arguments));
-            // Only retry failures from expect() against a still-generic
-            // target. Keep unrelated errors from the other conditional arm.
-            let generic_mismatch = typed.as_ref().is_err_and(|error| {
-                error.strip_prefix("expected ")
-                    .and_then(|types| types.split_once(", found "))
-                    .is_some_and(|(wanted, _)| crate::signature::names_variable(wanted))
+            // Keep unrelated failures from the other conditional arm. For
+            // a direct callback argument, expect() can already name the
+            // chosen overload's parameter when a nested call fails.
+            let result_mismatch = typed.as_ref().is_err_and(|error| {
+                expected_signature(error).is_some_and(|expected| {
+                    crate::signature::names_variable(expected)
+                        || self.diagnostics.is_none()
+                            && matches!(arg, Expr::Call(_, _, _, None, _))
+                            && expected == target.signature()
+                })
             });
-            if (generic_mismatch || forced_error)
+            if (result_mismatch || forced_error)
                 && self.diagnostic_count() == before
                 && let Some(method) = selected.filter(|m| !m.generic() || m.fixed_parameters)
                 && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
@@ -4101,8 +4269,8 @@ impl<'a> Context<'a, '_> {
                                 | BodyError::TargetMismatch { .. }
                         ))
                     })
-                    && let Some(infer::InvocationFailure::Target(reason)) =
-                        infer::invocation_failure(self, method, receiver_type, args, t, false)
+                    && let Some(infer::InvocationIssue::Target(reason)) =
+                        infer::invocation_issue(self, method, receiver_type, args, t, false)
                     && reason.starts_with("(compiler.misc.incompatible.")
                     && let Some(&Some(paren)) = self.call_parens.last()
                     && let Some(diagnostics) = self.diagnostics.as_deref_mut()
@@ -4313,35 +4481,131 @@ impl<'a> Context<'a, '_> {
             _ => args,
         };
         if let [method] = &*methods
-            && self.report_fixed_varargs_failure(method, receiver.ty(), original)?
+            && (self.branch_call_errors.is_some() || self.diagnostics.is_some()
+                || self.pool.emitting && !self.probing_types)
+            && let Some(at) = offset
+            && self.report_array_conflict(owner, receiver, method, original, at)?
         {
             return Ok(None);
         }
-        let selected = self.select_at(owner, receiver, methods, args, context, offset, check)?;
+        if let [method] = &*methods
+            && self.report_callback_bounds_failure(method, receiver.ty(), original, context)?
+        {
+            return Ok(None);
+        }
+        if self.pool.emitting && !self.probing_types
+            && matches!(original, [Expr::Call(..)])
+            && self.fixed_input_branch(owner, receiver, methods, original)?
+        {
+            return Ok(None);
+        }
+        if self.pool.emitting && !self.probing_types
+            && let [arg @ Expr::Call(_, _, inner, None, Some(_))] = original
+            && matches!(inner.as_slice(), [Expr::Call(_, _, args, None, _)] if matches!(args.as_slice(), [Expr::Call(..) | Expr::Null, _, Expr::Lambda(_)]))
+            && self.report_identity_argument(owner, receiver, methods, arg, offset)?
+        {
+            return Ok(None);
+        }
+        if self.pool.emitting && !self.probing_types
+            && self.report_linked_argument(owner, receiver, methods, original, diagnostics::LinkedCheck::Input)?
+        {
+            return Ok(None);
+        }
+        if self.pool.emitting && !self.probing_types
+            && let [method] = &*methods
+            && (self.report_chain_target_failure(owner, receiver, method, original, context, offset)?
+                || self.report_supplier_failure(owner, receiver, method, original, offset)?)
+        {
+            return Ok(None);
+        }
+        // An unresolved parameter can fall through to the signature
+        // mismatch in expect. Keep any earlier, more specific diagnostic.
+        let before = self.diagnostic_count();
+        let plain = self.classes.plain_attr.borrow().len();
+        let previous = self.generic_overload;
+        // An unbounded fallback beside a fixed overload imposes no additional
+        // constraint on this branch when its result is independent.
+        self.generic_overload = self.has_generic_overload(methods)
+            && !(methods.len() == 2 && self.generic_branch_target(methods, args)
+                .is_some_and(|(_, bound)| infer::is_object(&bound)));
+        // A further enclosing generic invocation introduces its own
+        // bounds. Forward the target only at the direct callback site.
+        let callback = self.factory_callback_site;
+        if self.generic_overload && !previous && !self.generic_arguments && !self.top_level_call()
+            && let [Expr::Call(_, _, inner, None, Some(site))] = args
+            && matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
+            && infer::array_identity_pair(self, receiver.ty(), methods, args)
+        {
+            self.factory_callback_site = Some(site.arguments);
+        }
+        let free_callback = self.free_callback_site;
+        self.record_free_callback(receiver.ty(), methods, args);
+        self.record_factory_callback(methods, args);
+        let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
+        self.free_callback_site = free_callback;
+        self.factory_callback_site = callback;
+        self.generic_overload = previous;
+        if selected.as_ref().is_err_and(|error| {
+            expected_signature(error).is_some_and(|ty| ty.starts_with('T') && crate::signature::names_variable(ty))
+        }) && self.pool.emitting && !self.probing_types && self.diagnostic_count() == before
+            && (self.diagnostics.is_some() || self.classes.plain_failure.borrow().is_none())
+        {
+            let reported = self.diagnostics.is_none() && self.classes.plain_attr.borrow().len() > plain;
+            if self.argument_selector.is_none()
+                && let [method] = &*methods
+                && let CallContext::Target(target) = context
+                && let Some(paren) = self.call_parens.last().copied().flatten()
+                && let Some(Err(conflict)) = infer::linked_callback_target(self, method, receiver.ty(), args, target)
+            {
+                if self.diagnostics.is_some() {
+                    self.case_error(paren, BodyError::Inference(conflict.raw(self.classes, target), String::new()))?;
+                } else if !reported {
+                    let message = conflict.plain(self.classes, target, method.owner, self.lambda_site.is_some());
+                    self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+                }
+                return Ok(None);
+            }
+            let check = diagnostics::LinkedCheck::Result { reported };
+            if self.report_linked_argument(owner, receiver, methods, original, check)? {
+                return Ok(None);
+            }
+        }
+        let selected = selected?;
         Ok(selected.map(|call| call.attach(methods)))
     }
 
-    // A varargs declaration can apply in fixed arity before deferred
-    // lambda results are checked (JLS 15.12.2.2, 18.5.2.2). A failure at
-    // that point does not make the expanded invocation available.
-    fn report_fixed_varargs_failure(
+    fn report_callback_bounds_failure(
         &mut self,
         method: &Candidate<'a>,
         receiver: Option<&Type>,
         args: &[Expr],
+        context: CallContext,
     ) -> Result<bool> {
-        if method.flags & VARARGS != 0
+        if !self.pool.emitting || self.probing_types || !method.generic() {
+            return Ok(false);
+        }
+        let Some(paren) = self.call_parens.last().copied().flatten() else { return Ok(false) };
+        // A varargs declaration can apply in fixed arity before deferred
+        // lambda results are checked (JLS 15.12.2.2, 18.5.2.2). A failure at
+        // that point does not make the expanded invocation available.
+        let fixed = method.flags & VARARGS != 0
             && args.len() == method.method.params.len()
-            && self.pool.emitting
-            && !self.probing_types
-            && let Some((last, prefix)) = args.split_last()
-            && self.has_nested_callback(last)
-            && !prefix.iter().any(|arg| infer::poly(arg) || self.has_nested_callback(arg))
-            && let Some(paren) = self.call_parens.last().copied().flatten()
-            && let Some((reason, plain)) = infer::callback_failure(
-                self, method, receiver, args, infer::CallbackCheck::FixedArity,
-            )
-        {
+            && args.split_last().is_some_and(|(last, prefix)| {
+                self.has_nested_callback(last)
+                    && !prefix.iter().any(|arg| infer::poly(arg) || self.has_nested_callback(arg))
+            });
+        let check = if fixed {
+            infer::CallbackCheck::FixedArity
+        } else if args.iter().any(|arg| self.has_nested_callback(arg)) {
+            match context {
+                CallContext::Target(t) if infer::is_object(t) => infer::CallbackCheck::StandaloneResult,
+                CallContext::LocalInitializer | CallContext::Discard => infer::CallbackCheck::StandaloneResult,
+                _ => infer::CallbackCheck::NestedResult,
+            }
+        } else {
+            return Ok(false);
+        };
+        if let Some((reason, plain)) = infer::callback_failure(self, method, receiver, args, check) {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(plain) = plain {
                 let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
@@ -4352,6 +4616,30 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub(super) fn record_factory_callback(&mut self, methods: &[Candidate<'_>], args: &[Expr]) {
+        // With an Object fallback, selection can leave the callback's
+        // return type open. A single fixed parameter instead constrains
+        // it immediately. Only an unbounded identity preserves that choice.
+        if let [input] = args
+            && methods.len() == 2
+            && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0
+                && matches!(m.params.as_slice(), [t] if t.reference()))
+            && methods.iter().any(|m| infer::is_object(&m.params[0]))
+            && let Some(arg @ Expr::Call(_, _, inner, None, Some(site))) = infer::unscoped_callback_argument(input)
+        {
+            match inner.as_slice() {
+                [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)] =>
+                    self.factory_callback_site = Some(site.arguments),
+                [Expr::Call(_, _, nested, None, Some(call))]
+                    if matches!(input, Expr::Call(..))
+                        && matches!(nested.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)])
+                        && infer::identity_method(self, arg) =>
+                    self.factory_callback_site = Some(call.arguments),
+                _ => {}
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4378,7 +4666,7 @@ impl<'a> Context<'a, '_> {
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
             if ambiguous.is_none()
-                && self.report_fixed_varargs_failure(&methods[index], receiver_type, args)?
+                && self.report_callback_bounds_failure(&methods[index], receiver_type, args, context)?
             {
                 return Ok(None);
             }
@@ -4611,25 +4899,29 @@ impl<'a> Context<'a, '_> {
         }
         if let [method] = &*methods
             && let Some(paren) = self.call_parens.last().copied().flatten()
-            && self.diagnostics.is_some()
-            && let Some(reason) = infer::check_phase_mismatch(
+            && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
+            && let Some((reason, plain)) = infer::check_phase_mismatch(
                 self,
                 method,
                 receiver_type,
                 args,
+                actual,
                 match context {
                     CallContext::Target(t) => Some(t),
                     _ => None,
                 },
             )
             .or_else(|| {
-                infer::unsolvable_callbacks(self, method, receiver_type, args).map(|(raw, _)| raw)
+                self.diagnostics.as_ref()?;
+                infer::unsolvable_callbacks(self, method, receiver_type, args).map(|(raw, _)| (raw, None))
             })
         {
-            self.case_error(
-                paren,
-                BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
-            )?;
+            let raw = || format!("compiler.err.prob.found.req: {reason}");
+            if let Some(message) = plain {
+                self.classes.plain_attr_error(paren, message, raw);
+            } else {
+                self.case_error(paren, BodyError::Invocation(raw()))?;
+            }
             return Ok(None);
         }
         if self.report_inapplicable(
@@ -4948,13 +5240,19 @@ impl<'a> Context<'a, '_> {
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
                     Some(reason) => {
+                        // A saved branch value no longer contains the nested calls
+                        // that contributed bounds to the invocation.
+                        let source = match check {
+                            ArgumentCheck::Invocation { originals: Some(source), .. } => source,
+                            _ => args,
+                        };
                         if selected.forced_target_error
                             && !self.probing_types
                             && self.pool.emitting
                             && self.diagnostics.is_none()
                             && let CallContext::Target(target) = context
                             && let Some((message, lifted)) =
-                                infer::plain_intersection_failure(self, selected, receiver_type, args, target)
+                                infer::plain_target_failure(self, selected, receiver_type, source, target)
                         {
                             let outer = if lifted { Some(paren) } else { self.argument_selector };
                             let position = if offset.is_some() && offset == self.argument_call
@@ -4987,13 +5285,7 @@ impl<'a> Context<'a, '_> {
                                     self,
                                     selected,
                                     receiver_type,
-                                    match check {
-                                        ArgumentCheck::Invocation {
-                                            originals: Some(source),
-                                            ..
-                                        } => source,
-                                        _ => args,
-                                    },
+                                    source,
                                     target,
                                     infer::InvocationPhase::Selected { expanded: expand },
                                 )
@@ -5092,7 +5384,11 @@ impl<'a> Context<'a, '_> {
                 None
             } else {
                 infer::from_arguments_in(
-                    self.classes,
+                    self,
+                    match check {
+                        ArgumentCheck::Invocation { originals: Some(originals), .. } => originals,
+                        _ => args,
+                    },
                     method.owner,
                     receiver_type,
                     method,
@@ -5188,7 +5484,7 @@ impl<'a> Context<'a, '_> {
                             Some(reason)
                         }
                     } else {
-                        match infer::invocation_failure(
+                        match infer::invocation_issue(
                             self,
                             method,
                             receiver_type,
@@ -5200,9 +5496,19 @@ impl<'a> Context<'a, '_> {
                                 && self.call_parens.last() == Some(&self.nested_argument_reason)
                                 && target.contains_variable(&|_| true),
                         ) {
-                            Some(infer::InvocationFailure::Target(reason)) => Some(reason),
+                            Some(infer::InvocationIssue::Unchecked(deferred)) => {
+                                let mut types = actual.to_vec();
+                                for (i, t) in deferred {
+                                    if let Some(ty) = types.get_mut(i) {
+                                        *ty = t;
+                                    }
+                                }
+                                method.unchecked_target = Some(types.into_boxed_slice());
+                                None
+                            }
+                            Some(infer::InvocationIssue::Target(reason)) => Some(reason),
                             // Argument typing checks a branch only against the erased formal.
-                            Some(infer::InvocationFailure::Inapplicable(rejection))
+                            Some(infer::InvocationIssue::Inapplicable(rejection))
                                 if rejection.unsolvable
                                     || args.iter().any(|arg| {
                                         matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
@@ -5523,6 +5829,81 @@ impl<'a> Context<'a, '_> {
         Ok(ControlFlow::Continue(()))
     }
 
+    // For <W extends I> R pick(W), where R is independent of W, the
+    // bound I suffices to type the branch once the generic overload
+    // wins. A fixed pick(I) would impose I during applicability instead.
+    // For <W> R pick(W) beside one fixed overload, Object plays the same role
+    // if the callback can be checked independently of W.
+    fn generic_branch_target(
+        &self,
+        methods: &[Candidate<'_>],
+        args: &[Expr],
+    ) -> Option<(usize, Type)> {
+        let [arg @ (Expr::Conditional(..) | Expr::Switch(_))] = args else { return None; };
+        let mut selected = None;
+        let mut fallback = false;
+        let mut fixed = None;
+        for (index, m) in methods.iter().enumerate() {
+            let [param] = m.params.as_slice() else { return None; };
+            if !m.generic() {
+                fixed = Some((m, param));
+                if infer::is_object(param) {
+                    fallback = true;
+                } else if !matches!(param, Type::Array(..))
+                    && !(methods.len() == 2 && matches!(param, Type::Object(_) | Type::Parameterized(..)))
+                {
+                    return None;
+                }
+                continue;
+            }
+            let Type::Variable(var, bound) = param else { return None; };
+            let (vars, _) = crate::signature::formals(m.binary_signature.as_deref()?)?;
+            if !matches!(vars.as_slice(), [(v, bounds)] if *v == &**var && bounds.len() == 1) {
+                return None;
+            }
+            let Type::Object(name) = &**bound else { return None; };
+            if selected.is_some() || m.fixed_parameters || m.flags & VARARGS != 0
+                || m.result.contains_variable(&|_| true)
+                || !infer::is_object(bound) && !infer::plain_interface_target(self, name)
+            {
+                return None;
+            }
+            selected = Some((index, (**bound).clone()));
+        }
+        selected.filter(|(_, bound)| {
+            if infer::is_object(bound) {
+                methods.len() == 2 && !fallback && fixed.is_some_and(|(m, param)| {
+                    m.flags & VARARGS == 0
+                        && infer::unbounded_callback_branch(self, arg, matches!(param, Type::Array(..)))
+                })
+            } else {
+                fallback && infer::independent_callback_result(self, arg, false)
+            }
+        })
+    }
+
+    // With exactly one fixed overload beside Object, eliminating that
+    // candidate leaves a known target. Some dependent chains also need
+    // a class bound, since an interface may form a valid intersection.
+    fn branch_pair(&self, methods: &[Candidate<'_>], args: &[Expr]) -> infer::BranchPair {
+        use infer::BranchPair;
+        if !matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            || methods.len() != 2 || methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0)
+        {
+            return BranchPair::None;
+        }
+        let ([a], [b]) = (methods[0].params.as_slice(), methods[1].params.as_slice())
+            else { return BranchPair::None };
+        let target = if infer::is_object(a) { b } else if infer::is_object(b) { a }
+            else { return BranchPair::None };
+        match target {
+            Type::Object(name) if !infer::is_object(target)
+                && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0) => BranchPair::Class,
+            Type::Object(_) | Type::Parameterized(..) | Type::Array(..) => BranchPair::Other,
+            _ => BranchPair::None,
+        }
+    }
+
     /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
     fn select_preselected_overload(
         &mut self,
@@ -5568,6 +5949,21 @@ impl<'a> Context<'a, '_> {
             self.preselected_overloads = Some((offset, listed, chosen));
         }
         let reported = self.diagnostic_count();
+        // During argument typing only the selected descriptor is visible.
+        // Retain whether a class bound ruled out the other overload.
+        let class_fallback = applicable.len() == 1
+            && matches!(methods[index].params.as_slice(), [t] if infer::is_object(t))
+            && matches!(self.branch_pair(methods, args), infer::BranchPair::Class);
+        let saved = if ambiguous.is_none() && methods[index].generic()
+            && let Some((i, bound)) = self.generic_branch_target(methods, args)
+            && i == index
+        {
+            let old = methods[index].clone();
+            methods[index].fixed_parameters = true;
+            methods[index].params[0] = bound;
+            Some(old)
+        } else { None };
+        let previous = std::mem::replace(&mut methods[index].class_fallback, class_fallback);
         let selected = self.select_at(
             owner,
             receiver,
@@ -5577,6 +5973,116 @@ impl<'a> Context<'a, '_> {
             offset,
             check,
         );
+        methods[index].class_fallback = previous;
+        if !matches!(selected, Ok(Some(_))) && let Some(m) = saved {
+            methods[index] = m;
+        }
+        // A branch inside a nested invocation can fail against the selected
+        // wildcard before its saved arguments are typed. Retrying with Object
+        // would either hide the lifted bound failure or report the arm twice.
+        if (self.branch_call_errors.is_some() || self.diagnostic_count() > reported)
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && target.direct_wildcard().is_some()
+            && let [Expr::Call(base, name, inner, None, Some(site))] = args
+            && inner.iter().any(Expr::branches)
+        {
+            if self.forced_target_errors.contains(&site.arguments)
+                && let Some((reason, _)) = self.target_errors.get(&site.arguments)
+                && reason.starts_with("(compiler.misc.inferred.do.not.conform.to.upper.bounds:")
+                && let Some(errors) = self.diagnostics.as_deref_mut()
+                && let Some([outer, arms @ ..]) = errors.get(reported..)
+                && matches!(&outer.kind, BodyError::Invocation(text) if text.contains(reason))
+                && !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    // Only suppress a second report of the same bound failure on
+                    // a direct branch result. Keep errors in its arguments.
+                    let BodyError::TargetMismatch { reason: nested, .. } = &arm.kind else { return false };
+                    let Some((failure, _)) = reason.split_once(',') else { return false };
+                    nested.contains(failure) && inner.iter().any(|arg| {
+                        arg.branches() && !specificity::all_results(arg, &mut |part| {
+                            !matches!(part, Expr::Call(_, _, _, None, Some(call)) if call.arguments == arm.offset)
+                        })
+                    })
+                })
+            {
+                errors.truncate(reported + 1);
+                return Ok(ControlFlow::Break(None));
+            }
+            if self.branch_call_errors.as_ref().is_some_and(Vec::is_empty)
+                && let Some((ty, choices)) = infer::invoked_methods(self, base.as_deref(), name, inner)
+                && let [nested] = choices.as_slice()
+                && let Some((message, true)) = infer::plain_target_failure(self, nested, ty.as_ref(), inner, target)
+            {
+                self.plain_call_error(site.arguments, message, "compiler.err.prob.found.req")?;
+                return Ok(ControlFlow::Break(None));
+            }
+        }
+        // Standalone argument types can make a wider overload look viable
+        // after the selected target has already rejected a callback result.
+        if (!matches!(selected, Ok(Some(_))) || self.diagnostic_count() > reported)
+            && (self.diagnostics.is_some() || self.branch_call_errors.is_some()
+                || self.pool.emitting && !self.probing_types)
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && let [arg] = args
+            && target.reference()
+            && match arg {
+                Expr::Conditional(..) | Expr::Switch(_) => self.has_nested_callback(arg),
+                Expr::Call(_, _, inner, None, _) => inner.iter().any(|a| {
+                    matches!(a, Expr::Lambda(l) if l.params.is_empty()
+                        && specificity::lambda_results(l).into_iter().any(infer::has_implicit_call_result))
+                }),
+                _ => false,
+            }
+            && self.report_nested_callback_bounds(owner, receiver, &methods[index], args, 0, target, reported)?
+        {
+            return Ok(ControlFlow::Break(None));
+        }
+        // A fresh variable in the diagnostic can hide the descriptor chosen
+        // by overload selection. Check the result against that descriptor
+        // before falling back to standalone argument types.
+        if let Err(err) = &selected
+            && self.pool.emitting && !self.probing_types && self.diagnostics.is_none()
+            && self.classes.plain_failure.borrow().is_none()
+            && ambiguous.is_none() && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && expected_signature(err)
+                .and_then(|ty| ty.strip_prefix('T'))
+                .is_some_and(|s| s.starts_with(crate::syntax::FRESH_VARIABLE))
+            && let [arg @ Expr::Call(_, _, _, None, Some(site))] = args
+            && let Some(message) = infer::fresh_callback_error(self, arg, target)
+        {
+            self.plain_call_error(site.arguments, message, "compiler.err.prob.found.req")?;
+            return Ok(ControlFlow::Break(None));
+        }
+        // A direct lambda in a generic argument may become incompatible only
+        // during invocation typing. When this has already been reported on
+        // the chosen overload, typing standalone arguments would discard it.
+        if matches!(selected, Ok(None))
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && target.reference()
+            && let [arg @ Expr::Call(_, _, inner, None, _)] = args
+            && inner.iter().any(|arg| matches!(arg, Expr::Lambda(_)))
+            && let Some([error]) = self.diagnostics.as_deref().and_then(|d| d.get(reported..))
+            && matches!(error.kind, BodyError::Invocation(_))
+            && self.call_parens.last() == Some(&Some(error.offset))
+        {
+            if let Some(failure) = infer::selected_callback_mismatch(self, arg, target) {
+                self.report_nested_argument_error(
+                    owner, receiver, &methods[index], args, 0, target, reported, Some(failure),
+                )?;
+            }
+            return Ok(ControlFlow::Break(None));
+        }
         // A nested callback may fail once the enclosing invocation
         // receives the selected overload's target. Retrying with standalone
         // argument types would silently select a less specific overload.
@@ -5716,11 +6222,62 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
     ) -> Result<Option<(usize, Vec<usize>, Option<(usize, usize)>)>> {
         use infer::Phase;
+        // A generic sibling can still change the target of a branch.
+        // Check its fresh bounds here only for a fixed overload set.
+        let branch = match args {
+            [Expr::Conditional(..) | Expr::Switch(_)] => methods.iter().all(|m| !m.generic()),
+            [Expr::Call(_, _, inner, None, _)] if matches!(inner.last(), Some(Expr::Lambda(_))) => {
+                methods.len() == 2
+                    && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0)
+                    && methods.iter().any(|m| matches!(m.params.as_slice(), [p] if infer::is_object(p)))
+            }
+            [call @ Expr::Call(..)] => infer::identity_overloads(self, methods, call),
+            _ => false,
+        };
+        let resolution = if branch {
+            infer::Resolution::FixedBranch(self.branch_pair(methods, args))
+        } else { infer::Resolution::Method };
+        // The generic sibling and its bound are the same in every phase.
+        let object_bound = std::cell::LazyCell::new(|| {
+            self.generic_branch_target(methods, args).map(|(_, bound)| infer::is_object(&bound))
+        });
+        let free_result = std::cell::LazyCell::new(|| {
+            methods.iter().any(|m| m.generic()) && infer::free_result_argument(self, args)
+                .is_some_and(|arg| infer::free_result_overload(self, receiver, methods, arg))
+        });
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
-                match infer::applicable(self, method, receiver, args, phase) {
+                // The fixed candidate contributes its bounds during applicability.
+                // Only arrays can also compete with a bounded generic sibling here.
+                let array = matches!(method.params.as_slice(), [Type::Array(..)]);
+                let resolution = if !method.generic()
+                    && array && infer::array_identity_pair(self, receiver, methods, args)
+                {
+                    infer::Resolution::ArrayIdentity
+                } else if !method.generic()
+                    && (method.flags & VARARGS == 0 || !matches!(phase, Phase::Varargs))
+                    && matches!(method.params.as_slice(), [p] if p.reference() && !infer::is_object(p))
+                    && *free_result
+                {
+                    infer::Resolution::FreeResult
+                } else if !branch && (array
+                    || methods.len() == 2 && !method.generic()
+                        && matches!(method.params.as_slice(), [Type::Object(_) | Type::Parameterized(..)]))
+                    && let Some(object) = *object_bound
+                    && (array || object)
+                {
+                    infer::Resolution::FixedBranch(if object {
+                        infer::BranchPair::Other
+                    } else { infer::BranchPair::None })
+                } else { resolution };
+                match infer::candidate_applicable(self, method, receiver, args, phase, resolution) {
                     Some(true) => applicable.push(i),
+                    Some(false) if phase == Phase::Strict && method.generic()
+                        && infer::dependent_identity_argument(self, receiver, methods, args) =>
+                    {
+                        applicable.push(i);
+                    }
                     Some(false) => {}
                     None => {
                         if infer::debug() {
@@ -6107,6 +6664,7 @@ impl<'a> Context<'a, '_> {
             } else if let (Type::Object(from), Type::Object(to)) = (ty.erased(), param.erased())
                 // `convert` casts an intersection itself.
                 && ty.intersection_bounds().is_none()
+                && !self.classes.missing_type(ty)
                 && !self.classes.is_subtype(&from, &to)?
             {
                 // Like javac's `TransTypes.translateArgs`, coerce to the erased instantiated type.
@@ -6123,6 +6681,25 @@ impl<'a> Context<'a, '_> {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);
+            let allocated = if let Some(site) = self.fresh_array_site
+                && self.call_parens.last() == Some(&Some(site.get()))
+                && let Some((_, declared @ Type::Array(..))) = method.method.params.last()
+            {
+                // Erase the fresh variable, retaining the declared
+                // dimensions of X[]... and higher-rank varargs.
+                let mut rank = 0;
+                let mut formal = declared;
+                while let Type::Array(component, _) = formal {
+                    rank += 1;
+                    formal = component;
+                }
+                Some(Type::Object("java/lang/Object".into()).array_of(rank))
+            } else if let Some((_, formal)) = method.method.params.last() {
+                self.varargs_intersection_array(array, formal)?
+            } else {
+                None
+            };
+            let array = allocated.as_ref().unwrap_or(array);
             self.code.new_array(&array.descriptor(), self.pool)?;
             for (i, (arg, ty)) in args.enumerate() {
                 self.code.op(0x59, 1);
@@ -6147,6 +6724,50 @@ impl<'a> Context<'a, '_> {
             self.code.release(self.code.held_count() - held);
         }
         Ok(())
+    }
+
+    // A variable-first intersection erases to Object, but a class bound on X
+    // can require Number[] (or Number[][] for X[]...). Use the same array
+    // for allocation and stack maps. A factory supplying the callback
+    // input keeps its declared interface erasure even when an outer call
+    // forwards the result. Lambda results can still erase to Object.
+    fn varargs_intersection_array(
+        &self,
+        mut actual: &Type,
+        mut formal: &Type,
+    ) -> Result<Option<Type>> {
+        let mut rank = 0;
+        while let (Type::Array(a, _), Type::Array(f, _)) = (actual, formal) {
+            actual = a;
+            formal = f;
+            rank += 1;
+        }
+        if actual.variable_first()
+            && let Type::Object(name) = formal.erased()
+            && name != "java/lang/Object"
+            && let Some(class) = self.classes.find(&name)?
+            && (class.flags & INTERFACE == 0 || self.callback_input_site
+                .is_some_and(|site| self.call_parens.last() == Some(&Some(site.get()))))
+        {
+            let bound = if class.flags & INTERFACE != 0
+                && let Some(bounds) = formal.intersection_bounds()
+                && bounds.len() > 1
+            {
+                let mut ordered = bounds.to_vec();
+                types::order_intersection(self.classes, &mut ordered);
+                ordered[0].erased()
+            } else {
+                Type::Object(name)
+            };
+            let first = actual.intersection_bounds().unwrap()[0].erased();
+            let component = if types::assignable(self.classes, &first, &bound)? {
+                first
+            } else {
+                bound
+            };
+            return Ok(Some(component.array_of(rank)));
+        }
+        Ok(None)
     }
 }
 

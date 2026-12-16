@@ -1606,3 +1606,30 @@ fn case_lambda_cannot_read_a_bypassed_constant_initializer() {
             }
         }"#)], &[]);
 }
+
+#[test]
+fn failed_pattern_switch_arguments_discard_their_local_ranges_on_retry() {
+    let work = Workspace::new("switch-retry-ranges");
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T tail(T a, Function<String,T>... fs) { return a; }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Comparable<?> o) { return "Comparable"; }
+    static String test(Object o) {
+        return pick(switch (o) {
+            case Integer i -> 1;
+            case String s -> 2;
+            default -> tail(value(), s -> "s");
+        });
+    }
+}
+"#;
+    fs::write(work.0.join("Test.java"), source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics", "-g"][..]] {
+        for mut compiler in [jdk("javac"), ravac()] {
+            let output = compiler.current_dir(&work.0).args(flags).arg("Test.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}

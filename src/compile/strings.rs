@@ -862,7 +862,7 @@ impl Context<'_, '_> {
         for (expr, site) in terms {
             let stacked = expr.branches();
             if call.slots > MAX_CONCAT_SLOTS - 2 || call.recipe.len() >= RECIPE_LIMIT {
-                let result = call.result.clone();
+                let result = call.result.take();
                 std::mem::take(&mut call).emit(self)?;
                 call.result = result;
                 call.argument(&string);

@@ -1037,14 +1037,23 @@ pub fn compile_shared<'a>(
     if invalid_declaration {
         return Ok(None);
     }
-    for offset in cyclic_constructor_sites(&delegates) {
-        let Some(errors) = diagnostics.as_deref_mut() else {
-            return Err(msg!("compiler.err.recursive.ctor.invocation"));
-        };
-        errors.push(BodyDiagnostic {
+    let cycles = cyclic_constructor_sites(&delegates);
+    if let Some(errors) = diagnostics.as_deref_mut() {
+        errors.extend(cycles.into_iter().map(|offset| BodyDiagnostic {
             offset: offset.unwrap_or_default(),
             kind: BodyError::MethodDeclaration("compiler.err.recursive.ctor.invocation".into()),
-        });
+        }));
+    } else if !cycles.is_empty() {
+        const KEY: &str = "compiler.err.recursive.ctor.invocation";
+        // Check cyclic delegation after attributing all members. Give every
+        // cycle the same order so the constructor traversal determines which
+        // one is reported first, but keep the position of its closing call.
+        for offset in cycles {
+            let order = class.hierarchy_sites.as_ref().map_or(offset.unwrap_or_default(), |s| s.end);
+            let message = classes.diagnostic_message(msg!(KEY), || KEY.into());
+            classes.plain_attr.borrow_mut().push((order, offset, message));
+        }
+        return Ok(None);
     }
     if pool.invalid_parameters
         || !classes

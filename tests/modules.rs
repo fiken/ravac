@@ -1609,6 +1609,58 @@ fn openjdk_unresolved_export_targets_follow_options_lint() {
 }
 
 #[test]
+fn hidden_source_has_its_own_members_without_replacing_system_class() {
+    let w = Workspace::new("hidden-system-class");
+    write(&w.0, "Object.java", r#"package java.lang;
+public class Object {
+    public Class<?> getClass() { return null; }
+    void f() {
+        Exception a = getClass();
+        Exception b = this.getClass();
+        super.hashCode();
+    }
+}"#);
+    let errors = rejected(&w, "root", &["Object.java"]);
+    assert_eq!(errors.matches("compiler.err.prob.found.req").count(), 2);
+    assert!(errors.contains("compiler.err.cant.resolve.location: kindname.variable, super"));
+
+    write(&w.0, "dup/Object.java", "package java.lang; public class Object {}");
+    let errors = rejected(&w, "duplicate", &["Object.java", "dup/Object.java"]);
+    assert!(errors.contains("compiler.err.duplicate.class: java.lang.Object"));
+
+    write(&w.0, "String.java", "package java.lang; public class String { public int x; int y = this.x; }");
+    write(&w.0, "User.java", "class User { int n = \"abc\".length(); int m = \"abc\".x; }");
+    let errors = rejected(&w, "member", &["String.java", "User.java"]);
+    assert!(errors.contains("compiler.err.cant.resolve.location: kindname.variable, x"));
+}
+
+#[test]
+fn hidden_class_constructor_and_enum_constants_use_their_own_declaration() {
+    let w = Workspace::new("hidden-enum-ctor");
+    write(&w.0, "Object.java", r#"package java.lang;
+public class Object {
+    public Object() { super(); }
+}"#);
+    let errors = rejected(&w, "super", &["Object.java"]);
+    assert_eq!(errors.matches("compiler.err.").count(), 1);
+
+    write(&w.0, "Object.java", r#"package java.lang;
+public class Object {
+    public Object() { this(); }
+}"#);
+    let errors = rejected(&w, "this", &["Object.java"]);
+    assert!(errors.contains("compiler.err.recursive.ctor.invocation"));
+
+    write(&w.0, "ElementType.java", r#"package java.lang.annotation;
+public enum ElementType {
+    CUSTOM;
+    ElementType method() { return CUSTOM; }
+}"#);
+    let errors = rejected(&w, "enum", &["ElementType.java"]);
+    assert!(errors.contains("compiler.misc.inconvertible.types"));
+}
+
+#[test]
 fn openjdk_system_none_can_compile_java_base_from_source() {
     let w = Workspace::new("jdk-system-none");
     write(&w.0, "module-info.java", "module java.base { exports java.lang; }");

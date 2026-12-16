@@ -3,6 +3,39 @@ mod common;
 use common::{Workspace, compare_diagnostics, compare_program, ravac, success};
 
 #[test]
+fn unchecked_invocations_include_plain_null_and_declared_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <X extends java.util.ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+    static <X,Y extends X> void use(List<Y> values, X x) {}
+    static <T> void copy(List<T> list, List<T> other) {}
+    static <T extends CharSequence> void pass(List<T> list, T value) {}
+    static <T extends String> void caller(List raw, T value) {
+        pass(raw, value);
+        Runnable r = () -> pass(raw, value);
+    }
+    static Comparable test(List raw, List<?> unknown) {
+        use(raw, null);
+        copy(raw, unknown);
+        return call(fixed(), null, x -> id(num()));
+    }
+}"#;
+    let dir = Workspace::new("unchecked-plain-null");
+    std::fs::write(dir.0.join("Test.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = success(compiler.current_dir(&dir.0).args(["-Xlint:unchecked", "Test.java"]));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let expected = run(common::jdk("javac"));
+    assert!(expected.contains("<null>") && expected.contains("where Y,X"));
+    assert_eq!(run(ravac()), expected);
+}
+
+#[test]
 fn unchecked_intersection_casts_follow_the_last_bound() {
     let source = r#"class C {
         static class S {}
@@ -1247,4 +1280,58 @@ class Host<A extends QF & Comparable<A>> {
 "#)],
         &["-Xlint:unchecked"],
     );
+}
+
+#[test]
+fn unchecked_lifted_bounds_warn_on_the_enclosing_invocation() {
+    let source = r#"import java.util.ArrayList;
+import java.util.function.Function;
+
+class Test {
+    static <X extends ArrayList<String>> X fixed() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, U u, Function<U,V> fn) { return null; }
+
+    static Comparable direct() { return call(fixed(), null, x -> id(num())); }
+    static Comparable nested() { return id(call(fixed(), null, x -> id(num()))); }
+    static Integer checked() { return call(fixed(), null, x -> id(num())); }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "unchecked-lifted",
+        &[("Test.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 warnings"));
+    assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
+}
+
+#[test]
+fn deferred_callback_can_make_a_recursive_input_unchecked() {
+    let source = r#"import java.util.function.Function;
+class RawBound {
+    interface H<S> {}
+    static class Raw implements H {}
+    static class Typed implements H<Typed> {}
+    static <X extends H<? super X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V apply(T t, Function<Raw,V> f) { return null; }
+    static <T,U extends T,V extends U> V checked(T t, Function<Typed,V> f) { return null; }
+    static void pick(Object o) {}
+    static void pick(String[] a) {}
+    void use() {
+        Object a = apply(value(), x -> id(x));
+        pick(apply(value(), x -> id(x)));
+        H<?> wildcard = apply(value(), x -> id(x));
+        pick(checked(value(), x -> id(x)));
+    }
+}
+"#;
+    let diagnostics = compare_diagnostics(
+        "recursive-input-unchecked",
+        &[("RawBound.java", source)],
+        &["-Xlint:unchecked", "-Werror"],
+    );
+    assert!(diagnostics.contains("2 warnings"), "{diagnostics}");
+    assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
 }

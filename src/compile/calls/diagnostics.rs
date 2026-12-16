@@ -6,6 +6,12 @@ use crate::messages::{self, msg};
 pub(super) const IMPLICIT_VOID_LAMBDA: &str =
     "(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.missing.ret.val: void))";
 
+pub(super) enum LinkedCheck {
+    Input,
+    Fixed,
+    Result { reported: bool },
+}
+
 #[derive(Default)]
 struct Argument<'e> {
     incompatible_block: std::cell::Cell<Option<usize>>,
@@ -296,8 +302,12 @@ impl Context<'_, '_> {
         known: Option<&[Type]>,
         diagnostic: usize,
     ) -> Option<Vec<Argument<'e>>> {
+        self.probe_arguments(args, known, diagnostic, false)
+    }
+
+    fn argument_display_position(&self, diagnostic: usize) -> impl FnMut(usize) -> Option<String> + '_ {
         let mut diagnostic_line = None;
-        let mut position = |offset| {
+        move |offset| {
             let offset = self
                 .class
                 .source
@@ -317,7 +327,17 @@ impl Context<'_, '_> {
             } else {
                 format!("@{expr_line}:{column}")
             })
-        };
+        }
+    }
+
+    fn probe_arguments<'e>(
+        &self,
+        args: &'e [Expr],
+        known: Option<&[Type]>,
+        diagnostic: usize,
+        warnings: bool,
+    ) -> Option<Vec<Argument<'e>>> {
+        let mut position = self.argument_display_position(diagnostic);
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
@@ -336,7 +356,12 @@ impl Context<'_, '_> {
                         .cloned()
                         .or_else(|| match expr {
                             Expr::Conditional(..) | Expr::Switch(_) => self.evidence(expr),
-                            _ => self.type_probe(&mut Pool::default()).expr(expr).ok(),
+                            _ => {
+                                let mut pool = Pool::default();
+                                let mut probe = self.type_probe(&mut pool);
+                                probe.argument_warnings = warnings;
+                                probe.expr(expr).ok()
+                            }
                         });
                     // javac defers a poly conditional and displays its position.
                     let display = match expr {
@@ -1770,7 +1795,8 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(false);
         }
-        let Some(actual) = self.diagnostic_arguments(args, None, site.selector) else {
+        let before = self.classes.warnings.borrow().len();
+        let Some(actual) = self.probe_arguments(args, None, site.selector, self.pool.emitting) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
         if matches!(ty, Some(Type::Variable(name, bound))
@@ -1812,11 +1838,19 @@ impl<'a> Context<'a, '_> {
             explicit,
             &actual,
         );
+        // Standalone argument warnings precede lookup of the method.
+        let warned = self.classes.warnings.borrow().len() > before
+            && !args.iter().any(deferred_argument);
         if self.diagnostics.is_some() {
-            self.case_error(site.selector, BodyError::Invocation(message))?;
+            let error = if warned {
+                BodyError::InvocationAfterArguments(message, site.end)
+            } else {
+                BodyError::Invocation(message)
+            };
+            self.case_error(site.selector, error)?;
         } else {
             self.classes.plain_attr.borrow_mut().push((
-                site.selector,
+                if warned { site.end } else { site.selector },
                 Some(site.selector),
                 crate::diagnostics::keys::Message::from(text).with_raw(&message),
             ));
@@ -1936,7 +1970,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.pool.emitting {
             candidate.warn_unchecked_arguments(
-                self.classes,
+                self,
                 &actual,
                 args.offset,
                 args.end,
@@ -2108,7 +2142,7 @@ impl<'a> Context<'a, '_> {
         let mut position = position;
         let mut reason = reason;
         if let Expr::Call(_, _, inner, None, Some(site)) = &args[index]
-            && inner.iter().any(|a| matches!(a, Expr::Call(..)))
+            && inner.iter().any(|a| matches!(a, Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)))
             && self.forced_target_errors.contains(&site.arguments)
             && let Some((original, _)) = self.target_errors.get(&site.arguments)
             && original.starts_with("(compiler.misc.inferred.do.not.conform.to.upper.bounds:")
@@ -2226,6 +2260,768 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_missing_functional_target(
+        &mut self,
+        method: &Candidate<'_>,
+        target: &Type,
+        arg: &Expr,
+        at: usize,
+    ) -> Result<bool> {
+        let Expr::Lambda(lambda) = arg else {
+            if !matches!(arg, Expr::MethodReference(..) | Expr::ArrayConstructor(..)) {
+                return Ok(false);
+            }
+            if self.classes.compiler_level < 25 {
+                self.report_reference_argument_errors(arg);
+            }
+            return Ok(true);
+        };
+        // The missing declaration prevents descriptor checks on a deferred
+        // lambda. A lambda with explicit inputs is checked at applicability.
+        if lambda.params.is_empty() || !lambda.explicit_types.is_empty() {
+            let name = if self.classes.compiler_level < 25 && matches!(target, Type::Parameterized(..)) {
+                "<any>"
+            } else {
+                let Some(name) = target.declared_name() else { return Ok(false); };
+                name
+            };
+            let simple = name.rsplit('/').next().unwrap();
+            if self.diagnostics.is_some() {
+                let Some(arg) = self.argument_display_position(at)(lambda.offset) else { return Ok(false); };
+                let symbol = name.replace('/', ".");
+                let reason = Inapplicable::deferred_argument(
+                    format!("(compiler.misc.not.a.functional.intf: {symbol})"), false,
+                );
+                let owner = method.symbol_owner();
+                let ty = TypePrinter::new(self.classes).print(&types::instance_type(self.classes, owner)?);
+                let kind = owner.diagnostic_kind();
+                let message = format!(
+                    "compiler.err.cant.apply.symbol: kindname.method, {}, {simple}, {arg}, kindname.{kind}, {ty}, {}",
+                    method.name, reason.reason,
+                );
+                self.case_error(at, BodyError::Invocation(message))?;
+            } else {
+                let reason = msg!("compiler.misc.not.a.functional.intf", simple);
+                if self.classes.compact_method_diagnostics {
+                    self.plain_call_error(at, msg!("compiler.err.prob.found.req", reason), "compiler.err.prob.found.req")?;
+                } else {
+                    let Some(found) = Self::supplier_text(lambda).filter(|_| lambda.params.is_empty())
+                        else { return Ok(false); };
+                    let owner = method.symbol_owner();
+                    let message = msg!("compiler.err.cant.apply.symbol", messages::kind(false, "method"),
+                        method.name, simple, found, messages::kind(false, owner.diagnostic_kind()),
+                        TypePrinter::new(self.classes).plain().class_name(&owner.name),
+                        msg!("compiler.misc.no.conforming.assignment.exists", reason));
+                    self.plain_call_error(at, message, "compiler.err.cant.apply.symbol")?;
+                }
+            }
+        }
+        self.check_untyped_lambda_body(lambda, &[]);
+        Ok(true)
+    }
+
+    fn supplier_text(lambda: &Lambda) -> Option<String> {
+        Self::lambda_text(lambda, String::from("()->"))
+    }
+
+    fn lambda_text(lambda: &Lambda, mut text: String) -> Option<String> {
+        let mut expr = match &lambda.body {
+            LambdaBody::Value(value) => &value.expr,
+            LambdaBody::Block(body) if body.is_empty() => {
+                text.push_str("{ }");
+                return Self::short_expression(text);
+            }
+            _ => return None,
+        };
+        let mut stack: Vec<&[Expr]> = Vec::new();
+        loop {
+            match expr {
+                Expr::Call(None, name, args, None, _) => {
+                    text.push_str(name);
+                    text.push('(');
+                    if let Some((first, rest)) = args.split_first() {
+                        stack.push(rest);
+                        expr = first;
+                        continue;
+                    }
+                    text.push(')');
+                }
+                Expr::Null => text.push_str("null"),
+                Expr::Int(i) => text.push_str(&i.to_string()),
+                Expr::String(s) => text.push_str(&crate::syntax::quoted(s)),
+                Expr::Name(n, _) => text.push_str(n),
+                _ => return None,
+            }
+            while stack.last().is_some_and(|args| args.is_empty()) {
+                stack.pop();
+                text.push(')');
+            }
+            let Some((next, rest)) = stack.pop().and_then(|args| args.split_first()) else { break; };
+            text.push_str(", ");
+            stack.push(rest);
+            expr = next;
+        }
+        Self::short_expression(text)
+    }
+
+    // A linked invocation contains a nullary factory and a lambda, so
+    // even the shortest such conditional is abbreviated by javac. Only
+    // render the visible ends; in particular a block on the left need
+    // not be printable to show the trailing null.
+    fn linked_conditional_text(condition: &Expr, yes: &Expr, no: &Expr) -> Option<String> {
+        let condition = match condition {
+            Expr::Name(name, _) => name.clone(),
+            Expr::Int(value) => value.to_string(),
+            Expr::Boolean(value) => value.to_string(),
+            _ => return None,
+        };
+        let (head, tail) = match (yes, no) {
+            (Expr::Call(None, name, args, None, _), Expr::Null) => {
+                if let Some(Expr::Lambda(l)) = args.first() {
+                    let head = format!("{condition} ? {name}(({})->", l.params.join(", "));
+                    return Self::abbreviate_expression(&Self::short_expression(head)?, " null");
+                }
+                let Expr::Call(None, first, inner, None, _) = args.first()? else { return None };
+                if !inner.is_empty() { return None; }
+                (format!("{condition} ? {name}({first}(), "), " null".to_owned())
+            }
+            (Expr::Null, Expr::Call(_, _, args, _, _)) => {
+                let Expr::Lambda(l) = args.last()? else { return None };
+                let lambda = Self::lambda_text(l, format!("({})->", l.params.join(", ")))?;
+                (format!("{condition} ? null : "), format!("{lambda})"))
+            }
+            _ => return None,
+        };
+        Self::abbreviate_expression(&Self::short_expression(head)?, &tail)
+    }
+
+    fn abbreviate_expression(head: &str, tail: &str) -> Option<String> {
+        let (last, ch) = head.char_indices().nth(9)?;
+        let end = last + ch.len_utf8();
+        let start = tail.char_indices().nth_back(4)?.0;
+        Some(format!("{}[...]{}", &head[..end], &tail[start..]))
+    }
+
+    fn short_expression(mut text: String) -> Option<String> {
+        // Pretty escapes characters outside Latin-1 before shortening
+        // expressions of 20 or more characters.
+        if !text.is_ascii() {
+            use std::fmt::Write;
+            let mut escaped = String::new();
+            for unit in text.encode_utf16() {
+                if let Ok(byte) = u8::try_from(unit) {
+                    escaped.push(char::from(byte));
+                } else {
+                    write!(escaped, "\\u{unit:04x}").unwrap();
+                }
+            }
+            text = escaped;
+        }
+        if text.len() >= 20 && text.chars().count() >= 20 {
+            return Self::abbreviate_expression(&text, &text);
+        }
+        Some(text)
+    }
+
+    fn report_plain_bounds(
+        &mut self, method: &Candidate<'a>, args: &[Expr], known: &[Type],
+        pos: usize, failure: infer::PlainBounds,
+    ) -> Result<bool> {
+        if let Some(index) = failure.compact_at {
+            let at = self.argument_position(index).unwrap_or(pos);
+            let mut text = msg!("compiler.err.prob.found.req", failure.reason);
+            text.push_str(&failure.suffix);
+            self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+            return Ok(true);
+        }
+        let mut printer = TypePrinter::new(self.classes).plain();
+        let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {
+            if let Some((at, actual)) = &failure.standalone
+                && *at == i
+            {
+                return TypePrinter::new(self.classes).plain().print(actual);
+            }
+            if let Expr::Lambda(l) = arg {
+                if l.params.is_empty() && let Some(text) = Self::supplier_text(l) {
+                    return text;
+                }
+                if let ([ty], [name]) = (&l.explicit_types[..], &l.params[..]) {
+                    let ty = TypePrinter::new(self.classes).plain().simple().print(ty);
+                    if let Some(text) = Self::lambda_text(l, format!("({ty} {name})->")) {
+                        return text;
+                    }
+                }
+            }
+            if let Expr::MethodReference(base, name, ..) = arg {
+                let name = if name == "<init>" { "new" } else { name.as_str() };
+                if let Some((prefix, last)) = crate::constant::member(base) {
+                    let mut qualifier = prefix.map_or_else(String::new, |prefix| {
+                        format!("{}.", prefix.replace('/', "."))
+                    });
+                    qualifier.push_str(last);
+                    return format!("{qualifier}::{name}");
+                }
+                match &**base {
+                    Expr::This(_) => return format!("this::{name}"),
+                    Expr::Super(None, _) => return format!("super::{name}"),
+                    Expr::New(ty, args, false, _) if args.values.is_empty() => {
+                        return format!("new {}()::{name}", printer.print(ty));
+                    }
+                    _ => {}
+                }
+            }
+            if let Expr::Conditional(c, y, n, _) = arg {
+                return Self::linked_conditional_text(c, y, n).unwrap_or_else(|| "<any>".into());
+            }
+            if matches!(arg, Expr::Switch(_)) { return "<none>".into(); }
+            let standalone = self.diagnostic_standalone_type(arg);
+            TypePrinter::new(self.classes).plain().print(standalone.as_ref().unwrap_or(ty))
+        }).collect::<Vec<_>>().join(",");
+        let mut text = msg!(
+            "compiler.err.cant.apply.symbol",
+            messages::kind(false, "method"),
+            method.name,
+            if failure.required.is_empty() { messages::text("compiler.misc.no.args", &[]) } else { failure.required },
+            if found.is_empty() { messages::text("compiler.misc.no.args", &[]) } else { found },
+            messages::kind(false, method.owner.diagnostic_kind()),
+            printer.class_name(&method.owner.name),
+            failure.reason.replace('\n', "\n  ")
+        );
+        text.push_str(&failure.suffix);
+        self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+        return Ok(true);
+    }
+
+    fn report_independent_array_errors(&mut self, args: &[Expr]) -> usize {
+        let mut last = 0;
+        for arg in args {
+            if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_) | Expr::Lambda(_)) { continue; }
+            let mut pool = Pool::default();
+            pool.emitting = true;
+            let mut probe = self.type_probe(&mut pool);
+            probe.probing_types = false;
+            let start = self.classes.plain_attr.borrow().len();
+            if let Expr::Lambda(lambda) = arg {
+                probe.check_untyped_lambda_body(lambda, &[]);
+            } else {
+                probe.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+            }
+            let errors = self.classes.plain_attr.borrow_mut().split_off(start);
+            for (order, pos, message) in errors {
+                last = last.max(order);
+                self.record_branch_error(BranchError { order, site: pos, message, compact: false });
+            }
+        }
+        last
+    }
+
+    fn report_array_bounds(
+        &mut self, method: &Candidate<'a>, args: &[Expr], at: usize, failure: infer::PlainBounds,
+    ) -> Result<bool> {
+        let known: Vec<_> = args.iter().map(|arg| self.evidence(arg).unwrap_or(Type::Null)).collect();
+        let reported = self.report_plain_bounds(method, args, &known, at, failure)?;
+        if reported { self.report_independent_array_errors(args); }
+        Ok(reported)
+    }
+
+    pub(super) fn report_array_conflict(
+        &mut self, owner: &'a Class, receiver: ReceiverType, method: &Candidate<'a>,
+        args: &[Expr], at: usize,
+    ) -> Result<bool> {
+        if self.diagnostics.is_none() && method.generic() && !method.fixed_parameters
+            && method.flags & VARARGS == 0 && args.len() >= 2
+            && args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && self.has_nested_callback(arg))
+            && let Some(failure) = infer::plain_array_failure(self, method, receiver.ty(), args)
+        {
+            return self.report_array_bounds(method, args, at, failure);
+        }
+        let Some((reason, plain)) = infer::array_argument_conflict(self, method, receiver.ty(), args)
+            else { return Ok(false) };
+        if let infer::ArrayConflict::Deferred(text) = plain {
+            let Some(paren) = self.call_parens.last().copied().flatten() else { return Ok(false); };
+            if self.diagnostics.is_some() {
+                self.diagnose_argument_expressions(args, false);
+                self.case_error(paren, BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")))?;
+            } else {
+                let order = self.report_independent_array_errors(args).max(at);
+                self.record_branch_error(BranchError {
+                    order, site: Some(paren), compact: false,
+                    message: self.classes.diagnostic_message(text, || "compiler.err.prob.found.req".into()),
+                });
+            }
+            return Ok(true);
+        }
+        if self.diagnostics.is_none() {
+            let plain = match plain {
+                infer::ArrayConflict::Bounds(Some(failure)) => {
+                    return self.report_array_bounds(method, args, at, *failure);
+                }
+                infer::ArrayConflict::Argument(text) => text,
+                _ => return Ok(false),
+            };
+            let Some(Expr::Name(_, Some(site))) = args.last() else { return Ok(false) };
+            self.record_branch_error(BranchError {
+                order: at, site: Some(*site), compact: true,
+                message: self.classes.diagnostic_message(plain, || "compiler.err.prob.found.req".into()),
+            });
+            self.report_independent_array_errors(args);
+        } else {
+            let mut rejected = method.clone();
+            rejected.driver_inapplicable = Some(reason);
+            let Some(arguments) = self.diagnostic_arguments(args, None, at) else { return Ok(false) };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Overloads(&[rejected]), &arguments, false, None, true,
+            )? else { return Ok(false); };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn report_supplier_failure(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        offset: Option<usize>,
+    ) -> Result<bool> {
+        let Some(at) = offset else { return Ok(false); };
+        let Some((reason, plain, offset)) = infer::supplier_failure(self, method, receiver.ty(), args)
+            else { return Ok(false); };
+        if let Some(failure) = plain {
+            if let Some(pos) = offset {
+                let mut text = msg!("compiler.err.prob.found.req", failure.reason);
+                text.push_str(&failure.suffix);
+                self.plain_call_error(pos, text, "compiler.err.prob.found.req")?;
+                return Ok(true);
+            }
+            let mut printer = TypePrinter::new(self.classes).plain();
+            let found = failure.standalone.as_ref()
+                .map(|(_, ty)| printer.print(ty)).unwrap_or_else(|| "<any>".into());
+            // Show the source form of a simple supplier chain. For a block
+            // or a more complex body, show the functional interface instead.
+            let supplier = match args.last() {
+                Some(Expr::Lambda(l)) => Self::supplier_text(l),
+                _ => None,
+            }.unwrap_or_else(|| {
+                TypePrinter::new(self.classes).plain().print(&method.params[args.len() - 1].erased())
+            });
+            let mut text = msg!(
+                "compiler.err.cant.apply.symbol",
+                messages::kind(false, "method"),
+                method.name,
+                failure.required,
+                if args.len() == 3 {
+                    let middle = match &args[1] {
+                        Expr::Null => "<null>".into(),
+                        arg => self.evidence(arg).map(|ty| TypePrinter::new(self.classes).plain().print(&ty)).unwrap_or_else(|| "<any>".into()),
+                    };
+                    format!("{found},{middle},{supplier}")
+                } else {
+                    format!("{found},{supplier}")
+                },
+                messages::kind(false, method.owner.diagnostic_kind()),
+                printer.class_name(&method.owner.name),
+                failure.reason
+            );
+            text.push_str(&failure.suffix);
+            self.plain_call_error(at, text, "compiler.err.cant.apply.symbol")?;
+        } else {
+            let mut rejected = method.clone();
+            rejected.driver_inapplicable = Some(reason);
+            let Some(arguments) = self.diagnostic_arguments(args, None, at) else { return Ok(false) };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Overloads(&[rejected]), &arguments, false, None, true,
+            )? else { return Ok(false); };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::compile) fn fixed_input_branch(
+        &mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>], args: &[Expr],
+    ) -> Result<bool> {
+        self.report_linked_argument(owner, receiver, methods, args, LinkedCheck::Fixed)
+    }
+
+    // Check the selectors and standalone siblings before reporting the
+    // conflict. Attributing the callback invocation on its own would
+    // lose its target and could introduce spurious lambda errors.
+    pub(in crate::compile) fn diagnose_branch_inputs(&mut self, arg: &Expr) {
+        match arg {
+            Expr::Conditional(condition, yes, no, site) => {
+                self.diagnose_argument_values(std::slice::from_ref(condition.as_ref()), false, Some(site.start));
+                self.diagnose_branch_inputs(yes);
+                self.diagnose_branch_inputs(no);
+            }
+            Expr::Switch(s) => {
+                self.diagnose_argument_expressions(std::slice::from_ref(s.selector.as_ref()), false);
+                for arm in specificity::switch_results(s) {
+                    self.diagnose_branch_inputs(arm);
+                }
+            }
+            Expr::Call(..) | Expr::Null => {}
+            _ => { self.diagnose_argument_expressions(std::slice::from_ref(arg), false); }
+        }
+    }
+
+    pub(super) fn report_linked_argument(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &[Candidate<'a>],
+        args: &[Expr],
+        check: LinkedCheck,
+    ) -> Result<bool> {
+        let [arg] = args else { return Ok(false) };
+        let branch = match arg {
+            Expr::Call(..) => None,
+            Expr::Conditional(..) => Some("compiler.misc.incompatible.type.in.conditional"),
+            Expr::Switch(_) => Some("compiler.misc.incompatible.type.in.switch.expression"),
+            _ => return Ok(false),
+        };
+        let call_expr = if branch.is_some() {
+            if !matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) { return Ok(false); }
+            let expr = if methods.iter().any(|m| m.generic()) {
+                infer::free_result_argument(self, args)
+            } else {
+                infer::unscoped_callback_argument(arg)
+            };
+            let Some(expr) = expr else { return Ok(false); };
+            expr
+        } else { arg };
+        let Expr::Call(site, name, inner, None, Some(call)) = call_expr else { return Ok(false); };
+        let nested = match inner.as_slice() {
+            [arg @ Expr::Call(_, _, args, None, _)] if self.diagnostics.is_some()
+                && branch.is_none() && matches!(check, LinkedCheck::Input)
+                && matches!(args.as_slice(), [Expr::Call(..), _, Expr::Lambda(_)]) => Some(arg),
+            [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
+                if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => None,
+            [Expr::Null, Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
+                if matches!(second.as_slice(), [] | [Expr::Null]) && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
+            [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => None,
+            [Expr::Call(_, _, first, None, _), Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
+                if matches!(first.as_slice(), [] | [Expr::Null]) && matches!(second.as_slice(), [] | [Expr::Null])
+                    && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
+            _ => return Ok(false),
+        };
+        let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
+        if (branch.is_none() && matches!(check, LinkedCheck::Input)
+            || branch.is_some() && matches!(inner.as_slice(),
+                [Expr::Call(..) | Expr::Null, Expr::Call(..), Expr::Lambda(_)])
+                && (methods.iter().any(|m| infer::free_result_signature(self, receiver.ty(), m))
+                    || infer::identity_parent_input(self, receiver.ty(), methods, inner)))
+            && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, call_expr)
+        {
+            if branch.is_some() {
+                self.diagnose_branch_inputs(arg);
+            }
+            let target = Type::Object("java/lang/Object".into());
+            if self.diagnostics.is_some() {
+                self.case_error(at, BodyError::Inference(conflict.raw(self.classes, &target), String::new()))?;
+            } else {
+                let message = conflict.plain(self.classes, &target, owner, self.lambda_site.is_some());
+                self.classes.plain_attr_error(at, message, || "compiler.err.prob.found.req".into());
+            }
+            return Ok(true);
+        }
+        let mut method = if nested.is_some() {
+            // A fresh reference can satisfy an interface bound even if
+            // no concrete class target is available. Prefer that overload
+            // to Object when reporting the enclosing invocation.
+            let mut interfaces = methods.iter().filter(|m| !m.generic() && m.flags & VARARGS == 0
+                && matches!(m.params.as_slice(), [p] if p.declared_name()
+                    .and_then(|name| self.classes.get(name).ok()).is_some_and(|c| c.flags & INTERFACE != 0)));
+            let first = interfaces.next();
+            if interfaces.next().is_some() { return Ok(false); }
+            let Some(candidate) = first.or_else(|| methods.iter().find(|m| !m.generic()
+                && matches!(m.params.as_slice(), [p] if infer::is_object(p)))) else { return Ok(false) };
+            candidate
+        } else {
+            // A generic selector may still contribute its own bounds.
+            if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
+                return Ok(false);
+            }
+            let mut candidates = methods.iter().filter(|m| {
+                matches!(m.params.as_slice(), [p] if infer::is_object(p) == matches!(check, LinkedCheck::Input | LinkedCheck::Fixed))
+            });
+            let Some(method) = candidates.next() else { return Ok(false) };
+            if matches!(check, LinkedCheck::Result { .. }) && candidates.next().is_some() {
+                return Ok(false);
+            }
+            method
+        };
+        let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
+        let (reason, lambda, reversed) = match (nested, check) {
+            (Some(input), _) => {
+                // A failed generic argument also makes the enclosing call
+                // inapplicable. Keep both positions for -XDrawDiagnostics.
+                let Some(conflict) = infer::fresh_parent_conflict(self, ty.as_ref(), &inner_methods, input)
+                    else { return Ok(false) };
+                let reason = conflict.raw(self.classes, &Type::Object("java/lang/Object".into()));
+                (reason.clone(), reason, false)
+            }
+            (None, check @ (LinkedCheck::Input | LinkedCheck::Fixed)) => {
+                let [callee] = inner_methods.as_slice() else { return Ok(false) };
+                // Before saving branch arguments the Object overload can
+                // still be present. Selection may otherwise discard it before
+                // checking a callback whose input is an inference variable.
+                let alternate = methods.iter().find(|m| methods.len() == 2
+                    && matches!(m.params.as_slice(), [p] if !infer::is_object(p)));
+                let failure = |fixed| infer::linked_result_failure(self, callee, ty.as_ref(), inner, branch, fixed,
+                    alternate.map(|m| &m.params[0]));
+                let fixed = matches!(check, LinkedCheck::Fixed);
+                let failure = if let Some(errors) = failure(fixed) {
+                    errors
+                } else if fixed && branch.is_some() && methods.len() > 1 {
+                    let Some(errors) = failure(false) else { return Ok(false); };
+                    // Selection stops here, so still attribute the branch for
+                    // independent errors in the condition, labels or callback.
+                    let before = self.diagnostic_count();
+                    if !matches!(errors, infer::LinkedFailure::Input(..)) {
+                        self.diagnose_argument_expressions(args, false);
+                    }
+                    if let Some(list) = self.diagnostics.as_deref_mut() {
+                        // Replace the standalone error on this call with the
+                        // inference error under its actual target below.
+                        list.extract_if(before.., |e| e.offset == call.arguments).count();
+                    }
+                    errors
+                } else {
+                    return Ok(false);
+                };
+                match failure {
+                    infer::LinkedFailure::Input(offset, message) => {
+                        // Preserve unrelated diagnostics in the condition or block,
+                        // replacing only the speculative error on this invocation.
+                        let raw_start = self.diagnostic_count();
+                        let plain_start = self.classes.plain_attr.borrow().len();
+                        self.diagnose_argument_expressions(args, false);
+                        if let Some(errors) = self.diagnostics.as_deref_mut() {
+                            errors.extract_if(raw_start.., |e| e.offset == offset).count();
+                        } else {
+                            self.classes.plain_attr.borrow_mut()
+                                .extract_if(plain_start.., |(_, at, _)| *at == Some(offset)).count();
+                        }
+                        if self.diagnostics.is_none() {
+                            self.plain_call_error(offset, message, "compiler.err.cant.apply.symbol")?;
+                        } else {
+                            self.case_error(offset, BodyError::Invocation(message))?;
+                        }
+                        return Ok(true);
+                    }
+                    infer::LinkedFailure::Argument(reason, lambda, reversed) => (reason, lambda, reversed),
+                    infer::LinkedFailure::Specific { reason, suffix, conflict } => {
+                        method = alternate.unwrap_or(method);
+                        if self.diagnostics.is_none() {
+                            self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, conflict)?;
+                            return Ok(true);
+                        }
+                        (conflict.map_or_else(|| reason.clone(), |(outer, _)| outer), reason, false)
+                    }
+                    infer::LinkedFailure::PlainFixed { reason, suffix, conflict } => {
+                        self.report_plain_linked(method, arg, at, call.arguments, &reason, &suffix, conflict)?;
+                        return Ok(true);
+                    }
+                }
+            }
+            (None, LinkedCheck::Result { reported }) => {
+                let [callee] = inner_methods.as_slice() else { return Ok(false) };
+                // After failure, a single concrete parameter supplies the
+                // target. javac also reports the argument without a target.
+                let target = &method.params[0];
+                let Some(Err(conflict)) = infer::linked_callback_target(self, callee, ty.as_ref(), inner, target)
+                    else { return Ok(false); };
+                if reported { return Ok(true); }
+                let object = Type::Object("java/lang/Object".into());
+                let lambda = if self.diagnostics.is_some() {
+                    conflict.raw(self.classes, &object)
+                } else {
+                    conflict.plain(self.classes, &object, callee.owner, false)
+                };
+                if self.diagnostics.is_none() && !self.classes.compact_method_diagnostics {
+                    // Keep the error in the argument ahead of the one on
+                    // the enclosing invocation when ordered by offset.
+                    let message = self.classes.diagnostic_message(lambda, || "compiler.err.prob.found.req".into());
+                    self.classes.plain_attr.borrow_mut().push((at, Some(call.arguments), message));
+                    let (reason, suffix) = conflict.plain_reason(self.classes, target, callee.owner);
+                    self.report_plain_callback_result(method, args, 0, target, &Type::Error(None), &reason, &suffix)?;
+                    return Ok(true);
+                }
+                (conflict.raw(self.classes, target), lambda, false)
+            }
+        };
+        // When V resolves before U and T, a second interface bound
+        // does not force Object during overload selection.
+        let method = if reversed && methods.len() == 2 {
+            methods.iter().find(|m| matches!(m.params.as_slice(), [p] if p.declared_name()
+                .and_then(|name| self.classes.get(name).ok()).is_some_and(|c| c.flags & INTERFACE != 0)))
+                .unwrap_or(method)
+        } else {
+            method
+        };
+        if self.diagnostics.is_none() {
+            self.plain_call_error(call.arguments, lambda, "compiler.err.prob.found.req")?;
+        } else {
+            let (lambda, reason) = if let Some(key) = branch {
+                (format!("({key}: {lambda})"), format!("({key}: {reason})"))
+            } else {
+                (lambda, reason)
+            };
+            // A failed poly argument may have no standalone type. Its
+            // diagnostic display depends only on the expression site.
+            let display = match arg {
+                Expr::Conditional(_, _, _, site) => self.argument_display_position(at)(site.question)
+                    .unwrap_or_else(|| "<any>".into()),
+                Expr::Switch(_) => "compiler.misc.type.none".into(),
+                _ => "<any>".into(),
+            };
+            let argument = Argument {
+                expr: Some(arg),
+                display: Some(ArgumentDisplay::Text(display)),
+                nested_error: Some(Inapplicable::deferred_argument(reason, false)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(call.arguments, BodyError::Inference(lambda, String::new()))?;
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn report_identity_argument(
+        &mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>],
+        arg: &Expr, offset: Option<usize>,
+    ) -> Result<bool> {
+        let Expr::Call(site, name, inner, None, Some(_)) = arg else { return Ok(false) };
+        let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false) };
+        let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
+        let [callee] = inner_methods.as_slice() else { return Ok(false) };
+        if !infer::object_parent_result(self, ty.as_ref(), callee, inner) { return Ok(false); }
+
+        // Check the target after fixed-arity selection. A varargs method
+        // participates with its array type, and an ambiguity can coexist
+        // with the error on the first maximally specific candidate.
+        let applicable: Vec<_> = methods.iter().filter(|m|
+            matches!(m.params.as_slice(), [p] if p.reference())).collect();
+        let maximal = maximally_specific(&applicable, |a, b| {
+            self.at_least_as_specific(a, &a.params, b, &b.params, receiver.ty(), false, None)
+        })?;
+        let Some(&first) = maximal.first() else { return Ok(false) };
+        let method = applicable[first];
+        let target = match &method.params[0] {
+            Type::Variable(_, upper) if method.generic() => &**upper,
+            ty => ty,
+        };
+        let Some((actual, reason)) = infer::object_parent_reason(self, target) else { return Ok(false) };
+        if let [.., prev, last] = maximal.as_slice() {
+            self.ambiguous_call(offset, applicable[*prev], applicable[*last], AmbiguousCall::Invocation)?;
+        }
+        if method.generic() {
+            if self.diagnostics.is_none() {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason.replace('\n', "\n  ")]);
+                self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+            } else {
+                self.case_error(at, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(true);
+        }
+        self.report_parent_failure(owner, receiver, method, arg, at, actual, reason)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report_parent_failure(
+        &mut self, owner: &'a Class, receiver: ReceiverType, method: &Candidate<'a>,
+        arg: &Expr, at: usize, actual: Type, reason: String,
+    ) -> Result<bool> {
+        if self.diagnostics.is_none() {
+            self.report_plain_callback_result(method, std::slice::from_ref(arg), 0, &method.params[0], &actual, &reason, "")?;
+        } else {
+            let argument = Argument {
+                expr: Some(arg),
+                ty: Some(actual),
+                nested_error: Some(Inapplicable::deferred_argument(reason, false)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn report_chain_target_failure(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+    ) -> Result<bool> {
+        if let [arg] = args
+            && let Some(at) = offset
+            && let Some((reason, suffix)) = infer::nested_identity_failure(self, method, receiver.ty(), arg)
+        {
+            if self.diagnostics.is_none() {
+                self.plain_call_error(at, reason + &suffix, "compiler.err.cant.apply.symbol")?;
+                return Ok(true);
+            }
+            let argument = Argument {
+                expr: Some(arg),
+                ty: Some(Type::Object("java/lang/Object".into())),
+                nested_error: Some(Inapplicable::from(reason)),
+                ..Default::default()
+            };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Selected(method), &[argument], false, None, true,
+            )? else { return Ok(false) };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+            return Ok(true);
+        }
+        // A single fixed parameter supplies the target directly. Report
+        // the failure at the enclosing selector, as for other stuck lambdas.
+        if let [arg @ Expr::Call(site, name, inner, None, _)] = args
+            && matches!(inner.as_slice(), [Expr::Call(_, _, input, None, _), Expr::Lambda(_)] if input.is_empty())
+            && let Some(at) = offset
+            && !method.generic() && method.flags & VARARGS == 0
+            && let [target] = method.params.as_slice()
+            && !infer::is_object(target)
+            && let Some((ty, methods)) = infer::invoked_methods(self, site.as_deref(), name, inner)
+            && let [callee] = methods.as_slice()
+            && let Some((actual, reason)) =
+                infer::chain_target_failure(self, callee, ty.as_ref(), inner, target)
+        {
+            if self.diagnostics.is_none() && self.classes.compact_method_diagnostics {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason]);
+                self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                return Ok(true);
+            }
+            return self.report_parent_failure(owner, receiver, method, arg, at, actual, reason);
+        }
+        // An argument to a generic method may still acquire new bounds
+        // from its siblings. Leave it to enclosing inference.
+        if self.argument_selector.is_none()
+            && let CallContext::Target(target) = context
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && let Some((_, reason)) =
+                infer::chain_target_failure(self, method, receiver.ty(), args, target)
+        {
+            if self.diagnostics.is_none() {
+                let text = messages::text("compiler.err.prob.found.req", &[&reason]);
+                self.classes.plain_attr_error(paren, text, || "compiler.err.prob.found.req".into());
+            } else {
+                self.case_error(paren, BodyError::Inference(reason, String::new()))?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(super) fn report_nested_callback_bounds(
         &mut self,
         owner: &'a Class,
@@ -2236,19 +3032,28 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         first: usize,
     ) -> Result<bool> {
-        if let Expr::Conditional(_, yes, no, _) = &args[index] {
-            for arm in [yes, no] {
-                if let Expr::Call(_, _, _, None, Some(site)) = &**arm
+        let branches = match &args[index] {
+            Expr::Conditional(_, yes, no, _) => {
+                Some((vec![&**yes, &**no], "compiler.misc.incompatible.type.in.conditional"))
+            }
+            Expr::Switch(switch) => {
+                Some((specificity::switch_results(switch), "compiler.misc.incompatible.type.in.switch.expression"))
+            }
+            _ => None,
+        };
+        if let Some((arms, key)) = branches {
+            for arm in arms {
+                if let Expr::Call(_, _, _, None, Some(site)) = arm
                     && let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, arm, target)
                 {
                     if self.diagnostics.is_none() {
-                        let reason = msg!("compiler.misc.incompatible.type.in.conditional", reason.replace('\n', "\n  "));
+                        let reason = msg!(key, reason.replace('\n', "\n  "));
                         let mut text = msg!("compiler.err.prob.found.req", reason);
                         text.push_str(&suffix);
                         self.plain_call_error(site.arguments, text, "compiler.err.prob.found.req")?;
                         return Ok(true);
                     }
-                    let reason = format!("(compiler.misc.incompatible.type.in.conditional: {reason})");
+                    let reason = format!("({key}: {reason})");
                     return self.report_nested_argument_error(
                         owner, receiver, method, args, index, target, first, Some((actual, reason)),
                     );
@@ -2266,6 +3071,48 @@ impl<'a> Context<'a, '_> {
         self.report_nested_argument_error(
             owner, receiver, method, args, index, target, first, Some((actual, reason)),
         )
+    }
+
+    fn report_plain_linked(
+        &mut self,
+        method: &Candidate<'_>,
+        arg: &Expr,
+        at: usize,
+        inner: usize,
+        reason: &str,
+        suffix: &str,
+        conflict: Option<(String, String)>,
+    ) -> Result<()> {
+        let mut primary = msg!("compiler.err.prob.found.req", reason);
+        primary.push_str(suffix);
+        if self.classes.compact_method_diagnostics || !self.pool.emitting
+            || self.probing_types || self.branch_call_errors.is_some()
+        {
+            return self.plain_call_error(inner, primary, "compiler.err.prob.found.req");
+        }
+        let mut printer = TypePrinter::new(self.classes).plain();
+        let found = match arg {
+            Expr::Switch(_) => "<none>".into(),
+            Expr::Conditional(c, y, n, _) => Self::linked_conditional_text(c, y, n)
+                .unwrap_or_else(|| "<any>".into()),
+            _ => "<any>".into(),
+        };
+        // Order by the outer call but point to the inner call first.
+        let message = self.classes.diagnostic_message(primary, || "compiler.err.prob.found.req".into());
+        self.classes.plain_attr.borrow_mut().push((at, Some(inner), message));
+        let (reason, suffix) = conflict.as_ref().map_or((reason, suffix), |(r, s)| (r.as_str(), s.as_str()));
+        let mut text = msg!(
+            "compiler.err.cant.apply.symbol",
+            messages::kind(false, "method"),
+            method.name,
+            printer.print_types(&method.params),
+            found,
+            messages::kind(false, method.owner.diagnostic_kind()),
+            printer.class_name(&method.owner.name),
+            msg!("compiler.misc.no.conforming.assignment.exists", reason)
+        );
+        text.push_str(suffix);
+        self.plain_call_error(at, text, "compiler.err.cant.apply.symbol")
     }
 
     pub(super) fn report_plain_callback_result(
@@ -2344,19 +3191,27 @@ impl<'a> Context<'a, '_> {
         &mut self,
         at: usize,
         message: String,
-        key: &'static str,
+        key: &str,
     ) -> Result<()> {
-        if let Some(errors) = &mut self.branch_call_errors {
-            errors.push((at, message, key));
-        } else if self.pool.emitting && !self.probing_types {
-            if key == "compiler.err.prob.found.req" {
-                self.classes.compressed_diagnostics.set(true);
-            }
-            self.classes.plain_attr_error(at, message, || key.into());
-        } else {
+        if self.branch_call_errors.is_none() && (!self.pool.emitting || self.probing_types) {
             return Err(message);
         }
+        self.record_branch_error(BranchError {
+            order: at, site: Some(at), compact: key == "compiler.err.prob.found.req",
+            message: self.classes.diagnostic_message(message, || key.into()),
+        });
         Ok(())
+    }
+
+    pub(in crate::compile) fn record_branch_error(&mut self, error: BranchError) {
+        if let Some(errors) = &mut self.branch_call_errors {
+            errors.push(error);
+        } else {
+            if error.compact {
+                self.classes.compressed_diagnostics.set(true);
+            }
+            self.classes.plain_attr.borrow_mut().push((error.order, error.site, error.message));
+        }
     }
 
     pub(super) fn report_nested_argument_error(
@@ -2542,7 +3397,7 @@ impl<'a> Context<'a, '_> {
                     } else {
                         None
                     };
-                    let display = if i == index && result.is_some() && matches!(arg, Expr::Conditional(..)) {
+                    let display = if i == index && result.is_some() && matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
                         self.diagnostic_arguments(
                             std::slice::from_ref(arg),
                             result.as_ref().map(std::slice::from_ref),
@@ -2682,50 +3537,26 @@ impl<'a> Context<'a, '_> {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
                 && method.driver_inapplicable.is_some()
-                && args.iter().any(|a| matches!(a, Expr::MethodReference(..) | Expr::Call(..)))
+                && (args.is_empty() || args.iter().any(|a| {
+                    matches!(a, Expr::MethodReference(..) | Expr::Call(..))
+                        || matches!(a, Expr::Lambda(l) if !l.explicit_types.is_empty())
+                }))
                 && let Some(known) = known
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
-                let mut printer = TypePrinter::new(self.classes).plain();
-                let found = args.iter().zip(known).enumerate().map(|(i, (arg, ty))| {
-                    if let Some((at, actual)) = &failure.standalone
-                        && *at == i
-                    {
-                        return TypePrinter::new(self.classes).plain().print(actual);
-                    }
-                    if let Expr::MethodReference(base, name, ..) = arg {
-                        let name = if name == "<init>" { "new" } else { name.as_str() };
-                        if let Some((prefix, last)) = crate::constant::member(base) {
-                            let mut qualifier = prefix.map_or_else(String::new, |prefix| {
-                                format!("{}.", prefix.replace('/', "."))
-                            });
-                            qualifier.push_str(last);
-                            return format!("{qualifier}::{name}");
-                        }
-                        match &**base {
-                            Expr::This(_) => return format!("this::{name}"),
-                            Expr::Super(None, _) => return format!("super::{name}"),
-                            Expr::New(ty, args, false, _) if args.values.is_empty() => {
-                                return format!("new {}()::{name}", printer.print(ty));
-                            }
-                            _ => {}
-                        }
-                    }
-                    let standalone = self.diagnostic_standalone_type(arg);
-                    TypePrinter::new(self.classes).plain().print(standalone.as_ref().unwrap_or(ty))
-                }).collect::<Vec<_>>().join(",");
-                let mut text = msg!(
-                    "compiler.err.cant.apply.symbol",
-                    messages::kind(false, "method"),
-                    method.name,
-                    failure.required,
-                    found,
-                    messages::kind(false, method.owner.diagnostic_kind()),
-                    printer.class_name(&method.owner.name),
-                    failure.reason.replace('\n', "\n  ")
-                );
-                text.push_str(&failure.suffix);
-                self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                return self.report_plain_bounds(method, args, known, pos, failure);
+            }
+            if self.pool.emitting
+                && let RejectedCandidates::Overloads([method]) | RejectedCandidates::Selected(method) = candidates
+                && let Some(known) = known
+                && let Some((text, compact)) = infer::plain_wildcard_failure(self, method, receiver.ty(), known)
+            {
+                if compact {
+                    let at = self.argument_position(0).unwrap_or(pos);
+                    self.plain_call_error(at, text, "compiler.err.prob.found.req")?;
+                } else {
+                    self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                }
                 return Ok(true);
             }
             let uninferred = |methods: &[Candidate<'a>]| {
@@ -3036,6 +3867,7 @@ impl<'a> Context<'a, '_> {
     pub(in crate::compile) fn reference_inapplicable(
         &self,
         (owner, receiver): (&'a Class, &Type),
+        raw_qualifier: bool,
         candidates: &[Candidate<'a>],
         (name, explicit): (&str, Option<&[Type]>),
         args: &[Type],
@@ -3070,6 +3902,8 @@ impl<'a> Context<'a, '_> {
                 RejectedCandidates::InaccessibleReceiver(candidates, explicit)
             } else if let Some(types) = explicit {
                 RejectedCandidates::Explicit(candidates, types)
+            } else if raw_qualifier {
+                RejectedCandidates::RawMethodReference(candidates)
             } else {
                 RejectedCandidates::Overloads(candidates)
             },
@@ -3302,6 +4136,7 @@ impl<'a> Context<'a, '_> {
                 (std::slice::from_ref(m), m.name.as_str(), m.imported, false)
             }
             RejectedCandidates::Overloads(methods)
+            | RejectedCandidates::RawMethodReference(methods)
             | RejectedCandidates::Explicit(methods, _)
             | RejectedCandidates::InaccessibleReceiver(methods, _)
             | RejectedCandidates::Inaccessible(methods) => {
@@ -3451,6 +4286,7 @@ impl<'a> Context<'a, '_> {
                     names.add(self.classes, param);
                 }
             }
+            let before = names.capture_count();
             for arg in arguments {
                 let shown = match &arg.display {
                     _ if deferred_display(arg) => None,
@@ -3460,6 +4296,11 @@ impl<'a> Context<'a, '_> {
                 if let Some(ty) = shown {
                     names.add(self.classes, ty);
                 }
+            }
+            // A reference displays the original descriptor arguments. Its
+            // internal captures are first seen in the reason for rejection.
+            if shown.is_some() {
+                names.truncate_captures(before);
             }
 
             let visible = |m: &Candidate<'_>| {
@@ -3612,7 +4453,12 @@ impl<'a> Context<'a, '_> {
                     with_where,
                 )?
             };
-            let declared = if raw.is_some() {
+            // A raw unbound reference uses the first descriptor argument
+            // for lookup, but shows the erased declaration in diagnostics.
+            let declared = if raw.is_some()
+                || matches!(candidates, RejectedCandidates::RawMethodReference(_))
+                    && declaration.flags & STATIC == 0
+            {
                 Some(declaration.declared_params())
             } else if matches!(receiver_type, ReceiverType::Lexical(_))
                 && declaration.flags & PRIVATE != 0

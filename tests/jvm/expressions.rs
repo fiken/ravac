@@ -169,6 +169,23 @@ fn string_addition_matches_javac_for_constants_and_runtime_operands() {
 }
 
 #[test]
+fn compound_concat_keeps_intermediate_results_as_strings() {
+    // The first argument and literal fill the recipe. Only the final
+    // invokedynamic can return the compound assignment's declared type.
+    let source = r#"package demo;
+class Main {
+    public static void main(String[] args) {
+        Object a = "a";
+        CharSequence b = "b";
+        a += "FILL" + args.length;
+        b += "FILL" + args.length;
+        System.out.println(a.toString().length() + ":" + b.length());
+    }
+}"#.replace("FILL", &"x".repeat(32766));
+    assert_eq!(compare_program("compound-concat-split", &source), b"32768:32768\n");
+}
+
+#[test]
 fn concat_modes_preserve_order_and_fit_factory_limits() {
     let w = Workspace::new("concat-modes");
     let terms = "+ n".repeat(205);

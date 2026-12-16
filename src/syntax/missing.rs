@@ -343,7 +343,7 @@ impl SignaturePosition {
     }
 }
 
-pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
+pub fn declaration_order<'a>(checks: &'a [super::SourceChecks], units: &[Class]) -> Vec<EnterStep<'a>> {
     // Class numbers restart in each file. Give every class a unique
     // index in source order, including a slot for a file with no classes.
     let mut owners = HashMap::default();
@@ -377,6 +377,47 @@ pub fn declaration_order(checks: &[super::SourceChecks]) -> Vec<EnterStep<'_>> {
             }
         }
         files.resize(last + 1, file);
+    }
+    // A single-type import gives javac a symbol for the nested type
+    // before it selects it from its owner. Its place in the members
+    // queue is therefore reserved before the enclosing type's.
+    let members: HashMap<_, _> = units.iter().filter_map(|c| {
+        Some((c.name.as_str(), c.member_name.as_deref()?))
+    }).collect();
+    for unit in units {
+        let Some(&id) = owners.get(unit.name.as_str()) else { continue };
+        if bases[files[id]] == id {
+            for demand in &unit.imports.file.on_demand {
+                if let OnDemand::Type(name) | OnDemand::Static(name) = demand
+                    && let Some(&target) = owners.get(name.as_str())
+                {
+                    completion.wildcard.entry(id).or_default().push(target);
+                }
+            }
+            for name in unit.imports.single_owners(&checks[files[id]]) {
+                if let Some(&target) = owners.get(name) {
+                    completion.singles.entry(id).or_default().push(target);
+                }
+            }
+        }
+        let Some(sites) = &unit.hierarchy_sites else { continue };
+        for (name, site) in unit.parent.iter().zip(&sites.parent)
+            .chain(unit.interfaces.iter().zip(&sites.interfaces))
+        {
+            let root = site.qualifiers.first().map_or(name, |(n, _)| n);
+            if let Some(&simple) = members.get(root.as_str())
+                && let Some(&root_id) = owners.get(root.as_str())
+                && let Some(&outer) = completion.enclosing.get(&root_id)
+                && let Some(&target) = owners.get(name.as_str())
+            {
+                let imported = if unit.imports.named_type_import(simple, root) {
+                    root_id
+                } else {
+                    outer
+                };
+                completion.imported.insert((id, target), imported);
+            }
+        }
     }
     for (file, checks) in checks.iter().enumerate() {
         let mut late = checks.delayed_refs.iter().peekable();
@@ -439,15 +480,7 @@ pub fn member_completion_order(checks: &super::SourceChecks) -> Option<Completio
     let (bodies, refs) = completion_refs(checks)?;
     let mut classes: Vec<usize> = bodies.keys().copied().collect();
     classes.sort_unstable();
-    let completion = Completion {
-        bodies,
-        refs,
-        enclosing: HashMap::default(),
-        issues: HashMap::default(),
-        members: Default::default(),
-        triggers: Default::default(),
-        headers: Default::default(),
-    };
+    let completion = Completion { bodies, refs, ..Default::default() };
     completion.run(&classes);
     let ranks = completion
         .members
@@ -568,8 +601,18 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
     order
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Discovery {
+    Header,
+    Imported,
+    Member,
+}
+
 #[derive(Default)]
 struct Completion<'a> {
+    wildcard: HashMap<usize, Vec<usize>>,
+    singles: HashMap<usize, Vec<usize>>,
+    imported: HashMap<(usize, usize), usize>,
     enclosing: HashMap<usize, usize>,
     bodies: HashMap<usize, usize>,
     refs: HashMap<usize, Vec<(SignaturePosition, usize)>>,
@@ -597,8 +640,7 @@ impl<'a> Completion<'a> {
         out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
     ) {
         let mut todo = std::collections::VecDeque::new();
-        self.header(first, done, out, &mut todo);
-        todo.push_front(first);
+        self.header(first, Discovery::Header, done, out, &mut todo);
         while let Some(class) = todo.pop_front() {
             self.members(class, done, out, &mut todo);
         }
@@ -620,6 +662,7 @@ impl<'a> Completion<'a> {
             .flatten()
             .filter(|&&(pos, _)| (pos.offset < body) == header)
             .peekable();
+        let mut wildcard = self.wildcard.get(&class);
         let mut trigger = |before: Option<SignaturePosition>,
                            done: &mut HashSet<usize>,
                            out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
@@ -636,16 +679,27 @@ impl<'a> Completion<'a> {
                     if let Some(trigger) = trigger {
                         self.triggers.borrow_mut().insert(target, trigger);
                     }
-                    // Like javac's phase queues: supertypes join the queue, member signatures
-                    // complete ahead of it.
-                    let mut nested = std::collections::VecDeque::new();
-                    self.header(target, done, out, &mut nested);
-                    if header {
-                        todo.push_back(target);
-                    } else {
-                        todo.push_front(target);
+                    if header
+                        && let Some(&root) = self.imported.get(&(class, target))
+                    {
+                        if target == root {
+                            self.header(target, Discovery::Imported, done, out, todo);
+                            continue;
+                        }
+                        if done.insert(root) {
+                            self.header(root, Discovery::Imported, done, out, todo);
+                        }
                     }
-                    todo.extend(nested);
+                    let via = if header { Discovery::Header } else { Discovery::Member };
+                    self.header(target, via, done, out, todo);
+                }
+            }
+            if header && before.is_some() {
+                // Unresolved names search on-demand imports from last to first.
+                for &target in wildcard.take().into_iter().flatten().rev() {
+                    if done.insert(target) {
+                        self.header(target, Discovery::Imported, done, out, todo);
+                    }
                 }
             }
         };
@@ -657,23 +711,31 @@ impl<'a> Completion<'a> {
             out.push((class, Some(issue)));
         }
         trigger(None, done, out, todo);
+        if header {
+            let singles = self.singles.get(&class).into_iter().flatten();
+            for &target in singles.chain(wildcard.into_iter().flatten()) {
+                if done.insert(target) {
+                    self.header(target, Discovery::Header, done, out, todo);
+                }
+            }
+        }
     }
 
     fn header(
         &self,
         class: usize,
+        via: Discovery,
         done: &mut HashSet<usize>,
         out: &mut Vec<(usize, Option<&'a EnterIssue>)>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
-        // A reference to Outer.Inner completes the enclosing header
-        // first. Its members wait until the nested type has completed.
-        let mut enclosing = std::collections::VecDeque::new();
+        if via == Discovery::Imported {
+            todo.push_back(class);
+        }
         if let Some(&outer) = self.enclosing.get(&class)
             && done.insert(outer)
         {
-            self.header(outer, done, out, &mut enclosing);
-            enclosing.push_front(outer);
+            self.header(outer, via, done, out, todo);
         }
         // Mark header entry even when it has no issues of its own.
         out.push((class, None));
@@ -681,8 +743,22 @@ impl<'a> Completion<'a> {
         let next = headers.len();
         headers.entry(class).or_insert(next);
         drop(headers);
-        self.walk(class, true, done, out, todo);
-        todo.extend(enclosing);
+        // A type discovered in a header queues behind earlier supertypes
+        // and enclosing classes. A member signature starts a new group
+        // ahead of the entire pending queue, including its own supertypes.
+        if via == Discovery::Member {
+            let mut nested = std::collections::VecDeque::new();
+            self.walk(class, true, done, out, &mut nested);
+            for id in nested.into_iter().rev() {
+                todo.push_front(id);
+            }
+            todo.push_front(class);
+        } else {
+            if via != Discovery::Imported {
+                todo.push_back(class);
+            }
+            self.walk(class, true, done, out, todo);
+        }
     }
 
     fn members(
@@ -1055,6 +1131,18 @@ impl EnterIssue {
         classes: &Classes,
         raw: bool,
     ) -> Result<String> {
+        // Include the owner's type arguments when disambiguating short names.
+        let rich = !raw && classes.simple_names.is_none();
+        let print = |ty: &Type| {
+            let mut printer = TypePrinter::new(classes);
+            if rich {
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                names.add(classes, ty);
+                printer.plain().names(&names).print(ty)
+            } else {
+                printer.print(ty)
+            }
+        };
         let (kind, owner) = match location {
             Location::BinaryName {
                 binary,
@@ -1086,9 +1174,7 @@ impl EnterIssue {
             }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
-                    TypePrinter::new(classes)
-                        .qualified(raw)
-                        .print(&class.declaration_type())
+                    print(&class.declaration_type())
                 } else {
                     classes.display_name(name, raw)
                 };
@@ -1119,8 +1205,11 @@ impl EnterIssue {
                         Some(local.name.clone())
                     } else {
                         Some(ty.map_or_else(
-                            || classes.display_name(&binary, raw),
-                            |t| TypePrinter::new(classes).qualified(raw).print(t),
+                            || {
+                                let printer = TypePrinter::new(classes);
+                                if rich { printer.simple() } else { printer }.class_name(&binary)
+                            },
+                            print,
                         ))
                     };
                 (kind, owner)

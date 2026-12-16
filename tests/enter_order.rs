@@ -793,3 +793,86 @@ fn nested_signature_supertypes_finish_before_enclosing_members() {
         &[],
     );
 }
+
+#[test]
+fn nested_supertypes_join_the_pending_members_queue() {
+    compare_diagnostics(
+        "qualified-supertype-queue",
+        &[
+            ("A.java", "class A extends X.N { BadA a; }"),
+            ("X.java", "class X extends Y { BadX x; static class N extends BadSuper { BadN n; } }"),
+            ("Y.java", "class Y extends BadBase { BadY y; }"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn imported_nested_types_complete_in_lookup_order() {
+    for (name, import) in [
+        ("static-member", "static p.X.N"),
+        ("single-type", "p.X.N"),
+        ("static-missing", "static p.X.N.Missing"),
+        ("static-wildcard", "static p.X.N.*"),
+    ] {
+        let a = format!("package p; import {import}; class A extends N {{ BadA a; }}");
+        compare_diagnostics(
+            name,
+            &[
+                ("A.java", &a),
+                ("X.java", "package p; class X { BadX x; static class N extends BadSuper { BadN n; } }"),
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn missing_supertype_completes_wildcard_imports_in_reverse_order() {
+    compare_diagnostics(
+        "missing-supertype-import-order",
+        &[
+            ("A.java", "package p; import p.X.*; import p.Y.*; class A extends Missing { BadA a; Y y; }"),
+            ("X.java", "package p; class X { BadX x; }"),
+            ("Y.java", "package p; class Y { BadY y; }"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn nested_import_uses_the_declared_member_name() {
+    compare_diagnostics(
+        "imported-dollar-member",
+        &[
+            ("A.java", "package p; import p.X.N$D; class A extends N$D { BadA a; }"),
+            ("X.java", "package p; class X { BadX x; static class N$D { BadN n; } }"),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn plain_locations_distinguish_static_and_inner_types() {
+    let workspace = Workspace::new("plain-nested-missing-type");
+    std::fs::write(workspace.0.join("T.java"), r#"package p;
+class T {
+    interface Nested { <U extends Missing> U get(); }
+    class Inner { Missing value; }
+    static class A { static class N {} }
+    static class B { static class N {} }
+    static class W<X,Y> {}
+    W<A.N,B.N>.Missing m;
+    W<java.util.Date,java.sql.Date>.Absent n;
+}"#).unwrap();
+    let check = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "T.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(check(ravac()), check(common::jdk("javac")));
+}

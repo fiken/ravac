@@ -29,6 +29,7 @@ pub use words::release_pending as release_token_pages;
 #[cfg(unix)]
 pub use words::{hand_over as release_mappings, releaser_joined, stop_releaser};
 mod pretty;
+pub(crate) use pretty::quoted;
 mod strings;
 mod switches;
 mod tree;

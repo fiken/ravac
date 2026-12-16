@@ -11,6 +11,7 @@ pub(crate) use rawtypes::RawAnnotation;
 pub(crate) mod serial;
 
 use crate::annotation::{Annotation, Value};
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::classpath::Classes;
 use crate::diagnostics::TypePrinter;
 use crate::hash::HashSet;
@@ -198,7 +199,7 @@ impl Warning {
             (anchor, flow, declaration_order)
         }
     }
-    fn order(&self) -> (usize, usize, usize) {
+    pub(crate) fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
             WarningKind::Unchecked(rendered) => rendered.order,
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
@@ -214,7 +215,7 @@ impl Warning {
             WarningKind::RawCall { order, .. } | WarningKind::InexactVarargs(_, order) => {
                 (*order, *order, 0)
             }
-            WarningKind::Assignment(_, _, end)
+            WarningKind::Assignment(_, _, end, _)
             | WarningKind::Array(_, end)
             | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
             WarningKind::Cast(_, _, end) | WarningKind::RedundantCast(_, end) => {
@@ -260,6 +261,7 @@ pub(crate) enum WarningKind {
     },
     /// A reflective preview API as printed, or with the flag the binary name of a class.
     ReflectivePreview(String, bool),
+    PreviewApi(String, bool),
     PrimitivePattern {
         order: usize,
         conversion: bool,
@@ -300,7 +302,7 @@ pub(crate) enum WarningKind {
     RawType(String, Vec<RawAnnotation>),
     Cast(Type, Type, usize),
     RedundantCast(Type, usize),
-    Assignment(Type, Type, usize),
+    Assignment(Type, Type, usize, Option<std::rc::Rc<WarningScopes>>),
     /// Element type and the offset whose lint scope applies (javac checks the method's).
     Varargs(Type, usize),
     Array(Type, usize),
@@ -325,6 +327,7 @@ pub(crate) enum WarningKind {
     },
     UncheckedCall {
         end: usize,
+        declaration: Option<std::rc::Rc<WarningScopes>>,
         name: String,
         formals: Vec<Type>,
         actuals: Vec<Type>,
@@ -343,6 +346,8 @@ pub(crate) enum WarningKind {
 /// Signature types precede annotations and parameters follow the method. Order by (`anchor`,
 /// `group`, position).
 pub(crate) struct Deferral {
+    /// Locals and their members are resolved during attribution of the enclosing body.
+    pub in_body: bool,
     start: u32,
     end: u32,
     anchor: u32,
@@ -354,6 +359,7 @@ impl Deferral {
         // Positions above 4 GiB saturate. They only order warnings.
         let short = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
+            in_body: false,
             start: short(span.start),
             end: short(span.end),
             anchor: short(anchor),
@@ -663,6 +669,71 @@ impl Category {
     }
 }
 
+struct MethodIndex(String, usize);
+
+impl MethodIndex {
+    fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
+        let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
+        Some(Self(owner.name.clone(), index))
+    }
+
+    fn lookup<'a>(&self, classes: &'a Classes<'_>) -> Option<Declaration<'a>> {
+        let owner = classes.find(&self.0).ok().flatten()?;
+        Some(Declaration(owner, Some(owner.methods.get(self.1)?)))
+    }
+}
+
+/// Formal parameters belong to the callee, actual arguments to the caller.
+/// The invocation warning and the conversions of individual arguments share both.
+pub(crate) struct WarningScopes {
+    callee: MethodIndex,
+    caller: Option<MethodIndex>,
+}
+
+struct WarningTypes<'a> {
+    clauses: WhereClauses<'a>,
+    callee: Declaration<'a>,
+    caller: Option<Declaration<'a>>,
+}
+
+impl WarningScopes {
+    pub(crate) fn shared(
+        owner: &crate::syntax::Class,
+        method: &crate::syntax::Method,
+        caller: &crate::syntax::Class,
+        current: &crate::syntax::Method,
+        actual: &[Type],
+    ) -> Option<std::rc::Rc<Self>> {
+        let callee = MethodIndex::new(owner, method)?;
+        let caller = if actual.iter().any(|ty| ty.contains_variable(&|_| true)) {
+            MethodIndex::new(caller, current)
+        } else {
+            None
+        };
+        Some(std::rc::Rc::new(Self { callee, caller }))
+    }
+
+    fn clauses<'a>(
+        &self,
+        classes: &'a Classes<'_>,
+        formals: &[Type],
+        actuals: &[Type],
+        simplify: bool,
+    ) -> Option<WarningTypes<'a>> {
+        let callee = self.callee.lookup(classes)?;
+        let caller = self.caller.as_ref().and_then(|m| m.lookup(classes));
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = simplify;
+        for ty in formals {
+            clauses.visit(classes, ty, callee);
+        }
+        for ty in actuals {
+            clauses.visit(classes, ty, caller.unwrap_or(callee));
+        }
+        Some(WarningTypes { clauses, callee, caller })
+    }
+}
+
 impl WarningKind {
     /// The classes of the message's arguments, as javac's rich formatter collects them.
     pub(crate) fn names(&self, classes: &Classes<'_>) -> crate::diagnostics::names::SimpleNames {
@@ -674,7 +745,7 @@ impl WarningKind {
             | Self::RedundantSafeVarargs(ty)
             | Self::Array(ty, _)
             | Self::Varargs(ty, _) => names.add(classes, ty),
-            Self::Cast(source, target, _) | Self::Assignment(source, target, _) => {
+            Self::Cast(source, target, _) | Self::Assignment(source, target, _, _) => {
                 names.add(classes, source);
                 names.add(classes, target);
             }
@@ -742,6 +813,10 @@ impl WarningKind {
                 let owner = classes.get(owner).ok()?;
                 let method = owner.methods.get(*method)?;
                 return Some(api::restricted_message(classes, owner, method, raw));
+            }
+            Self::PreviewApi(symbol, class) => {
+                let symbol = if *class { &class_name(symbol) } else { symbol };
+                return Some(warn(raw, Some("preview"), "compiler.warn.is.preview", &[&symbol]));
             }
             Self::ReflectivePreview(symbol, class) => {
                 let symbol = if *class {
@@ -1056,12 +1131,31 @@ impl WarningKind {
             }
             Self::UncheckedCall {
                 name,
+                declaration,
                 formals,
                 actuals,
                 owner,
                 kind: owner_kind,
                 ..
             } => {
+                let mut suffix = String::new();
+                let mut formals = formals.as_slice();
+                let mut actuals = actuals.as_slice();
+                let (left, right);
+                if !raw {
+                    printer = printer.plain();
+                    if let Some(WarningTypes { clauses, callee, caller }) = declaration.as_ref()
+                        .and_then(|d| d.clauses(classes, formals, actuals, simplify))
+                    {
+                        suffix = clauses.render_plain_in(classes, caller);
+                        if let Some(caller) = caller {
+                            left = formals.iter().map(|t| clauses.caller_type(classes, t, callee)).collect::<Vec<_>>();
+                            right = actuals.iter().map(|t| clauses.caller_type(classes, t, caller)).collect::<Vec<_>>();
+                            formals = &left;
+                            actuals = &right;
+                        }
+                    }
+                }
                 let [formals, actuals] = [formals, actuals].map(|types| {
                     if types.is_empty() {
                         return crate::messages::diag!(raw, "compiler.misc.no.args").into();
@@ -1087,7 +1181,7 @@ impl WarningKind {
                 } else {
                     class_name(owner)
                 };
-                return Some(warn(
+                let mut message = warn(
                     raw,
                     Some("unchecked"),
                     "compiler.warn.unchecked.meth.invocation.applied",
@@ -1099,7 +1193,9 @@ impl WarningKind {
                         &crate::messages::kind(raw, owner_kind),
                         &owner,
                     ],
-                ));
+                );
+                message.push_str(&suffix);
+                return Some(message);
             }
             Self::Varargs(ty, _) => {
                 let ty = printer.print(ty);
@@ -1111,17 +1207,25 @@ impl WarningKind {
                 ));
             }
             Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type"),
-            Self::Assignment(source, target, _) => (source, target, "unchecked.assign"),
+            Self::Assignment(source, target, _, _) => (source, target, "unchecked.assign"),
         };
         let from = printer.print(source);
         let to = printer.print(target);
         let reason = frag!(raw, &format!("compiler.misc.{key}"));
-        Some(warn(
+        let mut message = warn(
             raw,
             Some("unchecked"),
             "compiler.warn.prob.found.req",
             &[&reason, &from, &to],
-        ))
+        );
+        if !raw && let Self::Assignment(_, _, _, Some(method)) = self
+            && let Some(WarningTypes { clauses, caller, .. }) = method.clauses(
+                classes, std::slice::from_ref(target), std::slice::from_ref(source), simplify,
+            )
+        {
+            message.push_str(&clauses.render_plain_in(classes, caller));
+        }
+        Some(message)
     }
 }
 
@@ -1333,8 +1437,18 @@ impl Lint {
             .enumerate()
             .flat_map(|(file, s)| s.events.iter().map(move |e| (file, e)))
             .collect();
+        let multiple = events.len() > 1;
+        // Parsing records possible raw uses before all source declarations
+        // are available. Discard known non-generic uses before sorting.
+        events.retain(|(_, event)| {
+            let WarningKind::RawType(name, annotations) = &event.kind else { return true; };
+            !annotations.is_empty() || classes.source_class(name).is_none_or(|c| {
+                c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+                    || c.member_name.is_some() && c.outer_instance().is_some()
+            })
+        });
         let attribution = attribution.unwrap_or_else(|| {
-            if events.len() > 1 {
+            if multiple && !events.is_empty() {
                 attribution::Order::new(sources, classes)
             } else {
                 Default::default()
@@ -1392,9 +1506,9 @@ impl Lint {
                     }
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
-                    WarningKind::ReflectivePreview(..) | WarningKind::PrimitivePattern { .. } => {
-                        Category::Preview
-                    }
+                    WarningKind::ReflectivePreview(..)
+                    | WarningKind::PreviewApi(..)
+                    | WarningKind::PrimitivePattern { .. } => Category::Preview,
                     WarningKind::RestrictedMethod { .. } => Category::Restricted,
                     WarningKind::Deprecated(usage) if usage.removal => Category::Removal,
                     WarningKind::Deprecated(_) | WarningKind::IneffectiveDeprecated(_) => {
@@ -1450,12 +1564,23 @@ impl Lint {
                                     && span.contains(&event.offset)
                             })
                         }
+                        WarningKind::PreviewApi(..) if classes.compiler_level >= 25 => {
+                            // Resolve the local type before applying its own suppression.
+                            let declaration = source.deferred_type_uses.iter()
+                                .find(|d| d.in_body && d.contains(scope_offset));
+                            source.suppressed.iter().any(|(span, kind)| {
+                                *kind == category && span.contains(&scope_offset)
+                                    && declaration.is_none_or(|d| {
+                                        span.start != d.start as usize && span.start != d.anchor as usize
+                                    })
+                            })
+                        }
                         _ => source.is_suppressed(category, scope_offset),
                     }
                 {
                     continue;
                 }
-                if matches!(event.kind, WarningKind::PrimitivePattern { .. }) {
+                if matches!(event.kind, WarningKind::PrimitivePattern { .. } | WarningKind::PreviewApi(..)) {
                     let verbose = self.enabled(Category::Preview, false);
                     let visible =
                         verbose && (scheduled || self.warning_count < self.warning_limit.0);
