@@ -70,7 +70,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // the concrete sibling fixes the enclosing variable to Integer[].
     fn array_component_cycle(&self, a: usize, remaining: &[usize]) -> Option<usize> {
         let var = &self.vars[a];
-        if !var.lower.iter().all(|t| matches!(t, Type::Array(..))) || !var.upper.iter().all(is_object) {
+        if !var.lower.iter().all(|t| matches!(t, Type::Array(..)) || ivar(t).is_some()) || !var.upper.iter().all(is_object) {
             return None;
         }
         var.lower.iter().find_map(|bound| {
@@ -95,9 +95,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && self.vars[v].lower.contains(bound))
             {
                 let v = &self.vars[child];
-                return (v.lower.len() == 1 && v.eq.is_empty() && v.declared_upper_count == 1
+                // A forwarding variable such as the result of id(array(...))
+                // can appear alongside the same incorporated array bound.
+                let forwarded = |t: &Type| ivar(t).is_some_and(|f| {
+                    let input = &self.vars[f];
+                    input.eq.is_empty() && input.lower.len() == 1 && input.lower.contains(bound)
+                        && input.upper.iter().take(input.declared_upper_count).all(is_object)
+                });
+                return (v.lower.iter().all(|t| t == bound || forwarded(t))
+                    && var.lower.iter().all(|t| matches!(t, Type::Array(..)) || forwarded(t))
+                    && v.eq.is_empty() && v.declared_upper_count == 1
                     && self.closed_cycle(i, remaining)).then_some(i);
             }
+            if var.lower.iter().any(|t| ivar(t).is_some()) { return None; }
             let fits = var.lower.iter().any(|t| {
                 matches!(t, Type::Array(c, _) if proper(c)
                     && result.upper.iter().filter(|u| proper(u)).all(|u| self.assignable(c, u)))

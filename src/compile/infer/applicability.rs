@@ -3648,24 +3648,39 @@ fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
 // one element. Standalone attribution may choose a different array rank.
 fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Some(mut call) = sole_non_null_result(arg) else { return false };
-    while let Expr::Call(_, _, args, None, _) = call
-        && let [inner @ Expr::Call(..)] = args.as_slice()
-        && identity_method(ctx, call)
-    {
-        call = inner;
-    }
-    let Expr::Call(receiver, name, args, None, _) = call else { return false };
-    let Some((_, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
-    let [method] = methods.as_slice() else { return false };
-    if !matches!(method.result, Type::Array(..)) || method.flags & VARARGS == 0
-        || ctx.has_nested_callback(call) && !matches!(args.as_slice(), [Expr::Lambda(l)] if l.params.is_empty())
-    {
-        return false;
-    }
+    // A forwarding call may have other arguments, but they must
+    // contribute no additional bound to its result variable.
+    let (args, arity) = loop {
+        let Expr::Call(receiver, name, args, None, _) = call else { return false };
+        let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+        let [method] = methods.as_slice() else { return false };
+        if method.flags & VARARGS != 0 {
+            if !matches!(method.result, Type::Array(..)) || ctx.has_nested_callback(call)
+                && !matches!(args.as_slice(), [Expr::Lambda(l)] if l.params.is_empty())
+            {
+                return false;
+            }
+            break (args, method.params.len());
+        }
+        if method.raw_receiver || method.fixed_parameters || args.len() != method.params.len() { return false; }
+        let mut solver = Solver::new(ctx.classes);
+        let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+        if ivar(&sig.result).is_none() || !solver.vars.iter().all(|v| v.upper.iter().all(is_object)) {
+            return false;
+        }
+        let mut input = None;
+        for (param, arg) in sig.params.iter().zip(args) {
+            if matches!(arg, Expr::Null) { continue; }
+            if ivar(param).is_none() { return false; }
+            if *param == sig.result && input.replace(arg).is_some() { return false; }
+        }
+        let Some(next) = input.and_then(sole_non_null_result) else { return false };
+        call = next;
+    };
     // With several elements their common type can itself depend on
     // the enclosing bounds. Only use a single scalar input here.
     if args.len() > 1 { return false; }
-    if args.len() < method.params.len() { return true; }
+    if args.len() < arity { return true; }
     let [Expr::Call(receiver, name, inner, None, _)] = args.as_slice() else { return false };
     inner.iter().all(|a| matches!(a, Expr::Null))
         && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(_, methods)|
@@ -3859,12 +3874,24 @@ pub(super) fn argument_target_uncached(
                 && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e|
                     specificity::all_results(e, &mut |r| !poly_argument(ctx, r)
                         && !matches!(r, Expr::Name(n, _) if l.params.contains(n))))));
+    // In <A extends Bound> A[] make(Supplier<A>, A...), a target
+    // Bound[] adds nothing to a direct supplier result. A nested poly
+    // result or another variable still requires joint inference.
+    let direct_supplier_bound = |component: &Type| {
+        expanded && total == 1 && params.last() == Some(&result_type)
+            && matches!(&result_type, Type::Array(t, _) if ivar(t) == Some(0))
+            && solver.vars.len() == 1 && solver.vars[0].upper.len() == 1
+            && solver.vars[0].upper.contains(component) && direct_results(true)
+            && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
+                inputs.is_empty() && ivar(&result) == Some(0))
+    };
     // A fixed array parameter determines the supplier's target. For an
     // inferred parameter, siblings may still constrain the component.
     let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
         || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
             if ctx.array_target == crate::compile::ArrayTarget::Fixed
-                || ctx.array_target == crate::compile::ArrayTarget::Inferred && is_object(t)))
+                || ctx.array_target == crate::compile::ArrayTarget::Inferred
+                    && (is_object(t) || direct_supplier_bound(t))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
         || implicit_lambda(arg) && target.is_some()

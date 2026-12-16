@@ -10506,3 +10506,67 @@ public class Main {
     expected.extend_from_slice(b"class [Ljava.lang.Number;\n");
     assert_eq!(output, expected);
 }
+
+#[test]
+fn forwarded_arrays_keep_their_component_before_parent_inference() {
+    let source = r#"package demo;
+public class Main {
+    static <T> T id(T x) { return x; }
+    static <A,B> B pass(A a, B b) { return b; }
+    static <A> A join(A a, A b) { return a; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <K,V extends K> K outer(V v, K... xs) { return v; }
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    @SafeVarargs static <A extends Number> A[] bounded(java.util.function.Supplier<A> s, A... xs) {
+        return xs;
+    }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        Object a = outer(flag ? id(array(num())) : null, new String[1][]);
+        Object[] b = outer(flag ? pass(1, array(req(null))) : null, new Number[0][]);
+        Object c = outer(flag ? join(array(num()), null) : null, new Number[0][]);
+        Object d = outer(flag ? id(flag ? array(num()) : null) : null, new Number[0][]);
+        Object e = outer(flag ? id(array(1)) : null, new Number[1][]);
+        Object f = outer(id(flag ? bounded(() -> num()) : null), new Integer[1][]);
+        Object g = outer(pass(1, flag ? bounded(() -> num()) : null), new Integer[1][]);
+        for (Object o : new Object[]{a, b, c, d, e, f, g}) System.out.println(o.getClass());
+    }
+}"#;
+    let output = compare_program("forwarded-array-component", source);
+    let mut expected = b"class [Ljava.lang.Object;\n".repeat(4);
+    expected.extend_from_slice(b"class [Ljava.lang.Integer;\n");
+    expected.extend_from_slice(&b"class [Ljava.lang.Number;\n".repeat(2));
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn forwarded_suppliers_still_check_nested_and_dependent_bounds() {
+    let workspace = Workspace::new("forwarded-supplier-bounds");
+    let file = workspace.0.join("Bad.java");
+    for (declaration, call) in [
+        ("<A extends Number> A[] make(Supplier<A> s, A... xs)",
+         "Number[] x = id(make(() -> id(num())));"),
+        ("<A extends java.io.Serializable, B extends A> A[] make(Supplier<B> s, A... xs)",
+         "java.io.Serializable[] x = join(make(() -> num()), null);"),
+        ("<A extends Comparable<?>> A[] make(Supplier<A[]> s, A... xs)",
+         "Comparable<?>[] x = id(make(() -> arr()));"),
+    ] {
+        let source = format!(r#"import java.util.function.Supplier;
+class Bad {{
+    static <X extends Number & Comparable<X>> X num() {{ return null; }}
+    static <X extends Number & Comparable<X>> X[] arr() {{ return null; }}
+    static <T> T id(T x) {{ return x; }}
+    static <T> T join(T a, T b) {{ return a; }}
+    @SafeVarargs static {declaration} {{ return xs; }}
+    void test() {{ {call} }}
+}}"#);
+        std::fs::write(&file, source).unwrap();
+        for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+            for mut compiler in [common::jdk("javac"), ravac()] {
+                let output = compiler.args(flags).arg(&file).output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{call}: {output:?}");
+            }
+        }
+    }
+}
