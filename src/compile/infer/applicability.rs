@@ -3644,6 +3644,11 @@ fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         && contravariant_array(&sig.params, &sig.result)
 }
 
+fn has_object_leaf(mut ty: &Type) -> bool {
+    while let Type::Array(component, _) = ty { ty = component; }
+    is_object(ty)
+}
+
 // A nested array can be passed as either the entire varargs array or
 // one element. Standalone attribution may choose a different array rank.
 fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
@@ -3773,19 +3778,16 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
-    // A fixed-arity sibling adds a lower bound to the parent. An
-    // array assignment target can still constrain the child directly.
-    // A conditional supplier of nested arrays still needs the joint
-    // target to type its result across branches.
+    // A fixed-arity sibling adds a lower bound to the parent. A
+    // more specific leaf type can still constrain the child directly.
+    // For Object arrays the assignability check below enforces the rank.
     // Let an independent array-producing call retain its own component
     // type. Callbacks with input parameters still need joint inference.
     if index == 0 && !expanded
-        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(c)))
+        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !has_object_leaf(c)))
         && solver.independent_array_parent(&params, &result_type, args, varargs)
         && independent_array_call(ctx, arg)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
-        && (varargs || !arg.branches() || !matches!(&t, Type::Array(c, _) if matches!(&**c, Type::Array(..)))
-            || !ctx.has_nested_callback(arg))
         && !t.contains_variable(&|_| true)
         && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))
     {
@@ -3928,7 +3930,7 @@ pub(super) fn argument_target_uncached(
         || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
             if ctx.array_target == crate::compile::ArrayTarget::Fixed
                 || ctx.array_target == crate::compile::ArrayTarget::Inferred
-                    && (is_object(t) || direct_supplier_bound(t))))
+                    && (has_object_leaf(t) || direct_supplier_bound(t))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
         || implicit_lambda(arg) && target.is_some()

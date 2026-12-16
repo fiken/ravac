@@ -10714,3 +10714,33 @@ public class Main {
     expected.extend_from_slice(b"class [Ljava.lang.Object;\nclass [[Ljava.lang.Object;\n");
     assert_eq!(output, expected);
 }
+
+#[test]
+fn nested_supplier_arrays_preserve_their_component_across_conditionals() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    @SafeVarargs static <A> A[] supply(Supplier<A> s, A... xs) { return xs; }
+    static <T,U extends T> T join(U u, T t) { return u; }
+    static <T> T id(T t) { return t; }
+    static Object[] first(boolean flag) {
+        return join(flag ? supply(() -> array(task())) : null, new Integer[0][]);
+    }
+    static Object[] second(boolean flag) {
+        return join(id(flag ? supply(() -> array(num())) : null), new Integer[0][]);
+    }
+    public static void main(String[] args) {
+        Object[][] a = join(supply(() -> array(num())), new Number[0][]);
+        Number[][] b = join(supply(() -> array(num())), new Number[0][]);
+        Object[][] c = join(supply(() -> array(1)), new Number[0][]);
+        for (Object x : new Object[]{first(true), second(true), a, b, c}) System.out.println(x.getClass());
+    }
+}"#;
+    let output = compare_program("nested-supplier-arrays", source);
+    let mut expected = b"class [[Ljava.lang.Object;\n".repeat(3);
+    expected.extend_from_slice(b"class [[Ljava.lang.Number;\nclass [[Ljava.lang.Integer;\n");
+    assert_eq!(output, expected);
+}
