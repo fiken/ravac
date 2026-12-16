@@ -10678,3 +10678,39 @@ class Lifted {
     let raw = compare_diagnostics("lifted-wildcard-array", &[("Lifted.java", source)], &[]);
     assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 2);
 }
+
+#[test]
+fn parent_siblings_leave_recursive_array_results_independent() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    @SafeVarargs static <A> A[] supply(Supplier<A> s, A... xs) { return xs; }
+    static <T,U extends T> T join(U u, T t) { return u; }
+    static <T,U extends T> U child(U u, T t) { return u; }
+    static <T,U extends T> T both(U u, T t, U other) { return u; }
+    static Object conditional(boolean flag) {
+        return join(flag ? supply(() -> array(num())) : null, new Integer[0][]);
+    }
+    public static void main(String[] args) {
+        Object a = join(array(num()), new Number[0]);
+        Object b = child(array(num()), new Integer[0]);
+        Object c = both(args.length == 0 ? array(num()) : null, new Integer[0], null);
+        Object d = join(supply(() -> num()), new Integer[0]);
+        Object e = join(array(1), new Number[0]);
+        Number[] f = join(array(num()), new Number[0]);
+        Number[] g = join(args != null ? array(task()) : null, new Number[0]);
+        Object h = both(array(num()), new Number[0], new Integer[0]);
+        Object[] i = join(supply(() -> array(num())), new Number[2][]);
+        for (Object x : new Object[]{a, b, c, d, e, f, g, h, i}) System.out.println(x.getClass());
+    }
+}"#;
+    let output = compare_program("independent-parent-sibling", source);
+    let mut expected = b"class [Ljava.lang.Object;\n".repeat(4);
+    expected.extend_from_slice(b"class [Ljava.lang.Integer;\n");
+    expected.extend_from_slice(&b"class [Ljava.lang.Number;\n".repeat(2));
+    expected.extend_from_slice(b"class [Ljava.lang.Object;\nclass [[Ljava.lang.Object;\n");
+    assert_eq!(output, expected);
+}

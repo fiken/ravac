@@ -3687,28 +3687,34 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
             matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
 }
 
-// In f(V v, ..., K... rest) with V extends K, the array supplies a
-// lower bound for K. Other parameters such as List<K> can fix K by
-// equality unless the corresponding argument is null.
+// In f(V v, K k) and f(V v, K... rest) with V extends K, the sibling
+// supplies a lower bound for K. Other parameters such as List<K> can
+// fix K by equality unless the corresponding argument is null.
 pub(in crate::compile) fn independent_array_parameter(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
 ) -> bool {
-    if method.flags & VARARGS == 0 || args.len() != method.params.len() { return false; }
+    if args.len() != method.params.len() { return false; }
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, receiver, method) else { return false };
-    solver.independent_array_parent(&sig.params, &sig.result, args)
+    solver.independent_array_parent(&sig.params, &sig.result, args, method.flags & VARARGS != 0)
 }
 
 impl Solver<'_, '_, '_> {
-    fn independent_array_parent(&self, params: &[Type], result: &Type, args: &[Expr]) -> bool {
-        let [f, .., Type::Array(t, _)] = params else { return false };
-        let [_, middle @ .., _] = args else { return false };
+    fn independent_array_parent(&self, params: &[Type], result: &Type, args: &[Expr], varargs: bool) -> bool {
+        let [f, rest @ ..] = params else { return false };
+        if rest.is_empty() || args.len() != params.len() { return false; }
         let Some(child) = ivar(f) else { return false };
         let Some(parent) = self.declared_parent(child) else { return false };
-        middle.iter().all(|arg| matches!(arg, Expr::Null))
-            && self.vars[parent].upper.iter().all(is_object)
+        let sibling = if varargs {
+            matches!(rest.last(), Some(Type::Array(t, _)) if ivar(t) == Some(parent))
+                && args[1..args.len() - 1].iter().all(|arg| matches!(arg, Expr::Null))
+        } else {
+            rest.iter().any(|p| ivar(p) == Some(parent))
+                && rest.iter().zip(&args[1..]).all(|(p, a)| ivar(p) == Some(parent) || ivar(p) == Some(child) || matches!(a, Expr::Null))
+        };
+        sibling && self.vars[parent].upper.iter().all(is_object)
             && ivar(result).is_some_and(|i| i == parent || i == child)
-            && self.vars[child].declared_upper_count == 1 && ivar(t) == Some(parent)
+            && self.vars[child].declared_upper_count == 1
     }
 }
 
@@ -3767,14 +3773,19 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
-    // For <K, V extends K> K f(V v, K... rest), a fixed-arity
-    // array argument adds a lower bound to K, not an upper bound to V.
+    // A fixed-arity sibling adds a lower bound to the parent. An
+    // array assignment target can still constrain the child directly.
+    // A conditional supplier of nested arrays still needs the joint
+    // target to type its result across branches.
     // Let an independent array-producing call retain its own component
     // type. Callbacks with input parameters still need joint inference.
-    if index == 0 && varargs && !expanded
-        && solver.independent_array_parent(&params, &result_type, args)
+    if index == 0 && !expanded
+        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(c)))
+        && solver.independent_array_parent(&params, &result_type, args, varargs)
         && independent_array_call(ctx, arg)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
+        && (varargs || !arg.branches() || !matches!(&t, Type::Array(c, _) if matches!(&**c, Type::Array(..)))
+            || !ctx.has_nested_callback(arg))
         && !t.contains_variable(&|_| true)
         && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))
     {
