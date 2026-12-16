@@ -11911,6 +11911,10 @@ fn recursive_varargs_keep_inherited_parameterization_constraints() {
     static <X extends Comparable<? super X>> X low(X x) { return x; }
     @SafeVarargs static <A extends Strings> A[] make(A key, A... values) { return values; }
     Strings[] test() { return make(low(null), number()); }
+    static <X extends Q<String> & Comparable<X>> X text() { return null; }
+    static <X extends Number & Comparable<X>> X other() { return null; }
+    @SafeVarargs static <A extends Q<?>> A[] many(A key, A... rest) { return rest; }
+    Q<?>[] wildcard() { return many(text(), other()); }
 }"#;
     let w = Workspace::new("recursive-inherited-varargs");
     let file = w.0.join("Test.java");
@@ -11919,7 +11923,7 @@ fn recursive_varargs_keep_inherited_parameterization_constraints() {
     for mut compiler in [common::jdk("javac"), ravac()] {
         let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.cant.apply.symbol"));
+        assert_eq!(String::from_utf8_lossy(&output.stderr).matches("compiler.err.cant.apply.symbol").count(), 2);
     }
 }
 
@@ -11941,5 +11945,26 @@ class Main {
     assert_eq!(
         compare_program("single-array-vararg", source),
         b"[Ljava.lang.Cloneable;\n1\n[Ljava.lang.Integer;\n2\n"
+    );
+}
+
+#[test]
+fn recursive_varargs_allow_matching_parameterized_component_bounds() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends List<String> & Comparable<X>> X list() { return null; }
+    @SafeVarargs static <A extends List<String>> A[] make(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        List<String>[] values = make(list(), number());
+        values[0] = List.of("ok");
+        System.out.println(values.getClass().getName());
+        System.out.println(values[0].get(0));
+    }
+}"#;
+    assert_eq!(
+        compare_program("matching-recursive-list", source),
+        b"[Ljava.util.List;\nok\n"
     );
 }

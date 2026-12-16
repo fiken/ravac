@@ -3912,6 +3912,20 @@ fn array_as_element(solver: &Solver<'_, '_, '_>, arg: &Expr, array: &Type, compo
     matches!(arg, Expr::NewArray(ty, ..) if solver.assignable(ty, component) && !solver.assignable(ty, array))
 }
 
+// A parameterized interface can target the next element if the first
+// argument already has that exact bound. Keep joint inference when an
+// inherited parameterization could constrain another upper bound.
+fn independent_interface_bound(
+    solver: &Solver<'_, '_, '_>, input: &Solver<'_, '_, '_>, first: &Type, bound: &Type,
+) -> bool {
+    let Some(bounds) = first.intersection_bounds() else { return false };
+    let erased = bound.erased();
+    bounds.contains(bound)
+        && bounds.iter().all(|b| b == bound || (!matches!(b, Type::Variable(..))
+            && !solver.assignable(&erased, &b.erased())))
+        && !input.vars[0].upper.iter().any(|b| solver.assignable(&erased, &b.erased()))
+}
+
 fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
     s.vars[0].recursive_upper(0) && matches!(s.vars[0].upper.first(),
         Some(Type::Object(_)))
@@ -4185,7 +4199,7 @@ pub(super) fn argument_target_uncached(
         && ivar(p) == Some(0) && solver.vars[0].declared_upper_count == 1
         && let Some(goal @ Type::Array(t, _)) = method.inference_target.as_ref().or(target)
         && !is_object(t) && solver.vars[0].upper.first() == Some(t)
-        && let Type::Object(name) = t.as_ref()
+        && let Some(name) = t.declared_name()
         && match (prefix, args) {
             ([Type::Variable(n, _)], [_]) => n.starts_with(crate::syntax::FRESH_VARIABLE),
             ([], [_, tail]) => array_as_element(&solver, tail, goal, t),
@@ -4194,10 +4208,10 @@ pub(super) fn argument_target_uncached(
         && let Some(input) = factory_variable(ctx, arg, FactoryPosition::BoxedInput)
         && input.vars[0].recursive_upper(0)
         && !input.vars[0].upper.iter().any(|u| solver.assignable(&u.erased(), t))
-        // An inherited parameterization can conflict with the first
-        // argument's recursive bound. Keep those constraints together.
         && let Ok(class) = ctx.classes.get(name)
-        && types::members_closure(ctx.classes, class).iter().all(|c| c.signature.is_none())
+        && (types::members_closure(ctx.classes, class).iter().all(|c| c.signature.is_none())
+            || class.flags & INTERFACE != 0 && index == 1
+                && independent_interface_bound(&solver, &input, &prefix[0], t))
     {
         return Some((**t).clone());
     }
