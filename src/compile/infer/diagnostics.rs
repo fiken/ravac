@@ -2553,7 +2553,48 @@ fn eager_callback_error(
     if node.variables.is_empty() || !implicit_lambda(node.expr) || !proper(&formal) {
         return None;
     }
-    let reason = ctx.inferred_lambda_mismatch(node.expr, &formal)?;
+    // A poly branch can fail before the whole lambda result has a
+    // type. Retain the path to the incompatible arm for both formats.
+    fn mismatch(ctx: &Context<'_, '_>, expr: &Expr, target: &Type) -> Option<(Type, Vec<&'static str>)> {
+        let (from, mut path, key) = match expr {
+            Expr::Conditional(_, a, b, _) if !standalone_conditional(ctx, a, b) => {
+                let (ty, path) = mismatch(ctx, a, target).or_else(|| mismatch(ctx, b, target))?;
+                (ty, path, "compiler.misc.incompatible.type.in.conditional")
+            }
+            Expr::Switch(s) => {
+                let (ty, path) = specificity::switch_results(s).into_iter().find_map(|e| mismatch(ctx, e, target))?;
+                (ty, path, "compiler.misc.incompatible.type.in.switch.expression")
+            }
+            _ => {
+                let ty = ctx.evidence(expr)?;
+                return (!ctx.convertible(&ty, target, true).ok()?).then_some((ty, vec![]));
+            }
+        };
+        path.push(key);
+        Some((from, path))
+    }
+    let Expr::Lambda(lambda) = node.expr else { return None };
+    let (sam, inputs, target) = ctx.functional_signature(&formal).ok()?;
+    let mut pool = Pool::default();
+    let mut probe = ctx.type_probe(&mut pool);
+    for (name, param) in lambda.params.iter().zip(&inputs) {
+        probe.declare(name, param).ok()?;
+    }
+    let scopes = match &lambda.body {
+        LambdaBody::Value(_) => BranchScopes::default(),
+        LambdaBody::Block(body) => ctx.return_scopes(body, &inputs, lambda, sam)?,
+    };
+    let mismatch = std::cell::LazyCell::new(|| {
+        specificity::lambda_results(lambda).into_iter()
+            .find_map(|expr| scopes.with_scope(&probe, expr, |p| mismatch(p, expr, &target)))
+    });
+    let reason = ctx.inferred_lambda_mismatch(node.expr, &formal).or_else(|| {
+        let (from, path) = mismatch.as_ref()?;
+        if path.is_empty() { return None; }
+        let mut why = probe.conversion_reason(from, &target).ok()??;
+        for key in path { why = format!("({key}: {why})"); }
+        Some(format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"))
+    })?;
 
     // Only variables of the invocation owning the lambda and its nested
     // calls belong in the diagnostic. Siblings can also have lifted variables.
@@ -2591,21 +2632,7 @@ fn eager_callback_error(
     if ctx.diagnostics.is_some() {
         return Some((raw, None));
     }
-    let Expr::Lambda(lambda) = node.expr else { return None };
-    let (sam, inputs, target) = ctx.functional_signature(&formal).ok()?;
-    let mut pool = Pool::default();
-    let mut probe = ctx.type_probe(&mut pool);
-    for (name, param) in lambda.params.iter().zip(&inputs) {
-        probe.declare(name, param).ok()?;
-    }
-    let scopes = match &lambda.body {
-        LambdaBody::Value(_) => BranchScopes::default(),
-        LambdaBody::Block(body) => ctx.return_scopes(body, &inputs, lambda, sam)?,
-    };
-    let from = specificity::lambda_results(lambda).into_iter().find_map(|expr| {
-        let ty = scopes.with_scope(&probe, expr, |p| p.evidence(expr))?;
-        (!probe.convertible(&ty, &target, true).ok()?).then_some(ty)
-    })?;
+    let (from, path) = mismatch.as_ref()?;
     let mut clauses = WhereClauses::default();
     let origins = nested.origins?;
     for (_, scope) in &origins {
@@ -2619,11 +2646,12 @@ fn eager_callback_error(
         }
     }
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
-    let from = printer.print(&from);
+    let from = printer.print(from);
     let to = printer.print(&target);
     use crate::messages::message;
     let names = variable_names(nested.vars.iter_from(own));
-    let why = message("compiler.misc.inconvertible.types", &[&from, &to]);
+    let mut why = message("compiler.misc.inconvertible.types", &[&from, &to]);
+    for key in path { why = message(key, &[&why]); }
     let why = message("compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
     let key = if node.varargs {
         "compiler.misc.infer.varargs.argument.mismatch"

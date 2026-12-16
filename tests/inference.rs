@@ -6892,11 +6892,16 @@ class Branches {
             default -> map(value(), x -> x);
         }, 1), "s");
         Object d = first(first(flag ? map(value(), x -> null) : null, 1), "s");
+        Object e = first(first(flag ? map(value(), x -> flag ? x : null) : null, 1), "s");
+        Object f = first(first(flag ? map(value(), x -> switch (n) {
+            case 0 -> null;
+            default -> x;
+        }) : null, 1), "s");
     }
 }
 "#;
     let errors = compare_diagnostics("branch-callback-argument", &[("Branches.java", source)], &[]);
-    assert_eq!(errors.matches("compiler.misc.incompatible.ret.type.in.lambda").count(), 3);
+    assert_eq!(errors.matches("compiler.misc.incompatible.ret.type.in.lambda").count(), 5);
 }
 
 #[test]
