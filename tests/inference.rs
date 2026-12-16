@@ -11175,3 +11175,24 @@ class Main {
     let output = compare_program("dependent-varargs-parent", source);
     assert_eq!(output, b"[Ljava.lang.Runnable;\n[Ljava.lang.Runnable;\n[Ljava.lang.Object;\n");
 }
+
+#[test]
+fn recursive_factory_with_null_input_keeps_the_forwarded_array_target() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.List;
+class Main {
+    static <A> List<? super A> box(A a) { return null; }
+    @SafeVarargs static <T> T[] array(List<? super T> list, T... xs) { return xs; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    public static void main(String[] args) {
+        Serializable[] a = id(array(box(req(null)), null, null));
+        Serializable[] b = id(id(array(box(req(null)))));
+        System.out.println(a.getClass().getName());
+        System.out.println(b.getClass().getName());
+    }
+}"#;
+    let output = compare_program("boxed-null-factory-array", source);
+    assert_eq!(output, b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n");
+}

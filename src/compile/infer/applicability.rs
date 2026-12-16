@@ -2035,7 +2035,7 @@ pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FactoryPosition { Any, Input, FreeInput, Result, Element }
+enum FactoryPosition { Any, Input, FreeInput, Result, Element, BoxedInput }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
@@ -2043,13 +2043,24 @@ fn factory_variable<'a>(
     ctx: &Context<'a, '_>, first: &Expr, position: FactoryPosition,
 ) -> Option<Solver<'a, 'a, 'a>> {
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
-    if !inner.is_empty() { return None; }
+    if !inner.is_empty()
+        && !(position == FactoryPosition::BoxedInput && matches!(inner.as_slice(), [Expr::Null]))
+    {
+        return None;
+    }
     let (owner, methods) = invoked_methods(ctx, receiver.as_deref(), name, inner)?;
     let [factory] = methods.as_slice() else { return None };
     if factory.raw_receiver || factory.fixed_parameters { return None; }
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
     if ivar(&method.result) != Some(0) { return None; }
+    // A null argument to <T extends Comparable<T>> T req(T) adds
+    // no lower bound, just like a factory without arguments.
+    if !inner.is_empty() && (factory.flags & VARARGS != 0
+        || !matches!(method.params.as_slice(), [p] if *p == method.result))
+    {
+        return None;
+    }
     // For the element of an expanded identity call, a trailing Y extends X
     // introduces no additional constraint on X in a nullary factory.
     if input.vars.len() != 1 {
@@ -2071,7 +2082,7 @@ fn factory_variable<'a>(
     {
         return None;
     }
-    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput) && !input.vars[0].upper.iter().all(|bound| {
+    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput | FactoryPosition::BoxedInput) && !input.vars[0].upper.iter().all(|bound| {
         is_object(bound) || bound.declared_name().is_some_and(|name| {
             ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
         })
@@ -3630,7 +3641,11 @@ fn fresh_interface_bound(ctx: &Context<'_, '_>, ty: &Type) -> bool {
 fn boxed_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let [input] = args.as_slice() else { return false };
-    if recursive_factory(ctx, input).is_none() { return false; }
+    if !factory_variable(ctx, input, FactoryPosition::BoxedInput)
+        .is_some_and(|f| f.vars[0].recursive_upper(0))
+    {
+        return false;
+    }
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
     let [method] = methods.as_slice() else { return false };
     if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 { return false; }
