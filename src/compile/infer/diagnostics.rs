@@ -4852,10 +4852,11 @@ fn invocation_issue_for_target(
     // Reduce the deferred lambda against the same formal used for
     // attribution. Resolving U from V first would force both to arrays.
     if matches!(target, Type::Array(..))
-        && let Some(formal) = array_callback_target(ctx, method, receiver, args, target)
+        && nodes.iter().any(|node| matches!(node.expr, Expr::Lambda(_)))
+        && let Some((callback, formal)) = array_callback_site(ctx, method, receiver, args, target)
     {
         for node in &mut nodes {
-            if std::ptr::eq(node.expr, &args[2]) {
+            if std::ptr::eq(node.expr, callback) {
                 node.formal = formal.clone();
             }
         }

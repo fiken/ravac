@@ -4285,6 +4285,32 @@ pub(super) fn array_callback_target(
     None
 }
 
+// An identity invocation forwards the target to its only non-null
+// argument. A second contributing argument would add its own bounds.
+pub(super) fn array_callback_site<'e>(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &'e [Expr], target: &Type,
+) -> Option<(&'e Expr, Type)> {
+    if let [_, _, callback @ Expr::Lambda(_)] = args {
+        return Some((callback, array_callback_target(ctx, method, receiver, args, target)?));
+    }
+    forwarding_signature(ctx, receiver, method, args.len(), false)?;
+    let mut input = args;
+    loop {
+        let mut arguments = input.iter().filter(|arg| !matches!(arg, Expr::Null));
+        let Expr::Call(site, name, inner, None, _) = arguments.next()? else { return None };
+        if arguments.next().is_some() { return None; }
+        let (owner, candidates) = invoked_methods(ctx, site.as_deref(), name, inner)?;
+        let [callee] = candidates.as_slice() else { return None };
+        if let [_, _, callback @ Expr::Lambda(_)] = inner.as_slice() {
+            let formal = array_callback_target(ctx, callee, owner.as_ref(), inner, target)?;
+            return Some((callback, formal));
+        }
+        forwarding_signature(ctx, owner.as_ref(), callee, inner.len(), false)?;
+        input = inner;
+    }
+}
+
 fn linked_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
