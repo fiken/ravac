@@ -257,7 +257,16 @@ impl<'e> Solver<'_, '_, 'e> {
             && own(result)
             && thrown.iter().all(own)
             && self.vars.iter_from(first).all(|v| {
-                v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
+                v.capture.as_ref().is_none_or(|c| {
+                    // A simple wildcard over a local variable is closed over
+                    // this lift. Linked captures and compound bounds may
+                    // contain references that replay cannot renumber.
+                    !c.linked() && match &c.wildcard {
+                        Type::Super(t) => is_object(&c.upper) && ivar(t).is_some_and(|i| i >= first),
+                        Type::Extends(t) => **t == c.upper && ivar(t).is_some_and(|i| i >= first),
+                        _ => false,
+                    }
+                }) && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
             })
             && self.deferred[start.deferred..]
                 .iter()
@@ -327,7 +336,12 @@ impl<'e> Solver<'_, '_, 'e> {
                     declared_upper_count: var.declared_upper_count,
                     lower: var.lower.remap(renumber, map),
                     throws: var.throws,
-                    capture: var.capture.clone(),
+                    capture: var.capture.as_ref().map(|c| {
+                        let mut shifted = (**c).clone();
+                        shifted.wildcard = map(&c.wildcard);
+                        shifted.upper = map(&c.upper);
+                        std::rc::Rc::new(shifted)
+                    }),
                 }.into());
             }
         }

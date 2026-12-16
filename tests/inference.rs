@@ -10385,3 +10385,24 @@ public class Main {
     let output = compare_program("nested-contravariant-factory", source);
     assert_eq!(output, b"class [Ljava.lang.String;\nclass [Ljava.lang.Number;\nclass [Ljava.lang.Object;\n");
 }
+
+#[test]
+fn nested_wildcard_lifts_preserve_both_capture_bounds() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> List<? super A> sink(A x) { return null; }
+    static <A> List<? extends A> source(A x) { return null; }
+    static <T> T id(T x) { return x; }
+    @SafeVarargs static <T> T[] array(List<? super T> x, T... xs) { return xs; }
+    public static void main(String[] args) {
+        Number[] lower = STARTarray(sink(num()))END;
+        Number[] upper = STARTarray(source(num()))END;
+        System.out.println(lower.getClass());
+        System.out.println(upper.getClass());
+    }
+}"#.replace("START", &"id(".repeat(16)).replace("END", &")".repeat(16));
+    let output = compare_program("nested-wildcard-lifts", &source);
+    assert_eq!(output, b"class [Ljava.lang.Number;\nclass [Ljava.lang.Number;\n");
+}
