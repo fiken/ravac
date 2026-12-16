@@ -841,7 +841,7 @@ struct Context<'a, 'p> {
     /// Opening `(` of the call being resolved, where javac reports errors found during the
     /// post-selection check.
     call_parens: Vec<Option<usize>>,
-    branch_call_errors: Option<Vec<(usize, String, String)>>,
+    branch_call_errors: Option<Vec<BranchError>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
     target_errors: HashMap<usize, (String, String)>,
     /// Invocations whose type cannot be inferred against the target even if the result fits it.
@@ -4815,8 +4815,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = probe.branch_call_errors.take()
             && !errors.is_empty()
         {
-            for (at, message, key) in errors {
-                self.plain_call_error(at, message, &key)?;
+            for error in errors {
+                self.record_branch_error(error);
             }
             return Ok(None);
         }
@@ -10683,6 +10683,13 @@ pub fn synthetic_conflict(
         }
     }
     Ok(None)
+}
+
+struct BranchError {
+    order: usize,
+    site: Option<usize>,
+    message: crate::diagnostics::keys::Message,
+    compact: bool,
 }
 
 struct BranchParameters {

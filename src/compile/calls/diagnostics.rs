@@ -2417,6 +2417,43 @@ impl<'a> Context<'a, '_> {
         Some(text)
     }
 
+    pub(super) fn report_array_conflict(
+        &mut self, owner: &'a Class, receiver: ReceiverType, method: &Candidate<'a>,
+        args: &[Expr], at: usize,
+    ) -> Result<bool> {
+        let Some((reason, plain)) = infer::array_argument_conflict(self, method, receiver.ty(), args)
+            else { return Ok(false) };
+        if self.diagnostics.is_none() {
+            let Some(Expr::Name(_, Some(site))) = args.last() else { return Ok(false) };
+            self.record_branch_error(BranchError {
+                order: at, site: Some(*site), compact: true,
+                message: self.classes.diagnostic_message(plain, || "compiler.err.prob.found.req".into()),
+            });
+            for arg in args {
+                if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) { continue; }
+                let mut pool = Pool::default();
+                pool.emitting = true;
+                let mut probe = self.type_probe(&mut pool);
+                probe.probing_types = false;
+                let start = self.classes.plain_attr.borrow().len();
+                probe.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+                let errors = self.classes.plain_attr.borrow_mut().split_off(start);
+                for (order, pos, message) in errors {
+                    self.record_branch_error(BranchError { order, site: pos, message, compact: false });
+                }
+            }
+        } else {
+            let mut rejected = method.clone();
+            rejected.driver_inapplicable = Some(reason);
+            let Some(arguments) = self.diagnostic_arguments(args, None, at) else { return Ok(false) };
+            let Some(message) = self.inapplicable_message(
+                owner, receiver, RejectedCandidates::Overloads(&[rejected]), &arguments, false, None, true,
+            )? else { return Ok(false); };
+            self.case_error(at, BodyError::Invocation(format!("compiler.err.{}", message.text)))?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn report_supplier_failure(
         &mut self,
         owner: &'a Class,
@@ -3032,17 +3069,25 @@ impl<'a> Context<'a, '_> {
         message: String,
         key: &str,
     ) -> Result<()> {
-        if let Some(errors) = &mut self.branch_call_errors {
-            errors.push((at, message, key.to_owned()));
-        } else if self.pool.emitting && !self.probing_types {
-            if key == "compiler.err.prob.found.req" {
-                self.classes.compressed_diagnostics.set(true);
-            }
-            self.classes.plain_attr_error(at, message, || key.into());
-        } else {
+        if self.branch_call_errors.is_none() && (!self.pool.emitting || self.probing_types) {
             return Err(message);
         }
+        self.record_branch_error(BranchError {
+            order: at, site: Some(at), compact: key == "compiler.err.prob.found.req",
+            message: self.classes.diagnostic_message(message, || key.into()),
+        });
         Ok(())
+    }
+
+    pub(in crate::compile) fn record_branch_error(&mut self, error: BranchError) {
+        if let Some(errors) = &mut self.branch_call_errors {
+            errors.push(error);
+        } else {
+            if error.compact {
+                self.classes.compressed_diagnostics.set(true);
+            }
+            self.classes.plain_attr.borrow_mut().push((error.order, error.site, error.message));
+        }
     }
 
     pub(super) fn report_nested_argument_error(

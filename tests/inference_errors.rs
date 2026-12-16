@@ -5260,16 +5260,27 @@ class Test {
     }
 }
 "#;
-    // The compilers still describe the incompatible bounds differently.
-    let w = common::Workspace::new("supplier-arm-bounds");
-    let file = w.0.join("Test.java");
-    for first in ["null", "list.get(0)"] {
-        std::fs::write(&file, source.replace("pair(() -> null", &format!("pair(() -> {first}"))).unwrap();
-        for mut compiler in [common::jdk("javac"), common::ravac()] {
-            let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
-            assert_eq!(output.status.code(), Some(1), "{output:?}");
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(stderr.contains("compiler.err.cant.apply.symbol: kindname.method, pair,"), "{stderr}");
-        }
+    for (case, first) in [("null", "null"), ("get", "list.get(0)")] {
+        let test = source.replace("pair(() -> null", &format!("pair(() -> {first}"));
+        compare_diagnostics(&format!("supplier-arm-bounds-{case}"), &[("Test.java", &test)], &[]);
+        compare_plain_callback_error(&format!("supplier-arm-bounds-plain-{case}"), &test);
     }
+}
+
+#[test]
+fn array_conflict_keeps_independent_branch_errors_in_attribution_order() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] lock(T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Number> list) {
+        lock(missing ? array(() -> value()) : null, list);
+        lock(1 ? array(() -> value()) : null, list);
+        lock(flag ? array(() -> { missing(); return value(); }) : null, list);
+    }
+}
+"#;
+    compare_plain_callback_error("array-conflict-independent-errors", source);
 }

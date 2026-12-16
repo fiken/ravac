@@ -5175,3 +5175,51 @@ pub(in crate::compile) fn nested_identity_failure(
     clauses.names = Some(Box::new(names));
     Some((text, clauses.render_plain(ctx.classes)))
 }
+
+// A factory returning A[] can lift a recursively bounded callback result
+// through a conditional into T[]. If the prefix has no instantiation,
+// javac recovers T as Object before checking the trailing invariant input.
+pub(in crate::compile) fn array_argument_conflict(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<(String, String)> {
+    let (last, prefix) = args.split_last()?;
+    if !matches!(last, Expr::Name(..)) || !method.generic() || method.fixed_parameters
+        || method.flags & VARARGS != 0
+        || !prefix.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            && ctx.has_nested_callback(arg))
+    {
+        return None;
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, false, false);
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let (formal, inputs) = params.split_last()?;
+    if params.len() != args.len() || solver.vars.len() != 1
+        || !solver.vars[0].upper.iter().all(is_object)
+        || !formal.direct_arguments().iter().any(|t| ivar(t) == Some(0))
+        || !prefix.iter().zip(inputs).any(|(arg, p)| matches!(p, Type::Array(c, _) if ivar(c) == Some(0))
+            && matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+    {
+        return None;
+    }
+    solver.clone().applicability(ctx, method, &params, args)?.err()?;
+    for (arg, param) in prefix.iter().zip(inputs) {
+        solver.argument(ctx, arg, param)?;
+    }
+    let mut trial = solver.clone();
+    if trial.solve().is_some() { return None; }
+    let (failed, Bound::Upper, Bound::Upper) = trial.failure? else { return None };
+    if failed == 0 || !solver.vars.get(failed)?.recursive_upper(failed) { return None; }
+    let from = ctx.evidence(last)?;
+    let required = substitute(formal, &[Some(object())]);
+    if ctx.convertible(&from, &required, true).ok()? { return None; }
+    let raw = format!(
+        "(compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.inconvertible.types: {}, {}))",
+        variable_names(&solver.vars), solver.show(&from), solver.show(&required)
+    );
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain().simple();
+    let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&from), printer.print(&required));
+    Some((raw, crate::messages::msg!("compiler.err.prob.found.req", detail)))
+}

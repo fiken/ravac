@@ -4475,6 +4475,14 @@ impl<'a> Context<'a, '_> {
             _ => args,
         };
         if let [method] = &*methods
+            && (self.branch_call_errors.is_some() || self.diagnostics.is_some()
+                || self.pool.emitting && !self.probing_types)
+            && let Some(at) = offset
+            && self.report_array_conflict(owner, receiver, method, original, at)?
+        {
+            return Ok(None);
+        }
+        if let [method] = &*methods
             && self.report_callback_bounds_failure(method, receiver.ty(), original, context)?
         {
             return Ok(None);
