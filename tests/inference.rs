@@ -11795,3 +11795,34 @@ class Main {
         b"0\n[Ljava.io.Serializable;\n[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn recursive_element_bounds_do_not_require_a_cast_of_the_whole_array() {
+    let source = r#"package demo;
+class Main {
+    interface I {}
+    interface K extends I {}
+    interface Raw extends Comparable {}
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b) { return new Box<>(a, b); }
+    @SafeVarargs static <T> Box<T> pack(T... xs) { return new Box<>(xs[0], xs[1]); }
+    static <X extends Comparable<X>> X value(X x) { return x; }
+    static <X extends Comparable<? super X>> X key(X x) { return x; }
+    @SafeVarargs static <A extends Cloneable> A[] copies(A key, A... rest) { return rest; }
+    static <X extends Comparable<? super X> & I> X lower(X x) { return x; }
+    @SafeVarargs static <A extends CharSequence> A[] texts(A key, A... rest) { return rest; }
+    @SafeVarargs static <A extends Raw> A[] items(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Box<?> c = pack(new Integer[0], copies(key(null)));
+        System.out.println(c.second().getClass().getName());
+        Box<?> a = pair(texts(value(null)), new Integer[0]);
+        Box<? extends Object[]> b = pair(new K[0], items(lower(null)));
+        System.out.println(a.first().getClass().getName());
+        System.out.println(b.second().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-array-join", source),
+        b"[Ljava.lang.Cloneable;\n[Ljava.lang.CharSequence;\n[Ldemo.Main$Raw;\n"
+    );
+}

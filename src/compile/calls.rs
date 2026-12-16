@@ -4143,6 +4143,16 @@ impl<'a> Context<'a, '_> {
             None
         };
         let (expected, fresh_site) = independent.map_or((expected, None), |(t, site)| (Some(t), site));
+        let allocation = if args.len() == 2
+            && matches!(arg, Expr::Call(_, _, inner, None, _) if matches!(inner.as_slice(), [Expr::Call(..)]))
+            && let [m] = &*methods
+        {
+            infer::paired_array_allocation(self, m, receiver_type, args, index, invocation_target)
+        } else {
+            None
+        };
+        let allocated = allocation.is_some();
+        let expected = allocation.or(expected);
         let captured_target = selected.and_then(|selected| {
             let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
             captured_targets.get_mut(index)?.take()
@@ -4229,7 +4239,9 @@ impl<'a> Context<'a, '_> {
             self.fresh_array_site = fresh_site.or(old_site);
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
             self.fresh_array_site = old_site;
-            let typed = if fresh_site.is_some() { typed.map(|_| target.clone()) } else { typed };
+            let typed = if fresh_site.is_some() || allocated {
+                typed.map(|_| target.clone())
+            } else { typed };
             self.array_target = previous;
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;

@@ -3589,7 +3589,7 @@ pub(in crate::compile) fn paired_array_target(
     let [a, b] = sig.params.as_slice() else { return None };
     if a != b || ivar(a).is_none() || sig.result.direct_arguments() != std::slice::from_ref(a)
         || sig.result.declared_name() != t.declared_name() { return None; }
-    let kind = if fresh { ArrayBound::ClassTarget } else { ArrayBound::Own };
+    let kind = if fresh { ArrayBound::ScalarComponent } else { ArrayBound::Own };
     let Type::Array(own, _) = bounded_array_type(ctx, right, kind)? else { return None };
     let class = if fresh { component } else { &own };
     if fresh && (is_object(class) || !class.direct_arguments().is_empty()) { return None; }
@@ -3900,7 +3900,7 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound<'a> { Own, Sibling, ClassTarget, Concrete(&'a Type) }
+enum ArrayBound<'a> { Own, Sibling, ScalarComponent, Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
@@ -3929,7 +3929,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
                     || s.vars[0].recursive_upper(0) && match kind {
-                        ArrayBound::ClassTarget => true,
+                        ArrayBound::ScalarComponent => true,
                         // A shared upper bound can determine the erasure of
                         // the enclosing parameter. Keep joint inference then.
                         ArrayBound::Concrete(c) => !s.vars[0].upper.iter()
@@ -3942,6 +3942,48 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
             single_variable_factory(ctx, input).is_some()
         })
         .then(|| m.result.erased())
+}
+
+// The input of a bounded varargs factory may satisfy interfaces that
+// the runtime component of its empty array does not. When joining two
+// arrays in f(T, T) or f(T...), contribute the allocated array as a lower bound.
+pub(in crate::compile) fn paired_array_allocation(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    args: &[Expr], index: usize, target: Option<&Type>,
+) -> Option<Type> {
+    if method.fixed_parameters || !method.generic() { return None; }
+    let [first, second] = args else { return None };
+    let sibling = if index == 0 { second } else { first };
+    match sibling {
+        Expr::NewArray(Type::Array(c, _), ..) if matches!(c.as_ref(), Type::Object(_)) => {}
+        Expr::Call(..) => {
+            let input = dependent_array_input(ctx, sibling)?;
+            if poly_argument(ctx, input) || matches!(input, Expr::Null) { return None; }
+        }
+        _ => return None,
+    }
+    let array = bounded_array_type(ctx, &args[index], ArrayBound::ScalarComponent)?;
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let a = match sig.params.as_slice() {
+        [a, b] if method.flags & VARARGS == 0 && a == b => a,
+        [Type::Array(c, _)] if method.flags & VARARGS != 0 => c.as_ref(),
+        _ => return None,
+    };
+    if !solver.vars[ivar(a)?].upper.iter().all(is_object)
+        || sig.result.direct_arguments() != std::slice::from_ref(a)
+    {
+        return None;
+    }
+    if let Some(t) = method.inference_target.as_ref().or(target) {
+        if t.declared_name() != sig.result.declared_name() { return None; }
+        match t.direct_arguments() {
+            [Type::Wildcard] => {}
+            [Type::Extends(b)] if matches!(b.as_ref(), Type::Array(c, _) if is_object(c)) => {}
+            _ => return None,
+        }
+    }
+    Some(array)
 }
 
 // A nested array can be passed as either the entire varargs array or
