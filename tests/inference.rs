@@ -10640,3 +10640,41 @@ public class Main {
     let output = compare_program("wildcard-array-supplier", source);
     assert_eq!(output, b"class [Ljava.lang.Comparable;\nclass [Ldemo.Main$I;\n");
 }
+
+#[test]
+fn wildcard_array_targets_check_the_inferred_intersection_component() {
+    let source = r#"class Bounds {
+    static <X extends Number & Comparable<X>> X[] array() { return null; }
+    static <X extends Number & Comparable<X>> X[][] matrix() { return null; }
+    static <X extends Comparable<X>> X[] single() { return null; }
+    Comparable<?>[] a = array();
+    Comparable<?>[][] b = matrix();
+    Comparable<?>[] c = single();
+    Number[] d = array();
+}"#;
+    let raw = compare_diagnostics("wildcard-array-intersection", &[("Bounds.java", source)], &[]);
+    assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 2);
+    let workspace = Workspace::new("plain-wildcard-array-intersection");
+    std::fs::write(workspace.0.join("Bounds.java"), source).unwrap();
+    let plain = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).arg("Bounds.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(plain(ravac()), plain(common::jdk("javac")));
+}
+
+#[test]
+fn wildcard_array_targets_check_lifted_factory_results() {
+    let source = r#"import java.util.function.Supplier;
+class Lifted {
+    static <T> T make(Supplier<T> f) { return null; }
+    static <T> T id(T t) { return t; }
+    static <X extends Number & Comparable<X>> X[] array() { return null; }
+    Comparable<?>[] a() { return make(() -> array()); }
+    Comparable<?>[] b() { return id(array()); }
+    Number[] c() { return make(() -> array()); }
+}"#;
+    let raw = compare_diagnostics("lifted-wildcard-array", &[("Lifted.java", source)], &[]);
+    assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 2);
+}

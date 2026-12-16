@@ -36,6 +36,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // union keeps its first parameterization when a later bound repeats
     // that interface. The result must still satisfy the declared bound.
     pub(super) fn wildcard_intersection_error(&self, target: &Type) -> Option<String> {
+        let target = intersection_target(target);
         let (i, values) = self.wildcard_intersection(target, true)?;
         Some(self.result_mismatch(ReturnError::Instantiated(i, values), &inference(i), target, false))
     }
@@ -4894,7 +4895,7 @@ fn invocation_issue_for_target(
     let array_parent = solver.linked_array_parent(ctx, method, &result, &params, target, args);
     // A branch probe that collects diagnostics checks the original
     // operands before they are replaced with saved argument values.
-    if (!ctx.probing_types || ctx.diagnostics.is_some()) && wildcarded(target) && ivar(&result).is_some()
+    if (!ctx.probing_types || ctx.diagnostics.is_some()) && wildcarded(intersection_target(target)) && ivar(&result).is_some()
         && (args.len() == params.len() || method.flags & VARARGS != 0)
         && args.iter().any(|arg| nested_calls(arg, 0))
         && !args.iter().any(|arg| nested_calls(arg, 1))
@@ -5033,6 +5034,15 @@ fn invocation_issue_for_target(
         .map(InvocationIssue::Target))
 }
 
+// For X[] -> T[] the bound added to X is T. Diagnostics must
+// check the same component that return compatibility constrained.
+fn intersection_target(mut target: &Type) -> &Type {
+    while let Type::Array(component, _) = target {
+        target = component;
+    }
+    target
+}
+
 pub(in crate::compile) fn plain_target_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -5040,7 +5050,8 @@ pub(in crate::compile) fn plain_target_failure(
     args: &[Expr],
     target: &Type,
 ) -> Option<(String, bool)> {
-    if matches!(target, Type::Array(..))
+    let bound = intersection_target(target);
+    if matches!(target, Type::Array(..)) && !wildcarded(bound)
         || matches!(target, Type::Object(_)) && !is_object(target)
             && matches!(method.method.params.as_slice(), [_, (_, Type::Array(..))])
             && matches!(args, [Expr::Call(..), Expr::Call(..)])
@@ -5058,7 +5069,7 @@ pub(in crate::compile) fn plain_target_failure(
         let message = solver.array_target_failure(ctx, array_parent, &result, target, &formals, args, true)?;
         return Some((message, false));
     }
-    if !wildcarded(target) {
+    if !wildcarded(bound) {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
@@ -5072,7 +5083,7 @@ pub(in crate::compile) fn plain_target_failure(
         solver.wildcard_arguments(ctx, args, &params, method.flags & VARARGS != 0)?;
     }
     solver.return_compatible(&result, target).ok()?;
-    let (i, mut values) = solver.wildcard_intersection(target, true)?;
+    let (i, mut values) = solver.wildcard_intersection(bound, true)?;
     let lifted = solver.vars[i].upper.iter().any(|b| ivar(b).is_some());
     let (label, bounds, kind, description) = match &values[i] {
         Type::Variable(name, upper) => (name.to_string(), &**upper, "typevar", "fresh.typevar"),
@@ -5083,7 +5094,7 @@ pub(in crate::compile) fn plain_target_failure(
     let bounds = printer.print_types(bounds);
     values[i] = Type::Variable(label.clone().into(), object().into());
     let error = ReturnError::Instantiated(i, values);
-    let reason = solver.result_mismatch(error, &result, target, true).replace('\n', "\n    ");
+    let reason = solver.result_mismatch(error, &result, bound, true).replace('\n', "\n    ");
     use crate::messages::text;
     let message = text("compiler.err.prob.found.req", &[&reason]);
     let heading = text(&format!("compiler.misc.where.description.{kind}"), &[&label]);
