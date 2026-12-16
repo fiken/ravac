@@ -4240,20 +4240,36 @@ impl<'e> Solver<'_, '_, 'e> {
     // recursive interface through a supertype, e.g. Child2 extends
     // Child implements Self<Child>. A class bound on X still leaves
     // Y with two independent class bounds during incorporation.
-    fn open_inherited_input(&self, outer: usize, parent: usize) -> bool {
+    fn open_recursive_input(&self, outer: usize, parent: usize, inherited: bool) -> bool {
         let root = &self.vars[outer];
         if !root.eq.is_empty() || root.capture.is_some() { return false; }
         let var = &self.vars[parent];
         let bounds = var.upper.iter().take(var.declared_upper_count);
-        if bounds.clone().any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
+        if inherited && bounds.clone().any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
             self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
         })) {
             return true;
         }
-        !root.lower.iter().filter(|ty| proper(ty)).any(|ty| {
-            bounds.clone().all(|b| is_object(b) || b.declared_name().is_some_and(|name| {
-                types::as_super(self.classes, ty, name).ok().flatten().is_some()
-            }))
+        let mut values = vec![None; self.vars.len()];
+        let Some(ty) = self.candidate(outer, &values) else { return false };
+        if !self.declared_conflict(parent, &ty, &mut values, true) { return false; }
+        if !inherited { return true; }
+        !bounds.filter_map(|b| b.declared_name()).any(|name| {
+            let Some(Type::Parameterized(_, args)) = types::as_super(self.classes, &ty, name).ok().flatten()
+                else { return false };
+            let mut pending: Vec<_> = args.iter().collect();
+            while let Some(arg) = pending.pop() {
+                if proper(arg) && self.assignable(&ty, arg)
+                    && !self.declared_conflict(parent, arg, &mut values, true)
+                {
+                    return true;
+                }
+                match arg {
+                    Type::Array(elem, _) | Type::Extends(elem) | Type::Super(elem) => pending.push(elem),
+                    _ => pending.extend(arg.direct_arguments()),
+                }
+            }
+            false
         })
     }
 
@@ -4285,7 +4301,15 @@ impl<'e> Solver<'_, '_, 'e> {
                 let parent = &self.vars[t];
                 if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
                     && u < own
-                    && (open(u) || inherited.is_some_and(|p| self.open_inherited_input(u, p)))
+                    // A nested invocation can resolve the recursive
+                    // argument against its own proper input first.
+                    && !var.upper.iter().filter_map(ivar).any(|i| i >= own && Some(i) != inherited
+                        && self.vars[i].lower.iter().any(proper)
+                        && !self.open_recursive_input(i, inherited.unwrap_or(x), inherited.is_some())
+                        && self.vars[u].lower.iter().filter(|b| proper(b)).all(|outer|
+                            self.vars[i].lower.iter().filter(|b| proper(b)).all(|inner|
+                                self.assignable(inner, outer) || self.assignable(outer, inner))))
+                    && (open(u) || self.open_recursive_input(u, inherited.unwrap_or(x), inherited.is_some()))
                     && self.vars[u].upper.iter().all(|ty| is_object(ty)
                         || matches!(ty, Type::Object(name)
                             if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)

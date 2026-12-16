@@ -5042,3 +5042,25 @@ fn a_lifted_result_inherits_its_parents_recursive_upper_bounds() {
     let errors = compare_diagnostics("recursive-child-bounds", &[("Test.java", source)], &[]);
     assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,java.lang.Number,java.lang.Comparable<X>"), "{errors}");
 }
+
+#[test]
+fn recursive_inputs_check_the_outer_lower_bound_with_its_type_arguments() {
+    let source = r#"class Test {
+    interface Self<A> {}
+    static class Wrong implements Self<String> {}
+    static class Good implements Self<Good> {}
+    static class Child extends Good {}
+    static <X extends Self<X>, Y extends X> Y child(X x) { return null; }
+    static <X extends Self<X>> X direct(X x) { return null; }
+    static <T,U extends T> U pick(T a, U b) { return b; }
+    void test() {
+        pick(new Wrong(), child(null));
+        pick(new Wrong(), direct(null));
+        pick(new Good(), direct(null));
+        pick(new Child(), child(null));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-outer-lower", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,Test.Self<X>"), "{errors}");
+    assert!(errors.contains("incompatible.upper.bounds: X, U,T,java.lang.Object,Test.Self<X>"), "{errors}");
+}

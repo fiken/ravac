@@ -9983,3 +9983,28 @@ public class Main extends Base {
 }"#;
     assert_eq!(compare_program("dependent-result-overload", source), b"null/null\n");
 }
+
+#[test]
+fn an_inner_call_can_resolve_an_inherited_recursive_bound_first() {
+    let source = r#"package demo;
+public class Main {
+    interface Self<A> {}
+    static class Parent implements Self<java.util.List<Parent>> {}
+    static class Child extends Parent {}
+    static class Node implements Self<Node[]> {}
+    static class Leaf extends Node {}
+    static <X extends Self<java.util.List<X>>,Y extends X> Y nested(X x) { return null; }
+    static <X extends Self<X[]>,Y extends X> Y array(X x) { return null; }
+    static <X extends Comparable<X>,Y extends X> Y value(X x) { return null; }
+    static <T,U extends T> U pick(T t, U u) { return u; }
+    static <T,U extends T> U feed(T t, java.util.function.Supplier<U> f) { return f.get(); }
+    public static void main(String[] args) {
+        Object a = pick(new Child(), nested(null));
+        Object b = pick(new Leaf(), array(null));
+        Object c = pick(null, pick("s", value(null)));
+        Object d = feed((Object)null, () -> pick("s", value(null)));
+        System.out.println(a + "/" + b + "/" + c + "/" + d);
+    }
+}"#;
+    assert_eq!(compare_program("nested-recursive-lower", source), b"null/null/null/null\n");
+}
