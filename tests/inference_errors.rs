@@ -3,6 +3,31 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
+    let source = r#"class Main {
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y pick(X x) { return null; }
+    static String pick(int[] a) { return "array"; }
+    static String test() {
+        return pick(call(value(), any(), x -> x));
+    }
+}"#;
+    let errors = compare_diagnostics("fresh-parent-argument", &[("Main.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    let nested = source
+        .replace("static <X,Y> Y pick(X x) { return null; }",
+            "static <X> X id(X x) { return x; } static String pick(Object x) { return null; }")
+        .replace("pick(call(value(), any(), x -> x))", "pick(id(call(value(), any(), x -> x)))");
+    let errors = compare_diagnostics("fresh-parent-nested", &[("Main.java", &nested)], &[]);
+    assert!(errors.contains("kindname.method, pick, java.lang.Object, <any>"), "{errors}");
+    let valid = source.replace("call(T t, T u,", "call(T t, U u,");
+    assert!(compare_diagnostics("fresh-parent-sibling", &[("Main.java", &valid)], &[]).is_empty());
+}
+
+#[test]
 fn an_alternate_target_can_supply_the_recursive_type_argument() {
     let source = r#"package demo;
 import java.util.function.Function;

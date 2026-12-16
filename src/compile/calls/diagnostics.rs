@@ -2505,16 +2505,31 @@ impl<'a> Context<'a, '_> {
             expr
         } else { arg };
         let Expr::Call(site, name, inner, None, Some(call)) = call_expr else { return Ok(false); };
-        match inner.as_slice() {
+        let nested = match inner.as_slice() {
+            [arg @ Expr::Call(_, _, args, None, _)] if self.diagnostics.is_some()
+                && branch.is_none() && matches!(check, LinkedCheck::Input)
+                && matches!(args.as_slice(), [Expr::Call(..), _, Expr::Lambda(_)]) => Some(arg),
             [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
-                if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => {}
-            [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => {}
+                if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => None,
+            [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => None,
             [Expr::Call(_, _, first, None, _), Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
                 if first.is_empty() && second.is_empty()
-                    && (branch.is_some() || matches!(check, LinkedCheck::Input)) => {}
+                    && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
             _ => return Ok(false),
-        }
+        };
         let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
+        if branch.is_none() && matches!(check, LinkedCheck::Input)
+            && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, arg)
+        {
+            let target = Type::Object("java/lang/Object".into());
+            if self.diagnostics.is_some() {
+                self.case_error(at, BodyError::Inference(conflict.raw(self.classes, &target), String::new()))?;
+            } else {
+                let message = conflict.plain(self.classes, &target, owner, self.lambda_site.is_some());
+                self.classes.plain_attr_error(at, message, || "compiler.err.prob.found.req".into());
+            }
+            return Ok(true);
+        }
         // A generic selector may still contribute its own bounds.
         if methods.iter().any(|m| m.generic() || m.flags & VARARGS != 0) {
             return Ok(false);
@@ -2527,9 +2542,17 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         let Some((ty, inner_methods)) = infer::invoked_methods(self, site.as_deref(), name, inner) else { return Ok(false) };
-        let [callee] = inner_methods.as_slice() else { return Ok(false) };
-        let (reason, lambda, reversed) = match check {
-            LinkedCheck::Input | LinkedCheck::Fixed => {
+        let (reason, lambda, reversed) = match (nested, check) {
+            (Some(input), _) => {
+                // A failed generic argument also makes the Object overload
+                // inapplicable. Keep both positions for -XDrawDiagnostics.
+                let Some(conflict) = infer::fresh_parent_conflict(self, ty.as_ref(), &inner_methods, input)
+                    else { return Ok(false) };
+                let reason = conflict.raw(self.classes, &method.params[0]);
+                (reason.clone(), reason, false)
+            }
+            (None, check @ (LinkedCheck::Input | LinkedCheck::Fixed)) => {
+                let [callee] = inner_methods.as_slice() else { return Ok(false) };
                 // Before saving branch arguments the Object overload can
                 // still be present. Selection may otherwise discard it before
                 // checking a callback whose input is an inference variable.
@@ -2592,7 +2615,8 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            LinkedCheck::Result { reported } => {
+            (None, LinkedCheck::Result { reported }) => {
+                let [callee] = inner_methods.as_slice() else { return Ok(false) };
                 // After failure, a single concrete parameter supplies the
                 // target. javac also reports the argument without a target.
                 let target = &method.params[0];

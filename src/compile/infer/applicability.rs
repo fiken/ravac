@@ -1519,6 +1519,38 @@ pub(in crate::compile) fn array_identity_pair(
     array_identity_signatures(ctx, receiver, methods)
 }
 
+// When V <: U <: T and the second argument contributes no bound on U,
+// resolving the fresh pair under an unbounded generic invocation can
+// leave U with V as an additional upper bound. A direct Object argument
+// does not introduce this extra inference step.
+pub(in crate::compile) fn fresh_parent_conflict(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
+) -> Option<ForwardConflict> {
+    let Expr::Call(site, name, args, None, _) = arg else { return None };
+    let [first, second, Expr::Lambda(l)] = args.as_slice() else { return None };
+    if l.params.len() != 1 || !l.explicit_types.is_empty() || methods.iter().any(|m| m.flags & VARARGS != 0) {
+        return None;
+    }
+    let mut generic = methods.iter().filter(|m| m.generic());
+    let method = generic.next()?;
+    if generic.next().is_some() || method.raw_receiver || method.fixed_parameters { return None; }
+    let mut outer = Solver::new(ctx.classes);
+    let ty = outer.method_type(method.owner, receiver, method)?;
+    if !matches!(ty.params.as_slice(), [p] if ivar(p) == Some(0))
+        || !matches!(outer.vars.len(), 1 | 2) || ivar(&ty.result) != Some(outer.vars.len() - 1)
+        || !outer.vars.iter().all(|v| v.upper.iter().all(is_object)) { return None; }
+    let (owner, calls) = invoked_methods(ctx, site.as_deref(), name, args)?;
+    let [callee] = calls.as_slice() else { return None };
+    if !callee.generic() || callee.fixed_parameters || callee.flags & VARARGS != 0 { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(callee.owner, owner.as_ref(), callee)?;
+    if solver.vars.len() <= 3 { return None; }
+    let (t, u, v) = parent_callback_variables(ctx, &solver, &sig, args)?;
+    if ivar(&sig.params[1]) != Some(t) && !matches!(second, Expr::Null) { return None; }
+    recursive_factory(ctx, first)?;
+    Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
+}
+
 pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
     let [Expr::Call(site, name, inner, None, _)] = args else { return false };
     let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, inner) else { return false };
