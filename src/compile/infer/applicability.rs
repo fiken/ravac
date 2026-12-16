@@ -3676,7 +3676,7 @@ fn boxed_array_target(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> Optio
     })
 }
 
-fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(in crate::compile) fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let [first, rest @ ..] = args.as_slice() else { return false };
     if !rest.iter().all(|a| matches!(a, Expr::Null)) || !boxed_factory(ctx, first) { return false; }

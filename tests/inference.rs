@@ -11196,3 +11196,22 @@ class Main {
     let output = compare_program("boxed-null-factory-array", source);
     assert_eq!(output, b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn overload_selection_targets_boxed_array_factories() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.List;
+class Main {
+    static <A> List<? super A> box(A a) { return null; }
+    @SafeVarargs static <T> T[] array(List<? super T> list, T... xs) { return xs; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    static String over(Serializable[] a) { return "array " + a.getClass().getName(); }
+    static String over(Object a) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(over(array(box(req(null)))));
+    }
+}"#;
+    let output = compare_program("boxed-array-overload", source);
+    assert_eq!(output, b"array [Ljava.io.Serializable;\n");
+}

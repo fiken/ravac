@@ -4047,6 +4047,8 @@ impl<'a> Context<'a, '_> {
             None
         } else if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
             || self.needs_overload_target(arg)
+            || methods.iter().any(|m| matches!(m.params.get(index), Some(Type::Array(..))))
+                && infer::boxed_array_call(self, arg)
             || binding_conditional
                 && methods.iter().all(|m| m.params.get(index).is_some_and(Type::reference))
         {
