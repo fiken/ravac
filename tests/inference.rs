@@ -449,12 +449,13 @@ public class Main {
     static <X extends Comparable<? extends X>> X other() { return null; }
     static <X> X any() { return null; }
     static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Comparable<? super X> & Runnable> X task() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
     static Integer inner(String[] xs) { throw new AssertionError(); }
     static <X> X inner(X x) { return x; }
     static <X> X wrap(X x) { return x; }
     static <X> X mix(X x) { return x; }
-    static boolean arrayCalled;
-    static Runnable mix(int[] xs) { arrayCalled = true; return null; }
+    static Runnable mix(int[] xs) { throw new AssertionError(); }
     static <T,U extends T,V extends U,W> V call(T a,U b,Function<? super V,U> f) {
         f.apply(null); return null;
     }
@@ -463,11 +464,42 @@ public class Main {
     public static void main(String[] args) {
         boolean flag = args.length == 0;
         System.out.println(pick(mix(call(job(), any(), x -> { return flag ? inner(self()) : null; }))));
-        if (arrayCalled) throw new AssertionError();
         System.out.println(pick(mix(call(self(), any(), x -> flag ? wrap(null) : other()))));
+        System.out.println(pick(call(task(), any(), x -> flag ? wrap(x) : flag ? self() : value())));
     }
 }"#;
-    assert_eq!(compare_program("array-overload-multiple-results", source), b"runnable\nrunnable\n");
+    assert_eq!(compare_program("array-overload-multiple-results", source), b"runnable\nrunnable\nobject\n");
+}
+
+#[test]
+fn forwarded_lambda_parameter_preserves_class_overload_constraints() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T a,U b,Function<V,U> f) {
+        f.apply(null); return null;
+    }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X extends Self<X>> X vary(X... xs) { return null; }
+    static <T,U extends T,V extends U,W> V one(T a,U b,Function<V,U> f) {
+        f.apply(null); return null;
+    }
+    static String number(Object o) { return "object"; }
+    static String number(Number n) { return "number"; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String s) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(self(), any(), x -> flag ? id(x) : job())));
+        System.out.println(number(one(up(), any(), x -> { return flag ? id(null) : vary(); })));
+    }
+}"#;
+    assert_eq!(compare_program("forwarded-lambda-class-overload", source), b"object\nobject\n");
 }
 
 #[test]

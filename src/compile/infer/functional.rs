@@ -113,6 +113,26 @@ impl<'e> Solver<'_, '_, 'e> {
                 scopes.with_scope(&probe, e, |p| self.returned_reference(p, e, result))?;
                 continue;
             }
+            // For V extends U extends T with an independent variable,
+            // U can already be fresh when the deferred lambda is checked.
+            // Lifting id(x) again then fixes U before the other arm.
+            if implicit && let [param] = lambda.params.as_slice()
+                && matches!(e, Expr::Conditional(..))
+                && let Some(u) = ivar(result)
+                && self.declared_parent(u).is_some()
+                && self.vars[u].eq.iter().any(|ty| {
+                    matches!(ty, Type::Variable(n, _) if n.starts_with(crate::syntax::FRESH_VARIABLE))
+                })
+                && self.vars[u].lower.iter().filter_map(ivar).any(|v| self.declared_parent(v) == Some(u))
+                && self.vars.iter().any(|v| v.eq.is_empty() && v.lower.is_empty() && v.upper.iter().all(is_object))
+                && let Some(arms) = forwarded_arms(&probe, e, param)
+            {
+                let mut attempt = self.clone();
+                if arms.into_iter().all(|arm| attempt.scoped_operand(&probe, arm, result, &scopes).is_some()) {
+                    *self = attempt;
+                    continue;
+                }
+            }
             let mut attempt = self.clone();
             if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
                 *self = attempt;

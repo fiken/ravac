@@ -1855,12 +1855,38 @@ fn isolated_returns(body: &[Statement], param: &str) -> bool {
 
 // An unbounded identity on the parameter or null adds no independent
 // bounds. A nested factory, even inside id(...), can introduce its own.
-fn forwards_parameter(ctx: &Context<'_, '_>, expr: &Expr, param: &str) -> bool {
+fn forwarded_parameter<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<&'e Expr> {
     let forwarded = |arg: &Expr| {
         matches!(arg, Expr::Null) || matches!(arg, Expr::Name(n, _) if n == param)
     };
-    forwarded(expr) || matches!(expr, Expr::Call(None, _, args, None, _)
-        if matches!(args.as_slice(), [arg] if forwarded(arg)) && identity_method(ctx, expr))
+    if forwarded(expr) { return Some(expr); }
+    let Expr::Call(None, _, args, None, _) = expr else { return None };
+    let [arg] = args.as_slice() else { return None };
+    (forwarded(arg) && identity_method(ctx, expr)).then_some(arg)
+}
+
+// Fold only the constraints of a simple identity, never the actual
+// invocation. Two independent factories can constrain one another.
+pub(super) fn forwarded_arms<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<Vec<&'e Expr>> {
+    if !isolated_result(expr, param) { return None; }
+    let mut arms = Vec::new();
+    let mut forwarded = false;
+    let mut factory = false;
+    let simple = specificity::all_results(expr, &mut |part| {
+        if let Some(arg) = forwarded_parameter(ctx, part, param) {
+            forwarded |= matches!(part, Expr::Call(..));
+            arms.push(arg);
+        } else if !factory && matches!(part, Expr::Call(None, _, args, None, _) if args.is_empty())
+            && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
+        {
+            factory = true;
+            arms.push(part);
+        } else {
+            return false;
+        }
+        true
+    });
+    (simple && forwarded && factory).then_some(arms)
 }
 
 // At most one independent factory may constrain U. During attribution
@@ -1885,7 +1911,7 @@ fn simple_parent_result(
     let mut identity = false;
     let mut wrapped_factory = false;
     isolated_callback(lambda, result) && specificity::all_results(result, &mut |part| {
-        if forwards_parameter(ctx, part, param) {
+        if forwarded_parameter(ctx, part, param).is_some() {
             identity |= matches!(part, Expr::Call(..));
             return true;
         }
@@ -1952,7 +1978,7 @@ fn independent_parent_callback(
     if isolated && results.iter().all(|expr| {
         specificity::all_results(expr, &mut |part| {
             forwarded = true;
-            forwards_parameter(ctx, part, param)
+            forwarded_parameter(ctx, part, param).is_some()
         })
     }) && forwarded {
         return true;
@@ -2001,6 +2027,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // nested argument bounds. Check the recursive input directly.
         if specificity::all_results(result, &mut |part| {
             !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
+                || forwarded_parameter(ctx, part, &lambda.params[0]).is_some()
         }) {
             return !multiple && simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
         }
