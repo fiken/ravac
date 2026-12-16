@@ -2922,6 +2922,9 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<EvaluatedArguments>> {
         let saved = self.deferred_read.take();
         let input = self.callback_input_site;
+        let enclosing = self.generic_parent;
+        self.generic_parent = self.generic_arguments;
+        self.generic_arguments = matches!(methods, [method] if method.generic());
         if self.pool.emitting
             && let [Expr::Call(_, _, inner, None, Some(site)), .., Expr::Lambda(_)] = args
             && inner.is_empty()
@@ -2930,6 +2933,8 @@ impl<'a> Context<'a, '_> {
         }
         let result =
             self.argument_code_inner(owner, receiver, methods, args, context, offset, check);
+        self.generic_arguments = self.generic_parent;
+        self.generic_parent = enclosing;
         self.callback_input_site = input;
         self.deferred_read = saved;
         result

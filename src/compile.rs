@@ -767,6 +767,9 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    /// The enclosing generic invocation may still constrain this argument.
+    generic_parent: bool,
+    generic_arguments: bool,
     /// Parenthesis of a nullary factory supplying the first input to a callback call.
     callback_input_site: Option<std::num::NonZeroUsize>,
     /// Parenthesis of the returned call whose empty varargs array erases to Object[].
@@ -961,6 +964,8 @@ impl<'a, 'p> Context<'a, 'p> {
             lambda_throws: None,
             lambda_site: None,
             callback_input_site: None,
+            generic_parent: false,
+            generic_arguments: false,
             fresh_array_site: None,
             outermost_lambda: None,
             access_frames: Vec::new(),

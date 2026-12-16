@@ -1462,9 +1462,12 @@ fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> 
 
 // A recursive interface bound prevents the factory call from matching
 // the fixed array parameter. The single argument is a varargs element.
-fn fresh_element(ctx: &Context<'_, '_>, child: &Expr) -> bool {
+fn fresh_element(ctx: &Context<'_, '_>, child: &Expr, forwarded: bool) -> bool {
+    // During attribution a dependent variable must retain the enclosing
+    // target. Substituting Object here can invalidate a forwarded call.
+    let position = if forwarded { FactoryPosition::Input } else { FactoryPosition::Element };
     matches!(child, Expr::Call(None, _, _, None, _))
-        && factory_variable(ctx, child, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
+        && factory_variable(ctx, child, position).is_some_and(|f| f.vars[0].recursive_upper(0))
 }
 
 fn identity_operand(args: &[Expr]) -> Option<&Expr> {
@@ -1568,7 +1571,7 @@ pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FactoryPosition { Any, Input, Result }
+enum FactoryPosition { Any, Input, Result, Element }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
@@ -1581,12 +1584,24 @@ fn factory_variable<'a>(
     let [factory] = methods.as_slice() else { return None };
     let mut input = Solver::new(ctx.classes);
     let method = input.method_type(factory.owner, owner.as_ref(), factory)?;
-    if input.vars.len() != 1 || ivar(&method.result) != Some(0) {
-        return None;
+    if ivar(&method.result) != Some(0) { return None; }
+    // For the element of an expanded identity call, a trailing Y extends X
+    // introduces no additional constraint on X in a nullary factory.
+    if input.vars.len() != 1 {
+        if position != FactoryPosition::Element || input.vars.len() != 2 { return None; }
+        let mut linked = false;
+        for bound in input.vars[0].upper.iter() {
+            visit(bound, &mut |v| linked |= v == 1);
+        }
+        if linked { return None; }
+        let dependent = &input.vars[1];
+        if !dependent.upper.iter().take(dependent.declared_upper_count).map(ivar).eq([Some(0)]) {
+            return None;
+        }
     }
     // The callback result can use the fresh varargs component. An
     // independent first argument still needs its original erasure.
-    if position == FactoryPosition::Input && factory.flags & VARARGS != 0
+    if matches!(position, FactoryPosition::Input | FactoryPosition::Element) && factory.flags & VARARGS != 0
         && method.params.iter().any(|p| !proper(p))
     {
         return None;
@@ -1739,7 +1754,7 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
     {
         match forwarding_method(ctx, leaf, true)? {
             Forwarding::Fixed => leaf = child,
-            Forwarding::Varargs if fresh_element(ctx, child) => {
+            Forwarding::Varargs if fresh_element(ctx, child, false) => {
                 return std::num::NonZeroUsize::new(site.as_ref()?.arguments);
             }
             _ => return None,
@@ -1803,8 +1818,11 @@ fn forwards_parameter(ctx: &Context<'_, '_>, expr: &Expr, param: &str) -> bool {
 // At most one independent factory may constrain U. During attribution
 // only specialize the Object target when a forwarded result and a
 // factory meet. Returning V directly just repeats the declared V <: U.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParentCheck { Selection, Wrapped, Forwarded, Target }
+
 fn simple_parent_result(
-    ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, first: &Expr, attribution: bool,
+    ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, first: &Expr, check: ParentCheck,
 ) -> bool {
     let param = &lambda.params[0];
     let isolated = match &lambda.body {
@@ -1830,12 +1848,12 @@ fn simple_parent_result(
             wrapped_factory = true;
             return sole_non_null_result(result).is_some() && match mode {
                 Forwarding::Fixed => factory_variable(ctx, arg, FactoryPosition::Result).is_some(),
-                Forwarding::Varargs => fresh_element(ctx, arg),
+                Forwarding::Varargs => fresh_element(ctx, arg, matches!(check, ParentCheck::Wrapped | ParentCheck::Forwarded)),
             };
         }
         matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
             && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
-    }) && (!attribution || identity && factory)
+    }) && (matches!(check, ParentCheck::Selection | ParentCheck::Wrapped) || identity && factory)
         && factory_variable(ctx, first, if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any })
             .is_some_and(|s| s.vars[0].recursive_upper(0))
 }
@@ -1978,7 +1996,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // the target, so only propagate through it for a fresh U.
         // Multiple factories in separate arms can jointly constrain U.
         let simple = fresh && (!wrapped || ivar(&sig.params[1]) == Some(mid))
-            && simple_parent_result(ctx, lambda, result, &args[0], false);
+            && simple_parent_result(ctx, lambda, result, &args[0], if wrapped { ParentCheck::Wrapped } else { ParentCheck::Selection });
         let forwarded = || ordinary && sole_non_null_result(result).is_some_and(|part| {
             forwarded_chain_result(ctx, part, ChainResult::Independent(&lambda.params[0]))
                 || !wrapped && recursive_factory(ctx, part).is_some_and(|factory| {
@@ -3995,18 +4013,19 @@ pub(in crate::compile) fn inferred_parent_target(
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
-    forwarded_parent_target(ctx, &solver, &sig, args, first, l)
+    let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
+    forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
 }
 
 fn forwarded_parent_target(
     ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
-    args: &[Expr], first: &Expr, lambda: &Lambda,
+    args: &[Expr], first: &Expr, lambda: &Lambda, check: ParentCheck,
 ) -> Option<Type> {
     if solver.vars.len() <= 3 || !matches!(args[1], Expr::Call(..)) { return None; }
     let results = specificity::lambda_results(lambda);
     let [result] = results.as_slice() else { return None; };
     parent_callback_variables(ctx, solver, sig, args)?;
-    if !simple_parent_result(ctx, lambda, result, first, true) { return None; }
+    if !simple_parent_result(ctx, lambda, result, first, check) { return None; }
     Some(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()]))
 }
 
@@ -4044,7 +4063,7 @@ fn linked_target(
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
         if is_object(target)
-            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l)
+            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Target)
         {
             return Some(Ok(formal));
         }
