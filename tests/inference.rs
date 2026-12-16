@@ -10618,3 +10618,25 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn wildcard_component_allows_independent_recursive_array_suppliers() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    interface I<T> {}
+    static <X extends Comparable<X>> X[] array() { return null; }
+    static <X extends Number & Comparable<X>> X[][] matrix() { return null; }
+    @SafeVarargs static <A extends Comparable<?>> A[] same(Supplier<A[]> s, A... xs) { return xs; }
+    @SafeVarargs static <A extends I<?>> A[] other(Supplier<A[][]> s, A... xs) { return xs; }
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        Comparable<?>[] a = id(same(() -> array()));
+        I<?>[] b = id(other(() -> matrix()));
+        System.out.println(a.getClass());
+        System.out.println(b.getClass());
+    }
+}"#;
+    let output = compare_program("wildcard-array-supplier", source);
+    assert_eq!(output, b"class [Ljava.lang.Comparable;\nclass [Ldemo.Main$I;\n");
+}

@@ -3878,7 +3878,7 @@ pub(super) fn argument_target_uncached(
     // component's generic supertypes. For example, IS extends I<String>
     // restricts a factory returning X[] with X extends I<? super X>.
     let independent_component = |component: &Type, rank: usize| {
-        let Type::Object(component_name) = component else { return false };
+        let Some(component_name) = component.declared_name() else { return false };
         let Expr::Lambda(l) = arg else { return false };
         specificity::lambda_results(l).iter().all(|expr| specificity::all_results(expr, &mut |part| {
             if matches!(part, Expr::Null) { return true; }
@@ -3890,7 +3890,13 @@ pub(super) fn argument_target_uncached(
             let Some(sig) = input.method_type(factory.owner, site.as_ref(), factory) else { return false };
             input.vars.len() == 1 && array_variable(&sig.result) == Some((0, rank))
                 && input.vars[0].upper.iter().all(|u| !matches!(u, Type::Parameterized(..))
-                    || u.declared_name().is_some_and(|parent| !ctx.classes.is_subtype(component_name, parent).unwrap_or(true)))
+                    || u.declared_name().is_some_and(|parent| {
+                        if component_name == parent {
+                            return input.vars[0].upper.len() == 1
+                                && component.direct_arguments().iter().all(|t| matches!(t, Type::Wildcard));
+                        }
+                        !ctx.classes.is_subtype(component_name, parent).unwrap_or(true)
+                    }))
         }))
     };
     // In <A extends Bound> A[] make(Supplier<A>, A...), a target
