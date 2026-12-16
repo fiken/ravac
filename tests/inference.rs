@@ -11215,3 +11215,36 @@ class Main {
     let output = compare_program("boxed-array-overload", source);
     assert_eq!(output, b"array [Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn inherited_result_projects_array_targets_in_supertype_order() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    interface View<A,B> { A get(); }
+    static class Box<A,B> implements View<A,B> {
+        final A value;
+        Box(A value) { this.value = value; }
+        public A get() { return value; }
+    }
+    static class Sub<A,B> extends Box<B,A> {
+        Sub(B value) { super(value); }
+    }
+    static <A,B> Sub<A,B> put(A a, B b, B c) { return new Sub<A,B>(b); }
+    static <A,B extends A> Sub<A,B> child(A a, B b, B c) { return new Sub<A,B>(b); }
+    public static void main(String[] args) {
+        Box<Runnable[],?> box = put(null, dep(num()), new Runnable[0]);
+        View<Runnable[],?> view = put(null, dep(num()), new Runnable[0]);
+        Box<Runnable[],?> dependent = child(null, dep(num()), new Runnable[0]);
+        Box<?,Runnable[]> other = put(null, dep(num()), new Runnable[0]);
+        System.out.println(box.value.getClass().getName());
+        System.out.println(view.get().getClass().getName());
+        System.out.println(dependent.value.getClass().getName());
+        System.out.println(other.value.getClass().getName());
+    }
+}"#;
+    let output = compare_program("inherited-array-target-order", source);
+    let expected = format!("{}[Ljava.lang.Object;\n", "[Ljava.lang.Runnable;\n".repeat(3));
+    assert_eq!(output, expected.as_bytes());
+}

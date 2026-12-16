@@ -329,7 +329,9 @@ impl ArrayTarget {
             .is_some_and(|sig| sig.contains(":T")))
         {
             if !ctx.probing_types && ctx.top_level_call()
-                && methods.iter().all(|m| m.fixes_parent_array(index, target) == Some(true))
+                && methods.iter().all(|m| m.fixes_parent_array(ctx.classes, index, target) == Some(true)
+                    || m.inference_target.as_ref().is_some_and(|t| !t.direct_arguments().is_empty())
+                        && m.fixes_array_argument(ctx.classes, index, target) == Some(true))
             {
                 return Self::Assignment;
             }
@@ -339,7 +341,7 @@ impl ArrayTarget {
         // a sibling. Only commit to an outer assignment after selection.
         if !ctx.probing_types && ctx.top_level_call() && !methods.is_empty()
             && !types::has_wildcard(infer::array_leaf(target).direct_arguments())
-            && methods.iter().all(|m| m.fixes_array_argument(index, target) == Some(true))
+            && methods.iter().all(|m| m.fixes_array_argument(ctx.classes, index, target) == Some(true))
         {
             return Self::Assignment;
         }
@@ -1041,9 +1043,20 @@ impl<'a> Candidate<'a> {
         })
     }
 
+    // Match variables in the assignment type's own argument order.
+    // Sub<A, B> may implement an interface such as Pair<B, A>.
+    fn result_at_target(&self, classes: &Classes<'_>, outer: &Type) -> Option<Type> {
+        let (_, mut signature) = self.binary_signature.as_deref()?.split_once(')')?;
+        let result = crate::signature::read_placeholders(&mut signature)?;
+        if outer.direct_arguments().is_empty() || result.declared_name() == outer.declared_name() {
+            return Some(result);
+        }
+        types::as_super(classes, &result, outer.declared_name()?).ok()?
+    }
+
     // In <A, B extends A> Box<B, A>, an assignment to Box<?, Runnable[]>
     // supplies an upper bound for B even when B itself is a wildcard.
-    fn fixes_parent_array(&self, index: usize, target: &Type) -> Option<bool> {
+    fn fixes_parent_array(&self, classes: &Classes<'_>, index: usize, target: &Type) -> Option<bool> {
         let outer = self.inference_target.as_ref()?;
         if !outer.direct_arguments().contains(target) { return Some(false); }
         let Type::Variable(name, _) = self.generic_formal(index)? else { return Some(false) };
@@ -1054,21 +1067,19 @@ impl<'a> Candidate<'a> {
         let parent @ Type::Variable(..) = crate::signature::read_placeholders(&mut bound)? else {
             return Some(false);
         };
-        let (_, mut signature) = sig.split_once(')')?;
-        let result = crate::signature::read_placeholders(&mut signature)?;
+        let result = self.result_at_target(classes, outer)?;
         Some(result.erased() == outer.erased() && result.direct_arguments().iter()
             .zip(outer.direct_arguments()).any(|(var, ty)| *var == parent && ty == target))
     }
 
     // In Box<A, B> a concrete argument fixing A must not constrain B.
     // Match the declared variable at the corresponding result position.
-    fn fixes_array_argument(&self, index: usize, target: &Type) -> Option<bool> {
+    fn fixes_array_argument(&self, classes: &Classes<'_>, index: usize, target: &Type) -> Option<bool> {
         let outer = self.inference_target.as_ref()?;
         let fixes = |ty: &Type| ty == target || matches!(ty, Type::Extends(t) if **t == *target);
         if outer != target && !outer.direct_arguments().iter().any(fixes) { return Some(false); }
         let param @ Type::Variable(..) = self.generic_formal(index)? else { return Some(false) };
-        let (_, mut signature) = self.binary_signature.as_deref()?.split_once(')')?;
-        let result = crate::signature::read_placeholders(&mut signature)?;
+        let result = self.result_at_target(classes, outer)?;
         Some(result == param && outer == target
             || result.erased() == outer.erased()
                 && result.direct_arguments().iter().zip(outer.direct_arguments())
