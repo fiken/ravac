@@ -10863,3 +10863,89 @@ fn lifted_intersection_checks_the_parameterization_of_the_class_bound() {
     let raw = compare_diagnostics("lifted-class-parameterization", &[("Bounds.java", source)], &[]);
     assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 2);
 }
+
+#[test]
+fn contravariant_callbacks_keep_the_rank_of_a_nested_array() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] make(Function<String, ? super A> f, A... xs) { return xs; }
+    static <T> T id(T x) { return x; }
+    static String fixed(Object[] x) { return x.getClass().getName(); }
+    static String numbers(Number[] x) { return x.getClass().getName(); }
+    public static void main(String[] args) {
+        System.out.println(fixed(make((String s) -> array(num()))));
+        System.out.println(numbers(id(make((String s) -> num()))));
+    }
+}"#;
+    assert_eq!(compare_program("contravariant-array-rank", source),
+        b"[[Ljava.lang.Object;\n[Ljava.lang.Number;\n");
+}
+
+#[test]
+fn unresolved_callback_results_cannot_pass_an_object_array_as_a_number_array() {
+    let source = r#"import java.util.function.Function;
+class Invalid {
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] make(Function<String, ? super A> f, A... xs) { return xs; }
+    @SafeVarargs static <A extends Number> A[] bounded(Function<String, ? super A> f, A... xs) { return xs; }
+    static void fixed(Number[] values) {}
+    static void accept(Object[] values) {}
+    /* declaration */
+}"#;
+    let w = Workspace::new("invalid-contravariant-array");
+    for declaration in [
+        "static void test() { fixed(make((String s) -> array(num()))); }",
+        "static Number[] result = make((String s) -> array(num()));",
+        "static void test() { accept(bounded((String s) -> array(num()))); }",
+    ] {
+        let code = source.replace("/* declaration */", declaration);
+        std::fs::write(w.0.join("Invalid.java"), code).unwrap();
+        let mut raw = ravac();
+        raw.arg("-XDrawDiagnostics");
+        for mut compiler in [common::jdk("javac"), ravac(), raw] {
+            let output = compiler.current_dir(&w.0).arg("Invalid.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(!w.0.join("Invalid.class").exists());
+        }
+    }
+}
+
+#[test]
+fn forwarded_array_callbacks_retain_their_bounds_during_inference() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    @SafeVarargs static <A extends Number> A[] bounded(Function<String,? super A> f, A... xs) { return xs; }
+    @SafeVarargs static <A> A[][] matrix(Function<String,? super A> f, A[]... xs) { return xs; }
+    @SafeVarargs static <A> A[] nested(Function<String,? super A[]> f, A... xs) { return xs; }
+    @SafeVarargs static <A extends java.io.Serializable> A[] serialBound(Function<String,? super A> f, A... xs) { return xs; }
+    @SafeVarargs static <A> A[] wrap(A... xs) { return xs; }
+    static <T> T id(T x) { return x; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Number & Comparable<X>> X[] array() { return null; }
+    static String serial(java.io.Serializable[] x) { return x.getClass().getName(); }
+    static String numbers(Number[][] x) { return x.getClass().getName(); }
+    static Number[][] fixed(Number[][] x) { return x; }
+    static Number[][] conditional(boolean flag) {
+        return fixed(flag ? matrix((String s) -> num()) : null);
+    }
+    public static void main(String[] args) {
+        Object[] result = serialBound((String s) -> wrap(num()));
+        System.out.println(result.getClass().getName());
+        System.out.println(conditional(true).getClass().getName());
+        System.out.println(serial(id(bounded((String s) -> num()))));
+        System.out.println(numbers(id(matrix((String s) -> num()))));
+        System.out.println(serial(id(nested((String s) -> array()))));
+    }
+}"#;
+    let output = compare_program("forwarded-contravariant-array", source);
+    let w = Workspace::new("forwarded-contravariant-array-raw");
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    success(ravac().current_dir(&w.0).args(["-XDrawDiagnostics", "-d", ".", "Main.java"]));
+    assert_eq!(execute(&w.0).stdout, output);
+    assert_eq!(output, b"[[Ljava.lang.Object;\n[[Ljava.lang.Number;\n[Ljava.lang.Number;\n[[Ljava.lang.Number;\n[Ljava.io.Serializable;\n");
+}

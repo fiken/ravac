@@ -825,12 +825,28 @@ fn invocation(
         .map(|(_, t)| t.clone())
         .collect();
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
+    // During attribution an enclosing call can still refine a wildcard.
+    // Before emitting a varargs array, its runtime class must fit the
+    // declared parameter even if the result is used only as Object[].
+    if expanded && sources.is_some_and(|(ctx, _)| ctx.pool.emitting && !ctx.probing_types)
+        && let Some(array) = inferred.last()
+        && unresolved_array_component(array)
+        && !solver.assignable(&array.erased(), &method.params.last()?.1.erased())
+    {
+        return None;
+    }
+    // Keep the provisional component while inferring an enclosing
+    // generic call. Check its erasure at the argument conversion.
+    let mut result = Solver::apply(&result_type, &values);
+    if argument && unresolved_array_component(&result) {
+        result = result.erased();
+    }
     let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
     Some(generics::InferredCall {
         unchecked: false,
         expanded,
         params: inferred,
-        result: Solver::apply(&result_type, &values),
+        result,
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
         forced_target,
@@ -3656,9 +3672,17 @@ fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         && contravariant_array(&sig.params, &sig.result)
 }
 
-fn has_object_leaf(mut ty: &Type) -> bool {
+// A wildcard left by an unresolved callback is not a component type.
+// An intersection with Number would otherwise let an Object[] pass a
+// Number[] conversion check and fail JVM verification.
+pub(in crate::compile) fn unresolved_array_component(ty: &Type) -> bool {
+    matches!(ty, Type::Array(component, _) if matches!(array_leaf(component),
+        Type::Intersection(bounds) if bounds.contains(&Type::Wildcard)))
+}
+
+fn array_leaf(mut ty: &Type) -> &Type {
     while let Type::Array(component, _) = ty { ty = component; }
-    is_object(ty)
+    ty
 }
 
 // A nested array can be passed as either the entire varargs array or
@@ -3796,7 +3820,7 @@ pub(super) fn argument_target_uncached(
     // Let an independent array-producing call retain its own component
     // type. Callbacks with input parameters still need joint inference.
     if index == 0 && !expanded
-        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !has_object_leaf(c)))
+        && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(array_leaf(c))))
         && solver.independent_array_parent(&params, &result_type, args, varargs)
         && independent_array_call(ctx, arg)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
@@ -3936,23 +3960,26 @@ pub(super) fn argument_target_uncached(
                 inputs.is_empty() && matches!(array_variable(&result), Some((0, rank))
                     if rank == 0 || independent_component(component, rank)))
     };
-    // An explicitly typed lambda with fixed descriptor inputs cannot
+    // A nullary or explicitly typed lambda with fixed descriptor inputs cannot
     // constrain the array through its parameters. Keep its result fresh
     // in a nested call until an enclosing argument supplies a target.
-    let fresh_array_callback = !top_level && unconstrained && expanded && total == 1
-        && matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty())
-        && matches!(&result_type, Type::Array(t, _) if ivar(t) == Some(0))
-        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
-        && direct_results(true)
+    // A contravariant output also needs the original lower bound to
+    // determine the rank of the varargs array.
+    let fresh_array_callback = expanded && total == 1
+        && matches!(arg, Expr::Lambda(l) if l.params.is_empty() || !l.explicit_types.is_empty())
+        && matches!(array_variable(&result_type), Some((0, 1..)))
+        && solver.vars.len() == 1
+        && (!top_level && unconstrained && solver.vars[0].upper.iter().all(is_object) && direct_results(true)
+            || f.direct_arguments().iter().any(|a| matches!(a, Type::Super(t) if matches!(array_variable(t), Some((0, _))))))
         && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
-            inputs.iter().all(proper) && ivar(&result) == Some(0));
+            inputs.iter().all(proper) && matches!(array_variable(&result), Some((0, _))));
     // A fixed array parameter determines the supplier's target. For an
     // inferred parameter, siblings may still constrain the component.
     let standalone = fresh_array_callback || nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
         || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
             if ctx.array_target == crate::compile::ArrayTarget::Fixed
                 || ctx.array_target == crate::compile::ArrayTarget::Inferred
-                    && (has_object_leaf(t) || direct_supplier_bound(t))))
+                    && (is_object(array_leaf(t)) || direct_supplier_bound(t))))
         // A fresh sibling sharing the result variable constrains direct
         // lambda results too. Nested poly arguments still need joint inference.
         || implicit_lambda(arg) && target.is_some()

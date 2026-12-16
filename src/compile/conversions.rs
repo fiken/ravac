@@ -213,6 +213,9 @@ impl Context<'_, '_> {
             }
             _ => None,
         });
+        if infer::unresolved_array_component(from) {
+            return self.convert_at(&from.erased(), to, offset, Some(expr));
+        }
         self.convert_at(from, to, offset, Some(expr))
     }
 
