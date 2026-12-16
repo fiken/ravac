@@ -3936,9 +3936,19 @@ pub(super) fn argument_target_uncached(
                 inputs.is_empty() && matches!(array_variable(&result), Some((0, rank))
                     if rank == 0 || independent_component(component, rank)))
     };
+    // An explicitly typed lambda with fixed descriptor inputs cannot
+    // constrain the array through its parameters. Keep its result fresh
+    // in a nested call until an enclosing argument supplies a target.
+    let fresh_array_callback = !top_level && unconstrained && expanded && total == 1
+        && matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty())
+        && matches!(&result_type, Type::Array(t, _) if ivar(t) == Some(0))
+        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && direct_results(true)
+        && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
+            inputs.iter().all(proper) && ivar(&result) == Some(0));
     // A fixed array parameter determines the supplier's target. For an
     // inferred parameter, siblings may still constrain the component.
-    let standalone = nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
+    let standalone = fresh_array_callback || nullary && (top_level || unconstrained || matches!(target, Some(Type::Object(_)))
         || matches!((&result_type, target), (Type::Array(..), Some(Type::Array(t, _)))
             if ctx.array_target == crate::compile::ArrayTarget::Fixed
                 || ctx.array_target == crate::compile::ArrayTarget::Inferred

@@ -10800,3 +10800,66 @@ public class Main {
 }"#;
     assert_eq!(compare_program("wildcard-sibling-intersection", source), b"O\nS\nS\n");
 }
+
+#[test]
+fn explicit_function_arguments_preserve_nested_varargs_array_types() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A> A[] arr(Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <A> A[] only(Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <X> X arr(X... xs) { return null; }
+    @SafeVarargs static <V,T> String g(V v,T... xs) { return xs.getClass().getName(); }
+    public static void main(String[] args) {
+        System.out.println(g(num(), arr((String s) -> num()), null));
+        System.out.println(g(num(), only((String s) -> num()), null));
+        System.out.println(g(num(), arr((String s) -> 1), null));
+    }
+}"#;
+    let output = compare_program("explicit-function-nested-varargs", source);
+    assert_eq!(output, b"[[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[[Ljava.lang.Integer;\n");
+}
+
+#[test]
+fn bounded_callback_arrays_still_check_nested_poly_results() {
+    let source = r#"import java.util.function.Function;
+class Guard {
+    static <A> A id(A t) { return t; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <A extends Number> A[] array(Function<String,A> f, A... xs) { return xs; }
+    @SafeVarargs static <T> String g(T... xs) { return xs.getClass().getName(); }
+    static String test() { return g(array((String s) -> id(num())), null); }
+}"#;
+    let w = Workspace::new("bounded-nested-array-callback");
+    std::fs::write(w.0.join("Guard.java"), source).unwrap();
+    let mut raw = ravac();
+    raw.arg("-XDrawDiagnostics");
+    for mut compiler in [common::jdk("javac"), ravac(), raw] {
+        let output = compiler.current_dir(&w.0).arg("Guard.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn lifted_intersection_checks_the_parameterization_of_the_class_bound() {
+    let source = r#"class Bounds {
+    static class Base<T> {}
+    static class Good extends Base<String> implements Comparable<Good> {
+        public int compareTo(Good other) { return 0; }
+    }
+    static class Bad extends Base<Integer> implements Comparable<Bad> {
+        public int compareTo(Bad other) { return 0; }
+    }
+    static <X extends Base<String> & Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static String pick(Object x) { return "O"; }
+    static String pick(Comparable<?> x) { return "S"; }
+    Comparable<?> a = first(value(), (Good) null);
+    Comparable<?> b = first(value(), (Bad) null);
+    String c = pick(first(value(), (Good) null));
+    String d = pick(first(value(), (Bad) null));
+}"#;
+    let raw = compare_diagnostics("lifted-class-parameterization", &[("Bounds.java", source)], &[]);
+    assert_eq!(raw.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 2);
+}

@@ -57,6 +57,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let Some(glb) = types::glb(self.classes, constraints).non_error() else {
                 return false;
             };
+            // The glb keeps a single parameterization for each erasure.
+            // A sibling implementing A<Integer> cannot discharge a declared
+            // A<String> bound even when it satisfies Comparable<X>.
+            if self.vars[i].upper.iter().take(last).any(|b|
+                proper(b) && matches!(b, Type::Parameterized(..)) && !self.assignable(&glb, b))
+            {
+                return false;
+            }
             let mut instantiated = vec![None; self.vars.len()];
             instantiated[i] = Some(glb);
             self.assignable(lower, &substitute(bound, &instantiated))
