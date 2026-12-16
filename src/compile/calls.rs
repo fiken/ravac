@@ -5906,6 +5906,29 @@ impl<'a> Context<'a, '_> {
         if !matches!(selected, Ok(Some(_))) && let Some(m) = saved {
             methods[index] = m;
         }
+        // Standalone argument types can make a wider overload look viable
+        // after the selected target has already rejected a callback result.
+        if (!matches!(selected, Ok(Some(_))) || self.diagnostic_count() > reported)
+            && (self.diagnostics.is_some() || self.branch_call_errors.is_some()
+                || self.pool.emitting && !self.probing_types)
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && let [arg] = args
+            && target.reference()
+            && match arg {
+                Expr::Conditional(..) | Expr::Switch(_) => self.has_nested_callback(arg),
+                Expr::Call(_, _, inner, None, _) => inner.iter().any(|a| {
+                    matches!(a, Expr::Lambda(l) if l.params.is_empty()
+                        && specificity::lambda_results(l).into_iter().any(infer::has_implicit_call_result))
+                }),
+                _ => false,
+            }
+            && self.report_nested_callback_bounds(owner, receiver, &methods[index], args, 0, target, reported)?
+        {
+            return Ok(ControlFlow::Break(None));
+        }
         // A fresh variable in the diagnostic can hide the descriptor chosen
         // by overload selection. Check the result against that descriptor
         // before falling back to standalone argument types.

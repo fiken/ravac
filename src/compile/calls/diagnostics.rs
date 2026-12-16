@@ -2871,19 +2871,28 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         first: usize,
     ) -> Result<bool> {
-        if let Expr::Conditional(_, yes, no, _) = &args[index] {
-            for arm in [yes, no] {
-                if let Expr::Call(_, _, _, None, Some(site)) = &**arm
+        let branches = match &args[index] {
+            Expr::Conditional(_, yes, no, _) => {
+                Some((vec![&**yes, &**no], "compiler.misc.incompatible.type.in.conditional"))
+            }
+            Expr::Switch(switch) => {
+                Some((specificity::switch_results(switch), "compiler.misc.incompatible.type.in.switch.expression"))
+            }
+            _ => None,
+        };
+        if let Some((arms, key)) = branches {
+            for arm in arms {
+                if let Expr::Call(_, _, _, None, Some(site)) = arm
                     && let Some((actual, reason, suffix)) = infer::nested_callback_bounds(self, arm, target)
                 {
                     if self.diagnostics.is_none() {
-                        let reason = msg!("compiler.misc.incompatible.type.in.conditional", reason.replace('\n', "\n  "));
+                        let reason = msg!(key, reason.replace('\n', "\n  "));
                         let mut text = msg!("compiler.err.prob.found.req", reason);
                         text.push_str(&suffix);
                         self.plain_call_error(site.arguments, text, "compiler.err.prob.found.req")?;
                         return Ok(true);
                     }
-                    let reason = format!("(compiler.misc.incompatible.type.in.conditional: {reason})");
+                    let reason = format!("({key}: {reason})");
                     return self.report_nested_argument_error(
                         owner, receiver, method, args, index, target, first, Some((actual, reason)),
                     );
@@ -3219,7 +3228,7 @@ impl<'a> Context<'a, '_> {
                     } else {
                         None
                     };
-                    let display = if i == index && result.is_some() && matches!(arg, Expr::Conditional(..)) {
+                    let display = if i == index && result.is_some() && matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
                         self.diagnostic_arguments(
                             std::slice::from_ref(arg),
                             result.as_ref().map(std::slice::from_ref),

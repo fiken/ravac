@@ -5159,3 +5159,28 @@ fn lambda_results_constrain_wildcard_intersections_before_rejection() {
     assert!(errors.contains("1 error"), "{errors}");
     compare_plain_callback_error("wildcard-varargs-lambda-plain", source);
 }
+
+#[test]
+fn a_supplier_result_must_fit_the_selected_overload_in_each_branch() {
+    let source = r#"import java.util.function.*;
+class Test {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T get(Supplier<T> f) { return f.get(); }
+    static <T,U> U map(T t, Function<T,U> f) { return f.apply(t); }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Number o) { return "Number"; }
+    static String test(boolean flag) {
+        return pick(flag ? get(() -> first(map(value(), x -> x), 1)) : null);
+    }
+    static String second(int i) {
+        return pick(switch (i) { case 0 -> get(() -> first(map(value(), x -> x), 1)); default -> null; });
+    }
+    static String direct() {
+        return pick(get(() -> first(map(value(), x -> x), 1)));
+    }
+}
+"#;
+    compare_diagnostics("selected-supplier", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("selected-supplier-plain", source);
+}
