@@ -1514,13 +1514,19 @@ fn identity_chain(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
 pub(in crate::compile) fn array_identity_pair(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
 ) -> bool {
-    let [a, b] = methods else { return false };
     let [Expr::Call(_, _, inner, None, _)] = args else { return false };
     if !matches!(inner.last(), Some(Expr::Lambda(_))) { return false; }
+    array_identity_signatures(ctx, receiver, methods)
+}
+
+fn array_identity_signatures(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let [a, b] = methods else { return false };
     let (generic, fixed) = if a.generic() { (a, b) } else { (b, a) };
     generic.generic() && !fixed.generic() && fixed.flags & VARARGS == 0
         && matches!(fixed.params.as_slice(), [Type::Array(..)])
-        && forwarding_signature(ctx, receiver, generic, args.len(), false).is_some()
+        && forwarding_signature(ctx, receiver, generic, 1, false).is_some()
 }
 
 pub(in crate::compile) fn unscoped_callback_argument(expr: &Expr) -> Option<&Expr> {
@@ -1851,18 +1857,22 @@ fn forwards_parameter(ctx: &Context<'_, '_>, expr: &Expr, param: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParentCheck { Selection, Wrapped, Forwarded, Target }
 
+fn isolated_callback(lambda: &Lambda, result: &Expr) -> bool {
+    let param = &lambda.params[0];
+    match &lambda.body {
+        LambdaBody::Value(_) => isolated_result(result, param),
+        LambdaBody::Block(body) => isolated_returns(body, param),
+    }
+}
+
 fn simple_parent_result(
     ctx: &Context<'_, '_>, lambda: &Lambda, result: &Expr, first: &Expr, check: ParentCheck,
 ) -> bool {
     let param = &lambda.params[0];
-    let isolated = match &lambda.body {
-        LambdaBody::Value(_) => isolated_result(result, param),
-        LambdaBody::Block(body) => isolated_returns(body, param),
-    };
     let mut factory = false;
     let mut identity = false;
     let mut wrapped_factory = false;
-    isolated && specificity::all_results(result, &mut |part| {
+    isolated_callback(lambda, result) && specificity::all_results(result, &mut |part| {
         if forwards_parameter(ctx, part, param) {
             identity |= matches!(part, Expr::Call(..));
             return true;
@@ -1978,10 +1988,20 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         }) {
             return simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
         }
-        let Some(Expr::Call(None, _, items, None, _)) = sole_non_null_result(result) else { return false };
+        let Some(Expr::Call(None, wrapper, items, None, _)) = sole_non_null_result(result) else { return false };
         let [child] = items.as_slice() else { return false };
         let Some(input) = factory_variable(ctx, first, FactoryPosition::Input) else { return false };
         let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
+        // A recursive factory cannot supply an array. Its generic
+        // identity overload forwards the single fresh variable unchanged.
+        if matches!(result, Expr::Call(..)) && element.vars.len() == 1
+            && input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
+            && isolated_callback(lambda, result)
+            && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
+            && array_identity_signatures(ctx, owner.as_ref(), &candidates)
+        {
+            return true;
+        }
         return input.vars[0].upper.iter().any(|a| {
             a.declared_name().is_some_and(|name| !proper(a)
                 && element.vars[0].upper.iter().any(|b| !proper(b) && b.declared_name() == Some(name)))

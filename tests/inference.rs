@@ -410,6 +410,8 @@ import java.util.function.Function;
 public class Main {
     static <X extends Comparable<X> & Runnable> X job() { return null; }
     static <X extends Comparable<X>, Y extends X> X dep() { return null; }
+    interface Self<X> {}
+    static <X extends Self<X>> X self() { return null; }
     static <X> X any() { return null; }
     static <X> X id(X x) { return x; }
     static String[] id(String[] xs) { throw new AssertionError(); }
@@ -425,10 +427,11 @@ public class Main {
         System.out.println(pick(id(call(job(), any(), x -> x))));
         System.out.println(pick(id(call(job(), any(), x -> null))));
         System.out.println(pick(id(call(job(), any(), x -> any()))));
+        System.out.println(pick(id(call(job(), any(), x -> id(self())))));
     }
 }"#;
     assert_eq!(compare_program("array-overload-recursive-callback", source),
-        b"runnable\nrunnable\nrunnable\nrunnable\n");
+        b"runnable\nrunnable\nrunnable\nrunnable\nrunnable\n");
 }
 
 #[test]
@@ -440,6 +443,9 @@ public class Main {
     static <X extends Self<X>> X self() { return null; }
     static <X extends Comparable<? extends X>> X other() { return null; }
     static <X> X any() { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static Integer inner(String[] xs) { return null; }
+    static <X> X inner(X x) { return x; }
     static <X> X wrap(X x) { return x; }
     static <X> X mix(X x) { return x; }
     static Runnable mix(int[] xs) { return null; }
@@ -450,10 +456,11 @@ public class Main {
     static String pick(Runnable o) { return "runnable"; }
     public static void main(String[] args) {
         boolean flag = args.length == 0;
+        System.out.println(pick(mix(call(job(), any(), x -> { return flag ? inner(self()) : null; }))));
         System.out.println(pick(mix(call(self(), any(), x -> flag ? wrap(null) : other()))));
     }
 }"#;
-    assert_eq!(compare_program("array-overload-multiple-results", source), b"runnable\n");
+    assert_eq!(compare_program("array-overload-multiple-results", source), b"runnable\nrunnable\n");
 }
 
 #[test]
