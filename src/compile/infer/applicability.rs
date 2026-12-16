@@ -1994,11 +1994,15 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let Some(element) = factory_variable(ctx, child, FactoryPosition::Element) else { return false };
         // A recursive factory cannot supply an array. Its generic
         // identity overload forwards the single fresh variable unchanged.
-        if matches!(result, Expr::Call(..)) && element.vars.len() == 1
+        if element.vars.len() == 1
             && input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
             && isolated_callback(lambda, result)
             && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
             && array_identity_signatures(ctx, owner.as_ref(), &candidates)
+            // In a conditional the fixed overload can change the result
+            // type independently of the argument. Only forward identities.
+            && (matches!(result, Expr::Call(..))
+                || candidates.iter().all(|m| m.generic() || m.params.as_slice() == std::slice::from_ref(&m.result)))
         {
             return true;
         }
