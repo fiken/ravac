@@ -10570,3 +10570,51 @@ class Bad {{
         }
     }
 }
+
+#[test]
+fn bounded_array_supplier_keeps_the_declared_component_through_identity() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.function.Supplier;
+public class Main {
+    static <X extends Number & Comparable<X>> X[] arr() { return null; }
+    static <X extends Number & Comparable<X>> X[][] matrix() { return null; }
+    static <X extends CharSequence & Comparable<X>> X[] chars() { return null; }
+    @SafeVarargs static <A extends Number> A[] numbers(Supplier<A[]> s, A... xs) { return xs; }
+    @SafeVarargs static <A extends Serializable> A[] objects(Supplier<A[]> s, A... xs) { return xs; }
+    @SafeVarargs static <A extends CharSequence> A[] text(Supplier<A[]> s, A... xs) { return xs; }
+    @SafeVarargs static <A extends Number> A[] matrices(Supplier<A[][]> s, A... xs) { return xs; }
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        Number[] a = id(numbers(() -> arr()));
+        Serializable[] b = id(objects(() -> arr()));
+        CharSequence[] c = id(text(() -> chars()));
+        Number[] d = id(matrices(() -> matrix()));
+        for (Object o : new Object[]{a, b, c, d}) System.out.println(o.getClass());
+    }
+}"#;
+    let output = compare_program("bounded-array-supplier", source);
+    assert_eq!(output, b"class [Ljava.lang.Number;\nclass [Ljava.io.Serializable;\nclass [Ljava.lang.CharSequence;\nclass [Ljava.lang.Number;\n");
+}
+
+#[test]
+fn array_supplier_respects_inherited_generic_bounds() {
+    let source = r#"import java.util.function.Supplier;
+class Bad {
+    interface I<T> {}
+    interface Strings extends I<String> {}
+    static <T> T id(T t) { return t; }
+    @SafeVarargs static <A extends Strings> A[] make(Supplier<A[]> s, A... xs) { return xs; }
+    static <X extends I<? super X>> X[] array() { return null; }
+    Strings[] test() { return id(make(() -> array())); }
+}"#;
+    let workspace = Workspace::new("array-supplier-inherited-bound");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

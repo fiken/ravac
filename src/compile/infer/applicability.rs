@@ -3874,6 +3874,25 @@ pub(super) fn argument_target_uncached(
                 && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter().all(|e|
                     specificity::all_results(e, &mut |r| !poly_argument(ctx, r)
                         && !matches!(r, Expr::Name(n, _) if l.params.contains(n))))));
+    // An array supplier can also carry constraints through the
+    // component's generic supertypes. For example, IS extends I<String>
+    // restricts a factory returning X[] with X extends I<? super X>.
+    let independent_component = |component: &Type, rank: usize| {
+        let Type::Object(component_name) = component else { return false };
+        let Expr::Lambda(l) = arg else { return false };
+        specificity::lambda_results(l).iter().all(|expr| specificity::all_results(expr, &mut |part| {
+            if matches!(part, Expr::Null) { return true; }
+            let Expr::Call(receiver, name, args, None, _) = part else { return false };
+            if !args.is_empty() { return false; }
+            let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+            let [factory] = methods.as_slice() else { return false };
+            let mut input = Solver::new(ctx.classes);
+            let Some(sig) = input.method_type(factory.owner, site.as_ref(), factory) else { return false };
+            input.vars.len() == 1 && array_variable(&sig.result) == Some((0, rank))
+                && input.vars[0].upper.iter().all(|u| !matches!(u, Type::Parameterized(..))
+                    || u.declared_name().is_some_and(|parent| !ctx.classes.is_subtype(component_name, parent).unwrap_or(true)))
+        }))
+    };
     // In <A extends Bound> A[] make(Supplier<A>, A...), a target
     // Bound[] adds nothing to a direct supplier result. A nested poly
     // result or another variable still requires joint inference.
@@ -3883,7 +3902,8 @@ pub(super) fn argument_target_uncached(
             && solver.vars.len() == 1 && solver.vars[0].upper.len() == 1
             && solver.vars[0].upper.contains(component) && direct_results(true)
             && ctx.functional_signature(&f).is_ok_and(|(_, inputs, result)|
-                inputs.is_empty() && ivar(&result) == Some(0))
+                inputs.is_empty() && matches!(array_variable(&result), Some((0, rank))
+                    if rank == 0 || independent_component(component, rank)))
     };
     // A fixed array parameter determines the supplier's target. For an
     // inferred parameter, siblings may still constrain the component.
