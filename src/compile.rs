@@ -7270,6 +7270,10 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) -> bool {
+        self.diagnose_argument_values(args, probing_types, None)
+    }
+
+    fn diagnose_argument_values(&mut self, args: &[Expr], probing_types: bool, condition: Option<usize>) -> bool {
         let raw = self.diagnostics.is_some();
         if !raw && (self.probing_types || !self.pool.emitting) {
             return false;
@@ -7289,15 +7293,19 @@ impl<'a, 'p> Context<'a, 'p> {
             if !probing_types { probe.final_locals.clone_from(&self.final_locals); }
             probe.argument_warnings = self.pool.emitting && !self.probing_types;
             probe.diagnostics = raw.then_some(&mut diagnostics);
+            let check = |ctx: &mut Context<'_, '_>| match condition {
+                Some(at) => ctx.condition_jumps_at(arg, false, Some(at)).map(|_| ()),
+                None => ctx.expr(arg).map(|_| ()),
+            };
             if raw {
                 if let Expr::Lambda(lambda) = arg {
                     probe.recover_lambda_body(lambda, &[]);
                 } else {
-                    let _ = probe.expr(arg);
+                    let _ = check(&mut probe);
                 }
             } else {
                 let saved = self.classes.plain_failure.take();
-                let result = probe.expr(arg);
+                let result = check(&mut probe);
                 if let Some((offset, error)) = self.classes.plain_failure.replace(saved)
                     && result.is_err()
                 {

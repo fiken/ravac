@@ -2484,6 +2484,26 @@ impl<'a> Context<'a, '_> {
         self.report_linked_argument(owner, receiver, methods, args, LinkedCheck::Fixed)
     }
 
+    // Report errors in the conditions that normally run before saving
+    // branch values. Checking the arms as standalone expressions would
+    // lose their target and could introduce spurious lambda errors.
+    fn diagnose_branch_conditions(&mut self, arg: &Expr) {
+        match arg {
+            Expr::Conditional(condition, yes, no, site) => {
+                self.diagnose_argument_values(std::slice::from_ref(condition.as_ref()), false, Some(site.start));
+                self.diagnose_branch_conditions(yes);
+                self.diagnose_branch_conditions(no);
+            }
+            Expr::Switch(s) => {
+                self.diagnose_argument_expressions(std::slice::from_ref(s.selector.as_ref()), false);
+                for arm in specificity::switch_results(s) {
+                    self.diagnose_branch_conditions(arm);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn report_linked_argument(
         &mut self,
         owner: &'a Class,
@@ -2501,7 +2521,12 @@ impl<'a> Context<'a, '_> {
         };
         let call_expr = if branch.is_some() {
             if !matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) { return Ok(false); }
-            let Some(expr) = infer::unscoped_callback_argument(arg) else { return Ok(false); };
+            let expr = if methods.iter().any(|m| m.generic()) {
+                infer::free_result_argument(self, args)
+            } else {
+                infer::unscoped_callback_argument(arg)
+            };
+            let Some(expr) = expr else { return Ok(false); };
             expr
         } else { arg };
         let Expr::Call(site, name, inner, None, Some(call)) = call_expr else { return Ok(false); };
@@ -2518,9 +2543,13 @@ impl<'a> Context<'a, '_> {
             _ => return Ok(false),
         };
         let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
-        if branch.is_none() && matches!(check, LinkedCheck::Input)
-            && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, arg)
+        if (branch.is_none() && matches!(check, LinkedCheck::Input)
+            || branch.is_some() && infer::free_result_overload(self, receiver.ty(), methods, call_expr))
+            && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, call_expr)
         {
+            if branch.is_some() {
+                self.diagnose_branch_conditions(arg);
+            }
             let target = Type::Object("java/lang/Object".into());
             if self.diagnostics.is_some() {
                 self.case_error(at, BodyError::Inference(conflict.raw(self.classes, &target), String::new()))?;

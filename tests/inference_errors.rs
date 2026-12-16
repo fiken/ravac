@@ -70,6 +70,26 @@ fn generic_argument_keeps_the_fresh_parent_and_child_in_the_diagnostic() {
 }"#;
     let errors = compare_diagnostics("fresh-parent-argument", &[("Main.java", source)], &[]);
     assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    for (label, branch) in [
+        ("fresh-parent-conditional", "flag ? call(value(), any(), x -> x) : null"),
+        ("fresh-parent-switch", "switch (flag ? 1 : 0) { case 0 -> any(); default -> call(value(), any(), x -> x); }"),
+    ] {
+        let input = source.replace("test()", "test(boolean flag)").replace("call(value(), any(), x -> x)", branch);
+        let errors = compare_diagnostics(label, &[("Main.java", &input)], &[]);
+        assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+        let missing = input.replace("flag ?", "missing ?");
+        let errors = compare_diagnostics(&format!("{label}-missing"), &[("Main.java", &missing)], &[]);
+        assert!(errors.contains("kindname.variable, missing"), "{errors}");
+        assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    }
+    let invalid = source.replace("test()", "test(boolean flag)")
+        .replace("pick(call(value(), any(), x -> x))",
+            "pick(flag ? (missing ? call(value(), any(), x -> x) : null) : null)");
+    let errors = compare_diagnostics("fresh-parent-nested-condition", &[("Main.java", &invalid)], &[]);
+    assert!(errors.contains("kindname.variable, missing"), "{errors}");
+    let invalid = invalid.replace("missing ?", "1 ?");
+    let errors = compare_diagnostics("fresh-parent-condition-type", &[("Main.java", &invalid)], &[]);
+    assert!(errors.contains("inconvertible.types: int, boolean"), "{errors}");
     let nested = source
         .replace("static <X,Y> Y pick(X x) { return null; }",
             "static <X> X id(X x) { return x; } static String pick(Object x) { return null; }")
