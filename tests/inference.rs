@@ -10428,3 +10428,25 @@ public class Main {
     let output = compare_program("unrelated-array-target", source);
     assert_eq!(output, b"class [Ljava.lang.Number;\nclass [Ljava.lang.String;\n");
 }
+
+#[test]
+fn nested_generic_identities_still_invoke_each_method() {
+    let source = r#"package demo;
+import java.util.List;
+public class Main {
+    static int calls;
+    static <T> T id(T x) { calls++; return x; }
+    static <T> T checked(T x) throws java.io.IOException { calls++; return x; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> List<? super A> sink(A x) { return null; }
+    @SafeVarargs static <T> T[] array(List<? super T> x, T... xs) { return xs; }
+    public static void main(String[] args) throws java.io.IOException {
+        String[] a = EXPRESSION;
+        String s = id(id(checked("ok")));
+        System.out.println(a.getClass());
+        System.out.println(s + calls);
+    }
+}"#.replace("EXPRESSION", &format!("{}array(sink(num())){}", "id(".repeat(24), ")".repeat(24)));
+    let output = compare_program("nested-generic-identities", &source);
+    assert_eq!(output, b"class [Ljava.lang.String;\nok27\n");
+}

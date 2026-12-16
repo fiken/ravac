@@ -1179,6 +1179,27 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             other => other,
         };
+        // For adjacent <T> T id(T) calls the outer variable only
+        // forwards the inner lower bounds. Keep both calls for emission,
+        // and retain the full bound chain when tracing diagnostics.
+        if let [inner @ Expr::Call(_, _, nested, None, _)] = args.as_slice()
+            && matches!(nested.as_slice(), [Expr::Call(..)])
+            && self.trace.is_none() && self.origins.is_none()
+            && methods.len() == 1 && !method.raw_receiver && method.flags & VARARGS == 0
+            && method.generic() && matches!(method.params.as_slice(), [p] if p == &method.result)
+        {
+            let mut probe = Solver::new(ctx.classes);
+            if let Some(sig) = probe.method_type(method.owner, receiver_type.as_ref(), method)
+                && sig.thrown.is_empty() && probe.vars.len() == 1
+                && probe.vars[0].upper.iter().all(is_object)
+                && ivar(&sig.result) == Some(0)
+                && matches!(sig.params.as_slice(), [p] if p == &sig.result)
+                && identity_method(ctx, inner)
+            {
+                let result = self.lift_call(ctx, inner)?;
+                return accepts(&result).then(|| (result, std::ptr::from_ref(method.method) as usize, Box::default()));
+            }
+        }
         let first = self.vars.len();
         let MethodType { params, result, thrown } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
