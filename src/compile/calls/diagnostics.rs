@@ -3016,10 +3016,10 @@ impl<'a> Context<'a, '_> {
         &mut self,
         at: usize,
         message: String,
-        key: &'static str,
+        key: &str,
     ) -> Result<()> {
         if let Some(errors) = &mut self.branch_call_errors {
-            errors.push((at, message, key));
+            errors.push((at, message, key.to_owned()));
         } else if self.pool.emitting && !self.probing_types {
             if key == "compiler.err.prob.found.req" {
                 self.classes.compressed_diagnostics.set(true);

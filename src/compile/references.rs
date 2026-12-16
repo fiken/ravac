@@ -1865,6 +1865,9 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.probing_types = self.probing_types;
+        if self.branch_call_errors.is_some() {
+            inner.branch_call_errors = Some(Vec::new());
+        }
         inner.recover_ambiguous_calls = self.recover_ambiguous_calls;
         inner.trace_resolution = self.trace_resolution;
         inner.before_super = self.before_super;
@@ -2015,6 +2018,9 @@ impl<'a> Context<'a, '_> {
         }
         inner.finish_record_region(record_scope, false)?;
         inner.finish_lambda_accesses(0);
+        if let (Some(outer), Some(errors)) = (&mut self.branch_call_errors, inner.branch_call_errors.take()) {
+            outer.extend(errors);
+        }
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
             errors.append(uncaught);
         }

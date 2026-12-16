@@ -833,7 +833,7 @@ struct Context<'a, 'p> {
     /// Opening `(` of the call being resolved, where javac reports errors found during the
     /// post-selection check.
     call_parens: Vec<Option<usize>>,
-    branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
+    branch_call_errors: Option<Vec<(usize, String, String)>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
     target_errors: HashMap<usize, (String, String)>,
     /// Invocations whose type cannot be inferred against the target even if the result fits it.
@@ -3239,6 +3239,17 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: usize,
         usage: FieldUse,
     ) -> Result<()> {
+        // A branch probe may be the only attribution of a lambda body.
+        // Carry its diagnostic back to the emitting context.
+        if self.diagnostics.is_none() && self.branch_call_errors.is_some() {
+            let message = self.missing_variable(name, owner, receiver, actual, false);
+            let raw = if self.classes.track_keys {
+                self.missing_variable(name, owner, receiver, actual, true)
+            } else {
+                String::new()
+            };
+            return self.plain_call_error(offset, message, &raw);
+        }
         let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
         let message = self.missing_variable(name, owner, receiver, actual, raw);
         if !raw {
@@ -4796,7 +4807,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && !errors.is_empty()
         {
             for (at, message, key) in errors {
-                self.plain_call_error(at, message, key)?;
+                self.plain_call_error(at, message, &key)?;
             }
             return Ok(None);
         }

@@ -4890,3 +4890,32 @@ fn recursive_factory_in_the_other_arm_keeps_the_parent_conflict() {
     assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
     compare_plain_callback_error("recursive-factory-sibling-plain", source);
 }
+
+#[test]
+fn widening_a_mixed_branch_keeps_lambda_errors() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <T,U extends T,V extends U,W,Z> V call(T t, U u, Op<V,U> f) { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(CharSequence x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(job(), any(), x -> missing) : flag ? "s" : deep());
+    }
+}"#;
+    let errors = compare_diagnostics("mixed-branch-lambda", &[("Test.java", source)], &[]);
+    assert!(errors.contains("cant.resolve.location: kindname.variable, missing"), "{errors}");
+    compare_plain_callback_error("mixed-branch-lambda-plain", source);
+
+    let field = source.replace("static String test", "String test").replace("-> missing", "-> this.missing");
+    let workspace = common::Workspace::new("mixed-branch-missing-field");
+    std::fs::write(workspace.0.join("Test.java"), field).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0)
+            .args(["-XDexpectKeys=compiler.err.cant.resolve", "Test.java"]).output().unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    assert_eq!(run(common::ravac()), run(common::jdk("javac")));
+}
