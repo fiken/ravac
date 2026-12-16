@@ -5064,3 +5064,43 @@ fn recursive_inputs_check_the_outer_lower_bound_with_its_type_arguments() {
     assert!(errors.contains("incompatible.upper.bounds: Y, U,T,java.lang.Object,X,Test.Self<X>"), "{errors}");
     assert!(errors.contains("incompatible.upper.bounds: X, U,T,java.lang.Object,Test.Self<X>"), "{errors}");
 }
+
+#[test]
+fn intermediate_recursive_calls_must_fit_the_outer_input() {
+    let source = r#"class Test {
+    interface Self<A> {}
+    static class Parent implements Self<Parent> {}
+    static class Left extends Parent {}
+    static class Right extends Parent {}
+    static <X extends Self<X>,Y extends X> Y child(X x) { return null; }
+    static <X extends Comparable<X>> X value(X x) { return null; }
+    static <T,U extends T> U pick(T t, U u) { return u; }
+    void test() {
+        pick(new Left(), pick(new Right(), child(null)));
+        pick(1L, pick("s", value(null)));
+        pick(new Parent(), pick(new Right(), child(null)));
+        pick((Object)null, pick("s", value(null)));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-intermediate-call", &[("Test.java", source)], &[]);
+    assert!(errors.contains("incompatible.upper.bounds: Y, U,T,Test.Self<X>,X,java.lang.Object,T,U"), "{errors}");
+    assert!(errors.contains("incompatible.upper.bounds: X, U,T,java.lang.Comparable<X>,java.lang.Object,T,U"), "{errors}");
+}
+
+#[test]
+fn fixed_outer_types_leave_a_recursive_conflict_at_the_inner_call() {
+    let source = r#"class Test {
+    static <X extends Comparable<X>, Y extends X> Y child(X x) { return null; }
+    static <X extends Comparable<X>, Y extends X> X parent(X x) { return null; }
+    static <T,U extends T> U pick(T t, U u) { return u; }
+    static <T,U extends T> U lock(java.util.List<T> l, T a, U b) { return b; }
+    static <T,U extends T> U feed(T t, java.util.function.Supplier<U> f) { return f.get(); }
+    void test(java.util.List<Object> objects) {
+        lock(objects, 1L, pick(null, pick(1, child(null))));
+        feed(null, () -> pick(1, pick(new Object(), parent(null))));
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-fixed-outer", &[("Test.java", source)], &[]);
+    assert!(errors.contains("Test.java:9:34: compiler.err.cant.apply.symbol"), "{errors}");
+    assert!(errors.contains("1 error"), "{errors}");
+}

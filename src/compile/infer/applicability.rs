@@ -4273,6 +4273,26 @@ impl<'e> Solver<'_, '_, 'e> {
         })
     }
 
+    // When an intermediate call resolves the recursive variable, the
+    // enclosing call must also accommodate that call's actual input.
+    fn recursive_lower_conflict(&self, x: usize, inherited: Option<usize>, own: usize, outer: usize) -> bool {
+        let var = &self.vars[x];
+        let parent = inherited.unwrap_or(x);
+        let root = &self.vars[outer];
+        if !root.eq.is_empty() || root.capture.is_some() { return false; }
+        for inner in var.upper.iter().filter_map(ivar).filter(|&i| i >= own && Some(i) != inherited) {
+            let lower = &self.vars[inner].lower;
+            if !lower.iter().any(proper) { continue; }
+            // A failed inner constraint belongs to that invocation.
+            // A more distant call cannot supply its input instead.
+            if self.open_recursive_input(inner, parent, inherited.is_some()) { return false; }
+            return root.lower.iter().filter(|b| proper(b)).any(|outer|
+                lower.iter().filter(|b| proper(b)).any(|inner|
+                    !self.assignable(inner, outer) && !self.assignable(outer, inner)));
+        }
+        !root.lower.iter().any(proper) || self.open_recursive_input(outer, parent, inherited.is_some())
+    }
+
     // With X extends Comparable<X> and X <: T <: U, javac replaces the
     // fresh X before T in Infer.replaceTypeVarsInBounds. T still mentions
     // the original U, so the closure used by Types.glb contains two
@@ -4301,15 +4321,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 let parent = &self.vars[t];
                 if let Some(u) = parent.upper.iter().take(parent.declared_upper_count).find_map(ivar)
                     && u < own
-                    // A nested invocation can resolve the recursive
-                    // argument against its own proper input first.
-                    && !var.upper.iter().filter_map(ivar).any(|i| i >= own && Some(i) != inherited
-                        && self.vars[i].lower.iter().any(proper)
-                        && !self.open_recursive_input(i, inherited.unwrap_or(x), inherited.is_some())
-                        && self.vars[u].lower.iter().filter(|b| proper(b)).all(|outer|
-                            self.vars[i].lower.iter().filter(|b| proper(b)).all(|inner|
-                                self.assignable(inner, outer) || self.assignable(outer, inner))))
-                    && (open(u) || self.open_recursive_input(u, inherited.unwrap_or(x), inherited.is_some()))
+                    && self.recursive_lower_conflict(x, inherited, own, u)
                     && self.vars[u].upper.iter().all(|ty| is_object(ty)
                         || matches!(ty, Type::Object(name)
                             if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
@@ -4436,13 +4448,21 @@ impl<'e> Solver<'_, '_, 'e> {
                 let inherited = attempt.declared_parent(i)
                     .filter(|&p| p >= self.vars.len() && attempt.vars[p].recursive_upper(p))
                     .map_or(0, |p| attempt.vars[p].declared_upper_count);
+                let own = self.vars.len();
+                let nested = attempt.vars[i].upper.iter().filter_map(ivar)
+                    .any(|j| j >= own && attempt.vars[j].lower.iter().any(proper));
                 let v = &mut attempt.vars[i];
                 // The fresh variable's declared bounds appear in reverse
                 // order after the inferred bounds in javac's diagnostic.
                 let count = v.declared_upper_count + inherited;
-                if count > 1 && count <= v.upper.len() {
+                if (nested || count > 1) && count <= v.upper.len() {
                     let mut upper: Vec<_> = v.upper.iter().cloned().collect();
                     upper[..count].reverse();
+                    // A resolved inner call contributes its own bounds
+                    // as one group before the enclosing invocation.
+                    if nested && let Some(end) = upper.iter().position(|b| ivar(b).is_some_and(|j| j < own)) {
+                        upper[..end].reverse();
+                    }
                     v.upper = upper.into();
                 }
                 attempt.failure = Some((i, Bound::Upper, Bound::Upper));
