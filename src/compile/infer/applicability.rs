@@ -1571,11 +1571,32 @@ fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflic
     Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
 }
 
-pub(in crate::compile) fn free_result_argument(args: &[Expr]) -> Option<&Expr> {
+pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
     let [arg] = args else { return None };
     match arg {
         Expr::Call(..) => Some(arg),
-        Expr::Conditional(..) | Expr::Switch(_) => unscoped_callback_argument(arg),
+        Expr::Conditional(..) | Expr::Switch(_) => {
+            // Only one branch may supply callback bounds. A nullary
+            // <X> X factory in a sibling is as unconstrained as null.
+            let mut call = None;
+            let mut factories = false;
+            if !specificity::all_results(arg, &mut |part| match part {
+                Expr::Null => true,
+                Expr::Call(_, _, inner, None, _) if inner.is_empty() => {
+                    factories = true;
+                    true
+                }
+                Expr::Call(_, _, inner, None, _) if matches!(inner.last(), Some(Expr::Lambda(_))) =>
+                    call.replace(part).is_none(),
+                _ => false,
+            }) { return None; }
+            let callback = call?;
+            if scoped_branch(arg) { return None; }
+            if factories && !specificity::all_results(arg, &mut |part| {
+                matches!(part, Expr::Null) || std::ptr::eq(part, callback) || unconstrained_chain_input(ctx, part)
+            }) { return None; }
+            Some(callback)
+        }
         _ => None,
     }
 }
@@ -1772,7 +1793,7 @@ pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FactoryPosition { Any, Input, Result, Element }
+enum FactoryPosition { Any, Input, FreeInput, Result, Element }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
@@ -1802,12 +1823,12 @@ fn factory_variable<'a>(
     }
     // The callback result can use the fresh varargs component. An
     // independent first argument still needs its original erasure.
-    if matches!(position, FactoryPosition::Input | FactoryPosition::Element) && factory.flags & VARARGS != 0
+    if matches!(position, FactoryPosition::Input | FactoryPosition::FreeInput | FactoryPosition::Element) && factory.flags & VARARGS != 0
         && method.params.iter().any(|p| !proper(p))
     {
         return None;
     }
-    if position != FactoryPosition::Any && !input.vars[0].upper.iter().all(|bound| {
+    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput) && !input.vars[0].upper.iter().all(|bound| {
         is_object(bound) || bound.declared_name().is_some_and(|name| {
             ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
         })
@@ -2052,7 +2073,7 @@ pub(super) fn forwarded_arms<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &
 // only specialize the Object target when a forwarded result and a
 // factory meet. Returning V directly just repeats the declared V <: U.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ParentCheck { Selection, Wrapped, Forwarded, Target }
+enum ParentCheck { Free, Selection, Wrapped, Forwarded, Target }
 
 fn isolated_callback(lambda: &Lambda, result: &Expr) -> bool {
     let param = &lambda.params[0];
@@ -2090,9 +2111,14 @@ fn simple_parent_result(
         }
         matches!(part, Expr::Call(None, _, a, None, _) if a.is_empty())
             && forwarded_chain_result(ctx, part, ChainResult::FixedNullary)
-    }) && (matches!(check, ParentCheck::Selection | ParentCheck::Wrapped) || identity && factory)
-        && factory_variable(ctx, first, if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any })
-            .is_some_and(|s| s.vars[0].recursive_upper(0))
+    }) && (matches!(check, ParentCheck::Free | ParentCheck::Selection | ParentCheck::Wrapped) || identity && factory)
+        && factory_variable(ctx, first, match (wrapped_factory, check) {
+            (false, _) => FactoryPosition::Any,
+            // The fallback has no input bound, so the first factory
+            // can have a recursive class bound as well as interfaces.
+            (true, ParentCheck::Free) => FactoryPosition::FreeInput,
+            (true, _) => FactoryPosition::Input,
+        }).is_some_and(|s| s.vars[0].recursive_upper(0))
 }
 
 // The same test must drive overload resolution and argument attribution.
@@ -2180,7 +2206,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         // A common recursive upper bound constrains both inputs to U.
         // The array target cannot implement that bound. Independent
         // intersections still need ordinary resolution.
-        if solver.vars.len() <= 3 || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
+        if matches!(mode, ChainSite::ArrayTarget) && solver.vars.len() <= 3
+            || lambda.params.len() != 1 || !lambda.explicit_types.is_empty()
             || ivar(&sig.params[1]) != Some(mid) { return false; }
         // A parameter, null or an independent nullary call supplies no
         // nested argument bounds. Check the recursive input directly.
@@ -2188,7 +2215,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
                 || forwarded_parameter(ctx, part, &lambda.params[0]).is_some()
         }) {
-            return !multiple && simple_parent_result(ctx, lambda, result, first, ParentCheck::Selection);
+            let check = if matches!(mode, ChainSite::FreeResult) { ParentCheck::Free } else { ParentCheck::Selection };
+            return !multiple && simple_parent_result(ctx, lambda, result, first, check);
         }
         let Some(Expr::Call(None, wrapper, items, None, _)) = sole_non_null_result(result) else { return false };
         let [child] = items.as_slice() else { return false };
@@ -2729,7 +2757,7 @@ pub(super) fn arguments_applicable<'e>(
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             Expr::Conditional(..) | Expr::Switch(_) if matches!(resolution, Resolution::FreeResult) =>
-                solver.dependent_chain(nested_result) && free_result_argument(args)
+                solver.dependent_chain(nested_result) && free_result_argument(ctx, args)
                     .is_some_and(|call| chain_argument(ctx, call, ChainSite::FreeResult)),
             _ => if let Resolution::FixedBranch(pair) = resolution {
                 let mode = match pair {
@@ -4347,7 +4375,7 @@ pub(in crate::compile) fn inferred_parent_target(
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site {
-        return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Selection);
+        return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Free);
     }
     let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
     forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
@@ -4357,7 +4385,11 @@ fn forwarded_parent_target(
     ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
     args: &[Expr], first: &Expr, lambda: &Lambda, check: ParentCheck,
 ) -> Option<Type> {
-    if solver.vars.len() <= 3 || !matches!(args[1], Expr::Call(..)) { return None; }
+    if !matches!(args[1], Expr::Call(..))
+        || solver.vars.len() <= 3 && !matches!(check, ParentCheck::Free)
+    {
+        return None;
+    }
     let results = specificity::lambda_results(lambda);
     let [result] = results.as_slice() else { return None; };
     parent_callback_variables(ctx, solver, sig, args)?;
@@ -4471,8 +4503,11 @@ fn linked_target(
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
+        let check = if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site {
+            ParentCheck::Free
+        } else { ParentCheck::Target };
         if is_object(target)
-            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Target)
+            && let Some(formal) = forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
         {
             return Some(Ok(formal));
         }

@@ -6105,7 +6105,7 @@ impl<'a> Context<'a, '_> {
             self.generic_branch_target(methods, args).map(|(_, bound)| infer::is_object(&bound))
         });
         let free_result = std::cell::LazyCell::new(|| {
-            methods.iter().any(|m| m.generic()) && infer::free_result_argument(args)
+            methods.iter().any(|m| m.generic()) && infer::free_result_argument(self, args)
                 .is_some_and(|arg| infer::free_result_overload(self, receiver, methods, arg))
         });
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {

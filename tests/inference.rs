@@ -9757,3 +9757,40 @@ public class Main extends Parent {
         .replace(" = use(", " = new Main().use(");
     assert_eq!(compare_program("free-result-receiver", &inherited), b"null/null\nnull/null\n");
 }
+
+#[test]
+fn an_unbounded_sibling_keeps_the_generic_fallback_for_a_short_chain() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Parent {
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Comparable<X>> X comparable() { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Comparable<? super X>, Y extends X> X value() { return null; }
+    static <A> A take(A... items) { return items[0]; }
+    static <T,U extends T,V extends U> V call(T t, U u, Op<V,U> op) {
+        op.apply(null);
+        return null;
+    }
+    static <T,U extends T,V extends U,W> V lower(T t, U u, Op<? super V,U> op) {
+        op.apply(null);
+        return null;
+    }
+    static String use(Integer x) { return "integer"; }
+    static void test(boolean flag) {
+        String a = use(flag ? call(job(), any(), x -> x) : any());
+        String b = use(switch(flag ? 1 : 0) {
+            case 0 -> any();
+            default -> call(deep(), any(), x -> take(value()));
+        });
+        String c = use(flag ? lower(deep(), any(), x -> take(comparable())) : null);
+        System.out.println(a + "/" + b + "/" + c);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("free-result-sibling", source), b"null/null/null\nnull/null/null\n");
+}

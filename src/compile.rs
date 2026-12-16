@@ -4900,7 +4900,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
     ) {
         if self.generic_overload
-            && let Some(arg @ Expr::Call(_, _, _, None, Some(site))) = infer::free_result_argument(args)
+            && let Some(arg @ Expr::Call(_, _, _, None, Some(site))) = infer::free_result_argument(self, args)
             && infer::free_result_overload(self, receiver, methods, arg)
             && infer::free_callback_parent(self, arg)
         {
