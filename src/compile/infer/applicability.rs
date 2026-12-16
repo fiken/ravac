@@ -1545,7 +1545,7 @@ pub(in crate::compile) fn fresh_parent_conflict(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], arg: &Expr,
 ) -> Option<ForwardConflict> {
     let Expr::Call(_, _, args, None, _) = arg else { return None };
-    let [first, _, Expr::Lambda(_)] = args.as_slice() else { return None };
+    let [first, second, Expr::Lambda(_)] = args.as_slice() else { return None };
     if methods.iter().any(|m| m.flags & VARARGS != 0) {
         return None;
     }
@@ -1557,8 +1557,11 @@ pub(in crate::compile) fn fresh_parent_conflict(
     if !matches!(ty.params.as_slice(), [p] if ivar(p) == Some(0))
         || !matches!(outer.vars.len(), 1 | 2) || ivar(&ty.result) != Some(outer.vars.len() - 1)
         || !outer.vars.iter().all(|v| v.upper.iter().all(is_object)) { return None; }
-    recursive_factory(ctx, first)?;
-    fresh_parent_pair(ctx, arg)
+    if recursive_factory(ctx, first).is_some() { return fresh_parent_pair(ctx, arg); }
+    // With two T formals, either argument can supply the recursive
+    // input. The T,U form is still checked in declaration order.
+    recursive_factory(ctx, second)?;
+    fresh_parent_pair_ordered(ctx, arg, true)
 }
 
 // An unbounded factory contributes no proper input. When the second
@@ -1629,6 +1632,10 @@ pub(in crate::compile) fn branch_input_conflict(
 }
 
 fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflict> {
+    fresh_parent_pair_ordered(ctx, arg, false)
+}
+
+fn fresh_parent_pair_ordered(ctx: &Context<'_, '_>, arg: &Expr, swapped: bool) -> Option<ForwardConflict> {
     let Expr::Call(site, name, args, None, _) = arg else { return None };
     let [_, second, Expr::Lambda(l)] = args.as_slice() else { return None };
     if l.params.len() != 1 || !l.explicit_types.is_empty() { return None; }
@@ -1638,7 +1645,8 @@ fn fresh_parent_pair(ctx: &Context<'_, '_>, arg: &Expr) -> Option<ForwardConflic
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(callee.owner, owner.as_ref(), callee)?;
     if solver.vars.len() <= 3 { return None; }
-    let (t, u, v) = parent_callback_variables(ctx, &solver, &sig, args)?;
+    let sibling = if swapped { &args[0] } else { second };
+    let (t, u, v) = parent_chain_siblings(ctx, &solver, &sig, std::slice::from_ref(sibling), false)?;
     if ivar(&sig.params[1]) != Some(t) && !matches!(second, Expr::Null) { return None; }
     Some(ForwardConflict { inferred: solver.vars[u].name.clone(), child: solver.vars[v].name.clone() })
 }
@@ -1719,7 +1727,7 @@ pub(in crate::compile) fn free_result_overload(
     methods.iter().any(|m| free_result_signature(ctx, receiver, m))
 }
 
-fn free_result_signature(
+pub(in crate::compile) fn free_result_signature(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, m: &calls::Candidate<'_>,
 ) -> bool {
     if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
@@ -2008,8 +2016,15 @@ pub(super) fn ordered_parent_chain(
     args: &[Expr],
     reversed: bool,
 ) -> Option<(usize, usize, usize)> {
-    let [first, middle @ .., formal] = sig.params.as_slice() else { return None };
     let [_, siblings @ .., _] = args else { return None };
+    parent_chain_siblings(ctx, solver, sig, siblings, reversed)
+}
+
+fn parent_chain_siblings(
+    ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
+    siblings: &[Expr], reversed: bool,
+) -> Option<(usize, usize, usize)> {
+    let [first, middle @ .., formal] = sig.params.as_slice() else { return None };
     let r = ivar(&sig.result)?;
     let mid = solver.declared_parent(r)?;
     let input = solver.declared_parent(mid)?;

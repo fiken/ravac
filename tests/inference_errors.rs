@@ -4962,3 +4962,25 @@ fn a_standalone_sibling_must_satisfy_the_recursive_factory_bound() {
     assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: java.lang.Object, java.lang.String"), "{errors}");
     compare_plain_callback_error("mixed-recursive-siblings-plain", source);
 }
+
+#[test]
+fn a_recursive_second_input_also_keeps_the_parent_pair_fresh() {
+    let source = r#"class Test {
+    interface Self<S> {}
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Self<X>> X self() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(any(), self(), x -> null) : self());
+    }
+    static String other(boolean flag) {
+        return use(flag ? call(null, self(), x -> null) : self());
+    }
+}"#;
+    let errors = compare_diagnostics("second-recursive-input", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object").count(), 2, "{errors}");
+    compare_plain_callback_error("second-recursive-input-plain", source);
+}

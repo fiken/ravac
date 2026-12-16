@@ -2537,6 +2537,8 @@ impl<'a> Context<'a, '_> {
                 && matches!(args.as_slice(), [Expr::Call(..), _, Expr::Lambda(_)]) => Some(arg),
             [Expr::Call(_, _, input, None, _), Expr::Lambda(_)]
                 if input.is_empty() && matches!(check, LinkedCheck::Input | LinkedCheck::Fixed) => None,
+            [Expr::Null, Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
+                if second.is_empty() && (branch.is_some() || matches!(check, LinkedCheck::Input)) => None,
             [Expr::Call(..), Expr::Null, Expr::Lambda(_)] => None,
             [Expr::Call(_, _, first, None, _), Expr::Call(_, _, second, None, _), Expr::Lambda(_)]
                 if first.is_empty() && second.is_empty()
@@ -2545,7 +2547,9 @@ impl<'a> Context<'a, '_> {
         };
         let Some(at) = self.call_parens.last().copied().flatten() else { return Ok(false); };
         if (branch.is_none() && matches!(check, LinkedCheck::Input)
-            || branch.is_some() && infer::free_result_overload(self, receiver.ty(), methods, call_expr))
+            || branch.is_some() && matches!(inner.as_slice(),
+                [Expr::Call(..) | Expr::Null, Expr::Call(..), Expr::Lambda(_)])
+                && methods.iter().any(|m| infer::free_result_signature(self, receiver.ty(), m)))
             && let Some(conflict) = infer::fresh_parent_conflict(self, receiver.ty(), methods, call_expr)
         {
             if branch.is_some() {
