@@ -5176,6 +5176,18 @@ pub(in crate::compile) fn nested_identity_failure(
     Some((text, clauses.render_plain(ctx.classes)))
 }
 
+fn array_identity_input(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    if args.len() != 1 { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && ivar(&sig.result) == Some(0) && sig.params == [sig.result]
+        && (solver.vars[0].upper.iter().all(is_object) || solver.vars[0].recursive_upper(0))
+}
+
 pub(in crate::compile) enum ArrayConflict {
     Deferred(String),
     Argument(String),
@@ -5232,7 +5244,7 @@ pub(in crate::compile) fn array_argument_conflict(
             // solving the array does not prematurely choose that result.
             if from == required && prefix.len() == 2 && index == 0 && ivar(param) == Some(0)
                 && let Expr::Call(_, _, inner, None, _) = arg
-                && lifted.vars.len() > solver.vars.len() && identity_method(ctx, arg)
+                && lifted.vars.len() > solver.vars.len() && array_identity_input(ctx, arg)
                 && let v = &lifted.vars[solver.vars.len()]
                 && v.lower.iter().any(|t| proper(t) && *t != Type::Null)
             {
@@ -5240,7 +5252,7 @@ pub(in crate::compile) fn array_argument_conflict(
                 let mut depth = 1;
                 while depth < lifted.vars.len() - solver.vars.len()
                     && let Expr::Call(_, _, nested, None, _) = input
-                    && identity_method(ctx, input)
+                    && array_identity_input(ctx, input)
                 {
                     input = &nested[0];
                     depth += 1;
@@ -5274,12 +5286,22 @@ pub(in crate::compile) fn array_argument_conflict(
         if let Some((mut lifted, i, input)) = sibling_call {
             let linked = trial.vars[failed].upper.iter().any(|t| ivar(t) == Some(0));
             let name = &lifted.vars[i].name;
-            let upper = if deferred && linked {
-                Type::Intersection(vec![lifted.named(&inference(0)), object()])
-            } else { object() };
-            let fresh = Type::Variable(
-                format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, name).into(), upper.into(),
-            );
+            let fresh_name = format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, name);
+            let mut bounds = Vec::new();
+            if deferred && linked {
+                bounds.extend([lifted.named(&inference(0)), object()]);
+            }
+            if lifted.vars[i].recursive_upper(i) {
+                for ty in lifted.vars[i].upper.iter().take(lifted.vars[i].declared_upper_count) {
+                    let bound = crate::syntax::map_inference(ty, &mut |j| {
+                        let label = if deferred && linked { name } else { &fresh_name };
+                        (j as usize == i).then(|| Type::Variable(label.clone().into(), object().into()))
+                    });
+                    bounds.push(bound);
+                }
+            }
+            if bounds.is_empty() { bounds.push(object()); }
+            let fresh = Type::Variable(fresh_name.into(), Type::Intersection(bounds).into());
             if deferred && lifted.vars.len() > i + 1 {
                 // javac keeps the link to the immediate child as well as
                 // the proper lower bound propagated from the end of the chain.
@@ -5317,6 +5339,7 @@ pub(in crate::compile) fn array_argument_conflict(
                     let mut clauses = WhereClauses::default();
                     clauses.formals(ctx.classes, scope);
                     let required = clauses.plain_fresh(ctx.classes, &fresh, 0, owner);
+                    clauses.label_fresh_bounds(scope);
                     let label = clauses.plain_name(name, scope)?;
                     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
                     let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&actual), printer.print(&required));

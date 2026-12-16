@@ -446,6 +446,17 @@ impl<'a> WhereClauses<'a> {
         })
     }
 
+    /// A recursive bound can refer to the declared variable or its fresh
+    /// copy. Assign labels only after both have been registered.
+    pub(crate) fn label_fresh_bounds(&mut self, scope: Declaration<'_>) {
+        for i in 0..self.variables.len() {
+            let (_, bound, origin) = &self.variables[i];
+            if matches!(origin, Origin::Fresh(_)) {
+                self.variables[i].1 = self.plain_type(&self.plain_fresh_type(bound, 0), scope);
+            }
+        }
+    }
+
     /// A failed inference may mention both the declared variable and its
     /// fresh copy. Use the same labels in the bounds and the where clause.
     pub(crate) fn plain_inference_bounds(

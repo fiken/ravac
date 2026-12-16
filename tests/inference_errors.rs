@@ -5365,6 +5365,9 @@ class Test {
         hold(id(id(id(1))), flag ? array(() -> req(null)) : null, objects);
         hold(id(inner(1)), flag ? map(s -> req(null)) : null, objects);
         hold(id(inner(1)), flag ? map(s -> value()) : null, objects);
+        hold(req(1), flag ? array(() -> req(null)) : null, objects);
+        hold(req(1), flag ? map(s -> req(null)) : null, objects);
+        hold(req(1), flag ? map(s -> value()) : null, objects);
         hold(id(1), flag ? map(s -> value()) : null, objects);
         hold(id(1), flag ? map(s -> req(null)) : null, objects);
         hold(id(1), flag ? map(s -> req(1)) : null, objects);
