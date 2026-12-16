@@ -530,6 +530,37 @@ public class Main extends Parent {
     }
 }"#;
     assert_eq!(compare_program("free-result-conditional", source), b"null\n");
+    let inline = source.replace("flag ?", "args.length == 0 ?");
+    assert_eq!(compare_program("free-result-inline", &inline), b"null\n");
+    let combined = source.replace("flag ?", "x == null || (!flag && args.length > 0) ?");
+    assert_eq!(compare_program("free-result-combined", &combined), b"null\n");
+}
+
+#[test]
+fn unconstrained_callback_inputs_allow_a_conditional_result_with_an_array_target() {
+    let source = r#"package demo;
+public class Main {
+    interface Op<A,B> { B apply(A arg); }
+    interface Self<X> {}
+    static <X extends Self<X>> X self() { return null; }
+    static <X> X any() { return null; }
+    static <X extends Comparable<? super X> & java.io.Serializable,Y extends X> X more() { return null; }
+    static <A> A take(A... a) { return a[0]; }
+    static <T,U extends T,V extends U,W> V one(T t, U u, Op<V,U> f) { f.apply(null); return null; }
+    static <T,U extends T,V extends U,W> V two(T t, T u, Op<V,U> f) { f.apply(null); return null; }
+    static Object[][] id(Object[][] a) { return a; }
+    static <X> X id(X a) { return a; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Runnable r) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        int[] a = one(any(), any(), x -> flag ? take(more()) : null);
+        System.out.println(a == null);
+        System.out.println(pick(id(one(self(), any(), x -> take(more())))));
+        System.out.println(pick(id(two(any(), any(), x -> flag ? take(more()) : null))));
+    }
+}"#;
+    assert_eq!(compare_program("array-conditional-callback", source), b"true\nrunnable\nobject\n");
 }
 
 #[test]

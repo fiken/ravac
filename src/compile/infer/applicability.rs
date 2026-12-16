@@ -1579,7 +1579,7 @@ pub(in crate::compile) fn dependent_factory_target(
 ) -> Option<Type> {
     let [first @ Expr::Call(..), Expr::Call(..), callback] = args else { return None };
     if ctx.factory_callback_site.is_none() || ctx.call_parens.last().copied().flatten() != ctx.factory_callback_site
-        || !method.generic() || method.flags & VARARGS != 0 || !dependent_callback(ctx, callback) {
+        || !method.generic() || method.flags & VARARGS != 0 || !dependent_callback(ctx, callback, first) {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
@@ -1596,7 +1596,7 @@ pub(in crate::compile) fn dependent_factory_target(
     Some(uncapture(&Solver::apply(&sig.params[2], &output), callback))
 }
 
-fn dependent_callback(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+fn dependent_callback(ctx: &Context<'_, '_>, arg: &Expr, first: &Expr) -> bool {
     let Expr::Lambda(l) = arg else { return false };
     if l.params.len() != 1 || !l.explicit_types.is_empty() { return false; }
     let mut results = specificity::lambda_results(l);
@@ -1605,7 +1605,21 @@ fn dependent_callback(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     if !isolated_callback(l, result) { return false; }
     let Some(Expr::Call(None, name, items, None, _)) = sole_non_null_result(result) else { return false };
     let Some((site, methods)) = invoked_methods(ctx, None, name, items) else { return false };
-    dependent_identity_argument(ctx, site.as_ref(), &methods, items)
+    if dependent_identity_argument(ctx, site.as_ref(), &methods, items) { return true; }
+    let [child] = items.as_slice() else { return false };
+    varargs_forwarder(ctx, site.as_ref(), &methods)
+        && factory_variable(ctx, first, FactoryPosition::Input).is_some_and(|f| f.vars[0].recursive_upper(0))
+        && factory_variable(ctx, child, FactoryPosition::Element)
+            .is_some_and(|f| f.vars.len() == 2 && f.vars[0].recursive_upper(0))
+}
+
+// In a single-argument call to <A> A take(A...), the fresh result of
+// the nested factory supplies the component type of the synthetic array.
+fn varargs_forwarder(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>],
+) -> bool {
+    let [method] = methods else { return false };
+    matches!(forwarding_signature(ctx, receiver, method, 1, true), Some(Forwarding::Varargs))
 }
 
 fn array_identity_signatures(
@@ -1903,14 +1917,20 @@ fn returned_varargs(ctx: &Context<'_, '_>, lambda: &Lambda) -> Option<std::num::
     std::num::NonZeroUsize::new(site.arguments)
 }
 
-// A flag or a comparison with null does not constrain the callback
-// parameter. Only follow branches whose bodies consist of returns.
+// Reading an independent value in a guard does not constrain the
+// callback parameter. A direct null check is also valid for every
+// reference instantiation. Keep calls and assignments on the normal path.
 fn isolated_condition(expr: &Expr, param: &str) -> bool {
     match expr {
-        Expr::Boolean(_) => true,
+        Expr::Boolean(_) | Expr::Int(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_)
+        | Expr::Char(_) | Expr::String(_) | Expr::Null | Expr::This(_) => true,
         Expr::Name(name, _) => name != param,
-        Expr::Compare(a, Compare::Eq | Compare::Ne, b, _) =>
-            matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))),
+        Expr::Field(value, ..) | Expr::Unary(_, value, _) => isolated_condition(value, param),
+        Expr::Compare(a, Compare::Eq | Compare::Ne, b, _)
+            if matches!((&**a, &**b), (Expr::Name(..), Expr::Null) | (Expr::Null, Expr::Name(..))) => true,
+        Expr::Compare(a, _, b, _) | Expr::Binary(a, _, b, _) | Expr::Index(a, b, _)
+        | Expr::And(a, b, _) | Expr::Or(a, b, _) =>
+            isolated_condition(a, param) && isolated_condition(b, param),
         _ => false,
     }
 }
@@ -2118,8 +2138,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         if input.vars[0].recursive_upper(0) && element.vars[0].recursive_upper(0)
             && isolated_callback(lambda, result)
             && let Some((owner, candidates)) = invoked_methods(ctx, None, wrapper, items)
-            && array_identity_signatures(ctx, owner.as_ref(), &candidates)
-
+            && (array_identity_signatures(ctx, owner.as_ref(), &candidates)
+                || element.vars.len() == 2 && varargs_forwarder(ctx, owner.as_ref(), &candidates))
         {
             return true;
         }
@@ -2187,7 +2207,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && call.as_ref().is_some_and(|site| ctx.factory_callback_site == Some(site.arguments))
         && let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args)
         && ivar(&sig.params[1]) == Some(mid)
-        && dependent_callback(ctx, &args[2]) && recursive_factory(ctx, &args[0]).is_some()
+        && dependent_callback(ctx, &args[2], &args[0]) && recursive_factory(ctx, &args[0]).is_some()
     {
         return true;
     }
@@ -3279,7 +3299,7 @@ pub(super) fn argument_target_uncached(
         && call.arguments == site
         && let Some(t) = target.or(method.inference_target.as_ref())
         && proper(t) && t.reference() && !is_object(t)
-        && inner.last().is_some_and(|last| dependent_callback(ctx, last))
+        && matches!(inner.as_slice(), [first, .., last] if dependent_callback(ctx, last, first))
         && chain_argument(ctx, arg, ChainSite::ArrayTarget)
     {
         return Some(t.clone());
@@ -4295,7 +4315,7 @@ pub(in crate::compile) fn linked_callback_target(
 // which can still be Object even when V is an array.
 pub(super) fn array_callback_target(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
-    args: &[Expr], target: &Type,
+    args: &[Expr], target: &Type, forwarded: bool,
 ) -> Option<Type> {
     if let [first, Expr::Call(..), Expr::Lambda(l)] = args
         && matches!(target, Type::Array(..)) && proper(target)
@@ -4304,12 +4324,15 @@ pub(super) fn array_callback_target(
         && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
         && let [body] = specificity::lambda_results(l).as_slice()
         && isolated_callback(l, body)
-        && matches!(body, Expr::Call(..))
+        && matches!(sole_non_null_result(body), Some(Expr::Call(..)))
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
         if let Some((_, mid, r)) = parent_callback_variables(ctx, &solver, &sig, args)
-            && ivar(&sig.params[1]) == Some(mid)
+            // With two T inputs, an intervening generic invocation
+            // can fix U before the target reaches V.
+            && (ivar(&sig.params[1]) == Some(mid)
+                || !forwarded && !(ctx.generic_parent && ctx.generic_overload))
         {
             let mut values = vec![Some(object()); solver.vars.len()];
             values[r] = Some(target.clone());
@@ -4326,7 +4349,7 @@ pub(super) fn array_callback_site<'e>(
     args: &'e [Expr], target: &Type,
 ) -> Option<(&'e Expr, Type)> {
     if let [_, _, callback @ Expr::Lambda(_)] = args {
-        return Some((callback, array_callback_target(ctx, method, receiver, args, target)?));
+        return Some((callback, array_callback_target(ctx, method, receiver, args, target, false)?));
     }
     forwarding_signature(ctx, receiver, method, args.len(), false)?;
     let mut input = args;
@@ -4337,7 +4360,7 @@ pub(super) fn array_callback_site<'e>(
         let (owner, candidates) = invoked_methods(ctx, site.as_deref(), name, inner)?;
         let [callee] = candidates.as_slice() else { return None };
         if let [_, _, callback @ Expr::Lambda(_)] = inner.as_slice() {
-            let formal = array_callback_target(ctx, callee, owner.as_ref(), inner, target)?;
+            let formal = array_callback_target(ctx, callee, owner.as_ref(), inner, target, true)?;
             return Some((callback, formal));
         }
         forwarding_signature(ctx, owner.as_ref(), callee, inner.len(), false)?;
@@ -4353,7 +4376,7 @@ fn linked_target(
     target: &Type,
     overload: bool,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
-    if let Some(formal) = array_callback_target(ctx, method, receiver, args, target) {
+    if let Some(formal) = array_callback_target(ctx, method, receiver, args, target, false) {
         return Some(Ok(formal));
     }
     // An independent factory call constrains U, while the enclosing
