@@ -2921,8 +2921,16 @@ impl<'a> Context<'a, '_> {
         check: ArgumentCheck,
     ) -> Result<Option<EvaluatedArguments>> {
         let saved = self.deferred_read.take();
+        let input = self.callback_input_site;
+        if self.pool.emitting
+            && let [Expr::Call(_, _, inner, None, Some(site)), .., Expr::Lambda(_)] = args
+            && inner.is_empty()
+        {
+            self.callback_input_site = std::num::NonZeroUsize::new(site.arguments);
+        }
         let result =
             self.argument_code_inner(owner, receiver, methods, args, context, offset, check);
+        self.callback_input_site = input;
         self.deferred_read = saved;
         result
     }
@@ -6509,7 +6517,9 @@ impl<'a> Context<'a, '_> {
 
     // A variable-first intersection erases to Object, but a class bound on X
     // can require Number[] (or Number[][] for X[]...). Use the same array
-    // for allocation and stack maps. Interface bounds retain Object.
+    // for allocation and stack maps. A factory supplying the callback
+    // input keeps its declared interface erasure even when an outer call
+    // forwards the result. Lambda results can still erase to Object.
     fn varargs_intersection_array(
         &self,
         mut actual: &Type,
@@ -6525,7 +6535,8 @@ impl<'a> Context<'a, '_> {
             && let Type::Object(name) = formal.erased()
             && name != "java/lang/Object"
             && let Some(class) = self.classes.find(&name)?
-            && class.flags & INTERFACE == 0
+            && (class.flags & INTERFACE == 0 || self.callback_input_site
+                .is_some_and(|site| self.call_parens.last() == Some(&Some(site.get()))))
         {
             let bound = Type::Object(name);
             let first = actual.intersection_bounds().unwrap()[0].erased();

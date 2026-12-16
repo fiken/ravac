@@ -767,6 +767,8 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    /// Parenthesis of a nullary factory supplying the first input to a callback call.
+    callback_input_site: Option<std::num::NonZeroUsize>,
     /// Parenthesis of the returned call whose empty varargs array erases to Object[].
     fresh_array_site: Option<std::num::NonZeroUsize>,
     /// Source offset of the outermost lambda being compiled.
@@ -958,6 +960,7 @@ impl<'a, 'p> Context<'a, 'p> {
             catches: vec![],
             lambda_throws: None,
             lambda_site: None,
+            callback_input_site: None,
             fresh_array_site: None,
             outermost_lambda: None,
             access_frames: Vec::new(),

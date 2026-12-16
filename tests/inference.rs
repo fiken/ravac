@@ -404,6 +404,38 @@ public class Main {
 }
 
 #[test]
+fn forwarded_callback_inputs_keep_their_interface_array_erasure() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    interface Self<X> {}
+    static <X extends Self<X>> X vary(X... xs) {
+        System.out.println(xs.getClass().getName()); return null;
+    }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X> X first(X x, X y) { return x; }
+    static <T,U extends T,V extends U,W> V call(T a,U b,Function<? super V,U> f) {
+        f.apply(null); return null;
+    }
+    static void pick(Object o) {}
+    static void pick(Runnable r) {}
+    public static void main(String[] args) {
+        pick(first(null, call(vary(), any(), x -> id(any()))));
+        pick(call(vary(), any(), x -> id(any())));
+        pick(id(call(vary(), any(), x -> id(any()))));
+        pick(first(null, call(vary(), any(), x -> vary())));
+        Runnable outer = () -> pick(id(call(vary(), any(), x -> id(any()))));
+        outer.run();
+    }
+}"#;
+    assert_eq!(compare_program("callback-input-erasure", source), concat!(
+        "[Ldemo.Main$Self;\n[Ldemo.Main$Self;\n[Ldemo.Main$Self;\n",
+        "[Ldemo.Main$Self;\n[Ljava.lang.Object;\n[Ldemo.Main$Self;\n",
+    ).as_bytes());
+}
+
+#[test]
 fn fresh_callback_erases_only_the_component_of_multidimensional_varargs() {
     let source = r#"package demo;
 import java.util.function.Function;
