@@ -4471,8 +4471,17 @@ impl<'a> Context<'a, '_> {
         {
             self.factory_callback_site = Some(site.arguments);
         }
+        let free_callback = self.free_callback_site;
+        if self.generic_overload && infer::free_result_overload(self, receiver.ty(), methods, args)
+            && let [Expr::Call(_, _, _, None, Some(site))] = args
+            && infer::free_callback_parent(self, args)
+        {
+            self.free_callback_site = Some(site.arguments);
+            self.generic_overload = false;
+        }
         self.record_factory_callback(methods, args);
         let selected = self.select_at(owner, receiver, methods, args, context, offset, check);
+        self.free_callback_site = free_callback;
         self.factory_callback_site = callback;
         self.generic_overload = previous;
         if selected.as_ref().is_err_and(|error| {
@@ -6094,16 +6103,25 @@ impl<'a> Context<'a, '_> {
         let object_bound = std::cell::LazyCell::new(|| {
             self.generic_branch_target(methods, args).map(|(_, bound)| infer::is_object(&bound))
         });
+        let free_result = std::cell::LazyCell::new(|| {
+            infer::free_result_overload(self, receiver, methods, args)
+        });
         for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
             let mut applicable = vec![];
             for (i, method) in methods.iter().enumerate() {
                 // The fixed candidate contributes its bounds during applicability.
                 // Only arrays can also compete with a bounded generic sibling here.
                 let array = matches!(method.params.as_slice(), [Type::Array(..)]);
-                let resolution = if array && !method.generic()
-                    && infer::array_identity_pair(self, receiver, methods, args)
+                let resolution = if !method.generic()
+                    && array && infer::array_identity_pair(self, receiver, methods, args)
                 {
                     infer::Resolution::ArrayIdentity
+                } else if !method.generic()
+                    && (method.flags & VARARGS == 0 || !matches!(phase, Phase::Varargs))
+                    && matches!(method.params.as_slice(), [p] if p.reference() && !infer::is_object(p))
+                    && *free_result
+                {
+                    infer::Resolution::FreeResult
                 } else if !branch && (array
                     || methods.len() == 2 && !method.generic()
                         && matches!(method.params.as_slice(), [Type::Object(_) | Type::Parameterized(..)]))

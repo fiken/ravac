@@ -460,6 +460,79 @@ public class Main {
 }
 
 #[test]
+fn generic_fallback_with_independent_result_keeps_the_callback_bounds() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { System.out.print("generic "); return null; }
+}
+public class Main extends Parent {
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<? super V,U> f) { return null; }
+    static String use(String[] a) { return "array"; }
+    static String use(CharSequence a) { return "sequence"; }
+    public static void main(String[] args) {
+        String result = use(call(job(), any(), x -> x));
+        System.out.println(result);
+        System.out.println(use(new String[0]));
+        System.out.println(use("text"));
+    }
+}"#;
+    assert_eq!(compare_program("free-result-fallback", source), b"generic null\narray\nsequence\n");
+    let single = source
+        .replace("    static String use(CharSequence a) { return \"sequence\"; }", "")
+        .replace("        System.out.println(use(\"text\"));", "");
+    assert_eq!(compare_program("free-result-array", &single), b"generic null\narray\n");
+}
+
+#[test]
+fn generic_fallback_preserves_recursive_result_bounds() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { System.out.print("generic "); return null; }
+}
+public class Main extends Parent {
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Comparable<? super X>> X job() { return null; }
+    static <X extends Comparable<X>,Y extends X> X d1() { return null; }
+    static <X> X any() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<? super V,? extends U> f) { return null; }
+    static Object use(String a) { return "fixed"; }
+    public static void main(String[] args) {
+        Object result = use(call(job(), any(), x -> d1()));
+        System.out.println(result);
+    }
+}"#;
+    assert_eq!(compare_program("free-result-recursive", source), b"generic null\n");
+}
+
+#[test]
+fn generic_fallback_with_conditional_varargs_result() {
+    let source = r#"package demo;
+class Parent {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Parent {
+    interface Self<X> {}
+    interface Op<A,B> { B apply(A arg); }
+    static <X extends Self<X>> X self() { return null; }
+    static <X> X any() { return null; }
+    static <X extends Comparable<? super X> & java.io.Serializable,Y extends X> X more() { return null; }
+    static <A> A take(A... args) { return args[0]; }
+    static <T,U extends T,V extends U,W> V call(T t, U u, Op<V,U> f) { return null; }
+    static String use(Runnable a) { return "runnable"; }
+    static String use(java.io.Serializable a) { return "serializable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        String result = use(call(self(), any(), x -> flag ? take(more()) : null));
+        System.out.println(result);
+    }
+}"#;
+    assert_eq!(compare_program("free-result-conditional", source), b"null\n");
+}
+
+#[test]
 fn array_target_leaves_the_parent_callback_result_open() {
     let source = r#"package demo;
 public class Main {

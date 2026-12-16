@@ -1519,6 +1519,33 @@ pub(in crate::compile) fn array_identity_pair(
     array_identity_signatures(ctx, receiver, methods)
 }
 
+pub(in crate::compile) fn free_callback_parent(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
+    let [Expr::Call(site, name, inner, None, _)] = args else { return false };
+    let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, inner) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
+    parent_callback_variables(ctx, &solver, &sig, inner).is_some_and(|(_, mid, _)| ivar(&sig.params[1]) == Some(mid))
+}
+
+// In <X,Y> Y f(X), the invocation target constrains Y independently
+// of the argument. Such a fallback leaves the argument unbounded.
+pub(in crate::compile) fn free_result_overload(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, methods: &[calls::Candidate<'_>], args: &[Expr],
+) -> bool {
+    let [Expr::Call(_, _, inner, None, _)] = args else { return false };
+    if !matches!(inner.as_slice(), [Expr::Call(..), Expr::Call(..), Expr::Lambda(_)]) { return false; }
+    methods.iter().any(|m| {
+        if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
+        let mut solver = Solver::new(ctx.classes);
+        let Some(sig) = solver.method_type(m.owner, receiver, m) else { return false };
+        solver.vars.len() == 2
+            && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
+            && ivar(&sig.result) == Some(1)
+            && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
+    })
+}
+
 // An array cannot implement a recursive interface. Only the generic
 // identity can accept this factory, so a numeric return on the array
 // overload must not force a conditional into standalone attribution.
@@ -1657,6 +1684,7 @@ enum ChainSite<'a> {
     ObjectPair { class: bool },
     Argument(&'a Type),
     ArrayTarget,
+    FreeResult,
 }
 
 pub(super) fn recursive_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -> Option<Solver<'a, 'a, 'a>> {
@@ -2059,7 +2087,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
-    if matches!(mode, ChainSite::ArrayTarget) {
+    if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
         let [first, Expr::Call(..), _] = args.as_slice() else { return false };
         let Some((_, mid, _)) = parent_callback_variables(ctx, &solver, &sig, args) else { return false };
         let mut results = specificity::lambda_results(lambda);
@@ -2075,7 +2103,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             || ivar(&sig.params[1]) != Some(mid) { return false; }
         // A parameter, null or an independent nullary call supplies no
         // nested argument bounds. Check the recursive input directly.
-        if specificity::all_results(result, &mut |part| {
+        if matches!(mode, ChainSite::FreeResult) || specificity::all_results(result, &mut |part| {
             !matches!(part, Expr::Call(_, _, args, _, _) if !args.is_empty())
                 || forwarded_parameter(ctx, part, &lambda.params[0]).is_some()
         }) {
@@ -2436,6 +2464,7 @@ pub(in crate::compile) enum Resolution {
     Method,
     FixedBranch(BranchPair),
     ArrayIdentity,
+    FreeResult,
 }
 
 // Array constraints reduce to constraints on the innermost component.
@@ -2611,6 +2640,8 @@ pub(super) fn arguments_applicable<'e>(
                 solver.dependent_chain(nested_result) && match resolution {
                     Resolution::FixedBranch(_) => chain_argument(ctx, arg, ChainSite::Argument(&params[0])),
                     _ => chain_argument(ctx, arg, ChainSite::Ordinary)
+                        || matches!(resolution, Resolution::FreeResult)
+                            && chain_argument(ctx, arg, ChainSite::FreeResult)
                         || matches!(resolution, Resolution::ArrayIdentity)
                             && chain_argument(ctx, arg, ChainSite::ArrayTarget),
                 },
@@ -4226,6 +4257,9 @@ pub(in crate::compile) fn inferred_parent_target(
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
+    if ctx.free_callback_site.is_some() && ctx.call_parens.last().copied().flatten() == ctx.free_callback_site {
+        return forwarded_parent_target(ctx, &solver, &sig, args, first, l, ParentCheck::Selection);
+    }
     let check = if ctx.generic_parent { ParentCheck::Forwarded } else { ParentCheck::Target };
     forwarded_parent_target(ctx, &solver, &sig, args, first, l, check)
 }
