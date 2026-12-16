@@ -11655,3 +11655,38 @@ class Main {
         b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n"
     );
 }
+
+#[test]
+fn array_overload_remains_applicable_when_the_second_component_can_widen() {
+    let source = r#"package demo;
+class Main {
+    record Box<A, B>(Object value) {}
+    static <A, B extends A> Box<A, B> pick(A a, B b) { return new Box<>(b); }
+    static <A, B extends A> Box<A[], B[]> pick(A[] a, B[] b) { return new Box<>(a); }
+    static <A, B extends A> Box<A, B> last(A a, B b) { return new Box<>(a); }
+    static <A, B extends A> Box<A[], B[]> last(A[] a, B[] b) { return new Box<>(b); }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... values) { return values; }
+    @SafeVarargs static <A> A[] wrap(A... values) { return values; }
+    static <A, B extends A> String select(A[] a, B[] b) { return "array"; }
+    static <A> String select(A a, A b) { return "scalar"; }
+    public static void main(String[] args) {
+        Box<Object[], ? super Number[]> box = pick(new String[0], array(1));
+        System.out.println(box.value().getClass().getName());
+        Box<Object[], ? extends Number[]> upper = pick(new String[0], array("s"));
+        System.out.println(upper.value().getClass().getName());
+        Box<? extends Object[], ? extends Number[]> result = last(new String[0], array(1));
+        System.out.println(result.value().getClass().getName());
+        Box<Object[], ? extends String[][]> nested = last(new String[0], array(new Object[0]));
+        Box<? extends Number[], ? extends Comparable<?>[]> cross = last(new Integer[0], array("s"));
+        System.out.println(nested.value().getClass().getName());
+        System.out.println(cross.value().getClass().getName());
+        Box<? extends Object[], ? extends Comparable<?>[][]> sameRank = last(new String[0][], array(new CharSequence[0]));
+        System.out.println(sameRank.value().getClass().getName());
+        System.out.println(select(wrap(1), array("s")));
+    }
+}"#;
+    assert_eq!(
+        compare_program("array-overload-component-widening", source),
+        b"[Ljava.lang.String;\n[Ljava.lang.String;\n[Ljava.lang.Number;\n[[Ljava.lang.String;\n[Ljava.lang.Number;\n[[Ljava.lang.String;\nscalar\n"
+    );
+}

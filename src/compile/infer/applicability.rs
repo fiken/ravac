@@ -3244,6 +3244,20 @@ pub(super) fn arguments_applicable<'e>(
     {
         return Some(solver.add_eq(0, object()).is_ok() && solver.solution().is_some());
     }
+    // In f(A[], B[]) with B extends A, dep(K, V...) contributes
+    // V <: B and V <: K. Fixing A from the first argument alone can
+    // conflict with K even though both inputs permit a wider A.
+    if reduced && resolve && ctx.generic_overload && own == 2 && solver.vars.len() == own + 2
+        && let [Type::Array(a, _), Type::Array(b, _)] = params
+        && let (Some(parent), Some(child)) = (ivar(a), ivar(b))
+        && solver.declared_parent(child) == Some(parent)
+        && solver.vars[parent].upper.iter().all(is_object)
+        && let [first, arg] = args && !matches!(first, Expr::Null) && !poly_argument(ctx, first)
+        && dependent_array_input(ctx, arg).is_some_and(|e| !poly_argument(ctx, e))
+    {
+        return Some(solver.clone().solution().is_some()
+            || solver.add_eq(parent, object()).is_ok() && solver.solution().is_some());
+    }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
 
@@ -4214,6 +4228,46 @@ pub(super) fn argument_target_uncached(
     {
         return Some(t);
     }
+    // For Box<A[], B[]> with B extends A, both wildcard bounds
+    // constrain the second component. Retain the joint inference
+    // result when available, including a fresh component.
+    let array_bounds = if ctx.generic_overload && index == 1 && !varargs && total == 2 && !matches!(prefix[0], Type::Null)
+        && let [Type::Array(a, _), Type::Array(b, _)] = params.as_slice()
+        && let (Some(parent), Some(child)) = (ivar(a), ivar(b))
+        && solver.declared_parent(child) == Some(parent)
+        && solver.vars[parent].upper.iter().all(is_object)
+        && result_type.direct_arguments() == params.as_slice()
+        && let Some(t) = outer_target
+        && t.declared_name() == result_type.declared_name()
+        && let [outer, Type::Extends(bound)] = t.direct_arguments()
+        && let Type::Array(c, _) = bound.as_ref()
+        && dependent_array_input(ctx, arg).is_some_and(|e| !poly_argument(ctx, e))
+    {
+        // A higher-rank target cannot supply the component type of
+        // a standalone argument of lower rank.
+        if matches!(c.as_ref(), Type::Array(..)) {
+            let lower_rank = |mut arg: &Type| {
+                let mut target = bound.as_ref();
+                while let Type::Array(t, _) = target {
+                    let Type::Array(a, _) = arg else { return true };
+                    arg = a;
+                    target = t;
+                }
+                false
+            };
+            if let Some(array) = ctx.receiver_type(arg)
+                && lower_rank(&array) && !solver.assignable(bound, &array)
+                && !array.contains_variable(&|_| true)
+            {
+                return Some(array);
+            }
+            None
+        } else {
+            Some((outer, bound))
+        }
+    } else {
+        None
+    };
     // Box<Object[], ? super R[]> contributes R[] as a lower bound.
     // It cannot constrain the component of an independent array to R.
     if !ctx.generic_overload && !varargs && index == 1 && total == 2
@@ -4764,6 +4818,15 @@ pub(super) fn argument_target_uncached(
         solver.solution()
     };
     let Some(values) = values else {
+        if let Some((outer, bound)) = array_bounds {
+            if let Type::Extends(t) = outer
+                && let (Type::Array(a, _), Type::Array(b, _)) = (t.as_ref(), bound.as_ref())
+                && let Some(meet) = types::glb(ctx.classes, vec![(**a).clone(), (**b).clone()]).non_error()
+            {
+                return Some(meet.array_of(1));
+            }
+            return Some((**bound).clone());
+        }
         // For V -> U with V extends U extends T, two independent
         // interface bounds can be widened together. A lambda returning
         // a nullary call does not use its parameter to constrain U.
