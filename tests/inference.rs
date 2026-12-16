@@ -10949,3 +10949,71 @@ public class Main {
     assert_eq!(execute(&w.0).stdout, output);
     assert_eq!(output, b"[[Ljava.lang.Object;\n[[Ljava.lang.Number;\n[Ljava.lang.Number;\n[[Ljava.lang.Number;\n[Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn arrays_of_intersections_check_secondary_bounds_at_runtime() {
+    let source = r#"package demo;
+public class Main<T extends Number & Runnable> {
+    Runnable[] copy(T[] xs) { return xs; }
+    Runnable[][] nested(T[][] xs) { return xs; }
+    static void take(Runnable[] xs) {}
+    void use(T[] xs) { take(xs); }
+    static <X extends Number & Comparable<? super X>> X lower() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K k, V... vs) { return vs; }
+    static <U> String pair(U a, U b) { return a.getClass().getName(); }
+    public static void main(String[] args) {
+        Main raw = new Main();
+        try { raw.use(new Number[0]); }
+        catch (ClassCastException ex) { System.out.println("use"); }
+        System.out.println(pair(dep(lower()), new Runnable[0]));
+        System.out.println(pair(args.length == 0 ? dep(lower()) : null, new Runnable[0]));
+        try { System.out.println(raw.copy(new Number[0]).length); }
+        catch (ClassCastException ex) { System.out.println("copy"); }
+        try { System.out.println(raw.nested(new Number[0][]).length); }
+        catch (ClassCastException ex) { System.out.println("nested"); }
+    }
+}"#;
+    assert_eq!(compare_program("intersection-array-casts", source), b"use\n[Ljava.lang.Object;\n[Ljava.lang.Object;\ncopy\nnested\n");
+}
+
+#[test]
+fn fixed_array_formal_reifies_the_dependent_varargs_component() {
+    let source = r#"package demo;
+public class Main {
+    static <X extends Number & Comparable<? super X>> X lower() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K k, V... vs) { return vs; }
+    static String fixed(Runnable[] xs) { return xs.getClass().getName(); }
+    static String choose(int i) {
+        return fixed(switch (i) { case 0 -> dep(lower()); default -> null; });
+    }
+    public static void main(String[] args) {
+        System.out.println(fixed(dep(lower())));
+        System.out.println(fixed(args.length == 0 ? dep(lower()) : null));
+        System.out.println(choose(0));
+    }
+}"#;
+    assert_eq!(compare_program("fixed-dependent-arrays", source), b"[Ljava.lang.Runnable;\n".repeat(3));
+}
+
+#[test]
+fn nested_callback_inputs_do_not_fix_an_array_overload() {
+    let source = r#"class Min {
+    interface Self<S> {}
+    interface Op<A,B> { B fn(A in); }
+    static <X> X any() { return null; }
+    static <X> X id(X a) { return a; }
+    static <X extends Self<X>> X self() { return null; }
+    static <X extends Comparable<X>> X val() { return null; }
+    static <T,U extends T,V extends U,W> V one(T t, U u, Op<V,U> f) { f.fn(null); return null; }
+    static String use(String[] x) { return "s"; }
+    static String use(Double a) { return "d"; }
+    static String test() { return use(id(one(val(), any(), x -> self()))); }
+}"#;
+    let w = Workspace::new("nested-callback-array-overload");
+    std::fs::write(w.0.join("Min.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Min.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!w.0.join("Min.class").exists());
+    }
+}

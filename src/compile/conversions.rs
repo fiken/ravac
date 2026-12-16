@@ -526,7 +526,14 @@ impl Context<'_, '_> {
             }
             return result;
         }
-        if from.intersection_bounds().is_some()
+        // An array of an intersection also erases to its first bound. A
+        // conversion to an array of a secondary bound needs a runtime cast.
+        // An inferred intersection starting with a variable erases to
+        // Object. Its other bounds may come from sibling arguments and
+        // do not determine the runtime component of a fresh varargs array.
+        let leaf = infer::array_leaf(from);
+        if leaf.intersection_bounds().is_some()
+            && !(matches!(from, Type::Array(..)) && leaf.variable_first())
             && to.reference()
             && !types::assignable(self.classes, &self.code.stack_type(from), &to.erased())?
         {

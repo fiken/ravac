@@ -790,9 +790,10 @@ fn invocation(
         })
         && let Some(Type::Array(component, _)) = target
         && !component.contains_variable(&|_| true)
-        && let ty @ Type::Variable(name, _) = &values[i]
-        && name.starts_with(crate::syntax::FRESH_VARIABLE)
-        && solver.assignable(ty, component)
+        && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+            || values[i].variable_first()
+                && sources.is_some_and(|(ctx, _)| ctx.array_target == crate::compile::ArrayTarget::Fixed))
+        && solver.assignable(&values[i], component)
         && solver.vars[i].upper.iter().skip(solver.vars[i].declared_upper_count)
             .all(|bound| solver.assignable(component, &Solver::apply(bound, &values)))
     {
@@ -3680,7 +3681,7 @@ pub(in crate::compile) fn unresolved_array_component(ty: &Type) -> bool {
         Type::Intersection(bounds) if bounds.contains(&Type::Wildcard)))
 }
 
-fn array_leaf(mut ty: &Type) -> &Type {
+pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
     while let Type::Array(component, _) = ty { ty = component; }
     ty
 }
