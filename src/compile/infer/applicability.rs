@@ -3786,7 +3786,7 @@ enum ArrayInput { Shared, Dependent, Covariant }
 pub(in crate::compile) fn output_array_argument(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
 ) -> Option<(Type, Option<std::num::NonZeroUsize>)> {
-    let [arg @ Expr::Call(base, name, inner, None, Some(call)), Expr::Lambda(l)] = args else { return None };
+    let [arg @ Expr::Call(_, _, inner, None, Some(call)), Expr::Lambda(l)] = args else { return None };
     let [input] = inner.as_slice() else { return None };
     if l.params.is_empty() || method.flags & VARARGS != 0 || method.fixed_parameters || !method.generic() {
         return None;
@@ -3800,6 +3800,19 @@ pub(in crate::compile) fn output_array_argument(
         || !solver.vars[0].upper.iter().all(is_object) { return None; }
     let (_, inputs, output) = ctx.functional_signature(callback).ok()?;
     if output != *first || !inputs.iter().all(proper) { return None; }
+    dependent_array_input(ctx, arg)?;
+    if single_variable_factory(ctx, input).is_some() {
+        return Some((object().array_of(1), std::num::NonZeroUsize::new(call.arguments)));
+    }
+    let t @ Type::Array(..) = ctx.receiver_type(arg)? else { return None };
+    Some((t, None))
+}
+
+// Recognize <K, V extends K> V[] dep(K, V...). Erasure alone misses
+// additional interface bounds on K that constrain the component.
+fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e Expr> {
+    let Expr::Call(base, name, inner, None, _) = arg else { return None };
+    let [input] = inner.as_slice() else { return None };
     let (site, methods) = invoked_methods(ctx, base.as_deref(), name, inner)?;
     let [m] = methods.as_slice() else { return None };
     if m.flags & VARARGS == 0 || m.fixed_parameters || m.raw_receiver { return None; }
@@ -3814,11 +3827,7 @@ pub(in crate::compile) fn output_array_argument(
     {
         return None;
     }
-    if single_variable_factory(ctx, input).is_some() {
-        return Some((object().array_of(1), std::num::NonZeroUsize::new(call.arguments)));
-    }
-    let t @ Type::Array(..) = ctx.receiver_type(arg)? else { return None };
-    Some((t, None))
+    Some(input)
 }
 
 // A varargs factory with a bounded component and no actual elements
@@ -4104,6 +4113,20 @@ pub(super) fn argument_target_uncached(
     if total > 1 && total >= params.len() - usize::from(expanded)
         && let Some(v) = ivar(&f)
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
+            // An Object[] upper bound accepts every reference array.
+            // A concrete array sibling does not fix its component.
+            || total == 2 && param_for(0) == param_for(1)
+                && matches!((prefix, args), ([], [_, Expr::NewArray(..)]) | ([Type::Array(..)], [_]))
+                && result_type.direct_arguments() == std::slice::from_ref(&f)
+                && method.inference_target.as_ref().or(target).is_some_and(|t|
+                    t.declared_name() == result_type.declared_name()
+                    && match t.direct_arguments() {
+                        [Type::Wildcard] => true,
+                        [Type::Extends(b)] => matches!(b.as_ref(), Type::Array(c, _) if is_object(c)),
+                        _ => false,
+                    })
+                && dependent_array_input(ctx, arg).is_some_and(|input|
+                    index == 0 || !matches!(input, Expr::Null) && !poly_argument(ctx, input))
             // Box<?, A> leaves the first variable free. A lower-bounded
             // wildcard adds a lower bound just like a sibling argument.
             || expanded && method.inference_target.as_ref().or(target).is_some_and(|t| {

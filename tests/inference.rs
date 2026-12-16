@@ -11522,3 +11522,31 @@ class Main {
         b"[Ljava.lang.Runnable;\n[Ljava.lang.Object;\n0\n"
     );
 }
+
+#[test]
+fn object_array_wildcards_preserve_dependent_factories_in_both_orders() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    @SafeVarargs static <K extends Number,V extends K> V[] bound(K key, V... values) { return values; }
+    static <X extends Integer> X integer() { return null; }
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    @SafeVarargs static <K extends Object & Runnable,V extends K> V[] tasks(K key, V... values) { return values; }
+    public static void main(String[] args) {
+        List<? extends Object[]> a = List.of(dep(1), new Runnable[0]);
+        List<? extends Object[]> b = Arrays.asList(new Runnable[0], dep("s"));
+        List<?> c = List.of(bound(integer()), new String[0]);
+        List<? extends Object[]> d = List.of(tasks(task()), new Object[0][]);
+        System.out.println(a.get(0).getClass().getName());
+        System.out.println(b.get(1).getClass().getName());
+        System.out.println(c.get(0).getClass().getName());
+        System.out.println(d.get(0).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("object-array-wildcard-siblings", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.lang.Number;\n[Ljava.lang.Runnable;\n"
+    );
+}
