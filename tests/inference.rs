@@ -11345,3 +11345,26 @@ class Main {
     let expected = format!("0\n{}", "[Ljava.lang.Object;\n".repeat(4));
     assert_eq!(output, expected.as_bytes());
 }
+
+#[test]
+fn fresh_varargs_arguments_satisfy_the_erased_invocation_descriptor() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K k, V... values) { return values; }
+    @SafeVarargs static <A extends Number> A[] numbers(A x, A... xs) { return xs; }
+    static class Box<A> {
+        final Object value;
+        Box(Object value) { this.value = value; }
+    }
+    static <A> Box<A> first(A a, A b) { return new Box<A>(a); }
+    public static void main(String[] args) {
+        Box<? extends Runnable[]> box = first(numbers(task()), dep(1));
+        System.out.println(box.value.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("fresh-varargs-descriptor", source),
+        b"[Ljava.lang.Number;\n"
+    );
+}

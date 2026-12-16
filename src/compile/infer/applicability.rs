@@ -827,6 +827,32 @@ fn invocation(
         .map(|(_, t)| t.clone())
         .collect();
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
+    // Even when a component stays fresh for enclosing inference, the
+    // emitted arguments must satisfy the erased invocation descriptor.
+    if expanded
+        && params.last() == Some(&result_type)
+        && let Type::Array(element, _) = &result_type
+        && let Some(i) = ivar(element)
+        && matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+        && let Some(bound) = solver.vars[i].upper.iter().next()
+        && !is_object(bound)
+        && proper(bound)
+        && bound.declared_name().is_some_and(|n| {
+            solver
+                .classes
+                .get(n)
+                .is_ok_and(|c| c.flags & INTERFACE == 0)
+        })
+        && !solver.assignable(&values[i].erased(), &bound.erased())
+    {
+        for (p, t) in params.iter().zip(&mut inferred[hidden..]) {
+            if p == element.as_ref() {
+                *t = bound.clone();
+            } else if p == &result_type {
+                *t = bound.clone().array_of(1);
+            }
+        }
+    }
     // During attribution an enclosing call can still refine a wildcard.
     // Before emitting a varargs array, its runtime class must fit the
     // declared parameter even if the result is used only as Object[].
