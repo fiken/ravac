@@ -3565,6 +3565,33 @@ fn scoped_branch(expr: &Expr) -> bool {
     }
 }
 
+// The first argument may have acquired an intersection such as
+// Integer & Runnable from the enclosing wildcard. Only the wildcard
+// also applies to the second array. Combine it with that array's own
+// class bound, keeping branch expressions in joint inference.
+pub(in crate::compile) fn paired_array_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    prefix: &[Type], args: &[Expr], target: Option<&Type>,
+) -> Option<Type> {
+    let [Type::Array(first, _)] = prefix else { return None };
+    let [left, right] = args else { return None };
+    if first.intersection_bounds().is_none() || method.flags & VARARGS != 0 { return None; }
+    let t = method.inference_target.as_ref().or(target)?;
+    let [Type::Extends(bound)] = t.direct_arguments() else { return None };
+    let Type::Array(component, _) = bound.as_ref() else { return None };
+    let input = dependent_array_input(ctx, left)?;
+    if poly_argument(ctx, input) || matches!(input, Expr::Null) { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [a, b] = sig.params.as_slice() else { return None };
+    if a != b || ivar(a).is_none() || sig.result.direct_arguments() != std::slice::from_ref(a)
+        || sig.result.declared_name() != t.declared_name() { return None; }
+    let Type::Array(own, _) = bounded_array_type(ctx, right, true)? else { return None };
+    if ctx.classes.get(own.declared_name()?).ok()?.flags & INTERFACE != 0 { return None; }
+    let meet = types::glb(ctx.classes, vec![*own, (**component).clone()]).non_error()?;
+    Some(meet.array_of(1))
+}
+
 /// The target type for the argument expression `args[0]`, passed to `method` after
 /// arguments of types `prefix`, inferred per JLS 18.5.2: the element type for a
 /// variable-arity argument. `target` is the target type of the invocation itself.

@@ -3812,6 +3812,11 @@ impl<'a> Context<'a, '_> {
             if let Some(Some((target, _))) = captured_targets.get(candidate) {
                 return Some(target.clone());
             }
+            if index == 1 && methods.len() == 1 && m.generic() && !m.fixed_parameters
+                && let Some(target) = infer::paired_array_target(self, m, receiver_type, actual, args, invocation_target)
+            {
+                return Some(target);
+            }
             // javac types the results of an inapplicable call without a target.
             if methods.len() == 1
                 && !m.fixed_parameters

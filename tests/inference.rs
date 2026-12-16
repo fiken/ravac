@@ -11690,3 +11690,31 @@ class Main {
         b"[Ljava.lang.String;\n[Ljava.lang.String;\n[Ljava.lang.Number;\n[[Ljava.lang.String;\n[Ljava.lang.Number;\n[[Ljava.lang.String;\nscalar\n"
     );
 }
+
+#[test]
+fn sibling_intersection_does_not_narrow_an_independent_bounded_array() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b) { return new Box<>(a, b); }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... values) { return values; }
+    @SafeVarargs static <A extends Number> A[] numbers(A key, A... values) { return values; }
+    public static void main(String[] args) {
+        Box<? extends Runnable[]> box = pair(array(1), numbers(number()));
+        System.out.println(box.first().getClass().getName());
+        System.out.println(box.second().getClass().getName());
+        try {
+            Box<? extends Runnable[]> other =
+                    pair(args.length == 0 ? array(number()) : array(1), numbers(number()));
+            System.out.println(other.second().getClass().getName());
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("independent-bounded-array-intersection", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.Number;\ncast\n"
+    );
+}
