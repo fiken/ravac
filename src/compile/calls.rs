@@ -5908,6 +5908,49 @@ impl<'a> Context<'a, '_> {
         if !matches!(selected, Ok(Some(_))) && let Some(m) = saved {
             methods[index] = m;
         }
+        // A branch inside a nested invocation can fail against the selected
+        // wildcard before its saved arguments are typed. Retrying with Object
+        // would either hide the lifted bound failure or report the arm twice.
+        if (self.branch_call_errors.is_some() || self.diagnostic_count() > reported)
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && !methods[index].generic()
+            && let [target] = methods[index].params.as_slice()
+            && target.direct_wildcard().is_some()
+            && let [Expr::Call(base, name, inner, None, Some(site))] = args
+            && inner.iter().any(Expr::branches)
+        {
+            if self.forced_target_errors.contains(&site.arguments)
+                && let Some((reason, _)) = self.target_errors.get(&site.arguments)
+                && reason.starts_with("(compiler.misc.inferred.do.not.conform.to.upper.bounds:")
+                && let Some(errors) = self.diagnostics.as_deref_mut()
+                && let Some([outer, arms @ ..]) = errors.get(reported..)
+                && matches!(&outer.kind, BodyError::Invocation(text) if text.contains(reason))
+                && !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    // Only suppress a second report of the same bound failure on
+                    // a direct branch result. Keep errors in its arguments.
+                    let BodyError::TargetMismatch { reason: nested, .. } = &arm.kind else { return false };
+                    let Some((failure, _)) = reason.split_once(',') else { return false };
+                    nested.contains(failure) && inner.iter().any(|arg| {
+                        arg.branches() && !specificity::all_results(arg, &mut |part| {
+                            !matches!(part, Expr::Call(_, _, _, None, Some(call)) if call.arguments == arm.offset)
+                        })
+                    })
+                })
+            {
+                errors.truncate(reported + 1);
+                return Ok(ControlFlow::Break(None));
+            }
+            if self.branch_call_errors.as_ref().is_some_and(Vec::is_empty)
+                && let Some((ty, choices)) = infer::invoked_methods(self, base.as_deref(), name, inner)
+                && let [nested] = choices.as_slice()
+                && let Some((message, true)) = infer::plain_target_failure(self, nested, ty.as_ref(), inner, target)
+            {
+                self.plain_call_error(site.arguments, message, "compiler.err.prob.found.req")?;
+                return Ok(ControlFlow::Break(None));
+            }
+        }
         // Standalone argument types can make a wider overload look viable
         // after the selected target has already rejected a callback result.
         if (!matches!(selected, Ok(Some(_))) || self.diagnostic_count() > reported)

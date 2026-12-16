@@ -5204,3 +5204,21 @@ fn a_null_lambda_result_leaves_the_recursive_varargs_input_open() {
     compare_diagnostics("varargs-lambda-null", &[("Test.java", source)], &[]);
     compare_plain_callback_error("varargs-lambda-null-plain", source);
 }
+
+#[test]
+fn failed_wildcard_selection_reports_each_nested_invocation_once() {
+    let source = r#"class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T series(T... ts) { return null; }
+    static void pick(Comparable<?> t) {}
+    static void pick(Object t) {}
+    void test(boolean flag) {
+        pick(series(flag ? value() : null, null));
+        pick(series(flag ? value() : null, flag ? value() : null));
+        pick(series(switch (flag ? 1 : 0) { case 0 -> value(); default -> null; }, null));
+    }
+}
+"#;
+    compare_diagnostics("nested-wildcard-branches", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("nested-wildcard-branches-plain", source);
+}
