@@ -5384,3 +5384,28 @@ class Test {
     let boxed = source.replace("hold(id(1), flag ? map", "hold(box(1), flag ? map");
     compare_diagnostics("object-list-boxed-sibling", &[("Test.java", &boxed)], &[]);
 }
+
+#[test]
+fn invariant_array_target_conflicts_with_recursive_sibling() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <I> I id(I x) { return x; }
+    static <A> A[] make(Supplier<A> f) { return null; }
+    static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
+    static class Numbers<U> extends java.util.ArrayList<Number> {}
+    static class Integers<U> extends java.util.ArrayList<Integer> {}
+    void test(boolean flag, List<Number> numbers, List<Integer> integers,
+              Numbers<Integer> fixedNumbers, Integers<Number> fixedIntegers) {
+        hold(value(), flag ? make(() -> 1) : null, numbers);
+        hold(id(value()), flag ? make(() -> 1) : null, numbers);
+        hold(id(value()), flag ? make(() -> 1) : null, integers);
+        hold(id(value()), flag ? make(() -> 1) : null, fixedNumbers);
+        hold(id(value()), flag ? make(() -> 1) : null, fixedIntegers);
+    }
+}
+"#;
+    compare_diagnostics("recursive-sibling-array-target", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-sibling-array-target-plain", source);
+}

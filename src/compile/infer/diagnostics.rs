@@ -5231,6 +5231,7 @@ pub(in crate::compile) fn array_argument_conflict(
     let from = ctx.evidence(last)?;
     let required = substitute(formal, &[Some(object())]);
     if !rejected && from != required { return None; }
+    let mut incompatible_input = false;
     let mut recursive_sibling = None;
     let mut sibling_call = None;
     for (index, (arg, param)) in prefix.iter().zip(inputs).enumerate() {
@@ -5240,6 +5241,21 @@ pub(in crate::compile) fn array_argument_conflict(
         if ivar(param) == Some(0) || matches!(arg, Expr::Lambda(_)) {
             let mut lifted = solver.clone();
             lifted.argument(ctx, arg, param)?;
+            // A recursive input may solve in isolation and still conflict
+            // with the type fixed by the invariant trailing argument. Only
+            // follow a direct result or a result forwarded by an identity.
+            if rejected && from != required && index == 0 && ivar(param) == Some(0)
+                && let Some(view) = lifted.supertype(&from, formal.declared_name()?)
+                && let [target] = view.direct_arguments() && proper(target)
+                && !matches!(target, Type::Wildcard | Type::Extends(_) | Type::Super(_))
+                && (lifted.vars.len() == 2 || lifted.vars.len() == 3 && identity_method(ctx, arg))
+            {
+                let i = lifted.vars.len() - 1;
+                let v = &lifted.vars[i];
+                incompatible_input = v.recursive_upper(i) && v.lower.is_empty() && v.eq.is_empty()
+                    && v.upper.iter().any(|t| ivar(t) == Some(i - 1))
+                    && lifted.declared_conflict(i, target, &mut lifted.proper_lowers(), true);
+            }
             // Resolve an unconstrained recursive result lifted through id()
             // before the invariant argument fixes the outer variable to Object.
             if index == 0 && ivar(param) == Some(0) && prefix.len() == 2 && from == required && lifted.vars.len() == 3
@@ -5298,6 +5314,9 @@ pub(in crate::compile) fn array_argument_conflict(
         if !solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), false)?.is_empty() {
             return None;
         }
+    }
+    if incompatible_input && !ctx.convertible(&from, &required, true).ok()? {
+        return Some(array_argument_mismatch(ctx, &solver, &from, &required));
     }
     let mut trial = solver.clone();
     if trial.solve().is_some() { return None; }
@@ -5400,13 +5419,17 @@ pub(in crate::compile) fn array_argument_conflict(
         return Some((failure.reason?, ArrayConflict::Bounds(failure.plain)));
     }
     if !rejected || ctx.convertible(&from, &required, true).ok()? { return None; }
+    Some(array_argument_mismatch(ctx, &solver, &from, &required))
+}
+
+fn array_argument_mismatch(ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, from: &Type, required: &Type) -> (String, ArrayConflict) {
     let raw = format!(
         "(compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.inconvertible.types: {}, {}))",
-        variable_names(&solver.vars), solver.show(&from), solver.show(&required)
+        variable_names(&solver.vars), solver.show(from), solver.show(required)
     );
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain().simple();
-    let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&from), printer.print(&required));
-    Some((raw, ArrayConflict::Argument(crate::messages::msg!("compiler.err.prob.found.req", detail))))
+    let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(from), printer.print(required));
+    (raw, ArrayConflict::Argument(crate::messages::msg!("compiler.err.prob.found.req", detail)))
 }
 
 // A failed solve can leave no diagnostic when incorporating the upper
