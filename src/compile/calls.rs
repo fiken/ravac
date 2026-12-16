@@ -4147,7 +4147,7 @@ impl<'a> Context<'a, '_> {
             && matches!(arg, Expr::Call(_, _, inner, None, _) if matches!(inner.as_slice(), [Expr::Call(..)]))
             && let [m] = &*methods
         {
-            infer::paired_array_allocation(self, m, receiver_type, args, index, invocation_target)
+            infer::paired_array_allocation(self, m, receiver_type, args, actual, invocation_target)
         } else {
             None
         };
@@ -4237,7 +4237,10 @@ impl<'a> Context<'a, '_> {
             // conversion in sync when the component stays fresh.
             let old_site = self.fresh_array_site;
             self.fresh_array_site = fresh_site.or(old_site);
-            let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            // Allocate at the erasure, but keep the full intersection for
+            // the enclosing invocation's wildcard constraint.
+            let erased = allocated.then(|| target.erased());
+            let typed = self.conditional_arm(arg, ConditionalContext::Argument(erased.as_ref().unwrap_or(target)));
             self.fresh_array_site = old_site;
             let typed = if fresh_site.is_some() || allocated {
                 typed.map(|_| target.clone())

@@ -3949,11 +3949,15 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
 // arrays in f(T, T) or f(T...), contribute the allocated array as a lower bound.
 pub(in crate::compile) fn paired_array_allocation(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
-    args: &[Expr], index: usize, target: Option<&Type>,
+    args: &[Expr], prefix: &[Type], target: Option<&Type>,
 ) -> Option<Type> {
     if method.fixed_parameters || !method.generic() { return None; }
     let [first, second] = args else { return None };
-    let sibling = if index == 0 { second } else { first };
+    let (arg, sibling) = match prefix {
+        [] => (first, second),
+        [_] => (second, first),
+        _ => return None,
+    };
     match sibling {
         Expr::NewArray(Type::Array(c, _), ..) if matches!(c.as_ref(), Type::Object(_)) => {}
         Expr::Call(..) => {
@@ -3962,7 +3966,7 @@ pub(in crate::compile) fn paired_array_allocation(
         }
         _ => return None,
     }
-    let array = bounded_array_type(ctx, &args[index], ArrayBound::ScalarComponent)?;
+    let array = bounded_array_type(ctx, arg, ArrayBound::ScalarComponent)?;
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let a = match sig.params.as_slice() {
@@ -3980,6 +3984,18 @@ pub(in crate::compile) fn paired_array_allocation(
         match t.direct_arguments() {
             [Type::Wildcard] => {}
             [Type::Extends(b)] if matches!(b.as_ref(), Type::Array(c, _) if is_object(c)) => {}
+            [Type::Extends(b)] if matches!(sibling, Expr::Call(..))
+                && matches!(prefix, [Type::Array(c, _)] if c.intersection_bounds().is_some()) => {
+                let Type::Array(component, _) = b.as_ref() else { return None };
+                let Type::Array(own, _) = array else { return None };
+                if !component.direct_arguments().is_empty()
+                    || ctx.classes.get(component.declared_name()?).ok()?.flags & INTERFACE == 0
+                {
+                    return None;
+                }
+                let meet = types::glb(ctx.classes, vec![*own, (**component).clone()]).non_error()?;
+                return Some(meet.array_of(1));
+            }
             _ => return None,
         }
     }

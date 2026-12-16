@@ -11826,3 +11826,29 @@ class Main {
         b"[Ljava.lang.Cloneable;\n[Ljava.lang.CharSequence;\n[Ldemo.Main$Raw;\n"
     );
 }
+
+#[test]
+fn wildcard_interface_array_join_uses_the_erased_factory_bound() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b) { return new Box<>(a, b); }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X extends Comparable<X>> X value(X x) { return x; }
+    @SafeVarargs static <K, V extends K> V[] array(K key, V... rest) { return rest; }
+    @SafeVarargs static <A extends Serializable> A[] items(A key, A... rest) { return rest; }
+    @SafeVarargs static <A extends CharSequence> A[] texts(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Box<? extends Runnable[]> a = pair(array(1), items(number()));
+        Box<? extends Runnable[]> b = pair(array("s"), texts(value(null)));
+        System.out.println(a.first().getClass().getName());
+        System.out.println(a.second().getClass().getName());
+        System.out.println(b.second().getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("wildcard-interface-array-join", source),
+        b"[Ljava.lang.Integer;\n[Ljava.io.Serializable;\n[Ljava.lang.CharSequence;\n"
+    );
+}
