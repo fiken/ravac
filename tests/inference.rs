@@ -10089,3 +10089,29 @@ public class Main {
         b"Comparable\nObject\nObject\nObject\n"
     );
 }
+
+#[test]
+fn the_selected_object_parameter_targets_callbacks_in_switch_arms() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    @SafeVarargs static <T> T tail(T a, Function<String,T>... fs) { return a; }
+    static String pick(Object o) { return "Object"; }
+    static String pick(Comparable<? extends Number> o) { return "Number"; }
+    static String test(Object o) {
+        return pick(switch (o) {
+            case Integer i -> i;
+            case String s -> { int n = s.length(); yield n; }
+            default -> tail(value(), s -> s);
+        });
+    }
+    public static void main(String[] args) {
+        System.out.println(test(1));
+        System.out.println(test(""));
+        System.out.println(test(1L));
+    }
+}
+"#;
+    assert_eq!(compare_program("switch-object-callback", source), b"Object\nObject\nObject\n");
+}

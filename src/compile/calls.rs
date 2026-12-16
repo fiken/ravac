@@ -3905,6 +3905,8 @@ impl<'a> Context<'a, '_> {
                         // Object can still trigger eager inference when sibling
                         // arguments supply different parameterizations (JLS 18.5.2.1).
                         || !m.generic() && (infer::independent_callback_result(self, arg, m.class_fallback)
+                            || methods.len() == 1 && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                && self.has_nested_callback(arg)
                             || matches!(arg, Expr::Call(_, _, inner, None, _)
                                 if inner.len() > 1 && inner.iter().any(|n| self.has_nested_callback(n))))
                         || (infer::functional_branch(arg) && m.inferred_parameter(index))
