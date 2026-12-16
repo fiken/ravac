@@ -5313,3 +5313,29 @@ class Test {
     let missing = source.replace("pair(1, flag ? array(() -> req(null))", "pair(missing, flag ? array(() -> value())");
     compare_plain_callback_error("array-sibling-unresolved", &missing);
 }
+
+#[test]
+fn recursive_array_results_inherit_the_wildcard_upper_bound() {
+    let source = r#"import java.util.List;
+import java.util.function.Supplier;
+class Test {
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] hold(T[] x, List<? super T> list) { return x; }
+    void test(boolean flag, List<Number> numbers, List<Runnable> tasks) {
+        hold(flag ? array(() -> req(null)) : null, numbers);
+        hold(flag ? array(() -> req(null)) : null, tasks);
+        hold(flag ? array(() -> req(1)) : null, numbers);
+    }
+}
+"#;
+    compare_diagnostics("recursive-array-super", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("recursive-array-super-plain", source);
+    let short = source.replace("flag", "b").replace("array(", "s(");
+    compare_plain_callback_error("recursive-array-super-short", &short);
+    let independent = source
+        .replace("flag ? array(() -> req(null)) : null, numbers", "missing ? array(() -> req(null)) : null, numbers")
+        .replace("flag ? array(() -> req(null)) : null, tasks", "1 ? array(() -> req(null)) : null, tasks")
+        .replace("req(1)", "{ missing(); return req(null); }");
+    compare_plain_callback_error("recursive-array-super-independent", &independent);
+}

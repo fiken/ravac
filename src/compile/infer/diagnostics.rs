@@ -5234,3 +5234,89 @@ pub(in crate::compile) fn array_argument_conflict(
     let detail = crate::messages::msg!("compiler.misc.inconvertible.types", printer.print(&from), printer.print(&required));
     Some((raw, crate::messages::msg!("compiler.err.prob.found.req", detail)))
 }
+
+// A failed solve can leave no diagnostic when incorporating the upper
+// bound from a sibling wildcard. Follow X <: A <: T from the callback
+// result through the array component to the contravariant argument.
+impl Solver<'_, '_, '_> {
+    pub(super) fn array_upper_conflict(&self, params: &[Type], args: &[Expr]) -> Option<Rejection> {
+        if self.vars.len() != 3 || !wildcard_array_inputs(params, args) { return None; }
+        let parent = &self.vars[0];
+        let wrapper = &self.vars[1];
+        let child = &self.vars[2];
+        if !child.recursive_upper(2) || !child.lower.is_empty() || !child.eq.is_empty() {
+            return None;
+        }
+        let outer = wrapper.upper.iter().find(|t| ivar(t) == Some(0))?;
+        let middle = child.upper.iter().find(|t| ivar(t) == Some(1))?;
+        let mut targets = parent.upper.iter().filter(|t| !is_object(t));
+        let target = targets.next()?;
+        if targets.next().is_some() || !proper(target) { return None; }
+        let class = |t: &Type| t.class_name().and_then(|n| self.classes.get(&n).ok())
+            .is_some_and(|c| c.flags & INTERFACE == 0);
+        let mut bounds: Vec<_> = child.upper.iter().take(child.declared_upper_count).cloned().collect();
+        // A concrete class anchors the intersection. With interfaces
+        // alone javac reports the fresh component bounded by the wildcard.
+        let anchored = bounds.iter().any(class) || class(target);
+        if anchored {
+            if !bounds.contains(target) { bounds.insert(0, target.clone()); }
+            bounds.insert(0, outer.clone());
+            bounds.extend([object(), middle.clone()]);
+        } else {
+            bounds.extend([middle.clone(), target.clone(), object()]);
+        }
+        let mut trial = self.clone();
+        // Diagnostic bounds are read in reverse incorporation order.
+        bounds.reverse();
+        trial.vars[2].upper = bounds.into();
+        trial.vars[2].declared_upper_count = 0;
+        trial.failure = Some((2, Bound::Upper, Bound::Upper));
+        let mut plain = trial.plain_reference_bounds(2, None, params, None);
+        if !anchored && let Some(out) = plain.as_deref_mut() {
+            let origins = self.origins.as_ref()?;
+            let owner = origins.first()?.1;
+            let scope = origins.iter().find(|(r, _)| r.contains(&2))?.1;
+            let mut clauses = WhereClauses::default();
+            clauses.formals(self.classes, owner);
+            clauses.variable(self.classes, &child.name, scope);
+            let label = |name: &String| Type::Variable(name.clone().into(), object().into());
+            let mut shown = Vec::new();
+            clauses.plain_fresh_pair_with(owner, [child.name.clone(), wrapper.name.clone()], |[x, a]| {
+                let mut upper = vec![label(a)];
+                for t in child.upper.iter().take(child.declared_upper_count) {
+                    let bound = crate::syntax::map_inference(t, &mut |i| (i == 2).then(|| label(x)));
+                    shown.push(bound.clone());
+                    upper.push(bound);
+                }
+                shown.extend([label(a), target.clone(), object()]);
+                [Type::Intersection(upper), target.clone()]
+            });
+            let name = clauses.plain_name(&child.name, scope)?;
+            let types = crate::diagnostics::TypePrinter::new(self.classes).plain().print_types(&shown);
+            out.reason = crate::messages::text("compiler.misc.incompatible.upper.bounds", &[&name, &types]);
+            out.suffix = clauses.render_plain(self.classes);
+        }
+        Some(Rejection {
+            reason: trial.failure_message(),
+            plain,
+            unsolvable: true,
+        })
+    }
+}
+
+fn wildcard_array_inputs(params: &[Type], args: &[Expr]) -> bool {
+    params.iter().zip(args).any(|(p, a)| matches!(p, Type::Array(c, _) if ivar(c) == Some(0))
+        && matches!(a, Expr::Conditional(..) | Expr::Switch(_)))
+        && params.iter().any(|p| p.direct_arguments().iter()
+            .any(|t| matches!(t, Type::Super(c) if ivar(c) == Some(0))))
+}
+
+pub(in crate::compile) fn plain_array_failure(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
+) -> Option<PlainBounds> {
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    if solver.vars.len() != 1 || !wildcard_array_inputs(&params, args) { return None; }
+    let rejection = solver.applicability(ctx, method, &params, args)?.err()?;
+    rejection.plain.map(|b| *b)
+}

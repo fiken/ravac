@@ -377,15 +377,29 @@ impl<'a> WhereClauses<'a> {
         scope: Declaration<'_>,
         bounds: [(String, Type); 2],
     ) -> [String; 2] {
+        let [(a, x), (b, y)] = bounds;
+        self.plain_fresh_pair_with(scope, [a, b], |_| [x, y])
+    }
+
+    // A recursive bound can refer to its own freshly allocated ordinal.
+    pub(crate) fn plain_fresh_pair_with(
+        &mut self,
+        scope: Declaration<'_>,
+        names: [String; 2],
+        bounds: impl FnOnce(&[String; 2]) -> [Type; 2],
+    ) -> [String; 2] {
         let start = self.variables.len();
-        for (name, bound) in bounds {
+        for name in names {
             let id = self.variables.len().to_string();
-            self.variables.push((name, bound, Origin::Fresh(id)));
+            self.variables.push((name, Type::Void, Origin::Fresh(id)));
         }
-        [start, start + 1].map(|i| {
-            self.variables[i].1 = self.plain_type(&self.variables[i].1, scope);
+        let labels = [start, start + 1].map(|i| {
             self.plain_label(i).unwrap_or_else(|| self.variables[i].0.clone())
-        })
+        });
+        for (i, bound) in bounds(&labels).iter().enumerate() {
+            self.variables[start + i].1 = self.plain_type(bound, scope);
+        }
+        labels
     }
 
     /// Registers the fresh type variables of `ty`, which `candidate` tells apart from those

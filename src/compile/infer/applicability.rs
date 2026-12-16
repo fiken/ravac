@@ -4636,6 +4636,12 @@ impl<'e> Solver<'_, '_, 'e> {
             let lifted = clean && failed_solve
                 && matches!(node.failure, Some((i, Bound::Upper, Bound::Upper)) if linked.contains(&i));
             let failed = if node.uninferred_upper || lifted { &node } else { &solved };
+            if failed.failure.is_none() && own == 1 && !expand
+                && let Some(conflict) = failed.array_upper_conflict(&params, args)
+            {
+                rejection = conflict;
+                continue;
+            }
             rejection = Rejection {
                 reason: failed.failure_message(),
                 plain: None,
