@@ -10450,3 +10450,28 @@ public class Main {
     let output = compare_program("nested-generic-identities", &source);
     assert_eq!(output, b"class [Ljava.lang.String;\nok27\n");
 }
+
+#[test]
+fn fixed_varargs_sibling_keeps_the_nested_arrays_own_component() {
+    let source = r#"package demo;
+public class Main {
+    @SafeVarargs static <K,V extends K> K outer(V v, K... ks) { return v; }
+    @SafeVarargs static <A> A[] array(A... a) { return a; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <A> A id(A a) { return a; }
+    public static void main(String[] args) {
+        Object a = outer(array(num()), new Integer[1][]);
+        Object b = outer(id(array(num())), new Number[0][]);
+        Object c = outer(array(1), new Number[0][]);
+        Object d = outer(array(array(num())), new String[0][]);
+        Object e = outer(array(num(), array(num())), new Number[0][]);
+        System.out.println(a.getClass());
+        System.out.println(b.getClass());
+        System.out.println(c.getClass());
+        System.out.println(d.getClass());
+        System.out.println(e.getClass());
+    }
+}"#;
+    let output = compare_program("fixed-varargs-sibling-array", source);
+    assert_eq!(output, b"class [Ljava.lang.Object;\nclass [Ljava.lang.Object;\nclass [Ljava.lang.Integer;\nclass [[Ljava.lang.Object;\nclass [Ljava.lang.Object;\n");
+}

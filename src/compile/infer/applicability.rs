@@ -3644,6 +3644,34 @@ fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         && contravariant_array(&sig.params, &sig.result)
 }
 
+// A nested array can be passed as either the entire varargs array or
+// one element. Standalone attribution may choose a different array rank.
+fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Some(mut call) = sole_non_null_result(arg) else { return false };
+    while let Expr::Call(_, _, args, None, _) = call
+        && let [inner @ Expr::Call(..)] = args.as_slice()
+        && identity_method(ctx, call)
+    {
+        call = inner;
+    }
+    let Expr::Call(receiver, name, args, None, _) = call else { return false };
+    let Some((_, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if !matches!(method.result, Type::Array(..)) || method.flags & VARARGS == 0
+        || ctx.has_nested_callback(call)
+    {
+        return false;
+    }
+    // With several elements their common type can itself depend on
+    // the enclosing bounds. Only use a single scalar input here.
+    if args.len() > 1 { return false; }
+    if args.len() < method.params.len() { return true; }
+    let [Expr::Call(receiver, name, inner, None, _)] = args.as_slice() else { return false };
+    inner.iter().all(|a| matches!(a, Expr::Null))
+        && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(_, methods)|
+            matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
+}
+
 pub(super) fn argument_target_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -3699,6 +3727,25 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // For <K, V extends K> K f(V v, K... rest), a fixed-arity
+    // array argument adds a lower bound to K, not an upper bound to V.
+    // Let an independent array-producing call retain its own component
+    // type. Deferred callbacks still need joint inference.
+    if index == 0 && varargs && !expanded && params.len() == 2
+        && solver.vars.len() == 2
+        && let Some(parent) = ivar(&result_type)
+        && solver.vars[parent].upper.iter().all(is_object)
+        && let Some(child) = ivar(&f)
+        && solver.declared_parent(child) == Some(parent)
+        && solver.vars[child].declared_upper_count == 1
+        && matches!(&params[1], Type::Array(t, _) if **t == result_type)
+        && method.inference_target.as_ref().or(target).is_none_or(is_object)
+        && independent_array_call(ctx, arg)
+        && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
+        && !t.contains_variable(&|_| true)
+    {
+        return Some(t);
+    }
     if index == 0 && varargs && expanded && solver.vars.len() == 1
         && solver.vars[0].upper.iter().all(is_object)
         && contravariant_array(&params, &result_type)
