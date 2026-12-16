@@ -3688,7 +3688,7 @@ pub(in crate::compile) fn array_leaf(mut ty: &Type) -> &Type {
 
 // A nested array can be passed as either the entire varargs array or
 // one element. Standalone attribution may choose a different array rank.
-fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, shared: bool) -> bool {
     let Some(mut call) = sole_non_null_result(arg) else { return false };
     // A forwarding call may have other arguments, but they must
     // contribute no additional bound to its result variable.
@@ -3697,6 +3697,14 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
         let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
         let [method] = methods.as_slice() else { return false };
         if method.flags & VARARGS != 0 {
+            // With a shared parameter, a nested call supplying a higher-rank
+            // factory still needs joint inference. Resolving the input here
+            // would reify its first bound instead of the fresh component.
+            if shared && matches!(&method.result, Type::Array(t, _) if matches!(**t, Type::Array(..)))
+                && matches!(args.as_slice(), [Expr::Call(..)])
+            {
+                return false;
+            }
             if !matches!(method.result, Type::Array(..)) || ctx.has_nested_callback(call)
                 && !matches!(args.as_slice(), [Expr::Lambda(l)] if l.params.is_empty())
             {
@@ -3815,6 +3823,28 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // For f(T, T) or f(T...), each argument supplies a lower bound.
+    // A sibling Runnable[] must not become the component target of an
+    // independent Integer[] factory before the two bounds are joined.
+    // A formal such as List<T> can instead constrain T by equality.
+    if total > 1 && let Some(v) = ivar(&f)
+        && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type))
+        && solver.vars[v].upper.iter().all(is_object)
+        && params[..params.len() - usize::from(expanded)].iter().all(|p| *p == f)
+        && (!expanded || component.as_ref() == Some(&f))
+        // Null siblings alone cannot constrain the array. Avoid walking
+        // each suffix of a forwarding chain such as pick(pick(x, null),
+        // null). A supplier can still introduce its own fresh bound.
+        && (prefix.iter().any(|t| matches!(t, Type::Array(..)))
+            || args[1..].iter().any(|a| !matches!(a, Expr::Null))
+            || matches!(sole_non_null_result(arg), Some(Expr::Call(_, _, inputs, _, _))
+                if matches!(inputs.as_slice(), [Expr::Lambda(..)])))
+        && independent_array_call(ctx, arg, true)
+        && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
+        && !t.contains_variable(&|_| true)
+    {
+        return Some(t);
+    }
     // A fixed-arity sibling adds a lower bound to the parent. A
     // more specific leaf type can still constrain the child directly.
     // For Object arrays the assignability check below enforces the rank.
@@ -3823,7 +3853,7 @@ pub(super) fn argument_target_uncached(
     if index == 0 && !expanded
         && (varargs || !matches!(method.inference_target.as_ref().or(target), Some(Type::Array(c, _)) if !is_object(array_leaf(c))))
         && solver.independent_array_parent(&params, &result_type, args, varargs)
-        && independent_array_call(ctx, arg)
+        && independent_array_call(ctx, arg, false)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
         && !t.contains_variable(&|_| true)
         && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))

@@ -11017,3 +11017,33 @@ fn nested_callback_inputs_do_not_fix_an_array_overload() {
         assert!(!w.0.join("Min.class").exists());
     }
 }
+
+#[test]
+fn sibling_array_arguments_join_after_reifying_their_own_components() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] dep(K k, V... vs) { return vs; }
+    @SafeVarargs static <K,V extends K> V[] with(java.util.function.Supplier<K> k, V... vs) { return vs; }
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[][] matrix(K k, V[]... rows) { return rows; }
+    static <X extends Number & Comparable<X>> X value(Object arg) { return null; }
+    static <T> String pair(T a, T b) { return b.getClass().getName(); }
+    @SafeVarargs static <T> String gather(T... a) { return a.getClass().getName(); }
+    static <T> String fixed(T x, T y, List<T> values) { return x.getClass().getName(); }
+    public static void main(String[] args) {
+        System.out.println(List.of(new Runnable[0], dep(1)).get(1).getClass().getName());
+        System.out.println(Arrays.asList(dep(1), new Runnable[0]).get(0).getClass().getName());
+        System.out.println(pair(new Runnable[0], args.length == 0 ? dep("text") : null));
+        System.out.println(gather(dep(1), new Runnable[0]));
+        System.out.println(pair(null, with(() -> num())));
+        System.out.println(pair(new String[0], matrix(num())));
+        System.out.println(pair(new String[0], matrix(value(null))));
+        List<String[]> strings = null;
+        System.out.println(fixed(dep(1), null, strings));
+    }
+}"#;
+    let output = compare_program("sibling-array-components", source);
+    assert_eq!(output, b"[Ljava.lang.Integer;\n[Ljava.lang.Integer;\n[Ljava.lang.String;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[[Ljava.lang.Object;\n[Ljava.lang.String;\n");
+}
