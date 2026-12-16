@@ -3831,10 +3831,22 @@ pub(super) fn argument_target_uncached(
     // bound, whereas List<T> can constrain T by equality.
     if total > 1 && total >= params.len() - usize::from(expanded)
         && let Some(v) = ivar(&f)
-        && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type))
+        && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
+            // Box<?, A> leaves the first variable free. A lower-bounded
+            // wildcard adds a lower bound just like a sibling argument.
+            || expanded && method.inference_target.as_ref().or(target).is_some_and(|t| {
+                let vars = result_type.direct_arguments();
+                vars.contains(&f) && vars.len() == t.direct_arguments().len()
+                    && result_type.erased() == t.erased()
+                    && vars.iter().zip(t.direct_arguments()).all(|(p, a)| {
+                        ivar(p).is_some() && (*p != f || matches!(a, Type::Wildcard | Type::Super(_))
+                            || matches!(a, Type::Extends(bound) if is_object(bound)))
+                    })
+            }))
         && solver.vars[v].upper.iter().all(is_object)
         && params[..params.len() - usize::from(expanded)].iter().enumerate().all(|(j, p)| {
-            *p == f || matches!(p, Type::Parameterized(_, xs)
+            *p == f || expanded && ivar(p).is_some_and(|i| solver.vars[i].upper.iter().all(is_object))
+                || matches!(p, Type::Parameterized(_, xs)
                 if matches!(xs.as_slice(), [Type::Extends(t)] if **t == f))
                 // An implicit callback parameter can still depend on T.
                 && (j < index || specificity::all_results(&args[j - index], &mut |a| {

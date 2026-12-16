@@ -11124,3 +11124,29 @@ class Main {
     let output = compare_program("array-wildcard-lower-bound", source);
     assert_eq!(output, b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.lang.String;\n");
 }
+
+#[test]
+fn wildcard_result_keeps_varargs_storage_wide_enough_for_fresh_arrays() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static class Box<A,B> {
+        final Object[] values;
+        Box(Object[] values) { this.values = values; }
+    }
+    @SafeVarargs static <A,B> Box<B,A> put(A a, B... bs) { return new Box<B,A>(bs); }
+    public static void main(String[] args) {
+        Box<?,Runnable[]> free = put(null, dep(num()), new Runnable[0]);
+        Box<? super String[],?> lower = put(1, new Runnable[0], dep(num()));
+        Box<? extends Object,?> upper = put(null, dep(num()), new Integer[0]);
+        Box<? extends Runnable[],?> bounded = put(1, dep(num()), new Runnable[0]);
+        System.out.println(bounded.values[0].getClass().getName());
+        System.out.println(free.values.getClass().getName());
+        System.out.println(lower.values[1].getClass().getName());
+        System.out.println(upper.values[0].getClass().getName());
+    }
+}"#;
+    let output = compare_program("wildcard-varargs-storage", source);
+    assert_eq!(output, b"[Ljava.lang.Runnable;\n[[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n");
+}

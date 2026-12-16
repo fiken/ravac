@@ -1040,14 +1040,15 @@ impl<'a> Candidate<'a> {
     // Match the declared variable at the corresponding result position.
     fn fixes_array_argument(&self, index: usize, target: &Type) -> Option<bool> {
         let outer = self.inference_target.as_ref()?;
-        if outer != target && !outer.direct_arguments().contains(target) { return Some(false); }
+        let fixes = |ty: &Type| ty == target || matches!(ty, Type::Extends(t) if **t == *target);
+        if outer != target && !outer.direct_arguments().iter().any(fixes) { return Some(false); }
         let param @ Type::Variable(..) = self.generic_formal(index)? else { return Some(false) };
         let (_, mut signature) = self.binary_signature.as_deref()?.split_once(')')?;
         let result = crate::signature::read_placeholders(&mut signature)?;
         Some(result == param && outer == target
             || result.erased() == outer.erased()
                 && result.direct_arguments().iter().zip(outer.direct_arguments())
-                    .any(|(var, ty)| *var == param && ty == target))
+                    .any(|(var, ty)| *var == param && fixes(ty)))
     }
 
     fn fixed_object_result(&self) -> Option<&Type> {
