@@ -4872,3 +4872,21 @@ fn generic_fallback_checks_the_upper_bounds_from_other_branches() {
         .replace("flag ? 1 :", "flag ? \"b\" :");
     assert!(compare_diagnostics("branch-fixed-target", &[("Test.java", &valid)], &[]).is_empty());
 }
+
+#[test]
+fn recursive_factory_in_the_other_arm_keeps_the_parent_conflict() {
+    let source = r#"class Test {
+    interface Op<A,B> { B apply(A x); }
+    static <X> X any() { return null; }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <T,U extends T,V extends U,W> V call(T t, T u, Op<V,U> f) { return null; }
+    static <X,Y> Y use(X x) { return null; }
+    static String use(Runnable x) { return "fixed"; }
+    static String test(boolean flag) {
+        return use(flag ? call(value(), any(), x -> x) : value());
+    }
+}"#;
+    let errors = compare_diagnostics("recursive-factory-sibling", &[("Test.java", source)], &[]);
+    assert!(errors.contains("inferred.do.not.conform.to.upper.bounds: U, V,java.lang.Object"), "{errors}");
+    compare_plain_callback_error("recursive-factory-sibling-plain", source);
+}

@@ -9831,3 +9831,35 @@ public class Main {
 }"#.replace("EXPRESSION", &expression);
     assert_eq!(compare_program("nested-null-arms", &source), b"yes/null\nbound/null\n");
 }
+
+#[test]
+fn recursive_sibling_does_not_force_the_fixed_overload() {
+    let source = r#"package demo;
+class Base {
+    static <X,Y> Y use(X x) { return null; }
+}
+public class Main extends Base {
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <X extends java.util.ArrayList<X>> X deep() { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Runnable> X limited(X x) { return x; }
+    static <X extends Comparable<? super X>, Y extends X> X value() { return null; }
+    static <T,U extends T,V extends U,W,Z> V call(T t, U u, Op<V,U> op) {
+        op.apply(null);
+        return null;
+    }
+    static String use(CharSequence x) { return "fixed"; }
+    static void test(boolean flag) {
+        String a = use(flag ? call(job(), any(), x -> null) : flag ? "s" : deep());
+        String b = use(flag ? call(job(), any(), x -> x) : limited(null));
+        String c = use(switch (flag ? 1 : 0) {
+            case 0 -> value();
+            default -> call(job(), any(), x -> null);
+        });
+        System.out.println(a + "/" + b + "/" + c);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("recursive-sibling-overloads", source), b"null/null/null\nnull/null/null\n");
+}

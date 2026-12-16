@@ -304,6 +304,26 @@ impl Solver<'_, '_, '_> {
             })
     }
 
+    fn independent_input(&self, params: &[Type], result: &Type) -> bool {
+        self.vars.len() == 2 && matches!(params, [p] if ivar(p) == Some(0))
+            && ivar(result) == Some(1) && self.vars.iter().all(|v| v.upper.iter().all(is_object))
+    }
+
+    // A proper result and a factory with a declared class bound can
+    // require a common supertype wider than the proper result alone.
+    fn mixed_branch_bounds(&self) -> bool {
+        let input = &self.vars[0];
+        input.eq.is_empty() && input.upper.iter().all(is_object)
+            && input.lower.iter().any(proper)
+            && input.lower.iter().filter_map(ivar).any(|i| {
+                let v = &self.vars[i];
+                v.lower.is_empty() && v.eq.is_empty() && v.upper.iter().take(v.declared_upper_count)
+                    .any(|b| !is_object(b) && b.declared_name().is_some_and(|name| {
+                        self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                    }))
+            })
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
@@ -1610,6 +1630,26 @@ fn standalone_sibling(expr: &Expr) -> bool {
         | Expr::MemberNew(..) | Expr::Anonymous(..)) && !poly(expr)
 }
 
+// A null argument gives no lower bound, including in the fixed
+// arity invocation of a varargs factory. The upper bounds still
+// participate in applicability of the enclosing invocation.
+fn sibling_factory(ctx: &Context<'_, '_>, part: &Expr) -> bool {
+    let Expr::Call(site, name, args, None, _) = part else { return false };
+    if args.is_empty() {
+        return recursive_factory(ctx, part).is_some()
+            || factory_variable(ctx, part, FactoryPosition::Element).is_some();
+    }
+    if !matches!(args.as_slice(), [Expr::Null]) { return false; }
+    let Some((owner, methods)) = invoked_methods(ctx, site.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, owner.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && ivar(&sig.result) == Some(0)
+        && matches!(sig.params.as_slice(), [p] if *p == sig.result
+            || method.flags & VARARGS != 0 && matches!(p, Type::Array(t, _) if **t == sig.result))
+}
+
 pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: &'a [Expr]) -> Option<&'a Expr> {
     let [arg] = args else { return None };
     match arg {
@@ -1617,12 +1657,12 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
         Expr::Conditional(..) | Expr::Switch(_) => {
             // Only one branch may supply callback bounds. Standalone
             // siblings still contribute their ordinary lower bounds.
-            // A nullary <X> X factory contributes no proper bound.
+            // A factory with no proper input contributes no proper lower bound.
             let mut call = None;
             let mut factories = false;
             if !specificity::all_results(arg, &mut |part| match part {
                 _ if standalone_sibling(part) => true,
-                Expr::Call(_, _, inner, None, _) if inner.is_empty() => {
+                Expr::Call(_, _, inner, None, _) if matches!(inner.as_slice(), [] | [Expr::Null]) => {
                     factories = true;
                     true
                 }
@@ -1633,7 +1673,7 @@ pub(in crate::compile) fn free_result_argument<'a>(ctx: &Context<'_, '_>, args: 
             let callback = call?;
             if scoped_branch(arg) { return None; }
             if factories && !specificity::all_results(arg, &mut |part| {
-                standalone_sibling(part) || std::ptr::eq(part, callback) || unconstrained_chain_input(ctx, part)
+                standalone_sibling(part) || std::ptr::eq(part, callback) || sibling_factory(ctx, part)
             }) { return None; }
             Some(callback)
         }
@@ -1666,10 +1706,7 @@ fn free_result_signature(
     if !m.generic() || m.raw_receiver || m.fixed_parameters || m.flags & VARARGS != 0 { return false; }
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(m.owner, receiver, m) else { return false };
-    solver.vars.len() == 2
-        && matches!(sig.params.as_slice(), [p] if ivar(p) == Some(0))
-        && ivar(&sig.result) == Some(1)
-        && solver.vars.iter().all(|v| v.upper.iter().all(is_object))
+    solver.independent_input(&sig.params, &sig.result)
 }
 
 // An array cannot implement a recursive interface. Only the generic
@@ -2579,7 +2616,7 @@ fn applicable_uncached(
     receiver: Option<&Type>,
     args: &[Expr],
     phase: Phase,
-    resolution: Resolution,
+    mut resolution: Resolution,
 ) -> Option<bool> {
     let expand = phase == Phase::Varargs;
     let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
@@ -2590,7 +2627,14 @@ fn applicable_uncached(
     let args = args.get(hidden..)?;
     let mut solver = applicability_solver(ctx.classes);
     let params = if method.generic() && !method.fixed_parameters {
-        let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+        let MethodType { mut params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+        if matches!(resolution, Resolution::Method)
+            && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+            && method.flags & VARARGS == 0 && !method.raw_receiver
+            && solver.independent_input(&params, &result)
+        {
+            resolution = Resolution::IndependentInput;
+        }
         if params.len() + hidden != method.params.len() {
             return None;
         }
@@ -2617,6 +2661,7 @@ pub(in crate::compile) enum Resolution {
     Method,
     FixedBranch(BranchPair),
     ArrayIdentity,
+    IndependentInput,
     FreeResult,
 }
 
@@ -2921,6 +2966,13 @@ pub(super) fn arguments_applicable<'e>(
                 matches!(methods.as_slice(), [m]
                     if matches!(linked_target(ctx, m, site.as_ref(), inner, formal, true), Some(Ok(_))))
             }));
+    }
+    // In <X,Y> Y f(X), widening X cannot affect the result. Recheck
+    // every bound with that input before accepting the candidate.
+    if reduced && matches!(resolution, Resolution::IndependentInput)
+        && solver.mixed_branch_bounds() && free_result_argument(ctx, args).is_some()
+    {
+        return Some(solver.add_eq(0, object()).is_ok() && solver.solution().is_some());
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
@@ -4266,6 +4318,12 @@ impl<'e> Solver<'_, '_, 'e> {
             if attempt.common_lower().is_some() {
                 return Some(Ok((attempt, params, expand)));
             }
+            // Repeat the same input widening during invocation typing.
+            // A deferred node may be lifted again below.
+            let widen = matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
+                && self.vars.len() == 2 && attempt.mixed_branch_bounds()
+                && free_result_signature(ctx, None, method) && free_result_argument(ctx, args).is_some();
+            if widen { attempt.add_eq(0, object()).ok()?; }
             let mut solved = attempt.clone();
             let values = solved.solve().or_else(|| {
                 // A diagnostic trace delays incorporating X extends T. If an
@@ -4325,6 +4383,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 node = self.clone();
                 node.overload_phase = true;
                 lift(&mut node);
+                if widen { node.add_eq(0, object()).ok()?; }
             }
             node.uninferred_nodes = true;
             // Solving can add a concrete upper bound from a sibling
