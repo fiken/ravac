@@ -828,9 +828,11 @@ fn invocation(
         && solver.vars[i].declared_upper_count == 1
         && let Some(Type::Array(t, _)) = target
         && !is_object(t) && solver.vars[i].upper.first() == Some(t)
-        && matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
-        && sources.is_some_and(|(ctx, args)| matches!(args, [input] if
-            factory_variable(ctx, input, FactoryPosition::BoxedInput).as_ref().is_some_and(recursive_class_input)))
+        && let Some((ctx, [input])) = sources
+        && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
+        && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+                && recursive_class_input(&factory)
+            || factory.vars[0].recursive_upper(0) && !solver.assignable(&values[i].erased(), t))
     {
         values[i] = (**t).clone();
     }

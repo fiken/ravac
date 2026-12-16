@@ -11592,3 +11592,25 @@ class Main {
         b"[Ljava.lang.CharSequence;\n[Ljava.lang.CharSequence;\n"
     );
 }
+
+#[test]
+fn recursive_interface_input_keeps_the_declared_array_component_at_runtime() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.Arrays;
+class Main {
+    static <X extends Serializable & Comparable<X>> X item() { return null; }
+    static <X extends Object & Serializable & Comparable<X>> X other() { return null; }
+    @SafeVarargs static <A extends Comparable> A[] array(A key, A... values) { return values; }
+    public static void main(String[] args) {
+        Comparable[] a = array(item());
+        Comparable[] b = array(other());
+        System.out.println(Arrays.copyOf(a, 1).getClass().getName());
+        System.out.println(Arrays.copyOf(b, 1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-interfaces-array-copy", source),
+        b"[Ljava.lang.Comparable;\n[Ljava.lang.Comparable;\n"
+    );
+}
