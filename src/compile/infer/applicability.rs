@@ -4319,6 +4319,11 @@ fn fixed_factory(ctx: &Context<'_, '_>, part: &Expr, usage: FactoryUse) -> bool 
 pub(in crate::compile) fn inferred_parent_target(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
 ) -> Option<Type> {
+    if matches!(args, [Expr::Null | Expr::Call(..), _, Expr::Lambda(_)])
+        && let Some(formal) = unconstrained_callback_target(ctx, method, receiver, args, &object(), false)
+    {
+        return Some(formal);
+    }
     let [first @ Expr::Call(_, _, prefix, None, _), Expr::Call(_, _, middle, None, _), Expr::Lambda(l)] = args
         else { return None; };
     if !prefix.is_empty() || !middle.is_empty() || l.params.len() != 1 || !l.explicit_types.is_empty()
@@ -4361,29 +4366,41 @@ pub(in crate::compile) fn linked_callback_target(
     linked_target(ctx, method, receiver, args, target, false)
 }
 
-// With unconstrained inputs the array target applies only to V.
-// An independent call in the callback contributes a lower bound to U,
-// which can still be Object even when V is an array.
-pub(super) fn array_callback_target(
+fn value_or_allocation(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::Boolean(_) | Expr::Int(_) | Expr::Long(_) | Expr::Double(_)
+        | Expr::Float(_) | Expr::Char(_) | Expr::String(_) | Expr::New(..) => true,
+        Expr::Conditional(test, a, b, _) => isolated_condition(test, param)
+            && (matches!(**a, Expr::Null) || value_or_allocation(a, param))
+            && (matches!(**b, Expr::Null) || value_or_allocation(b, param)),
+        _ => false,
+    }
+}
+
+// With unconstrained inputs, the invocation target applies only to V.
+// A callback V -> U contributes a lower bound to U. Its return type
+// can still be Object when V has a more specific target.
+pub(super) fn unconstrained_callback_target(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
     args: &[Expr], target: &Type, forwarded: bool,
 ) -> Option<Type> {
-    if let [first, Expr::Call(..), Expr::Lambda(l)] = args
-        && matches!(target, Type::Array(..)) && proper(target)
+    if let [first, Expr::Call(..) | Expr::Null, Expr::Lambda(l)] = args
+        && target.reference() && proper(target)
         && method.generic() && !method.fixed_parameters && method.flags & VARARGS == 0
         && l.params.len() == 1 && l.explicit_types.is_empty()
         && (matches!(first, Expr::Null) || unconstrained_chain_input(ctx, first))
         && let [body] = specificity::lambda_results(l).as_slice()
-        && isolated_callback(l, body)
-        && matches!(sole_non_null_result(body), Some(Expr::Call(..)))
+        && (value_or_allocation(body, &l.params[0])
+            || isolated_callback(l, body) && matches!(sole_non_null_result(body), Some(Expr::Call(..))))
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
         if let Some((_, mid, r)) = parent_callback_variables(ctx, &solver, &sig, args)
             // With two T inputs, an intervening generic invocation
             // can fix U before the target reaches V.
-            && (ivar(&sig.params[1]) == Some(mid)
-                || !forwarded && !(ctx.generic_parent && ctx.generic_overload))
+            && (solver.vars.len() == 3 || is_object(target)
+                || matches!(args[1], Expr::Call(..)) && ivar(&sig.params[1]) == Some(mid)
+                || matches!(target, Type::Array(..)) && !forwarded && !(ctx.generic_parent && ctx.generic_overload))
         {
             let mut values = vec![Some(object()); solver.vars.len()];
             values[r] = Some(target.clone());
@@ -4395,12 +4412,12 @@ pub(super) fn array_callback_target(
 
 // An identity invocation forwards the target to its only non-null
 // argument. A second contributing argument would add its own bounds.
-pub(super) fn array_callback_site<'e>(
+pub(super) fn unconstrained_callback_site<'e>(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
     args: &'e [Expr], target: &Type,
 ) -> Option<(&'e Expr, Type)> {
     if let [_, _, callback @ Expr::Lambda(_)] = args {
-        return Some((callback, array_callback_target(ctx, method, receiver, args, target, false)?));
+        return Some((callback, unconstrained_callback_target(ctx, method, receiver, args, target, false)?));
     }
     forwarding_signature(ctx, receiver, method, args.len(), false)?;
     let mut input = args;
@@ -4411,7 +4428,7 @@ pub(super) fn array_callback_site<'e>(
         let (owner, candidates) = invoked_methods(ctx, site.as_deref(), name, inner)?;
         let [callee] = candidates.as_slice() else { return None };
         if let [_, _, callback @ Expr::Lambda(_)] = inner.as_slice() {
-            let formal = array_callback_target(ctx, callee, owner.as_ref(), inner, target, true)?;
+            let formal = unconstrained_callback_target(ctx, callee, owner.as_ref(), inner, target, true)?;
             return Some((callback, formal));
         }
         forwarding_signature(ctx, owner.as_ref(), callee, inner.len(), false)?;
@@ -4427,7 +4444,7 @@ fn linked_target(
     target: &Type,
     overload: bool,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
-    if let Some(formal) = array_callback_target(ctx, method, receiver, args, target, false) {
+    if let Some(formal) = unconstrained_callback_target(ctx, method, receiver, args, target, false) {
         return Some(Ok(formal));
     }
     // An independent factory call constrains U, while the enclosing

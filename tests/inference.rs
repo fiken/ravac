@@ -537,6 +537,35 @@ public class Main extends Parent {
 }
 
 #[test]
+fn unconstrained_callback_result_does_not_narrow_its_input() {
+    let source = r#"package demo;
+public class Main {
+    interface Op<A,B> { B apply(A a); }
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends Comparable<X>,Y extends X> X value() { return null; }
+    static <A> A take(A... a) { return a[0]; }
+    static <T,U extends T,V extends U> V call(T t, T u, Op<V,U> f) {
+        System.out.println(f.apply(null)); return null;
+    }
+    static <T,U extends T,V extends U,W> V repeat(T t, T u, Op<V,U> f) {
+        f.apply(null); return null;
+    }
+    static void accept(Object o) { System.out.println("object"); }
+    static String show(Object o) { return "object"; }
+    static String show(Runnable r) { return "runnable"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        Runnable r = id(call(any(), null, x -> flag ? "value" : null));
+        int[] a = id(call(any(), any(), x -> "array"));
+        accept(id(repeat(any(), null, x -> take(value()))));
+        Runnable b = id(call(any(), null, x -> show(x)));
+    }
+}"#;
+    assert_eq!(compare_program("open-callback-result", source), b"value\narray\nobject\nrunnable\n");
+}
+
+#[test]
 fn unconstrained_callback_inputs_allow_a_conditional_result_with_an_array_target() {
     let source = r#"package demo;
 public class Main {
