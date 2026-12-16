@@ -11550,3 +11550,24 @@ class Main {
         b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.lang.Number;\n[Ljava.lang.Runnable;\n"
     );
 }
+
+#[test]
+fn wildcard_array_sibling_preserves_empty_varargs_interface_bound() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    static <X> X any() { return null; }
+    @SafeVarargs static <A extends CharSequence> A[] texts(A a, A... xs) { return xs; }
+    public static void main(String[] args) {
+        List<?> a = List.of(texts(any()), new Runnable[0]);
+        List<? extends Object[]> b = Arrays.asList(new Runnable[0], texts(any()));
+        System.out.println(a.get(0).getClass().getName());
+        System.out.println(b.get(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("wildcard-array-interface-bound", source),
+        b"[Ljava.lang.CharSequence;\n[Ljava.lang.CharSequence;\n"
+    );
+}

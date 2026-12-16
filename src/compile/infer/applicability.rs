@@ -3833,24 +3833,30 @@ fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
 // not impose that erasure on a sibling sharing a covariant target.
-fn bounded_array_sibling(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
-    let [input] = args.as_slice() else { return false };
-    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
-    let [m] = methods.as_slice() else { return false };
+fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, own_target: bool) -> Option<Type> {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return None };
+    let [input] = args.as_slice() else { return None };
+    let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+    let [m] = methods.as_slice() else { return None };
     if m.flags & VARARGS == 0 || m.raw_receiver || m.fixed_parameters
         || !matches!(m.result.erased(), Type::Array(t, _) if !is_object(&t)
-            && t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)))
+            && (own_target || t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))))
     {
-        return false;
+        return None;
     }
     let mut solver = Solver::new(ctx.classes);
-    let Some(sig) = solver.method_type(m.owner, site.as_ref(), m) else { return false };
-    solver.vars.len() == 1 && solver.vars[0].declared_upper_count == 1
+    let sig = solver.method_type(m.owner, site.as_ref(), m)?;
+    (solver.vars.len() == 1 && solver.vars[0].declared_upper_count == 1
         && solver.vars[0].upper.iter().all(|t| matches!(t, Type::Object(_)))
         && matches!(sig.params.as_slice(), [p, a] if a == &sig.result && ivar(p) == Some(0)
             && matches!(a, Type::Array(t, _) if **t == *p))
-        && single_variable_factory(ctx, input).is_some()
+        && if own_target {
+            factory_variable(ctx, input, FactoryPosition::BoxedInput)
+                .is_some_and(|s| s.vars[0].upper.iter().all(is_object))
+        } else {
+            single_variable_factory(ctx, input).is_some()
+        })
+        .then(|| m.result.erased())
 }
 
 // A nested array can be passed as either the entire varargs array or
@@ -4097,13 +4103,33 @@ pub(super) fn argument_target_uncached(
                 } else {
                     matches!(args[j - index], Expr::NewArray(..) | Expr::Name(..) | Expr::ReferenceCast(..))
                         || !varargs && total == 2 && array_leaf(bound).direct_arguments().is_empty()
-                            && bounded_array_sibling(ctx, &args[j - index])
+                            && bounded_array_type(ctx, &args[j - index], false).is_some()
                 }
             }) && shared
         }
         && independent_array_call(ctx, arg, ArrayInput::Covariant)
     {
         return Some((**bound).clone());
+    }
+    // A concrete array sibling contributes a lower bound. Neither it
+    // nor a wildcard accepting Object[] fixes the other component.
+    let array_pair = || total == 2 && param_for(0) == param_for(1)
+        && matches!((prefix, args), ([], [_, Expr::NewArray(..)]) | ([Type::Array(..)], [_]))
+        && result_type.direct_arguments() == std::slice::from_ref(&f);
+    let accepts_arrays = |t: &Type| t.declared_name() == result_type.declared_name()
+        && match t.direct_arguments() {
+            [Type::Wildcard] => true,
+            [Type::Extends(b)] => matches!(b.as_ref(), Type::Array(c, _) if is_object(c)),
+            _ => false,
+        };
+    let outer_target = method.inference_target.as_ref().or(target);
+    // For texts(any()) with an unconstrained input, target the empty
+    // varargs array at its declared bound before joining the arguments.
+    if ivar(&f).is_some() && array_pair() && outer_target.is_none_or(accepts_arrays)
+        && prefix.iter().all(|t| !t.contains_variable(&|_| true))
+        && let Some(array) = bounded_array_type(ctx, arg, true)
+    {
+        return Some(array);
     }
     // For f(T, T) or f(T...), each argument supplies a lower bound.
     // A sibling Runnable[] must not become the component target of an
@@ -4113,18 +4139,7 @@ pub(super) fn argument_target_uncached(
     if total > 1 && total >= params.len() - usize::from(expanded)
         && let Some(v) = ivar(&f)
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
-            // An Object[] upper bound accepts every reference array.
-            // A concrete array sibling does not fix its component.
-            || total == 2 && param_for(0) == param_for(1)
-                && matches!((prefix, args), ([], [_, Expr::NewArray(..)]) | ([Type::Array(..)], [_]))
-                && result_type.direct_arguments() == std::slice::from_ref(&f)
-                && method.inference_target.as_ref().or(target).is_some_and(|t|
-                    t.declared_name() == result_type.declared_name()
-                    && match t.direct_arguments() {
-                        [Type::Wildcard] => true,
-                        [Type::Extends(b)] => matches!(b.as_ref(), Type::Array(c, _) if is_object(c)),
-                        _ => false,
-                    })
+            || array_pair() && outer_target.is_some_and(accepts_arrays)
                 && dependent_array_input(ctx, arg).is_some_and(|input|
                     index == 0 || !matches!(input, Expr::Null) && !poly_argument(ctx, input))
             // Box<?, A> leaves the first variable free. A lower-bounded
