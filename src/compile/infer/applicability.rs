@@ -3658,7 +3658,7 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Some((_, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
     let [method] = methods.as_slice() else { return false };
     if !matches!(method.result, Type::Array(..)) || method.flags & VARARGS == 0
-        || ctx.has_nested_callback(call)
+        || ctx.has_nested_callback(call) && !matches!(args.as_slice(), [Expr::Lambda(l)] if l.params.is_empty())
     {
         return false;
     }
@@ -3670,6 +3670,31 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     inner.iter().all(|a| matches!(a, Expr::Null))
         && invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(_, methods)|
             matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
+}
+
+// In f(V v, ..., K... rest) with V extends K, the array supplies a
+// lower bound for K. Other parameters such as List<K> can fix K by
+// equality unless the corresponding argument is null.
+pub(in crate::compile) fn independent_array_parameter(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>, args: &[Expr],
+) -> bool {
+    if method.flags & VARARGS == 0 || args.len() != method.params.len() { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, receiver, method) else { return false };
+    solver.independent_array_parent(&sig.params, &sig.result, args)
+}
+
+impl Solver<'_, '_, '_> {
+    fn independent_array_parent(&self, params: &[Type], result: &Type, args: &[Expr]) -> bool {
+        let [f, .., Type::Array(t, _)] = params else { return false };
+        let [_, middle @ .., _] = args else { return false };
+        let Some(child) = ivar(f) else { return false };
+        let Some(parent) = self.declared_parent(child) else { return false };
+        middle.iter().all(|arg| matches!(arg, Expr::Null))
+            && self.vars[parent].upper.iter().all(is_object)
+            && ivar(result).is_some_and(|i| i == parent || i == child)
+            && self.vars[child].declared_upper_count == 1 && ivar(t) == Some(parent)
+    }
 }
 
 pub(super) fn argument_target_uncached(
@@ -3730,19 +3755,13 @@ pub(super) fn argument_target_uncached(
     // For <K, V extends K> K f(V v, K... rest), a fixed-arity
     // array argument adds a lower bound to K, not an upper bound to V.
     // Let an independent array-producing call retain its own component
-    // type. Deferred callbacks still need joint inference.
-    if index == 0 && varargs && !expanded && params.len() == 2
-        && solver.vars.len() == 2
-        && let Some(parent) = ivar(&result_type)
-        && solver.vars[parent].upper.iter().all(is_object)
-        && let Some(child) = ivar(&f)
-        && solver.declared_parent(child) == Some(parent)
-        && solver.vars[child].declared_upper_count == 1
-        && matches!(&params[1], Type::Array(t, _) if **t == result_type)
-        && method.inference_target.as_ref().or(target).is_none_or(is_object)
+    // type. Callbacks with input parameters still need joint inference.
+    if index == 0 && varargs && !expanded
+        && solver.independent_array_parent(&params, &result_type, args)
         && independent_array_call(ctx, arg)
         && let Some(t @ Type::Array(..)) = ctx.receiver_type(arg)
         && !t.contains_variable(&|_| true)
+        && method.inference_target.as_ref().or(target).is_none_or(|target| solver.assignable(&t, target))
     {
         return Some(t);
     }

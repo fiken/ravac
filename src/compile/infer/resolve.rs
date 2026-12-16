@@ -88,12 +88,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !result.recursive_upper(recursive) {
                 return None;
             }
-            // An inherited lower bound still needs the constraints from
-            // its original parameter, such as V in <T, V extends T>.
-            if remaining.iter().any(|&v| self.declared_parent(v) == Some(a)
+            // A lower bound inherited through V extends T still belongs
+            // to V. If it is the sole input of V, solve the closed array
+            // component cycle before joining it with the sibling of T.
+            if let Some(child) = remaining.iter().copied().find(|&v| self.declared_parent(v) == Some(a)
                 && self.vars[v].lower.contains(bound))
             {
-                return None;
+                let v = &self.vars[child];
+                return (v.lower.len() == 1 && v.eq.is_empty() && v.declared_upper_count == 1
+                    && self.closed_cycle(i, remaining)).then_some(i);
             }
             let fits = var.lower.iter().any(|t| {
                 matches!(t, Type::Array(c, _) if proper(c)

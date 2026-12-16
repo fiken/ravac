@@ -10475,3 +10475,34 @@ public class Main {
     let output = compare_program("fixed-varargs-sibling-array", source);
     assert_eq!(output, b"class [Ljava.lang.Object;\nclass [Ljava.lang.Object;\nclass [Ljava.lang.Integer;\nclass [[Ljava.lang.Object;\nclass [Ljava.lang.Object;\n");
 }
+
+#[test]
+fn resolve_recursive_array_inputs_before_joining_their_parent_bounds() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static <X extends Number & Comparable<X>> X num() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <K,V extends K> K outer(V v, K... xs) { return v; }
+    @SafeVarargs static <K,V extends K> V child(V v, K... xs) { return v; }
+    @SafeVarargs static <A> A[] array(A... xs) { return xs; }
+    @SafeVarargs static <A> A[] supply(Supplier<A> s, A... xs) { return xs; }
+    @SafeVarargs static <A extends Number> A[] bounded(Supplier<A> s, A... xs) { return xs; }
+    @SafeVarargs static <K,V extends K> K middle(V v, java.util.List<K> list, K... xs) { return v; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        Object a = outer(flag ? array(num()) : null, new String[1][]);
+        Object b = outer(supply(() -> num()), new Integer[1][]);
+        Object c = outer(flag ? supply(() -> req(null)) : null, new Number[0][]);
+        Object[] d = child(flag ? array(num()) : null, new Number[1][]);
+        Object e = middle(flag ? array(num()) : null, null, new Number[0][]);
+        Object bounded = outer(bounded(() -> num()), new Integer[1][]);
+        for (Object o : new Object[]{a, b, c, d, e}) System.out.println(o.getClass());
+        System.out.println(bounded.getClass());
+    }
+}"#;
+    let output = compare_program("recursive-array-parent-bounds", source);
+    let mut expected = b"class [Ljava.lang.Object;\n".repeat(5);
+    expected.extend_from_slice(b"class [Ljava.lang.Number;\n");
+    assert_eq!(output, expected);
+}

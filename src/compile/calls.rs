@@ -4121,6 +4121,12 @@ impl<'a> Context<'a, '_> {
             );
             let previous = self.array_target;
             self.array_target = ArrayTarget::for_argument(target, arg, methods);
+            if self.array_target == ArrayTarget::Dependent && index == 0
+                && let [method] = &*methods
+                && infer::independent_array_parameter(self, receiver_type, method, args)
+            {
+                self.array_target = ArrayTarget::Fixed;
+            }
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
             self.array_target = previous;
             self.argument_selector = outer;
