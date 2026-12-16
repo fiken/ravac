@@ -5287,3 +5287,29 @@ class Test {
 "#;
     compare_plain_callback_error("array-conflict-independent-errors", source);
 }
+
+#[test]
+fn sibling_results_do_not_rescue_a_recursive_array_conflict() {
+    let source = r#"import java.util.List;
+import java.util.function.*;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    @SafeVarargs static <A> A[] array(Supplier<A> f, A... xs) { return xs; }
+    static <T> T[] lock(Function<String,T> f, T[] x, List<T> list) { return x; }
+    static <T> T[] get(Supplier<T> f, T[] x, List<T> list) { return x; }
+    static <T> T[] pair(T t, T[] x, List<T> list) { return x; }
+    void test(boolean flag, List<Number> list) {
+        pair(1, flag ? array(() -> req(null)) : null, list);
+        get(() -> value(), flag ? array(() -> value()) : null, list);
+        lock(s -> s.length(), flag ? array(() -> value()) : null, list);
+        get(() -> 1, flag ? array(() -> req(null)) : null, list);
+    }
+}
+"#;
+    compare_diagnostics("array-sibling-lambda", &[("Test.java", source)], &[]);
+    compare_plain_callback_error("array-sibling-lambda-plain", source);
+    // An unresolved sibling must not be obscured by the recovered list mismatch.
+    let missing = source.replace("pair(1, flag ? array(() -> req(null))", "pair(missing, flag ? array(() -> value())");
+    compare_plain_callback_error("array-sibling-unresolved", &missing);
+}

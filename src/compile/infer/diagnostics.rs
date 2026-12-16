@@ -5206,6 +5206,17 @@ pub(in crate::compile) fn array_argument_conflict(
     }
     solver.clone().applicability(ctx, method, &params, args)?.err()?;
     for (arg, param) in prefix.iter().zip(inputs) {
+        // Reconstruct the failed array inference without fixing its
+        // element type from a concrete sibling argument or lambda result.
+        // Keep variables lifted from nested calls in declaration order.
+        if ivar(param) == Some(0) || matches!(arg, Expr::Lambda(_)) {
+            let mut lifted = solver.clone();
+            lifted.argument(ctx, arg, param)?;
+            if lifted.vars.len() > solver.vars.len() {
+                solver = lifted;
+            }
+            continue;
+        }
         solver.argument(ctx, arg, param)?;
     }
     let mut trial = solver.clone();
