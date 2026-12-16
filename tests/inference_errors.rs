@@ -5458,3 +5458,30 @@ fn concrete_inner_argument_still_constrains_a_covariant_array_factory() {
         assert!(errors.contains("compiler.err.prob.found.req"), "{errors}");
     }
 }
+
+#[test]
+fn parameterized_array_leaf_keeps_the_nested_supplier_constraints() {
+    let source = r#"import java.util.function.Supplier;
+class Invalid {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A> A[] array(A... values) { return values; }
+    @SafeVarargs static <A> A[] make(Supplier<A> supplier, A... values) { return values; }
+    static class Box<A,B> {}
+    static <T,U extends T> Box<U,T> child(U value, T other) { return null; }
+    void test() {
+        Box<Comparable<?>[][],?> box = child(make(() -> array(number())), null);
+    }
+}"#;
+    let nested = source
+        .replace("Comparable<?>", "java.util.List<java.util.List<Integer>>")
+        .replace("array(number())", "array(java.util.List.of(number()))");
+    for case in [source, nested.as_str()] {
+        let workspace = common::Workspace::new("parameterized-array-supplier");
+        std::fs::write(workspace.0.join("Invalid.java"), case).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Invalid.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err."), "{output:?}");
+        }
+    }
+}

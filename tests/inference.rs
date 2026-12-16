@@ -11368,3 +11368,27 @@ class Main {
         b"[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn enclosing_assignment_fixes_the_array_returned_by_a_nested_supplier() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A> A[] array(A... values) { return values; }
+    @SafeVarargs static <A> A[] make(Supplier<A> supplier, A... values) { return values; }
+    static class Box<A,B> {
+        final A value;
+        Box(A value) { this.value = value; }
+    }
+    static <T,U extends T> Box<U,T> child(U value, T other) { return new Box<U,T>(value); }
+    public static void main(String[] args) {
+        Box<Number[][],?> box = child(make(() -> array(number())), new Number[0][]);
+        System.out.println(box.value.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("nested-array-supplier", source),
+        b"[[Ljava.lang.Number;\n"
+    );
+}

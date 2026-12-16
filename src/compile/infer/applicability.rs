@@ -3889,6 +3889,22 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // An outer assignment fixes the component of A[][] even when the
+    // supplier body is another poly call. Parameterized leaves
+    // still need joint inference for their argument constraints.
+    if ctx.array_target == crate::compile::ArrayTarget::Assignment
+        && expanded && total == 1 && solver.vars.len() == 1
+        && params.last() == Some(&result_type)
+        && matches!(&result_type, Type::Array(t, _) if ivar(t) == Some(0))
+        && let Some(Type::Array(component, _)) = target.or(method.inference_target.as_ref())
+        && matches!(component.as_ref(), Type::Array(..)) && proper(component)
+        && array_leaf(component).direct_arguments().is_empty()
+        && solver.vars[0].upper.iter().all(is_object)
+        && matches!(arg, Expr::Lambda(l) if l.params.is_empty())
+        && ctx.functional_signature(&f).is_ok_and(|(_, _, r)| ivar(&r) == Some(0))
+    {
+        return Some(substitute(&f, &[Some((**component).clone())]));
+    }
     // For <A, B extends A> Box<A,B>, Box<Number[], ? super Integer[]>
     // bounds B from above by Number[]. Integer[] only supplies a lower bound.
     if matches!(arg, Expr::Call(..)) && let Some(v) = ivar(&f)
