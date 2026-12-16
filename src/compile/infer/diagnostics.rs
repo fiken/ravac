@@ -5232,12 +5232,23 @@ pub(in crate::compile) fn array_argument_conflict(
             // solving the array does not prematurely choose that result.
             if from == required && prefix.len() == 2 && index == 0 && ivar(param) == Some(0)
                 && let Expr::Call(_, _, inner, None, _) = arg
-                && lifted.vars.len() == solver.vars.len() + 1 && identity_method(ctx, arg)
+                && lifted.vars.len() > solver.vars.len() && identity_method(ctx, arg)
                 && let v = &lifted.vars[solver.vars.len()]
                 && v.lower.iter().any(|t| proper(t) && *t != Type::Null)
             {
-                sibling_call = Some((lifted, solver.vars.len(), &inner[0]));
-                continue;
+                let mut input = &inner[0];
+                let mut depth = 1;
+                while depth < lifted.vars.len() - solver.vars.len()
+                    && let Expr::Call(_, _, nested, None, _) = input
+                    && identity_method(ctx, input)
+                {
+                    input = &nested[0];
+                    depth += 1;
+                }
+                if depth == lifted.vars.len() - solver.vars.len() {
+                    sibling_call = Some((lifted, solver.vars.len(), input));
+                    continue;
+                }
             }
             if lifted.vars.len() > solver.vars.len() {
                 solver = lifted;
@@ -5269,6 +5280,29 @@ pub(in crate::compile) fn array_argument_conflict(
             let fresh = Type::Variable(
                 format!("{}{}.{}", crate::syntax::FRESH_VARIABLE, i, name).into(), upper.into(),
             );
+            if deferred && lifted.vars.len() > i + 1 {
+                // javac keeps the link to the immediate child as well as
+                // the proper lower bound propagated from the end of the chain.
+                lifted.vars[i].lower.push(inference(i + 1));
+                let raw = lifted.lifted_lower_error(i, 1);
+                let mut text = String::new();
+                if ctx.diagnostics.is_none() {
+                    let origins = lifted.origins.as_ref()?;
+                    let owner = origins.first()?.1;
+                    let scope = origins.iter().find(|(r, _)| r.contains(&(i + 1)))?.1;
+                    let mut clauses = WhereClauses::default();
+                    clauses.plain_fresh(ctx.classes, &fresh, 0, owner);
+                    clauses.formals(ctx.classes, scope);
+                    let inferred = clauses.plain_fresh(ctx.classes, &fresh, 0, owner);
+                    let bounds: Vec<_> = lifted.vars[i].lower.iter()
+                        .map(|t| clauses.plain_type(&lifted.named(t), scope)).collect();
+                    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain();
+                    let reason = crate::messages::msg!("compiler.misc.inferred.do.not.conform.to.lower.bounds",
+                        printer.print(&inferred), printer.print_types(&bounds));
+                    text = crate::messages::msg!("compiler.err.prob.found.req", reason) + &clauses.render_plain(ctx.classes);
+                }
+                return Some((raw, ArrayConflict::Deferred(text)));
+            }
             if deferred {
                 let actual = ctx.evidence(input)?;
                 let raw = format!(

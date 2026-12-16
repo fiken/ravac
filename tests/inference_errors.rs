@@ -5351,6 +5351,7 @@ class Test {
     @SafeVarargs static <A> A[] map(java.util.function.Function<String,A> f, A... xs) { return xs; }
     static <I> I id(I x) { return x; }
     static <I> List<I> box(I x) { return null; }
+    static <J> J inner(J x) { return x; }
     static <T> T[] hold(T t, T[] x, List<T> list) { return x; }
     void test(boolean flag, List<Object> objects) {
         hold(1, flag ? array(() -> value()) : null, objects);
@@ -5360,6 +5361,10 @@ class Test {
         hold(1, flag ? map(s -> req(1)) : null, objects);
         hold(id(1), flag ? array(() -> value()) : null, objects);
         hold(id(1), flag ? array(() -> req(null)) : null, objects);
+        hold(id(id(1)), flag ? array(() -> value()) : null, objects);
+        hold(id(id(id(1))), flag ? array(() -> req(null)) : null, objects);
+        hold(id(inner(1)), flag ? map(s -> req(null)) : null, objects);
+        hold(id(inner(1)), flag ? map(s -> value()) : null, objects);
         hold(id(1), flag ? map(s -> value()) : null, objects);
         hold(id(1), flag ? map(s -> req(null)) : null, objects);
         hold(id(1), flag ? map(s -> req(1)) : null, objects);
