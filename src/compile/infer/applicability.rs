@@ -819,8 +819,8 @@ fn invocation(
         values[i] = (**component).clone();
     }
     // A recursive input can leave a fresh intersection with a different
-    // erasure. Use the exact declared array target for both the empty
-    // varargs array and the invocation result so callers see the same type.
+    // erasure. Nulls and other fresh inputs can leave that erasure unchanged.
+    // Use the exact declared target for the varargs array and the result.
     if expanded && target_error.is_none()
         && let [p, a] = params.as_slice()
         && *a == result_type && matches!(a, Type::Array(t, _) if t.as_ref() == p)
@@ -828,7 +828,10 @@ fn invocation(
         && solver.vars[i].declared_upper_count == 1
         && let Some(Type::Array(t, _)) = target
         && !is_object(t) && solver.vars[i].upper.first() == Some(t)
-        && let Some((ctx, [input])) = sources
+        && let Some((ctx, [input, rest @ ..])) = sources
+        && rest.iter().all(|arg| matches!(arg, Expr::Null)
+            || factory_variable(ctx, arg, FactoryPosition::BoxedInput).is_some_and(|s|
+                s.vars[0].recursive_upper(0) || s.vars[0].upper.iter().all(is_object)))
         && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
         && (matches!(&values[i], Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
                 && recursive_bounded_input(&factory)

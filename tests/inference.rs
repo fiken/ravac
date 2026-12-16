@@ -11852,3 +11852,32 @@ class Main {
         b"[Ljava.lang.Integer;\n[Ljava.io.Serializable;\n[Ljava.lang.CharSequence;\n"
     );
 }
+
+#[test]
+fn expanded_varargs_keep_the_declared_array_type_for_fresh_inputs() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    static <X> X any() { return null; }
+    @SafeVarargs static <A extends Serializable> A[] make(A key, A... values) { return values; }
+    static void store(Serializable[] values) {
+        values[0] = "text";
+        System.out.println(values.getClass().getName());
+    }
+    public static void main(String[] args) {
+        Serializable[] a = make(number(), null, null);
+        Serializable[] b = make(number(), null, any());
+        Serializable[] c = make(number(), number());
+        store(a);
+        store(b);
+        store(c);
+        Integer[] fixed = make(1, 2, 3);
+        System.out.println(fixed.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("expanded-fresh-varargs", source),
+        b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.lang.Integer;\n"
+    );
+}
