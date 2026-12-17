@@ -1663,6 +1663,27 @@ impl<'e> Solver<'_, '_, 'e> {
         if set.iter().all(|&a| self.vars[a].eq.iter().any(proper)) {
             return Some(());
         }
+        // For a callback from V to U with V extends U extends T, a
+        // concrete class supplies a lower bound for T. Resolve U before V so
+        // the caller's target for V does not also narrow the callback
+        // result. Other open inputs still need the original cycle order.
+        if let [input] = *wanted
+            && let Some(mid) = self.declared_parent(input)
+            && let Some(root) = self.declared_parent(mid)
+            && self.vars[input].lower.is_empty()
+            && self.vars[input].has_upper_target()
+            && self.vars[input].upper.iter().all(|t| matches!(t, Type::Object(_))
+                || ivar(t) == Some(mid) || ivar(t) == Some(root))
+            && self.vars[mid].lower.iter().all(|t| ivar(t) == Some(input))
+            && self.vars[root].lower.iter().all(|t| matches!(t, Type::Object(_))
+                || ivar(t) == Some(mid) || ivar(t) == Some(input))
+            && self.vars[root].lower.iter().any(|t| matches!(t, Type::Object(n) if !is_object(t)
+                && self.classes.get(n).is_ok_and(|c| c.flags & INTERFACE == 0
+                    && !c.signature.as_deref().is_some_and(|s| s.starts_with('<')))))
+            && let Some(i) = set.iter().position(|&a| a == mid)
+        {
+            set.swap(0, i);
+        }
         self.solve_set(set, false)?;
         Some(())
     }

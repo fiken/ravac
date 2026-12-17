@@ -5743,3 +5743,16 @@ class Main {
     assert_eq!(compare_program("array-branch-target", allowed),
         b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn callback_parent_still_constrains_incompatible_results() {
+    let source = r#"import java.util.function.Function;
+class Test {
+    static <T, U extends T, V extends U> V apply(T t, U u, Function<? super V, ? extends U> fn) {
+        return null;
+    }
+    CharSequence bad = apply(1, null, x -> "text");
+}"#;
+    let errors = compare_diagnostics("callback-parent-conflict", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String, java.lang.Integer"), "{errors}");
+}

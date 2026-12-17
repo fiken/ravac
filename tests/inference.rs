@@ -12846,3 +12846,26 @@ class Main {
         ).as_bytes()
     );
 }
+
+#[test]
+fn callback_result_keeps_parent_bound_before_input_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T, U extends T, V extends U> V apply(T t, U u, Function<? super V, ? extends U> fn) {
+        System.out.println(fn.apply(null));
+        return null;
+    }
+    static <V extends U, U extends T, T> V reverse(T t, U u, Function<V, U> fn) {
+        System.out.println(fn.apply(null));
+        return null;
+    }
+    static String pick(Object value) { return "object"; }
+    static String pick(CharSequence value) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(apply(1, null, x -> 2)));
+        System.out.println(pick(reverse(1, null, x -> 3)));
+    }
+}"#;
+    assert_eq!(compare_program("callback-parent-bound", source), b"2\nspecific\n3\nspecific\n");
+}
