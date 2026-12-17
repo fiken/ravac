@@ -5703,3 +5703,43 @@ class Main {
     assert_eq!(compare_program("array-sibling-target", allowed),
         b"[Ljava.io.Serializable;\n[Ljava.lang.Comparable;\n[Ljava.util.Date;\n");
 }
+
+#[test]
+fn array_factory_uses_both_branch_bounds_in_either_order() {
+    let source = r#"import java.util.Date;
+class Test {
+    static <X extends Date> X date() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b) { return a; }
+    public static void main(String[] args) {
+        Object first = choose(array(date()), args.length == 0 ? new Integer[0] : new String[0]);
+        System.out.println(first.getClass().getName());
+    }
+}"#;
+    let errors = compare_diagnostics("array-branch-conflict", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"), "{errors}");
+
+    let allowed = r#"package demo;
+import java.util.Date;
+import java.io.File;
+class Main {
+    static <X extends Date> X date() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b) { return a; }
+    static <T> T[] last(T[] a, T[] b) { return b; }
+    public static void main(String[] args) {
+        Object first = choose(array(date()), args.length == 0 ? new File[0] : new String[0]);
+        Object second = last(args.length == 0 ? new File[0] : new String[0], array(date()));
+        Object third = choose(array(date()), switch (args.length) {
+            case 0 -> new File[0];
+            default -> new String[0];
+        });
+        for (Object result : new Object[] {first, second, third}) {
+            ((Object[]) result)[0] = "text";
+            System.out.println(result.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(compare_program("array-branch-target", allowed),
+        b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n");
+}

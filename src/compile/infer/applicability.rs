@@ -5882,6 +5882,22 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            // Once the sibling bounds agree, the two arms can supply the
+            // component target for a nested varargs factory. Replay the
+            // branch first so the factory sees both bounds in either order.
+            if !expand && self.vars.len() == 1 && attempt.vars.len() > 2
+                && matches!(args, [Expr::Call(..), b] | [b, Expr::Call(..)] if b.branches())
+                && params.iter().all(|p| matches!(p, Type::Array(c, _) if ivar(c) == Some(0)))
+            {
+                let (branch, call) = if args[0].branches() { (0, 1) } else { (1, 0) };
+                let mut retry = self.clone();
+                if retry.argument(ctx, &args[branch], &params[branch]).is_some()
+                    && plain_array_factory(ctx, &args[call], &retry, 0, LiftSite::ArgumentTarget)
+                    && retry.lifted_input(ctx, &args[call], &params[call], LiftSite::ArgumentTarget).is_some()
+                {
+                    attempt = retry;
+                }
+            }
             // Success returns the original constraints. A common class
             // lower bound needs neither fresh variables nor a solved copy.
             if attempt.common_lower().is_some() {
