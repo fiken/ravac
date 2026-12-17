@@ -14123,3 +14123,36 @@ class Main {
         b"true\n".repeat(5)
     );
 }
+
+#[test]
+fn fresh_array_branches_keep_the_shared_component_through_identity_calls() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T> join(T a, T b) { return new Box<>(a, b); }
+    static <T> Box<T[]> arrays(T[] a, T[] b) { return new Box<>(a, b); }
+    static <T> T id(T t) { return t; }
+    @SafeVarargs static <K,V extends K> V[] array(K k, V... values) { return values; }
+    @SafeVarargs static <T extends Number> T[] nums(T k, T... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] text(T k, T... values) { return values; }
+    static <T extends Number & Comparable<T>> T num() { return null; }
+    static <T extends java.io.Serializable & Comparable<T>> T key() { return null; }
+    static void test(boolean flag) {
+        Box<? extends Number[]> x = arrays(array(key()),
+                id(switch (flag ? 1 : 0) { case 1 -> id(array(num())); default -> text(null); }));
+        System.out.println(x.a().getClass() == Number[].class && x.b().getClass() == Number[].class);
+        try {
+            Box<? extends Runnable[]> y = join(flag ? array(num()) : nums(null),
+                    id(switch (flag ? 1 : 0) { case 1 -> id(array(num())); default -> nums(null); }));
+            System.out.println(y.a().getClass() == Runnable[].class && y.b().getClass() == Runnable[].class);
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("forwarded-array-branch", source),
+        b"true\ntrue\ntrue\ncast\n"
+    );
+}

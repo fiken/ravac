@@ -4237,7 +4237,14 @@ impl<'a> Context<'a, '_> {
                 !self.own_result && selected.is_some_and(|m| m.generic()),
             );
             let previous = self.array_target;
-            self.array_target = ArrayTarget::for_argument(self, index, target, arg, methods);
+            self.array_target = if previous == ArrayTarget::Component && args.len() == 1
+                && matches!(target, Type::Array(..))
+                && matches!(&*methods, [m] if infer::forwards_array_component(self, receiver_type, m))
+            {
+                previous
+            } else {
+                ArrayTarget::for_argument(self, index, target, arg, methods)
+            };
             if self.array_target == ArrayTarget::Dependent && index == 0
                 && let [method] = &*methods
                 && infer::independent_array_parameter(self, receiver_type, method, args)
