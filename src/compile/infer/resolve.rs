@@ -2,6 +2,31 @@
 
 use super::*;
 
+// Most variables in a long chain depend on just one neighbour.
+// A weak reference keeps the identity of this bound set without
+// retaining its contents. SharedVar uses Rc::make_mut on every write.
+struct SingleDependency {
+    index: usize,
+    original: std::rc::Weak<Var>,
+}
+
+impl SingleDependency {
+    fn new(var: &SharedVar) -> Option<Self> {
+        let mut bounds = var.eq.iter().chain(&var.upper).chain(&var.lower)
+            .filter(|t| !matches!(t, Type::Object(_)));
+        let index = ivar(bounds.next()?)?;
+        bounds.next().is_none().then(|| Self {
+            index,
+            original: std::rc::Rc::downgrade(&var.0),
+        })
+    }
+
+    fn still_pending(&self, var: &SharedVar, values: &[Option<Type>]) -> bool {
+        values.get(self.index).is_none_or(Option::is_none)
+            && std::rc::Rc::as_ptr(&var.0) == self.original.as_ptr()
+    }
+}
+
 impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn depends(&self, a: usize) -> Vec<usize> {
         let mut out = vec![];
@@ -1218,6 +1243,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let mut node: Vec<usize> = vec![];
         let mut started: Vec<Started<Self>> = vec![];
         let mut uniform = remaining.len() >= 8 && self.uniform_bounds();
+        let mut single = Vec::new();
         'nodes: while !remaining.is_empty() {
             // Retain the shortcut only for ordinary resolutions, not after
             // retrying a cycle, rolling back or introducing fresh variables.
@@ -1318,7 +1344,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         *self = solver;
                         values = saved;
                         remaining.retain(|&i| values[i].is_none());
-                        self.substitute_resolved(&values, &remaining)?;
+                        self.substitute_resolved(&values, &remaining, &[])?;
                         started.retain(|(first, _)| !set.contains(first));
                         continue;
                     }
@@ -1368,7 +1394,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     *self = solver;
                     values = saved;
                     remaining.retain(|&r| values[r].is_none());
-                    self.substitute_resolved(&values, &remaining)?;
+                    self.substitute_resolved(&values, &remaining, &[])?;
                     started.retain(|(first, _)| !set.contains(first));
                     continue;
                 }
@@ -1424,7 +1450,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                 return None;
                             }
                         };
-                        self.substitute_resolved(&values, &remaining)?;
+                        self.substitute_resolved(&values, &remaining, &[])?;
                         started.clear();
                         continue 'nodes;
                     } else if let Some(fresh) = self.uninferred(a) {
@@ -1541,14 +1567,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 started.push((batch[0], before));
             }
-            self.substitute_resolved(&values, &remaining)?;
+            if single.is_empty() && remaining.len() >= 16 {
+                single.extend(self.vars.iter().map(SingleDependency::new));
+            }
+            self.substitute_resolved(&values, &remaining, &single)?;
         }
         Some(values)
     }
 
     /// Substitutes the new instantiations into the remaining bounds and re-incorporates, which
     /// can surface new proper bounds.
-    fn substitute_resolved(&mut self, values: &[Option<Type>], remaining: &[usize]) -> Option<()> {
+    fn substitute_resolved(
+        &mut self,
+        values: &[Option<Type>],
+        remaining: &[usize],
+        single: &[Option<SingleDependency>],
+    ) -> Option<()> {
         let resolved = |t: &Type| {
             let mut found = false;
             visit(t, &mut |i| {
@@ -1558,6 +1592,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         };
         for &r in remaining {
             let var = &self.vars[r];
+            if let Some(Some(dep)) = single.get(r)
+                && dep.still_pending(var, values)
+            {
+                debug_assert!(!var.eq.iter().chain(&var.upper).chain(&var.lower).any(resolved));
+                continue;
+            }
             if !var.eq.iter().chain(&var.upper).chain(&var.lower).any(resolved) {
                 continue;
             }
@@ -2470,4 +2510,23 @@ pub(super) enum Uninferred {
     Upper(NoGlb),
     /// A fresh variable that cannot accept a proper lower bound.
     Lower(usize, Type, Type),
+}
+
+#[test]
+fn cached_dependency_expires_on_resolution_or_bound_changes() {
+    let mut var = SharedVar::default();
+    var.upper.push(object());
+    var.lower.push(inference(1));
+    let dep = SingleDependency::new(&var).unwrap();
+    assert!(dep.still_pending(&var, &[Some(object()), None]));
+    assert!(!dep.still_pending(&var, &[None, Some(object())]));
+
+    let mut branch = var.clone();
+    branch.eq.push(inference(0));
+    assert!(!dep.still_pending(&branch, &[Some(object()), None]));
+    assert!(SingleDependency::new(&branch).is_none());
+    assert!(dep.still_pending(&var, &[None, None]));
+    var.upper.push(inference(0).array_of(1));
+    assert!(!dep.still_pending(&var, &[None, None]));
+    assert!(SingleDependency::new(&var).is_none());
 }
