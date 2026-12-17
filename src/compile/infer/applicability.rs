@@ -596,6 +596,16 @@ impl Solver<'_, '_, '_> {
     }
 }
 
+// A leading key parameter can be independent of the repeated element.
+// Keep dependent bounds and non-contiguous uses in joint inference.
+fn independent_prefix(solver: &Solver<'_, '_, '_>, params: &[Type], component: usize) -> Option<usize> {
+    let start = params.iter().rposition(|p| ivar(p) != Some(component)).map_or(0, |i| i + 1);
+    params[..start].iter().all(|p| proper(p) || ivar(p).is_some_and(|i| {
+        let v = &solver.vars[i];
+        i != component && v.upper.iter().take(v.declared_upper_count).all(is_object)
+    })).then_some(start)
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
@@ -806,15 +816,15 @@ fn invocation(
                 && (matches!(context, CallContext::LocalInitializer)
                     || target.is_some_and(|t| matches!(t, Type::Object(_))
                         || matches!(t.direct_arguments(), [arg] if arg.unbounded_wildcard()))))
-        && params[..params.len() - 1].iter().all(|p| p == element.as_ref())
+        && let Some(first) = independent_prefix(&solver, &params[..params.len() - 1], i)
         && !matches!(values[i], Type::Variable(..))
         && solver.vars[i].upper.iter().take(solver.vars[i].declared_upper_count).all(is_object)
         && let Some((ctx, inputs)) = sources
         && inputs.len() == actual.len()
-        && actual.iter().any(|t| matches!(t, Type::Variable(name, _)
+        && actual[first..].iter().any(|t| matches!(t, Type::Variable(name, _)
             if !name.starts_with(crate::syntax::FRESH_VARIABLE)))
-        && actual.iter().any(|t| !matches!(t, Type::Variable(..) | Type::Null))
-        && inputs.iter().zip(actual).all(|(arg, ty)| matches!(arg, Expr::Null)
+        && actual[first..].iter().any(|t| !matches!(t, Type::Variable(..) | Type::Null))
+        && inputs[first..].iter().zip(&actual[first..]).all(|(arg, ty)| matches!(arg, Expr::Null)
             || matches!(ty, Type::Variable(..))
             || factory_variable(ctx, arg, FactoryPosition::BoxedInput)
                 .is_some_and(|s| !s.vars[0].recursive_upper(0)))
@@ -5602,7 +5612,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     && attempt.vars[i].upper.iter().take(attempt.vars[i].declared_upper_count).all(is_object)
                     && attempt.vars[i].eq.is_empty()
                     && attempt.vars[i].lower.iter().all(|t| ivar(t).is_some() || matches!(t, Type::Variable(..) | Type::Null))
-                    && params.iter().all(|p| ivar(p) == Some(i))
+                    && independent_prefix(&attempt, &params, i).is_some_and(|start| params.len() - start >= 2)
                     && !args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
                     && attempt.vars[i].lower.iter().any(|t| matches!(t, Type::Variable(name, _)
                         if !name.starts_with(crate::syntax::FRESH_VARIABLE)) && proper(t))

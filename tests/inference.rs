@@ -12297,3 +12297,32 @@ class Main {
         b"[ok, 42]\n[Ljava.lang.Number;\n[ok, 42]\n[ok, 42]\n42\n"
     );
 }
+
+#[test]
+fn independent_keys_do_not_constrain_the_repeated_element_type() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Integer> X integer() { return null; }
+    @SafeVarargs static <K,T> T[] keyed(K key, T... values) { return values; }
+    @SafeVarargs static <T> T[] head(String key, T first, T... values) { return values; }
+    @SafeVarargs static <T,K extends T> Object linked(K key, T... values) { return values; }
+    @SafeVarargs static <T> Object mixed(T key, String label, T... values) { return values; }
+    static <A extends Number> void test(A value) {
+        Object a = keyed("k", integer(), value);
+        Object b = head("k", value, integer());
+        Object c = linked(1, integer(), value);
+        Object d = mixed(1, "k", integer(), value);
+        ((Object[]) a)[0] = "ok";
+        ((Object[]) b)[0] = "ok";
+        System.out.println(a.getClass().getName());
+        System.out.println(b.getClass().getName());
+        System.out.println(c.getClass().getName());
+        System.out.println(d.getClass().getName());
+    }
+    public static void main(String[] args) { test(1); }
+}"#;
+    assert_eq!(
+        compare_program("independent-varargs-keys", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.lang.Number;\n"
+    );
+}
