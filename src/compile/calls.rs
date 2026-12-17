@@ -3817,6 +3817,12 @@ impl<'a> Context<'a, '_> {
             if let Some(Some((target, _))) = captured_targets.get(candidate) {
                 return Some(target.clone());
             }
+            if args.len() > 2 && index > 0 && methods.len() == 1 && m.generic() && !m.fixed_parameters
+                && matches!(arg, Expr::Conditional(..) | Expr::Switch(..))
+                && let Some(target) = infer::bounded_branch_target(self, m, receiver_type, actual, args, invocation_target)
+            {
+                return Some(target);
+            }
             if index == 1 && methods.len() == 1 && m.generic() && !m.fixed_parameters
                 && let Some(target) = infer::paired_array_target(self, m, receiver_type, actual, args, invocation_target)
             {

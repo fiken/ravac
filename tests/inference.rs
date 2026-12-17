@@ -13554,3 +13554,26 @@ class Main {
         b"true\ntrue\ntrue\npair\ntriple\nnull\n"
     );
 }
+
+#[test]
+fn class_bounded_array_before_a_branch_keeps_its_runtime_cast() {
+    let source = r#"package demo;
+class Main {
+    @SafeVarargs static <T extends Number> T[] num(T t,T... values) { return values; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T> pair(T a, long k, T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        try {
+            Box<? extends Runnable[]> v = pair(num(null), 1, flag ? arr(n()) : arr(1));
+            System.out.println(v);
+        } catch (ClassCastException expected) { System.out.println("cast"); }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("bounded-array-before-branch", source),
+        b"cast\ncast\n"
+    );
+}

@@ -3984,6 +3984,33 @@ fn scoped_branch(expr: &Expr) -> bool {
     }
 }
 
+// A prior class-bounded factory supplies its own array class even
+// when unrelated arguments separate the two shared parameters.
+pub(in crate::compile) fn bounded_branch_target(
+    ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
+    prefix: &[Type], args: &[Expr], target: Option<&Type>,
+) -> Option<Type> {
+    let i = prefix.len();
+    if method.flags & VARARGS != 0 { return None; }
+    let t = method.inference_target.as_ref().or(target)?;
+    let [Type::Extends(bound)] = t.direct_arguments() else { return None };
+    let Type::Array(c, _) = bound.as_ref() else { return None };
+    if !matches!(c.as_ref(), Type::Object(_))
+        || ctx.classes.get(c.declared_name()?).ok()?.flags & INTERFACE == 0 { return None; }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let f = sig.params.get(i)?;
+    let v = ivar(f)?;
+    if !solver.vars[v].upper.iter().all(is_object)
+        || sig.params.len() != args.len() || sig.result.declared_name() != t.declared_name()
+        || sig.result.direct_arguments() != std::slice::from_ref(f) { return None; }
+    let k = sig.params.iter().position(|p| p == f)?;
+    if k >= i || !sig.params.iter().enumerate().all(|(j,p)| j == k || j == i || proper(p)) { return None; }
+    let Type::Array(class, _) = bounded_array_type(ctx, &args[k], ArrayBound::NullInput)? else { return None };
+    if ctx.classes.get(class.declared_name()?).ok()?.flags & (FINAL | INTERFACE) != 0 { return None; }
+    recursive_array_branches(ctx, &args[i], None).then(|| (**bound).clone())
+}
+
 // The first argument may have acquired an intersection such as
 // Integer & Runnable from the enclosing wildcard. Only the wildcard
 // also applies to the second array. Combine it with that array's own
@@ -4379,7 +4406,7 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ExactComponent(&'a Type), Covariant(&'a Type), Concrete(&'a Type) }
+enum ArrayBound<'a> { Own, Sibling, NullInput, ScalarComponent, ExactComponent(&'a Type), Covariant(&'a Type), Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
@@ -4418,7 +4445,9 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
         })
         && matches!(sig.params.as_slice(), [p, a] if a == &sig.result && ivar(p) == Some(0)
             && matches!(a, Type::Array(t, _) if **t == *p))
-        && if own_target {
+        && if matches!(kind, ArrayBound::NullInput) {
+            matches!(input, Expr::Null)
+        } else if own_target {
             factory_variable(ctx, input, FactoryPosition::BoxedInput)
                 .is_some_and(|s| s.vars[0].upper.iter().all(is_object)
                     // An array already implements Cloneable and Serializable.
