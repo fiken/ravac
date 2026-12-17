@@ -15163,3 +15163,26 @@ class Main {{
     let expected = format!("I{}", "O".repeat(depth));
     assert_eq!(compare_program("nested-constructor-branches", &source), expected.as_bytes());
 }
+
+#[test]
+fn overloaded_calls_in_nested_branches_keep_their_argument_types() {
+    let mut nested = String::from("b.t");
+    for _ in 0..8 {
+        nested = format!("pick(c ? {nested} : b.t)");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    static class Box<T> {{ T t; }}
+    static Main pick(Object x) {{ System.out.print("O"); return null; }}
+    static Main pick(Integer x) {{ System.out.print("I"); return null; }}
+    static Main pick(String x) {{ System.out.print("S"); return null; }}
+    static Object test(boolean c, Box<? extends Integer> b) {{
+        return {nested};
+    }}
+    public static void main(String[] args) {{
+        test(true, new Box<Integer>());
+        test(false, new Box<Integer>());
+    }}
+}}"#);
+    assert_eq!(compare_program("nested-call-branches", &source), b"IOOOOOOOO");
+}

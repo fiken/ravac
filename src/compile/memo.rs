@@ -74,9 +74,29 @@ impl Context<'_, '_> {
             // Probing each overload revisits constructor calls in conditional
             // arguments. A non-diamond allocation has no target type.
             Expr::New(_, args, false, _) => args.offset,
+            Expr::Call(_, _, args, _, Some(site)) if self.speculative()
+                && args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))) =>
+            {
+                site.arguments
+            }
             _ => expr.nested_operation_site()?,
         };
         Some((std::ptr::from_ref(expr) as usize, site, self.typing_scope()?))
+    }
+
+    /// Inference and evidence probes can revisit the same branch for each
+    /// overload. Neither takes a target type, but their results may differ.
+    pub(super) fn invocation_key(&self, expr: &Expr, context: CallContext) -> Option<Key> {
+        if !matches!(context, CallContext::Infer | CallContext::Evidence)
+            || !matches!(expr, Expr::Call(..))
+        {
+            return None;
+        }
+        let (address, site, scope) = self.typing_key(expr)?;
+        let mut hasher = crate::hash::FxHasher::default();
+        scope.hash(&mut hasher);
+        std::mem::discriminant(&context).hash(&mut hasher);
+        Some((address, site, hasher.finish()))
     }
 
     /// The key of a switch typed on its own, or as an argument without its target.

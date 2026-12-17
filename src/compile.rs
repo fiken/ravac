@@ -5143,6 +5143,13 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
+        match self.invocation_key(expr, context) {
+            Some(key) => self.typed_once(key, |ctx| ctx.invocation_value(expr, context)),
+            None => self.invocation_value(expr, context),
+        }
+    }
+
+    fn invocation_value(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
         match (expr, context) {
             (Expr::Call(receiver, name, args, types, offset), _) => self.target_call(
                 receiver.as_deref(),
