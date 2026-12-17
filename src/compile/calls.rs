@@ -1037,7 +1037,7 @@ impl<'a> Candidate<'a> {
     }
 
     /// The declared type of argument `index` of a generic method.
-    fn generic_formal(&self, index: usize) -> Option<Type> {
+    pub(super) fn generic_formal(&self, index: usize) -> Option<Type> {
         let signature = self.binary_signature.as_deref().filter(|s| s.starts_with('<'))?;
         let (_, mut params) = crate::signature::warning_parameters(signature)?;
         let last = params.len().checked_sub(1)?;

@@ -724,12 +724,56 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.solve_with_trace(false, array.then_some(ResolutionTrace::PendingArray(pending)))
     }
 
+    // With a target Box<? super Integer>, each lower(x) returning Box<? super T>
+    // can infer a T above both x and Integer. Resolve this before the lub of
+    // distinct captures loses the lower bound. Leave fixed and deferred inputs
+    // to their ordinary checks.
+    fn widen_lower_captures(&mut self) -> Outcome {
+        for i in 0..self.vars.len() {
+            let var = &self.vars[i];
+            if var.lower.len() < 2 || !var.eq.is_empty() {
+                continue;
+            }
+            let Some((target, bound)) = var.upper.iter().find_map(|t| match t.direct_arguments() {
+                [Type::Super(b)] if proper(t) => Some((t, b.as_ref())),
+                _ => None,
+            }) else { continue };
+            let mut inputs = Vec::new();
+            let compatible = var.lower.iter().filter(|t| ivar(t).is_none()).all(|lower| {
+                let [arg] = lower.direct_arguments() else { return false };
+                let Some(capture) = ivar(arg).and_then(|j| self.vars[j].capture.as_ref()) else {
+                    return false;
+                };
+                let Type::Super(t) = &capture.wildcard else { return false };
+                let Some(j) = ivar(t) else { return false };
+                let source = &self.vars[j];
+                inputs.push(j);
+                lower.declared_name() == target.declared_name()
+                    && source.eq.is_empty()
+                    && source.upper.iter().all(is_object)
+                    && source.lower.iter().any(|t| proper(t) && !self.assignable(bound, t))
+            });
+            if compatible && inputs.len() > 1 {
+                let target = target.clone();
+                let bound = bound.clone();
+                for j in inputs {
+                    self.add_lower(j, bound.clone())?;
+                }
+                self.add_lower(i, target)?;
+            }
+        }
+        Ok(())
+    }
+
     fn solve_with_trace(
         &mut self,
         resolve_lower_dependencies: bool,
         trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Type>> {
         if self.wildcard_upper_conflict().is_some() { return None; }
+        if self.infer_captures && !self.had_deferred && self.deferred.is_empty() {
+            self.widen_lower_captures().ok()?;
+        }
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =

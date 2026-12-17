@@ -4722,7 +4722,8 @@ impl<'a, 'p> Context<'a, 'p> {
                         let mut ctx = self.type_probe(&mut pool);
                         ctx.generic_overload = self.has_generic_overload(candidates);
                         ctx.captured_calls.extend(params.captured.iter().cloned());
-                        ctx.checked_argument(expr, ty, None).is_err()
+                        let target = params.forwarded_target.as_deref().unwrap_or(ty);
+                        ctx.checked_argument(expr, target, None).is_err()
                     })
             });
             if fails
@@ -4772,6 +4773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params: candidates[0].params.clone(),
                 captured: vec![],
                 uncaptured: vec![],
+                forwarded_target: None,
                 selected: None,
                 shared_component: None,
                 expand: false,
@@ -4800,6 +4802,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params: candidates[index].params.clone(),
                 captured: vec![],
                 uncaptured: vec![],
+                forwarded_target: None,
                 selected: Some(index),
                 shared_component: None,
                 expand: false,
@@ -4877,17 +4880,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     // A forwarding call can carry a capture from a branch through
                     // several invocations. Keep the original capture when the
                     // inferred target only projects it back to its wildcard.
-                    if params[index].contains_capture() {
-                        let mut input = arg;
-                        while let Expr::Call(_, _, args, None, _) = input {
-                            let [next] = args.as_slice() else { break };
-                            input = next;
-                        }
-                        if input.branches() && params[index].captures_from(input)
-                            && infer::uncapture(&params[index], input) == own
-                        {
-                            continue;
-                        }
+                    if params[index].contains_capture()
+                        && let Some(input) = Self::forwarded_branch(arg)
+                        && params[index].captures_from(input)
+                        && infer::uncapture(&params[index], input) == own
+                    {
+                        continue;
                     }
                     params[index] = own;
                 }
@@ -4922,14 +4920,44 @@ impl<'a, 'p> Context<'a, 'p> {
             (std::ptr::from_ref(call.method).addr() - base.addr())
                 / std::mem::size_of::<calls::Candidate>(),
         );
+        // A branch can yield Box<? super T> while the outer inference only
+        // retains Box<?>. Check the argument against the wildcard before
+        // naming the saved value by the capture of the enclosing invocation.
+        // An invariant formal or a fixed target must still enforce equality.
+        let lower_or_unbounded = |t: &Type| matches!(t.direct_arguments(),
+            [bound] if bound.unbounded_wildcard() || matches!(bound, Type::Super(_)));
+        let forwarded_target = if let ([arg @ Expr::Call(..)], [ty]) = (args, params.as_slice())
+            && ty.contains_capture()
+            && target.is_none_or(|t| matches!(t, Type::Object(n) if n == "java/lang/Object")
+                || lower_or_unbounded(t))
+            && let Some(input) = Self::forwarded_branch(arg)
+            && ty.captures_from(input)
+            && matches!(call.method.generic_formal(0), Some(Type::Variable(..)))
+            && self.method_variable_result(arg)
+            && let projected = infer::uncapture(ty, input)
+            && lower_or_unbounded(&projected)
+        {
+            Some(Box::new(projected))
+        } else {
+            None
+        };
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,
             uncaptured,
+            forwarded_target,
             selected,
             shared_component,
             expand: call.expand,
         }))
+    }
+
+    fn forwarded_branch(mut arg: &Expr) -> Option<&Expr> {
+        while let Expr::Call(_, _, args, None, _) = arg {
+            let [next] = args.as_slice() else { return None };
+            arg = next;
+        }
+        matches!(arg, Expr::Conditional(..) | Expr::Switch(_)).then_some(arg)
     }
 
     fn checked_argument(&mut self, arg: &Expr, ty: &Type, offset: Option<usize>) -> Result<Type> {
@@ -5054,8 +5082,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         _ => ArrayTarget::Inferred,
                     }
                 };
+                let target = parameters.forwarded_target.as_deref().unwrap_or(ty);
                 let (actual, unchecked) =
-                    ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
+                    ctx.track_unchecked(|ctx| ctx.checked_argument(arg, target, None));
                 ctx.array_target = previous;
                 let actual = actual.and_then(|actual| {
                     ctx.coerce_erased_read(arg, ty)?;
@@ -10755,6 +10784,8 @@ struct BranchParameters {
     captured: Vec<infer::CapturedCall>,
     /// Arguments whose own captures the enclosing inference did not see.
     uncaptured: Vec<usize>,
+    /// Target before capturing the result of a single forwarded argument.
+    forwarded_target: Option<Box<Type>>,
     selected: Option<usize>,
     /// Arguments whose fresh array factories share the result component.
     shared_component: Option<(Vec<usize>, ArrayTarget)>,

@@ -14670,3 +14670,59 @@ class Main {
         b"object\nobject\nspecific\n"
     );
 }
+
+#[test]
+fn forwarding_an_unbounded_branch_checks_its_wildcard_before_capture() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(T value) {}
+    static <T> T id(T t) { return t; }
+    static <T> Box<T> of(T t) { return new Box<>(t); }
+    static <T> Box<? super T> lower(T t) { return of(t); }
+    static <T> Box<?> forget(Box<T> x) { return x; }
+    static String read(Box<? extends String> x) { return x.value(); }
+    static String read(Object x) { return "fallback"; }
+    static Object test(boolean flag) { return read(id(id(flag ? lower(1) : lower(1L)))); }
+    static Object nested(boolean flag) { return read(id(id(id(flag ? lower(1L) : of(1L))))); }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+        System.out.println(nested(false));
+    }
+}"#;
+    assert_eq!(
+        compare_program("unbounded-forwarded-branch", source),
+        b"fallback\nfallback\n"
+    );
+    let w = Workspace::new("invariant-forwarded-branch");
+    std::fs::write(w.0.join("Main.java"), source.replace("read(id(id(flag", "read(forget(id(flag")).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).arg("Main.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn forwarded_lower_wildcards_preserve_the_selected_overload() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<? super T> lower(T t) { return new Box<>(t); }
+    static <T> T id(T x) { return x; }
+    @SafeVarargs
+    static <T extends Box<?>> T first(T... xs) { return xs[0]; }
+    static String pick(Box<? super Integer> x) { return "integer"; }
+    static String pick(Object x) { return "object"; }
+    static Object direct(boolean flag) { return pick(id(id(flag ? lower(1L) : lower("x")))); }
+    static Object array(boolean flag) { return pick(id(first(flag ? lower(1L) : lower("x")))); }
+    static Object fixed(boolean flag) { return pick(id(id(flag ? lower(1) : lower(1)))); }
+    public static void main(String[] args) {
+        System.out.println(direct(true));
+        System.out.println(array(false));
+        System.out.println(fixed(true));
+    }
+}"#;
+    assert_eq!(
+        compare_program("lower-wildcard-overload", source),
+        b"integer\ninteger\nobject\n"
+    );
+}
