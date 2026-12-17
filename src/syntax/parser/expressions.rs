@@ -352,7 +352,7 @@ impl<'a> Parser<'a> {
                             } else {
                                 self.declared_prefix(&mut positioned)?
                             };
-                            self.scoping_annotations(type_start, &ty, &annotations, true)?;
+                            self.scoping_annotations(type_start, &ty, &mut annotations, true)?;
                             let (dims, spread) = if void && self.peek() != "..." {
                                 (0, false)
                             } else {
@@ -1056,7 +1056,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 if !invalid || unresolved {
-                    self.scoping_annotations(type_start, &ty, &annotations, false)?;
+                    self.scoping_annotations(type_start, &ty, &mut annotations, false)?;
                 }
                 let diamond = creation.diamond;
                 if !diamond {

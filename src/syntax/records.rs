@@ -122,7 +122,7 @@ impl Parser<'_> {
         } else {
             self.declared_prefix(&mut positioned)?
         };
-        self.scoping_annotations(start, &leaf, &annotations, true)?;
+        self.scoping_annotations(start, &leaf, &mut annotations, true)?;
         let (dims, varargs) = self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
         self.record_identity_type(&leaf, start);
         let site = self.words[self.pos].0;

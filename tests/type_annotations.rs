@@ -926,3 +926,45 @@ public class Main {
     success(ravac().arg("-d").arg(&ws.0).arg(&file));
     assert_eq!(common::execute(&ws.0).stdout, b"done\n");
 }
+
+#[test]
+fn modifier_type_annotations_follow_implicit_enclosing_instances() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+import java.lang.reflect.*;
+@Target({ElementType.TYPE_USE, ElementType.FIELD})
+@Retention(RetentionPolicy.RUNTIME) @interface A {}
+class Main {
+    class Inner { class Next {} static class Nested {} }
+    class Scope extends Inner {
+        @A Next leaf;
+        @A Inner[][] array;
+        @A Main.Inner outer;
+        @A Inner.Next middle;
+        @A Nested nested;
+        @A Inner get(@A Inner arg) { return arg; }
+    }
+    static void print(AnnotatedType t) {
+        while (t != null) {
+            System.out.print(t.isAnnotationPresent(A.class) ? '1' : '0');
+            t = t instanceof AnnotatedArrayType a
+                ? a.getAnnotatedGenericComponentType() : t.getAnnotatedOwnerType();
+        }
+        System.out.println();
+    }
+    public static void main(String[] args) throws Exception {
+        for (String name : new String[]{"leaf", "array", "outer", "middle", "nested"}) {
+            Field f = Scope.class.getDeclaredField(name);
+            if (!f.isAnnotationPresent(A.class)) throw new AssertionError(name);
+            print(f.getAnnotatedType());
+        }
+        Method m = Scope.class.getDeclaredMethod("get", Inner.class);
+        print(m.getAnnotatedReturnType());
+        print(m.getAnnotatedParameterTypes()[0]);
+    }
+}"#;
+    assert_eq!(
+        compare_program("implicit-inner-type-annotations", source),
+        b"100\n0010\n01\n010\n100\n10\n10\n"
+    );
+}

@@ -226,6 +226,7 @@ fn collect(
                 type_use: item.type_use.clone(),
                 from_component: item.from_component,
                 bare_array: false,
+                inner_depth: item.inner_depth,
             };
             &container
         } else {
@@ -401,9 +402,13 @@ fn collect(
                 ),
                 _ => ([0, 0], 0),
             };
-            path.push(u8::try_from(depth).map_err(|_| "type path too deep")?);
+            let inner = usize::from(a.inner_depth);
+            path.push(u8::try_from(depth + inner).map_err(|_| "type path too deep")?);
             for _ in 0..depth {
                 path.extend(step);
+            }
+            for _ in 0..inner {
+                path.extend([1, 0]);
             }
             path.extend(&bytes);
             group.types.push(path);

@@ -16,6 +16,8 @@ pub struct Annotation {
     pub from_component: bool,
     /// An element value is written `{...}`, javac's `JCNewArray` without an element type.
     pub bare_array: bool,
+    /// Implicit enclosing instances before the first written type name.
+    pub inner_depth: u16,
     pub name: String,
     pub values: Vec<(String, Value)>,
 }

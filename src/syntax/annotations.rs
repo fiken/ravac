@@ -336,6 +336,7 @@ impl Parser<'_> {
             }),
             from_component: false,
             bare_array,
+            inner_depth: 0,
             name,
             values,
         })
@@ -576,7 +577,7 @@ impl Parser<'_> {
         &mut self,
         start: usize,
         ty: &Type,
-        annotations: &[Annotation],
+        annotations: &mut [Annotation],
         modifiers: bool,
     ) -> Result<()> {
         if annotations.is_empty() {
@@ -589,8 +590,18 @@ impl Parser<'_> {
         let Some(binary) = leaf.declared_name() else {
             return Ok(());
         };
+        // A modifier may also be a type annotation. Its type path starts at
+        // the first name written, so @A Inner and @A Outer.Inner differ.
+        let mut record_depth = |depth: usize| {
+            for annotation in annotations.iter_mut().filter(|a| a.type_use.is_none()) {
+                annotation.inner_depth = u16::try_from(depth).unwrap_or(u16::MAX);
+            }
+        };
         let first_end = self.type_arguments_end(start + 1).unwrap_or(start + 1);
         if first_end >= self.pos || self.words[first_end].1 != "." {
+            if modifiers && binary.contains('$') {
+                record_depth(self.inner_type_depth(binary)?);
+            }
             return Ok(());
         }
         // javac's error type for a missing member has no enclosing type.
@@ -617,6 +628,9 @@ impl Parser<'_> {
         } else {
             self.inner_type_depth(binary)?
         };
+        if modifiers {
+            record_depth(depth.saturating_sub(segments.len() - 1));
+        }
         let scoping = segments.len().saturating_sub(1 + depth);
         let leaf_dot = segments.last().map(|&(dot, _)| dot);
         let name_offset = self.words[start].0;

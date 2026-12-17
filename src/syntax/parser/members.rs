@@ -560,7 +560,7 @@ impl<'a> Parser<'a> {
                 self.scoping_annotations(
                     return_start,
                     &ty,
-                    &annotations[..return_annotations_start],
+                    &mut annotations[..return_annotations_start],
                     true,
                 )?;
                 self.annotate_raw_type(
@@ -984,7 +984,7 @@ impl<'a> Parser<'a> {
                             Err(error) => return Err(error),
                         }
                     };
-                    self.scoping_annotations(type_start, &parameter, &modifiers, true)?;
+                    self.scoping_annotations(type_start, &parameter, &mut modifiers, true)?;
                     self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
                     let issues = &self.checks.enter_issues[issues_before..];
                     let parameter = if issues

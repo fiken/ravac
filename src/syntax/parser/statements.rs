@@ -587,7 +587,7 @@ impl<'a> Parser<'a> {
                 let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
                 ty = self.array_type(ty, dimensions, self.words[start].0);
             }
-            self.scoping_annotations(start, &ty, &annotations, true)?;
+            self.scoping_annotations(start, &ty, &mut annotations, true)?;
             single = Some((ty.clone(), None));
             let mut erroneous = false;
             let name = match ty {
@@ -1501,7 +1501,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         if let Some(ty) = &ty {
-            self.scoping_annotations(type_token, ty, &annotations, true)?;
+            self.scoping_annotations(type_token, ty, &mut annotations, true)?;
         }
         if resource && matches!(self.peek(), ";" | ")") {
             self.expected_after_token(DeclarationError::MissingIdentifier);
