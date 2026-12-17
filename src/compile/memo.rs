@@ -70,7 +70,12 @@ impl Context<'_, '_> {
 
     /// The key of a nested operation, if its speculative type depends only on the state hashed.
     pub(super) fn typing_key(&self, expr: &Expr) -> Option<Key> {
-        let site = expr.nested_operation_site()?;
+        let site = match expr {
+            // Probing each overload revisits constructor calls in conditional
+            // arguments. A non-diamond allocation has no target type.
+            Expr::New(_, args, false, _) => args.offset,
+            _ => expr.nested_operation_site()?,
+        };
         Some((std::ptr::from_ref(expr) as usize, site, self.typing_scope()?))
     }
 

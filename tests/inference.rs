@@ -15136,3 +15136,30 @@ class Main {
 }"#;
     assert_eq!(compare_program("imported-overload-literals", source), b"IJFDCZSSOJIZDF\n");
 }
+
+#[test]
+fn nested_constructor_branches_keep_the_selected_overload_at_each_level() {
+    let depth = 22;
+    let mut nested = String::from("b.t");
+    for _ in 0..depth {
+        nested = format!("new K(c ? {nested} : b.t)");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    static class Box<T> {{ T t; }}
+    static class K {{
+        K(Object x) {{ System.out.print("O"); }}
+        K(Integer x) {{ System.out.print("I"); }}
+        K(String x) {{ System.out.print("S"); }}
+    }}
+    static Object test(boolean c, Box<? extends Integer> b) {{
+        return {nested};
+    }}
+    public static void main(String[] args) {{
+        test(true, new Box<Integer>());
+        test(false, new Box<Integer>());
+    }}
+}}"#);
+    let expected = format!("I{}", "O".repeat(depth));
+    assert_eq!(compare_program("nested-constructor-branches", &source), expected.as_bytes());
+}
