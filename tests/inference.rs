@@ -14770,3 +14770,22 @@ class Main {
         assert_eq!(result.status.code(), Some(1));
     }
 }
+
+#[test]
+fn a_lower_bounded_branch_still_allows_writes_through_the_result() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <T> List<T> copy(List<T> xs) { return xs; }
+    static List<? super Integer> choose(boolean flag, List<? super Integer> xs) {
+        return copy(flag ? new ArrayList<>() : xs);
+    }
+    public static void main(String[] args) {
+        List<Number> xs = new ArrayList<>();
+        choose(true, xs).add(1);
+        choose(false, xs).add(42);
+        System.out.println(xs);
+    }
+}"#;
+    assert_eq!(compare_program("lower-bounded-branch", source), b"[42]\n");
+}

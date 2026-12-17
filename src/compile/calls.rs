@@ -3237,7 +3237,7 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && (!inferred_branch_target
-                        || matches!(ty.direct_arguments(), [Type::Extends(_)])
+                        || matches!(ty.direct_arguments(), [Type::Extends(_) | Type::Super(_)])
                             && methods.iter().all(|m| m.generic_formal(index)
                                 .is_some_and(|t| matches!(t.direct_arguments(), [Type::Variable(..)])))
                             && self.single_branch_input(arg, &ty))
