@@ -599,17 +599,45 @@ impl Solver<'_, '_, '_> {
 // Attribution may already have replaced a conditional's type with
 // the invocation target. Recover the caller variable from its only
 // non-null arm, just as for a direct argument.
-fn variable_branch(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+fn variable_branch(ctx: &Context<'_, '_>, arg: &Expr) -> Option<Type> {
     if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+        return None;
+    }
+    let part @ Expr::Name(..) = sole_non_null_result(arg)? else { return None };
+    BranchScopes::collect(ctx, arg)?.with_scope(ctx, part, |ctx| {
+        ctx.evidence(part).filter(|t| matches!(t, Type::Variable(name, _)
+            if !name.starts_with(crate::syntax::FRESH_VARIABLE)))
+    })
+}
+
+// When the concrete siblings of X have a common class incompatible
+// with X's declared upper bound, javac rolls back the dependency cycle
+// before reifying the varargs array. Do not join X into that class first.
+fn conflicting_factory(ctx: &Context<'_, '_>, inputs: &[Expr], actual: &[Type]) -> bool {
+    if actual.len() < 3 || !inputs.iter().any(|arg| matches!(arg, Expr::Call(..)))
+        || !actual.iter().any(|t| matches!(t, Type::Variable(name, _)
+            if !name.starts_with(crate::syntax::FRESH_VARIABLE))) {
         return false;
     }
-    let Some(part @ Expr::Name(..)) = sole_non_null_result(arg) else { return false };
-    BranchScopes::collect(ctx, arg).is_some_and(|scopes| {
-        scopes.with_scope(ctx, part, |ctx| {
-            matches!(ctx.evidence(part), Some(Type::Variable(name, _))
-                if !name.starts_with(crate::syntax::FRESH_VARIABLE))
-        })
-    })
+    let mut siblings = Vec::new();
+    let mut bounds = Vec::new();
+    for (arg, ty) in inputs.iter().zip(actual) {
+        if matches!(arg, Expr::Null) { continue; }
+        if let Some(t) = variable_branch(ctx, arg) {
+            siblings.push(t);
+        } else if let Some(s) = factory_variable(ctx, arg, FactoryPosition::BoxedInput) {
+            let v = &s.vars[0];
+            bounds.extend(v.upper.iter().take(v.declared_upper_count)
+                .filter(|t| matches!(t, Type::Object(..)) && !is_object(t)).cloned());
+        } else {
+            siblings.push(boxed(ty).unwrap_or_else(|| ty.clone()));
+        }
+    }
+    if bounds.is_empty() || siblings.len() < 2 {
+        return false;
+    }
+    let Some(join) = types::common_reference_type(ctx.classes, &siblings) else { return false };
+    bounds.into_iter().any(|b| types::glb(ctx.classes, vec![b, join.erased()]).non_error().is_none())
 }
 
 fn factory_with_caller_variable(ctx: &Context<'_, '_>, inputs: &[Expr], actual: &[Type]) -> bool {
@@ -624,7 +652,7 @@ fn factory_with_caller_variable(ctx: &Context<'_, '_>, inputs: &[Expr], actual: 
     for (arg, ty) in inputs.iter().zip(actual) {
         if let Type::Variable(name, _) = ty {
             caller |= !name.starts_with(crate::syntax::FRESH_VARIABLE);
-        } else if variable_branch(ctx, arg) {
+        } else if variable_branch(ctx, arg).is_some() {
             caller = true;
         } else if !matches!(arg, Expr::Null) {
             let Some(s) = factory_variable(ctx, arg, FactoryPosition::BoxedInput) else { return false };
@@ -863,20 +891,25 @@ fn invocation(
         && let Some(bound @ Type::Object(_)) = solver.vars[i].upper.first()
         && let Some((ctx, inputs)) = sources
         && inputs.len() == actual.len()
-        && factory_with_caller_variable(ctx, &inputs[first..], &actual[first..])
+        && (factory_with_caller_variable(ctx, &inputs[first..], &actual[first..])
+            || is_object(bound) && conflicting_factory(ctx, &inputs[first..], &actual[first..]))
     {
         if params.last() != Some(&result_type) || target.is_none_or(is_object) {
             values[i] = bound.clone();
         } else if let Some(Type::Array(c, _)) = target
-            && matches!(c.as_ref(), Type::Object(_))
+            && (matches!(c.as_ref(), Type::Object(_))
+                || matches!(c.as_ref(), Type::Parameterized(_, args) if args.iter().all(Type::unbounded_wildcard)))
         {
             // The erasure of the intersection determines the array
             // class when the two interface bounds are unrelated.
             if let Some(component) = types::glb(classes, vec![bound.clone(), (**c).clone()]).non_error()
                 // Do not replace a working array with one that cannot pass
                 // the cast to the target after erasure (unrelated interfaces).
-                && solver.assignable(&component.erased(), c)
-                && solver.assignable(&values[i], &component)
+                && solver.assignable(&component.erased(), &c.erased())
+                && (solver.assignable(&values[i], &component)
+                    || actual[first..].iter().all(|ty| {
+                        solver.assignable(&boxed(ty).unwrap_or_else(|| ty.clone()), &component)
+                    }))
             {
                 values[i] = component;
             }
@@ -5656,10 +5689,16 @@ impl<'e> Solver<'_, '_, 'e> {
                     && attempt.vars[i].declared_upper_count == 1
                     && matches!(attempt.vars[i].upper.first(), Some(Type::Object(_)))
                     && attempt.vars[i].eq.is_empty()
-                    && attempt.vars[i].lower.iter().all(|t| ivar(t).is_some() || matches!(t, Type::Variable(..) | Type::Null))
+                    && (attempt.vars[i].lower.iter().all(|t| ivar(t).is_some() || matches!(t, Type::Variable(..) | Type::Null))
+                        || matches!(method.ret, Type::Array(..)) && is_object(&attempt.vars[i].upper[0])
+                            && attempt.vars[child].declared_upper_count == 1
+                            && matches!(attempt.vars[child].upper.first(), Some(Type::Object(_)))
+                            // Resolving the factory independently can discard
+                            // an interface bound from a competing overload.
+                            && !method.competing_overload)
                     && independent_prefix(&attempt, &params, i).is_some_and(|start| params.len() - start >= 2)
                     && args.iter().all(|arg| !matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                        || variable_branch(ctx, arg))
+                        || variable_branch(ctx, arg).is_some())
                     && attempt.vars[i].lower.iter().any(|t| matches!(t, Type::Variable(name, _)
                         if !name.starts_with(crate::syntax::FRESH_VARIABLE)) && proper(t))
                     && attempt.vars[i].lower.iter().any(|t| ivar(t) == Some(child))

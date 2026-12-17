@@ -295,6 +295,7 @@ pub(super) struct Candidate<'a> {
     unchecked_target: Option<Box<[Type]>>,
     abstract_arity: AbstractArity,
     pub(super) imported: bool,
+    pub(super) competing_overload: bool,
     pub(super) fixed_parameters: bool,
     pub(super) capture_mismatch: Option<Box<infer::CaptureMismatch>>,
     /// Why JLS 18.5.1 rejects a candidate the argument types alone accept.
@@ -1856,6 +1857,7 @@ impl<'a> Context<'a, '_> {
                         unchecked_target: None,
                         abstract_arity: AbstractArity::Both,
                         imported: false,
+                        competing_overload: false,
                         inference_target: None,
                         branch_arguments: false,
                         class_fallback: false,
@@ -4776,6 +4778,26 @@ impl<'a> Context<'a, '_> {
         } else {
             methods
         };
+        // Include inherited and imported candidates. Expansion must not
+        // displace a fixed-arity method that failed inference.
+        if methods.len() > 1 && args.len() >= 3
+            && methods.iter().any(|m| matches!(m.ret, Type::Array(..)))
+        {
+            // Varargs can compete in the fixed phase if the last argument
+            // can be passed as an array, including the null literal.
+            let array_possible = !matches!(args.last(), Some(Expr::Int(_) | Expr::Long(_)
+                | Expr::Float(_) | Expr::Double(_) | Expr::Char(_) | Expr::Boolean(_) | Expr::String(_)));
+            let fixed = methods.iter().filter(|m| m.params.len() == args.len()
+                && (m.flags & VARARGS == 0 || array_possible)).count();
+            let variable = methods.iter().filter(|m| m.flags & VARARGS != 0 && m.params.len() <= args.len() + 1).count();
+            for m in methods.iter_mut() {
+                m.competing_overload = if m.flags & VARARGS == 0 {
+                    fixed > 1
+                } else {
+                    variable > 1 || fixed > usize::from(array_possible && m.params.len() == args.len())
+                };
+            }
+        }
         let receiver_type = receiver.ty();
         if methods.len() > 1
             && let Some((index, applicable, ambiguous)) =

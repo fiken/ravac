@@ -12463,3 +12463,54 @@ class Main {
     success(ravac().current_dir(&w.0).args(["-d", ".", "Main.java"]));
     assert_eq!(execute(&w.0).stdout, b"2\n");
 }
+
+#[test]
+fn concrete_siblings_roll_back_an_incompatible_factory_bound() {
+    let source = r#"package demo;
+class Main {
+    static <T extends String> T text() { return null; }
+    static <T extends Number & Runnable> T task() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static <A extends Number & Comparable<A>> Object mixed(A a) {
+        return array(text(), a, 1, task());
+    }
+    static <A extends Number & Comparable<A>> Comparable<?>[] targeted(A a) {
+        return array(text(), a, 1);
+    }
+    static <A extends Number & Comparable<A>> void test(A a) {
+        Object triple = array(text(), a, 1);
+        Object twice = array(text(), a, 1, text());
+        Object branch = array(text(), a, 1, a == null ? null : a);
+        for (Object row : new Object[] {triple, twice, branch, mixed(a)}) {
+            ((Object[]) row)[0] = new Object();
+            System.out.println(row.getClass().getName());
+        }
+        System.out.println(targeted(a).getClass().getName());
+    }
+    public static void main(String[] args) { test(1); }
+}"#;
+    assert_eq!(
+        compare_program("factory-siblings-mixed", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Comparable;\n"
+    );
+}
+
+#[test]
+fn a_conflicting_factory_retries_fixed_arity_before_varargs() {
+    let source = r#"package demo;
+class Main {
+    static <T> T[] pick(T a, T b, T c, T d) { return null; }
+    @SafeVarargs static <T> T[] pick(T... xs) { return xs; }
+    static <T> T[] equal(T a, T b, T c) { return null; }
+    @SafeVarargs static <T> T[] equal(T a, T b, T... xs) { return xs; }
+    static <T extends String> T text() { return null; }
+    static <A extends Number & Comparable<A>> boolean call(A value) {
+        return pick(text(), value, 1, text()) == null && equal(text(), value, 1) == null;
+    }
+    public static void main(String[] args) { System.out.println(call(1)); }
+}"#;
+    assert_eq!(
+        compare_program("factory-siblings-fixed", source),
+        b"true\n"
+    );
+}
