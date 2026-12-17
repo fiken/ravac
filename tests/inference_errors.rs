@@ -5832,3 +5832,45 @@ class Invalid {
     let errors = compare_diagnostics("standalone-return-capture", &[("Invalid.java", source)], &[]);
     assert!(errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
 }
+
+#[test]
+fn incompatible_branch_equalities_cannot_recover_a_varargs_overload() {
+    let source = r#"class Check {
+    record Box<T>(T value) {}
+    static <A,T> Box<T> ov(Box<A> a, T... rest) { return null; }
+    static Box<String> ov(String a, String... rest) { return null; }
+    static Object implicit(boolean flag, Box<Integer> n, Box<String> s) {
+        return ov(flag ? n : s);
+    }
+    static Object explicit(boolean flag, Box<Integer> n, Box<String> s) {
+        return ov(flag ? n : s, new Integer[]{1});
+    }
+    static Object cases(int i, Box<Integer> n, Box<String> s) {
+        return ov(switch (i) { case 0 -> n; default -> s; });
+    }
+}"#;
+    let errors = compare_diagnostics("varargs-branch-equality", &[("Check.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.cant.apply.symbols").count(), 3);
+    assert!(errors.contains("compiler.misc.incompatible.eq.bounds"));
+}
+
+#[test]
+fn varargs_branch_conflicts_use_the_pattern_binding_instead_of_a_field() {
+    let source = r#"class Pattern {
+    record Box<T>(T x) {}
+    record Rec(Box<String> val) {}
+    static Box<Integer> val = new Box<>(1);
+    static <A,T> int ov(Box<A> a, T... rest) { return 1; }
+    static int ov(String a, String... rest) { return 2; }
+    static int test(Object o, Box<Integer> n) {
+        return ov(o instanceof Rec(var val) ? val : n)
+            + ov(switch (o) { case Rec(var val) -> val; default -> n; });
+    }
+}"#;
+    let errors = compare_diagnostics("shadowed-varargs-branch", &[("Pattern.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.cant.apply.symbols").count(), 2);
+    let valid = source.replace("Rec(Box<String>", "Rec(Box<Integer>")
+        .replace("static Box<Integer> val = new Box<>(1)", "static Box<String> val = null");
+    let notes = compare_diagnostics("valid-varargs-branch", &[("Pattern.java", &valid)], &[]);
+    assert!(!notes.contains("compiler.err."), "{notes}");
+}

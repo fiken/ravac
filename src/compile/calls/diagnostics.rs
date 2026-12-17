@@ -622,6 +622,7 @@ impl Context<'_, '_> {
         if super::super::infer::standalone_conditional(self, yes, no) {
             return Ok(None);
         }
+        let scopes = infer::BranchScopes::collect(self, expr).unwrap_or_default();
         for (branch, pos) in [
             (yes.as_ref(), site.arms[0].value),
             (no.as_ref(), site.arms[1].value),
@@ -648,7 +649,9 @@ impl Context<'_, '_> {
                     )?
                     .map(|why| (site, why))
                 }
-                None => match self.type_probe(&mut Pool::default()).expr(branch) {
+                None => match scopes.with_scope(self, branch, |ctx| {
+                    ctx.type_probe(&mut Pool::default()).expr(branch)
+                }) {
                     Ok(ty) => self
                         .expression_conversion_reason(Some(branch), &ty, to)?
                         .map(|why| (MismatchSite::Branch(pos), why)),
@@ -738,7 +741,7 @@ impl Context<'_, '_> {
             return Ok(Some(mismatch));
         }
         // ArgumentAttr's `SwitchExpressionType` checks each yielded value against the parameter.
-        if let Some(Expr::Switch(switch)) = arg.expr
+        if let Some(expr @ Expr::Switch(switch)) = arg.expr
             && self.functional_signature(to).is_err()
         {
             let results = specificity::switch_results(switch);
@@ -752,8 +755,9 @@ impl Context<'_, '_> {
                         | Expr::Switch(_)
                 )
             }) {
+                let scopes = infer::BranchScopes::collect(self, expr).unwrap_or_default();
                 for result in results {
-                    if let Some(ty) = self.probe_value_type(result)
+                    if let Some(ty) = scopes.with_scope(self, result, |ctx| ctx.probe_value_type(result))
                         && let Some(reason) = self.conversion_reason(&ty, to)?
                     {
                         return Ok(Some((MismatchSite::Argument(index), reason)));

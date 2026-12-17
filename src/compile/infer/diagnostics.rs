@@ -5726,3 +5726,35 @@ pub(in crate::compile) fn plain_array_failure(
     let rejection = solver.applicability(ctx, method, &params, args)?.err()?;
     rejection.plain.map(|b| *b)
 }
+
+/// Saving a conditional or switch as a single value joins its arm types.
+/// Recover conflicting bounds on a fixed parameter of a varargs call
+/// before that join can turn the type arguments into wildcards.
+pub(in crate::compile) fn varargs_branch_conflict(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<(String, String)> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.trace = Some(Box::default());
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    for (arg, formal) in args.iter().zip(params.split_last()?.1) {
+        if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+            continue;
+        }
+        let scopes = BranchScopes::collect(ctx, arg)?;
+        if !scopes.all_results(ctx, arg, &mut |part| {
+            scopes.with_scope(ctx, part, |ctx| solver.argument(ctx, part, formal).is_some())
+        }) {
+            break;
+        }
+    }
+    if solver.failure.is_none() && solver.solve().is_some() {
+        return None;
+    }
+    let (_, Bound::Eq, _) = solver.failure? else { return None };
+    Some((solver.failure_message()?, solver.format_failure(false, true)?))
+}

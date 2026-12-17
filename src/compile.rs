@@ -4858,6 +4858,29 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             call.warn_inexact(self.classes, last)?;
         }
+        let index = (std::ptr::from_ref(call.method).addr() - base.addr())
+            / std::mem::size_of::<calls::Candidate>();
+        // Recovery may select a varargs overload even though no phase
+        // accepted the original arguments. Check them before saving the arms.
+        if overloaded && !self.probing_types && call.method.generic()
+            && call.method.flags & VARARGS != 0 && !call.method.fixed_parameters
+            && let Some(at) = offset
+            && args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+            && [infer::Phase::Loose, infer::Phase::Varargs].into_iter().all(|phase| {
+                infer::applicable(self, call.method, receiver_type.ty(), args, phase) == Some(false)
+            })
+            && let Some((reason, plain)) = infer::varargs_branch_conflict(
+                self, call.method, receiver_type.ty(), args,
+            )
+        {
+            if self.diagnostics.is_none() {
+                self.plain_call_error(at, plain, "compiler.err.cant.apply.symbols")?;
+            } else {
+                candidates[index].driver_inapplicable = Some(reason);
+                self.report_inapplicable(owner, receiver_type, check.rejected(candidates), args, None, offset)?;
+            }
+            return Ok(None);
+        }
         let mut params = call
             .method
             .parameters_for(args.len(), call.expand)?
@@ -4918,10 +4941,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let uncaptured = (0..args.len())
             .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
             .collect();
-        let selected = Some(
-            (std::ptr::from_ref(call.method).addr() - base.addr())
-                / std::mem::size_of::<calls::Candidate>(),
-        );
+        let selected = Some(index);
         // A branch can yield Box<? super T> while the outer inference only
         // retains Box<?>. Check the argument against the wildcard before
         // naming the saved value by the capture of the enclosing invocation.
