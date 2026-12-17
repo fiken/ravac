@@ -13720,7 +13720,7 @@ fn unrelated_array_keys_cannot_narrow_the_shared_class_bound() {
 class Main {
     static class A {}
     interface I {}
-    static class G<T> {}
+    static class G<T> { class H<U> {} }
     static <X extends G<String> & Comparable<X>> X key() { return null; }
     static <X extends A> X a() { return null; }
     static <X extends I> X i() { return null; }
@@ -13737,13 +13737,15 @@ class Main {
         Box<? extends Integer[]> z = join(arr(new int[0]), flag ? arr(a()) : arr(i()));
         Box<? extends G<?>[]> g = join(arr("s"), flag ? arr(a()) : arr(i()));
         Box<? extends java.util.List<?>[]> l = join(arr(new int[1]), flag ? arr(a()) : arr(key()));
-        print(v); print(w); print(z); print(g); print(l);
+        Box<? extends G<String>[]> exact = join(arr("s"), flag ? arr(a()) : arr(i()));
+        Box<? extends G<?>.H<?>[]> member = join(arr("s"), flag ? arr(a()) : arr(i()));
+        print(v); print(w); print(z); print(g); print(l); print(exact); print(member);
     }
     public static void main(String[] args) { test(true); test(false); }
 }"#;
     assert_eq!(
         compare_program("unrelated-array-key", source),
-        b"Number/Number\nInteger/Number\nInteger/Integer\nG/G\nList/List\n".repeat(2)
+        b"Number/Number\nInteger/Number\nInteger/Integer\nG/G\nList/List\nG/G\nH/H\n".repeat(2)
     );
 }
 

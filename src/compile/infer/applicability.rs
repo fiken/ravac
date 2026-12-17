@@ -958,7 +958,7 @@ fn invocation(
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component)
             || ctx.array_target == crate::compile::ArrayTarget::Component
-                && shared_array_component(component)
+                && shared_array_component(component) && component.reifiable()
                 && solver.assignable(&values[child], component))
     {
         values[child] = (**component).clone();
@@ -4661,11 +4661,9 @@ pub(in crate::compile) fn fixed_array_branch(
         && recursive_array_branches(ctx, arg, Some(class), true)
 }
 
-// The saved argument and its varargs allocation must agree on the
-// component. G<?> is reifiable, but G<String> can constrain inference
-// through its type argument and must stay in the joint solve.
+// Only propagate fully specified, one-dimensional reference components.
 fn shared_array_component(c: &Type) -> bool {
-    matches!(c, Type::Object(_) | Type::Parameterized(..)) && c.reifiable()
+    matches!(c, Type::Object(_) | Type::Parameterized(..) | Type::Member(..)) && !c.contains_variable(&|_| true)
 }
 
 // In Box<T[]> join(T[], T[]), a fresh recursive result on one arm
@@ -4686,6 +4684,10 @@ pub(in crate::compile) fn shared_array_target(
         return None;
     }
     let recursive = shared_array_inputs(ctx, first, last)?;
+    // A recursive key fixes the runtime component. With a target such
+    // as G<Integer> its own G<String> bound may conflict, so leave
+    // those constraints in joint inference unless the type is reifiable.
+    if recursive && !c.reifiable() { return None; }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let [a, b] = sig.params.as_slice() else { return None };
