@@ -14882,3 +14882,22 @@ class Main {
     assert_eq!(compare_program("nested-arity", source),
         b"VFBox[value=Box[value=s]]\nVFBox[value=Box[value=1]]\n");
 }
+
+#[test]
+fn rechecking_a_lambda_preserves_the_captured_argument_in_its_result() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> box(T t) { return new Box<>(t); }
+    static <T> T read(Box<T> b) { return b.value(); }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    static Object test(Box<? extends Number> b) {
+        return get(() -> box(read(b)));
+    }
+    public static void main(String[] args) {
+        System.out.println(test(new Box<>(1)));
+    }
+}"#;
+    assert_eq!(compare_program("lambda-return-capture", source), b"Box[value=1]\n");
+}

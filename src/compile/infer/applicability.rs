@@ -900,6 +900,18 @@ fn invocation(
                             let unbounded = solver.vars[var].upper.iter().all(is_object);
                             capture_factory(ctx, arg, unbounded.then_some(a))
                         })
+                        // Retyping a nested call against Box<CAP> must preserve
+                        // that same CAP in Box<T> box(T), not its upper bound.
+                        || target.is_some_and(|t| result_type.declared_name() == t.declared_name()
+                            && result_type.direct_arguments().iter().zip(t.direct_arguments())
+                                .any(|(r, b)| r == p && b == a))
+                            // Standalone values contribute their upper bound.
+                            // Branches can introduce distinct captures per arm.
+                            && source.is_some_and(|(ctx, e)| {
+                                matches!(e, Expr::Call(_, _, args, None, _)
+                                    if !args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))))
+                                    && poly_argument(ctx, e)
+                            })
                         || solver.sibling_capture(a, var, actual, &params, source)
                 }
             {

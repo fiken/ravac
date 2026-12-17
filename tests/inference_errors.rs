@@ -5816,3 +5816,19 @@ class Both {
     let errors = compare_diagnostics("inherited-wildcard-target", &[("Both.java", source)], &[]);
     assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds: V").count(), 2, "{errors}");
 }
+
+#[test]
+fn a_standalone_lambda_parameter_does_not_forward_the_return_capture() {
+    let source = r#"import java.util.List;
+import java.util.function.BiFunction;
+class Invalid {
+    record Box<T>(T value) {}
+    static <E> Box<E> bind(List<E> l, E e) { return new Box<>(e); }
+    static <E> void each(List<E> l, BiFunction<List<E>, E, Box<E>> f) {}
+    static void test(List<? extends Number> l) {
+        each(l, (ls, e) -> bind(ls, e));
+    }
+}"#;
+    let errors = compare_diagnostics("standalone-return-capture", &[("Invalid.java", source)], &[]);
+    assert!(errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
+}
