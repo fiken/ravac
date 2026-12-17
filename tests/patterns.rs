@@ -2987,3 +2987,29 @@ class Main {
     success(ravac().arg("-d").arg(&w.0).arg(w.0.join("Main.java")));
     assert_eq!(execute(&w.0).stdout, b"case fallback\ncase ok\n13\n");
 }
+
+#[test]
+fn abrupt_record_rules_share_the_selector_across_cleanup() {
+    let source = r#"package demo;
+class Main {
+    static int reads;
+    record Box(Object value) {
+        public Object value() { return ++reads == 1 ? 7 : "changed"; }
+    }
+    static String test(Object o) {
+        return switch (o) {
+            case Box(String s) -> {
+                try { yield s; }
+                finally { reads++; }
+            }
+            case Box(Integer i) -> "integer " + i;
+            default -> "other";
+        };
+    }
+    public static void main(String[] args) {
+        System.out.println(test(new Box(0)) + " " + reads);
+    }
+}
+"#;
+    assert_eq!(compare_program("merged-record-cleanup", source), b"integer 7 1\n");
+}

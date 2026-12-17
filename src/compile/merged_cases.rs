@@ -238,7 +238,19 @@ pub(super) fn completes_normally(statements: &[Statement]) -> Option<bool> {
         | Stmt::Locals(_)
         | Stmt::Empty
         | Stmt::Assert(..) => Some(true),
-        Stmt::Block(body) => completes_normally(body),
+        Stmt::Block(body) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
+            completes_normally(body)
+        }
+        Stmt::Try(body, catches) => {
+            let mut falls = completes_normally(body)?;
+            for handler in catches {
+                falls |= completes_normally(&handler.body)?;
+            }
+            Some(falls)
+        }
+        Stmt::Finally(body, cleanup, _) => {
+            Some(completes_normally(cleanup)? && completes_normally(body)?)
+        }
         Stmt::If(_, yes, no, _) => match (completes_normally(yes)?, completes_normally(no)?) {
             (false, false) if !no.is_empty() => Some(false),
             _ => Some(true),
