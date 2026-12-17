@@ -13432,3 +13432,38 @@ class Main {
         b"true\ncast\ntrue\ntrue\ntrue\ncast\ntrue\ntrue\n"
     );
 }
+
+#[test]
+fn conditional_array_factories_use_the_bound_at_the_frame_join() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    static <T> T id(T t) { return t; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    @SafeVarargs static <T extends Number> T[] num(T t,T... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = join(seq(null), flag ? arr(n()) : arr(1));
+        System.out.println(v.a().getClass().getComponentType().getSimpleName() + "/"
+                + v.b().getClass().getComponentType().getSimpleName());
+        Box<? extends Number[]> w = join(switch (flag ? 1 : 0) {
+            case 1 -> arr(id(null));
+            default -> arr(n());
+        }, seq(null));
+        System.out.println(w.a().getClass().getComponentType().getSimpleName());
+        try {
+            Box<? extends Runnable[]> u = join(num(null), flag ? arr(n()) : arr(1));
+            System.out.println(u);
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("conditional-factory-frames", source),
+        b"Number/Number\nNumber\ncast\nNumber/Integer\nNumber\ncast\n"
+    );
+}

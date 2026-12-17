@@ -4593,6 +4593,54 @@ fn shared_array_key<'e>(ctx: &Context<'_, '_>, mut arg: &'e Expr) -> Option<&'e 
     dependent_array_input(ctx, arg)
 }
 
+// In join(T, T), each branch of an array argument must leave a value
+// compatible with the frame at the join. A branch inside the second
+// factory also needs an accurate frame for the first argument.
+fn branch_array_bound(
+    ctx: &Context<'_, '_>, prefix: &[Type], args: &[Expr], component: &str,
+) -> bool {
+    let Some(arg) = args.first() else { return false };
+    if !args.iter().any(|e| matches!(e, Expr::Conditional(..) | Expr::Switch(..))) {
+        let fresh = match prefix {
+            [] => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
+            [Type::Array(element, _)] => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
+            _ => false,
+        };
+        return fresh && args.last().and_then(|e| shared_array_key(ctx, e)).is_some_and(Expr::branches);
+    }
+    // A concrete sibling can fix the erasure of an intersection before
+    // its interface bound. Keep those constraints in the joint solve.
+    let class_bound = ctx.classes.get(component).is_ok_and(|class| class.flags & INTERFACE == 0);
+    let compatible = match (prefix, args) {
+        ([], [_, sibling]) => specificity::all_results(sibling, &mut |part| {
+            if let Some(key) = dependent_array_input(ctx, part) {
+                return class_bound && (!poly_argument(ctx, key) || recursive_factory(ctx, key).is_some());
+            }
+            let Expr::Call(base, name, inputs, None, _) = part else { return false };
+            matches!(inputs.as_slice(), [Expr::Null])
+                && invoked_methods(ctx, base.as_deref(), name, inputs).is_some_and(|(_, methods)|
+                    matches!(methods.as_slice(), [m] if m.flags & VARARGS != 0 && matches!(m.result, Type::Array(..))))
+        }),
+        ([Type::Array(a, _)], [_]) => class_bound || {
+            let erased = a.erased();
+            !is_object(&erased) && erased.declared_name().is_some_and(|n|
+                ctx.classes.get(n).is_ok_and(|s| s.flags & (FINAL | INTERFACE) == 0))
+        },
+        _ => false,
+    };
+    if !compatible { return false; }
+    let mut recursive = false;
+    specificity::all_results(arg, &mut |part| dependent_array_input(ctx, part).is_some_and(|key| {
+        if recursive_factory(ctx, key).is_some() {
+            recursive = true;
+            true
+        } else {
+            !poly_argument(ctx, key) || matches!(key, Expr::Call(_, _, inputs, None, _)
+                if matches!(inputs.as_slice(), [Expr::Null]) && identity_method(ctx, key))
+        }
+    })) && recursive
+}
+
 // In f(T, int, T) the int is independent of both array arguments.
 fn shared_array_arguments(
     ctx: &Context<'_, '_>, params: &[Type], param: &Type, index: usize, args: &[Expr],
@@ -4779,13 +4827,10 @@ pub(super) fn argument_target_uncached(
         && let Some(t) = method.inference_target.as_ref().or(target)
         && t.declared_name() == result_type.declared_name()
         && let [Type::Extends(bound)] = t.direct_arguments()
-        && matches!(bound.as_ref(), Type::Array(c, _) if matches!(c.as_ref(), Type::Object(_)) && !is_object(c))
-        && match prefix {
-            [] => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
-            [Type::Array(element, _)] => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
-            _ => false,
-        }
-        && shared_array_key(ctx, args.last()?).is_some_and(Expr::branches)
+        && let Type::Array(c, _) = bound.as_ref()
+        && let Type::Object(name) = c.as_ref()
+        && !is_object(c)
+        && branch_array_bound(ctx, prefix, args, name)
     {
         return Some((**bound).clone());
     }
