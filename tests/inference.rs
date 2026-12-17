@@ -13754,6 +13754,7 @@ fn trailing_branch_preserves_both_recursive_array_arguments() {
     let source = r#"package demo;
 class Main {
     static class A {}
+    static class B extends A {}
     interface I {}
     static <X extends A & Comparable<X>> X key() { return null; }
     @SafeVarargs static <K,V extends K> V[] arr(K k,V... v) { return v; }
@@ -13761,11 +13762,16 @@ class Main {
     @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... v) { return v; }
     record Box<T>(Object a,Object b) {}
     static <T> Box<T> join(T a,T b,long x) { return new Box<>(a,b); }
+    static <T> Box<T[]> arrays(T[] a,T[] b,long x) { return new Box<>(a,b); }
     static void test(boolean flag) {
         Box<? extends A[]> v = join(arr(key()),seq(null),flag ? 2 : 4);
         System.out.println(v.a().getClass() == A[].class && v.b().getClass() == A[].class);
         Box<? extends A[]> u = join(seq(null),arr(key()),flag ? 2 : 4);
         System.out.println(u.a().getClass() == A[].class && u.b().getClass() == A[].class);
+        Box<? extends A[]> z = arrays(seq(null),arr(key()),flag ? 2 : 4);
+        System.out.println(z.a().getClass() == A[].class && z.b().getClass() == A[].class);
+        Box<? extends A[]> sub = arrays(new B[0],arr(key()),flag ? 2 : 4);
+        System.out.println(sub.a().getClass() == B[].class && sub.b().getClass() == A[].class);
         try {
             Box<? extends I[]> w = join(as(null),arr(key()),flag ? 2 : 4);
             throw new AssertionError(w);
@@ -13775,6 +13781,6 @@ class Main {
 }"#;
     assert_eq!(
         compare_program("trailing-array-branch", source),
-        b"true\ntrue\ncast\ntrue\ntrue\ncast\n"
+        b"true\ntrue\ntrue\ntrue\ncast\n".repeat(2)
     );
 }

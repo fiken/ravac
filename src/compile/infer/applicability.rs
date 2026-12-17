@@ -4757,6 +4757,16 @@ fn branch_array_bound(
     // argument is still in the untyped suffix, possibly at index 0.
     let arg = &args[0];
     let last = &args[b - prefix.len()];
+    // For T[] formals the earlier argument has already fixed a
+    // component. Preserve that class across a later branch, but let
+    // an interface bound participate in joint inference.
+    if matches!(param, Type::Array(..)) {
+        return matches!(first, Some(Type::Array(c, _)) if c.erased().declared_name()
+            .is_some_and(|ty| ty == component || ctx.classes.is_subtype(ty, component).unwrap_or(false)))
+            && args[1..].iter().any(Expr::branches)
+            && ctx.classes.get(component).is_ok_and(|class| class.flags & INTERFACE == 0)
+            && dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some();
+    }
     if ![arg, last].iter().any(|e| matches!(e, Expr::Conditional(..) | Expr::Switch(..))) {
         let fresh = match first {
             None => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
@@ -5009,7 +5019,7 @@ pub(super) fn argument_target_uncached(
         && let Type::Object(name) = c.as_ref()
         && !is_object(c)
     {
-        if rank == 0 && branch_array_bound(ctx, &params, &f, prefix, args, name) {
+        if (rank == 0 || total > 2) && branch_array_bound(ctx, &params, &f, prefix, args, name) {
             return Some((**bound).clone());
         }
         if rank == 1 && total == 2 && param_for(0) == param_for(1)
