@@ -4755,10 +4755,10 @@ fn array_operand<'e>(ctx: &Context<'_, '_>, mut e: &'e Expr) -> &'e Expr {
 // For join(id(flag ? array(f()) : other(null)), array(g())), all
 // results must be fresh. A concrete key can determine a narrower
 // runtime component and must stay in joint inference.
-fn fresh_array_branches(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
+fn fresh_array_branches(ctx: &Context<'_, '_>, args: [&Expr; 2]) -> bool {
     let mut recursive = false;
     let mut branch = false;
-    args.iter().all(|arg| {
+    args.into_iter().all(|arg| {
         let arm = array_operand(ctx, arg);
         if matches!(arm, Expr::Conditional(..) | Expr::Switch(..)) { branch = true; }
         specificity::all_results(arm, &mut |part| {
@@ -4776,25 +4776,43 @@ fn fresh_array_branches(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
     }) && recursive && branch
 }
 
+pub(in crate::compile) struct SharedArrayTarget {
+    pub(in crate::compile) ty: Type,
+    pub(in crate::compile) positions: Vec<usize>,
+    pub(in crate::compile) recursive: bool,
+}
+
 // A pair of fresh array factories can use the same wildcard target
 // after overload selection in both join(T, T) and join(T[], T[]).
 pub(in crate::compile) fn shared_array_target(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
     args: &[Expr], target: Option<&Type>, overloaded: bool,
-) -> Option<(Type, bool)> {
+) -> Option<SharedArrayTarget> {
     if ctx.array_target == crate::compile::ArrayTarget::Component
         && !overloaded && args.len() == 1 && forwards_array_component(ctx, receiver, method)
         && let Some(t @ Type::Array(..)) = target
     {
-        return Some((t.clone(), true));
+        return Some(SharedArrayTarget { ty: t.clone(), positions: vec![0], recursive: true });
     }
-    let [first, last] = args else { return None };
+    if args.len() < 2 { return None; }
     if method.flags & VARARGS != 0 || !method.generic() || method.fixed_parameters { return None; }
     let t = method.inference_target.as_ref().or(target)?;
     let [Type::Extends(bound)] = t.direct_arguments() else { return None };
     let Type::Array(c, _) = bound.as_ref() else { return None };
     if !shared_array_component(c) || is_object(c) { return None; }
-    let paired = !overloaded && c.reifiable() && fresh_array_branches(ctx, args);
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [a] = sig.result.direct_arguments() else { return None };
+    let (i, rank @ 0..=1) = array_variable(a)? else { return None };
+    // In join(long, T, String[], T) the other parameters cannot constrain
+    // T. Only replace the two matching targets, even if another argument
+    // also produces an array. Keep non-fresh inputs in joint inference.
+    if sig.params.len() != args.len() || !sig.params.iter().all(|p| p == a || proper(p)) { return None; }
+    let mut shared = sig.params.iter().enumerate().filter_map(|(k, p)| (p == a).then_some(k));
+    let (Some(left), Some(right), None) = (shared.next(), shared.next(), shared.next()) else { return None };
+    let (first, last) = (&args[left], &args[right]);
+    let paired = !overloaded && c.reifiable() && fresh_array_branches(ctx, [first, last]);
+    if args.len() > 2 && !paired { return None; }
     let recursive = if paired {
         true
     } else {
@@ -4805,20 +4823,15 @@ pub(in crate::compile) fn shared_array_target(
     // as G<Integer> its own G<String> bound may conflict, so leave
     // those constraints in joint inference unless the type is reifiable.
     if recursive && !c.reifiable() { return None; }
-    let mut solver = Solver::new(ctx.classes);
-    let sig = solver.method_type(method.owner, receiver, method)?;
-    let [a, b] = sig.params.as_slice() else { return None };
-    let (i, rank @ 0..=1) = array_variable(a)? else { return None };
     // Without two fresh inputs only an array formal fixes the component.
     // With plain T the solver may instead infer an intersection
     // requiring a cast of the first array.
     // An array overload can impose stricter bounds. Retargeting the
     // fallback T parameters would hide a conflict in that overload.
     if rank == 0 && !paired && (recursive || overloaded) { return None; }
-    (a == b && solver.vars[i].upper.iter().all(is_object)
-        && sig.result.direct_arguments() == std::slice::from_ref(a)
+    (solver.vars[i].upper.iter().all(is_object)
         && sig.result.declared_name() == t.declared_name())
-        .then(|| ((**bound).clone(), recursive))
+        .then(|| SharedArrayTarget { ty: (**bound).clone(), positions: vec![left, right], recursive })
 }
 
 // A conditional key can be evaluated against the shared component

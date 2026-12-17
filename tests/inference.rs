@@ -14156,3 +14156,27 @@ class Main {
         b"true\ntrue\ntrue\ncast\n"
     );
 }
+
+#[test]
+fn shared_array_branches_preserve_unrelated_parameters() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T> join(long n, T a, String[] label, T b, String[] extra) {
+        if (n != 42L || label.getClass() != String[].class) throw new AssertionError();
+        return new Box<>(a,b);
+    }
+    static <T> T id(T t) { return t; }
+    @SafeVarargs static <K,V extends K> V[] array(K k, V... values) { return values; }
+    @SafeVarargs static <T extends Runnable> T[] run(T k, T... values) { return values; }
+    static <T extends Number & Comparable<T>> T num() { return null; }
+    static void test(boolean flag) {
+        Box<? extends Number[]> box = join(42L,
+                switch (flag ? 1 : 0) { case 1 -> id(array(num())); default -> run(null); },
+                array("s"), null, null);
+        System.out.println(box.a().getClass() == Number[].class);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("array-branch-positions", source), b"true\ntrue\n");
+}

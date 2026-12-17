@@ -4773,7 +4773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: None,
-                shared_component: false,
+                shared_component: vec![],
                 expand: false,
             }));
         }
@@ -4801,7 +4801,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: Some(index),
-                shared_component: false,
+                shared_component: vec![],
                 expand: false,
             }));
         }
@@ -4879,11 +4879,13 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target, overloaded);
-        let shared_component = if let Some((array, recursive)) = shared {
-            params.fill(array);
-            recursive
+        let shared_component = if let Some(shared) = shared {
+            for &index in &shared.positions {
+                params[index] = shared.ty.clone();
+            }
+            if shared.recursive { shared.positions } else { vec![] }
         } else {
-            false
+            vec![]
         };
         if self.pool.emitting && !self.probing_types && call.method.generic()
             && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
@@ -5026,7 +5028,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 // A saved argument already has its instantiated parameter.
                 // Retain enclosing dependencies but scope fixed targets to
                 // the immediate argument that supplies the array.
-                ctx.array_target = if parameters.shared_component {
+                ctx.array_target = if parameters.shared_component.contains(&index) {
                     ArrayTarget::Component
                 } else {
                     match ArrayTarget::for_argument(ctx, index, ty, arg, candidates) {
@@ -10737,7 +10739,8 @@ struct BranchParameters {
     /// Arguments whose own captures the enclosing inference did not see.
     uncaptured: Vec<usize>,
     selected: Option<usize>,
-    shared_component: bool,
+    /// Arguments whose fresh array factories share the result component.
+    shared_component: Vec<usize>,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,
 }
