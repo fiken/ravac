@@ -12633,3 +12633,38 @@ fn an_unrelated_reference_overload_still_makes_a_null_argument_ambiguous() {
         }
     }
 }
+
+#[test]
+fn covariant_prefix_keeps_distinct_lower_bounds_in_varargs_inference() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static class Strings<X> extends java.util.ArrayList<String> {}
+    static <T extends String> T text() { return null; }
+    static <T extends Integer> T number() { return null; }
+    @SafeVarargs static <T> T[] array(List<? extends T> prefix, T... values) { return values; }
+    static <A extends Number & Comparable<A>> void test(A value) {
+        List<A> repeated = List.of(value);
+        List<Integer> integers = List.of(1);
+        Strings<A> strings = new Strings<>();
+        List<? extends A> wildcard = repeated;
+        List raw = repeated;
+        Object first = array(repeated, number(), value);
+        Object second = array(integers, number(), value);
+        Object third = array(strings, number(), value);
+        Object fourth = array(wildcard, number(), value);
+        Object fifth = array(integers, text(), value);
+        Object sixth = array(raw, number(), value);
+        ((Object[]) first)[0] = "text";
+        ((Object[]) sixth)[0] = "text";
+        for (Object row : new Object[] {first, second, third, fourth, fifth, sixth}) {
+            System.out.println(row.getClass().getName());
+        }
+    }
+    public static void main(String[] args) { test(1); }
+}"#;
+    assert_eq!(
+        compare_program("factory-covariant-prefix", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.io.Serializable;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
+    );
+}

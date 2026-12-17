@@ -613,13 +613,12 @@ fn variable_branch(ctx: &Context<'_, '_>, arg: &Expr) -> Option<Type> {
 // When the concrete siblings of X have a common class incompatible
 // with X's declared upper bound, javac rolls back the dependency cycle
 // before reifying the varargs array. Do not join X into that class first.
-fn conflicting_factory(ctx: &Context<'_, '_>, inputs: &[Expr], actual: &[Type]) -> bool {
-    if actual.len() < 3 || !inputs.iter().any(|arg| matches!(arg, Expr::Call(..)))
+fn conflicting_factory(ctx: &Context<'_, '_>, inputs: &[Expr], actual: &[Type], mut siblings: Vec<Type>) -> bool {
+    if actual.len() + siblings.len() < 3 || !inputs.iter().any(|arg| matches!(arg, Expr::Call(..)))
         || !actual.iter().any(|t| matches!(t, Type::Variable(name, _)
             if !name.starts_with(crate::syntax::FRESH_VARIABLE))) {
         return false;
     }
-    let mut siblings = Vec::new();
     let mut bounds = Vec::new();
     for (arg, ty) in inputs.iter().zip(actual) {
         if matches!(arg, Expr::Null) { continue; }
@@ -665,14 +664,42 @@ fn factory_with_caller_variable(ctx: &Context<'_, '_>, inputs: &[Expr], actual: 
     caller && factory
 }
 
-// A leading key parameter can be independent of the repeated element.
-// Keep dependent bounds and non-contiguous uses in joint inference.
-fn independent_prefix(solver: &Solver<'_, '_, '_>, params: &[Type], component: usize) -> Option<usize> {
+// Separate the repeated element parameters from the prefix. In the
+// applicability phase only the formal constraints are available. When
+// reifying the array, include any distinct covariant lower bounds.
+fn varargs_prefix(
+    solver: &Solver<'_, '_, '_>, params: &[Type], component: usize, actual: Option<&[Type]>,
+) -> Option<(usize, Vec<Type>)> {
     let start = params.iter().rposition(|p| ivar(p) != Some(component)).map_or(0, |i| i + 1);
-    params[..start].iter().all(|p| proper(p) || ivar(p).is_some_and(|i| {
+    let mut bounds = Vec::new();
+    for (at, p) in params[..start].iter().enumerate() {
+        if proper(p) { continue; }
+        if matches!(p.direct_arguments(), [Type::Extends(t)] if ivar(t) == Some(component)) {
+            let Some(types) = actual else { continue };
+            let ty = types.get(at)?;
+            if *ty == Type::Null { continue; }
+            // A subclass can reorder or replace the formal type arguments.
+            let parent = solver.supertype(ty, &p.class_name()?)?;
+            // An unchecked raw conversion supplies no element constraint.
+            if parent.direct_arguments().is_empty() { continue; }
+            let [element] = parent.direct_arguments() else { return None };
+            let bound = match element {
+                Type::Extends(t) => (**t).clone(),
+                t => t.capture_upper_bound(),
+            };
+            if !matches!(bound, Type::Variable(..)) || !types.get(start..)?.contains(&bound) {
+                bounds.push(bound);
+            }
+            continue;
+        }
+        // A key parameter must be independent of the repeated element.
+        let i = ivar(p)?;
         let v = &solver.vars[i];
-        i != component && v.upper.iter().take(v.declared_upper_count).all(is_object)
-    })).then_some(start)
+        if i == component || !v.upper.iter().take(v.declared_upper_count).all(is_object) {
+            return None;
+        }
+    }
+    Some((start, bounds))
 }
 
 /// Invocation type inference for a generic method whose arguments all have
@@ -886,7 +913,7 @@ fn invocation(
         && !matches!(target, Some(Type::Array(c, _)) if !solver.assignable(&bound.erased(), &c.erased()))
         && let Some((ctx, inputs)) = sources
         && actual.len() == inputs.len()
-        && conflicting_factory(ctx, inputs, actual)
+        && conflicting_factory(ctx, inputs, actual, Vec::new())
     {
         values[i] = bound.clone();
     }
@@ -901,14 +928,14 @@ fn invocation(
                 && (matches!(context, CallContext::LocalInitializer)
                     || target.is_some_and(|t| matches!(t, Type::Object(_))
                         || matches!(t.direct_arguments(), [arg] if arg.unbounded_wildcard()))))
-        && let Some(first) = independent_prefix(&solver, &params[..params.len() - 1], i)
+        && let Some((first, prefix)) = varargs_prefix(&solver, &params[..params.len() - 1], i, Some(actual))
         && !matches!(values[i], Type::Variable(..))
         && solver.vars[i].declared_upper_count == 1
         && let Some(bound @ Type::Object(_)) = solver.vars[i].upper.first()
         && let Some((ctx, inputs)) = sources
         && inputs.len() == actual.len()
-        && (factory_with_caller_variable(ctx, &inputs[first..], &actual[first..])
-            || is_object(bound) && conflicting_factory(ctx, &inputs[first..], &actual[first..]))
+        && (prefix.is_empty() && factory_with_caller_variable(ctx, &inputs[first..], &actual[first..])
+            || is_object(bound) && conflicting_factory(ctx, &inputs[first..], &actual[first..], prefix))
     {
         if params.last() != Some(&result_type) || target.is_none_or(is_object) {
             values[i] = bound.clone();
@@ -5783,7 +5810,7 @@ impl<'e> Solver<'_, '_, 'e> {
                             // Resolving the factory independently can discard
                             // an interface bound from a competing overload.
                             && !method.competing_overload)
-                    && independent_prefix(&attempt, &params, i).is_some_and(|start| params.len() - start >= 2)
+                    && varargs_prefix(&attempt, &params, i, None).is_some_and(|(start, _)| params.len() - start >= 2)
                     && args.iter().all(|arg| !matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
                         || variable_branch(ctx, arg).is_some())
                     && attempt.vars[i].lower.iter().any(|t| matches!(t, Type::Variable(name, _)
