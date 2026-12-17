@@ -5636,3 +5636,31 @@ fn nested_varargs_cannot_add_an_array_dimension_for_an_interface_bound() {
         assert!(errors.contains("Rank.java:4:44: compiler.err.prob.found.req"), "{errors}");
     }
 }
+
+#[test]
+fn inherited_interface_constraints_apply_to_array_siblings() {
+    let source = r#"import java.util.Date;
+class Test {
+    static <X extends Date> X value() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b, T[] c) { return a; }
+    Object result() {
+        return choose(array(value()), new Integer[0], new String[0]);
+    }
+}"#;
+    let errors = compare_diagnostics("array-sibling-supertype", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"), "{errors}");
+    compare_plain_callback_error("array-sibling-supertype-plain", source);
+
+    let allowed = r#"package demo;
+class Main {
+    static <X extends Number> X value() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b, T[] c) { return a; }
+    public static void main(String[] args) {
+        Object result = choose(array(value()), new Integer[0], new String[0]);
+        System.out.println(result.getClass().getName());
+    }
+}"#;
+    assert_eq!(compare_program("array-sibling-compatible", allowed), b"[Ljava.io.Serializable;\n");
+}

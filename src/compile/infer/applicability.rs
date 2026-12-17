@@ -5675,6 +5675,34 @@ impl<'e> Solver<'_, '_, 'e> {
         None
     }
 
+    // For f(T[], T[], ...), the proper component bounds can imply a
+    // parameterized interface. A nested varargs call may still carry the
+    // speculative fixed-arity bound X <: U[]. When X extends a class, it
+    // can only contribute an element, so X must also satisfy that interface.
+    fn array_sibling_conflict(&self) -> Option<(usize, usize)> {
+        let lower = &self.vars[0].lower;
+        if lower.iter().filter(|t| proper(t)).nth(1).is_none() { return None; }
+        let candidate = self.candidate(0, &[])?;
+        let bounds = candidate.intersection_bounds().unwrap_or(std::slice::from_ref(&candidate));
+        for i in 1..self.vars.len() {
+            let input = &self.vars[i];
+            if input.declared_upper_count != 1 || !input.lower.is_empty() { continue; }
+            let Some(bound @ Type::Object(name)) = input.upper.first() else { continue };
+            let Some(component) = input.upper.iter().find_map(|t| {
+                let Type::Array(c, _) = t else { return None };
+                ivar(c).filter(|&j| lower.contains(c) && self.vars[j].upper.first().is_some_and(is_object))
+            }) else { continue };
+            if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+                && bounds.iter().any(|t| matches!(t, Type::Parameterized(n, _)
+                    if self.supertype(bound, n).is_some_and(|s| matches!(s, Type::Parameterized(..))
+                        && !self.assignable(&s, t))))
+            {
+                return Some((i, component));
+            }
+        }
+        None
+    }
+
     /// JLS 18.5.1 for the driver: the bounds of the first applicable arity, or why the last
     /// one fails. `None` when the arity cannot be expanded.
     pub(super) fn applicability(
@@ -5817,6 +5845,24 @@ impl<'e> Solver<'_, '_, 'e> {
                 rejection = Rejection {
                     reason: attempt.failure_message(),
                     plain: attempt.plain_reference_bounds(i, None, &params, actual),
+                    unsolvable: true,
+                };
+                continue;
+            }
+            if !expand && self.vars.len() == 1 && attempt.vars.len() > 2
+                && params.iter().all(|p| matches!(p, Type::Array(c, _) if ivar(c) == Some(0)))
+                && let Some((i, component)) = attempt.array_sibling_conflict()
+            {
+                // Report the element bounds in incorporation order, replacing
+                // the provisional array bound with X <: U <: T.
+                let input = &mut attempt.vars[i];
+                let bound = input.upper.first()?.clone();
+                input.upper = vec![inference(component), object(), bound, inference(0)].into();
+                input.declared_upper_count = 0;
+                attempt.failure = Some((i, Bound::Upper, Bound::Upper));
+                rejection = Rejection {
+                    reason: attempt.failure_message(),
+                    plain: attempt.plain_reference_bounds(i, None, &params, None),
                     unsolvable: true,
                 };
                 continue;
