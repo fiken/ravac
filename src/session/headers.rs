@@ -68,6 +68,7 @@ impl<'s> Headers<'s> {
             draw_diagnostics,
             duplicates,
             defer_allowed,
+            cache_tokens,
             ..
         } = *session;
         let release = binary.source_level;
@@ -99,12 +100,13 @@ impl<'s> Headers<'s> {
             && options::env().defer;
         let imported = std::sync::Mutex::new(HashSet::default());
         let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
-            let mut source = syntax::Source::with_doc_comments(
+            let mut source = syntax::Source::for_round(
                 &texts[i],
                 release,
                 compiler_release,
                 &names,
                 doc_comments,
+                cache_tokens,
             )
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
             source.implicit_str = implicit_str;

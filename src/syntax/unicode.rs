@@ -2,6 +2,7 @@ use super::Result;
 
 pub(crate) struct Translated {
     pub text: String,
+    pub(super) token_spans: std::sync::OnceLock<Box<[(u16, u16)]>>,
     pub surrogates: std::collections::BTreeMap<usize, u16>,
     /// Byte offsets of the first invalid digit of each broken Unicode escape, which javac's
     /// `UnicodeReader` reports and skips.
@@ -321,6 +322,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
     if !source.contains("\\u") {
         return Ok(Translated {
             text: source,
+            token_spans: Default::default(),
             index: Default::default(),
             original: None,
             surrogates: Default::default(),
@@ -397,6 +399,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
         text,
         surrogates,
         broken_escapes,
+        token_spans: Default::default(),
         index: Default::default(),
         original: Some((source, escapes)),
     })

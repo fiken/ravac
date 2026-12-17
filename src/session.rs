@@ -352,6 +352,8 @@ pub struct Session<'a> {
     pub source_requests: &'a Cell<Vec<bool>>,
     /// Input count before the latest batch of implicit sources was added.
     pub previous_inputs: usize,
+    /// Multiple source discovery rounds have already occurred.
+    pub cache_tokens: bool,
     pub inputs: &'a [PathBuf],
     pub texts: &'a [Translated],
     pub binary: &'a Libraries,

@@ -197,6 +197,41 @@ impl<'a> Source<'a> {
         Self::with_doc_comments(translated, release, release, names, None)
     }
 
+    /// Only source-path restarts revisit the same input often enough to
+    /// justify keeping token spans. They reuse the same source and compiler
+    /// levels. Never cache tokens backed by rewritten identifiers or errors.
+    pub fn for_round(
+        translated: &'a unicode::Translated,
+        release: u8,
+        compiler_release: u8,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+        doc_comments: Option<bool>,
+        cache_tokens: bool,
+    ) -> Result<Self> {
+        if !cache_tokens || doc_comments.is_some() || translated.text.len() > u16::MAX as usize {
+            return Self::with_doc_comments(translated, release, compiler_release, names, doc_comments);
+        }
+        if let Some(spans) = translated.token_spans.get() {
+            let mut source = Self::untokenized(translated, release, compiler_release);
+            source.words.list().extend(spans.iter().map(|&(lo, hi)| {
+                (lo as usize, &translated.text[lo as usize..hi as usize])
+            }));
+            return Ok(source);
+        }
+        let source = Self::with_doc_comments(translated, release, compiler_release, names, None)?;
+        if source.token_ends.is_empty()
+            && source.lexical_errors.is_empty()
+            && source.deprecated_docs.is_empty()
+            && source.words.iter().all(|&(at, word)| source.text.get(at..at + word.len()) == Some(word))
+        {
+            let spans = source.words.iter()
+                .map(|&(at, word)| (at as u16, (at + word.len()) as u16))
+                .collect();
+            let _ = translated.token_spans.set(spans);
+        }
+        Ok(source)
+    }
+
     pub fn with_doc_comments(
         translated: &'a unicode::Translated,
         release: u8,
@@ -832,5 +867,26 @@ pub enum ParseFailure {
 impl From<String> for ParseFailure {
     fn from(message: String) -> Self {
         Self::Message(message)
+    }
+}
+
+#[test]
+fn repeated_source_discovery_reuses_only_unmodified_token_spans() {
+    let names = Default::default();
+    let text = unicode::translate("/** Doc */ class Sør { double π = .25; }".into()).unwrap();
+    let first = Source::for_round(&text, 25, 25, &names, None, false).unwrap();
+    assert!(text.token_spans.get().is_none());
+    for _ in 0..2 {
+        let next = Source::for_round(&text, 25, 25, &names, None, true).unwrap();
+        assert!(text.token_spans.get().is_some());
+        assert_eq!(first.words.as_slice(), next.words.as_slice());
+    }
+    let docs = Source::for_round(&text, 25, 25, &names, Some(true), true).unwrap();
+    assert_eq!(docs.doc_comments.len(), 1);
+
+    for source in ["class A { /*", "class A { int a\\u0000b; }", "/** @deprecated */ class A {}"] {
+        let text = unicode::translate(source.into()).unwrap();
+        Source::for_round(&text, 21, 21, &names, None, true).unwrap();
+        assert!(text.token_spans.get().is_none(), "{source}");
     }
 }

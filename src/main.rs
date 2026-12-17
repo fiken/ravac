@@ -1219,6 +1219,7 @@ fn compile_inputs(
     let source_requests = std::cell::Cell::new(Vec::new());
     let mut scanned_files = 0;
     let mut previous_inputs = 0;
+    let mut cache_tokens = false;
     let mut source_names = crate::hash::HashSet::default();
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
@@ -1245,6 +1246,7 @@ fn compile_inputs(
             let session = session::Session {
                 source_requests: &source_requests,
                 previous_inputs,
+                cache_tokens,
                 inputs: &inputs,
                 texts: &texts,
                 binary: &libraries,
@@ -1347,6 +1349,8 @@ fn compile_inputs(
             };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
+        // The typical single discovery round has no further use for tokens.
+        cache_tokens = previous_inputs != 0;
         previous_inputs = inputs.len();
         while !pending.is_empty() {
             let first_new = inputs.len();
