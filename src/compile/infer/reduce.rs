@@ -2,6 +2,13 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LiftSite {
+    Argument,
+    Result,
+    ArgumentTarget,
+}
+
 #[derive(Clone)]
 pub(super) struct Deferred<'e> {
     pub(super) expr: &'e Expr,
@@ -517,16 +524,16 @@ impl<'e> Solver<'_, '_, 'e> {
         arg: &'e Expr,
         f: &Type,
     ) -> Option<Option<Type>> {
-        self.lifted_input(ctx, arg, f, false)
+        self.lifted_input(ctx, arg, f, LiftSite::Argument)
     }
 
     pub(super) fn result_operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         if poly(arg) { return self.operand(ctx, arg, f); }
-        self.lifted_input(ctx, arg, f, true).map(drop)
+        self.lifted_input(ctx, arg, f, LiftSite::Result).map(drop)
     }
 
-    fn lifted_input(
-        &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, result_operand: bool,
+    pub(super) fn lifted_input(
+        &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, site: LiftSite,
     ) -> Option<Option<Type>> {
         if self.applicability_only && self.deferred_callback_branch(ctx, arg, f) {
             self.defer(arg, f);
@@ -567,7 +574,7 @@ impl<'e> Solver<'_, '_, 'e> {
             // A result expression can be the first constraint on the
             // enclosing variable. A class-bounded factory cannot supply
             // the entire array, even before that variable is resolved.
-            let array_result = result_operand && ivar(f).is_some_and(|i| {
+            let array_result = site == LiftSite::Result && ivar(f).is_some_and(|i| {
                 let v = &self.vars[i];
                 v.upper.iter().all(|t| is_object(t)
                     || matches!(t, Type::Array(c, _) if proper(c))
@@ -581,14 +588,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 v.eq.iter().any(|bound| matches!(bound, Type::Object(_))
                     || matches!(bound, Type::Intersection(_)) && proper(bound))
                     // Array siblings may still contain inference variables.
-                    // A nullary factory with a plain class bound contributes
-                    // an element. Inherited generic bounds such as Comparable<X>
-                    // still need joint inference with the other components.
-                    // For an interface bound, a sibling that is still open
-                    // or already widened to Object needs joint inference.
-                    || applicability::plain_array_factory(ctx, arg,
-                        v.lower.iter().all(|t| !is_object(t) && (proper(t)
-                            || ivar(t).is_some_and(|j| self.vars[j].lower.iter().any(proper)))))
+                    || applicability::plain_array_factory(ctx, arg, self, i, site)
             } else {
                 false
             };

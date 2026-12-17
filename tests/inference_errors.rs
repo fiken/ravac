@@ -5664,3 +5664,42 @@ class Main {
 }"#;
     assert_eq!(compare_program("array-sibling-compatible", allowed), b"[Ljava.io.Serializable;\n");
 }
+
+#[test]
+fn array_factory_uses_sibling_component_after_applicability() {
+    let source = r#"import java.util.Date;
+class Test {
+    static <X extends Date> X value() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b, T[] c) { return a; }
+    Object result() {
+        return choose(array(value()), new Integer[0], new Number[0]);
+    }
+}"#;
+    let errors = compare_diagnostics("array-sibling-class", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds"), "{errors}");
+    compare_plain_callback_error("array-sibling-class-plain", source);
+
+    let allowed = r#"package demo;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.Date;
+class Main {
+    static <X extends Date> X date() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] choose(T[] a, T[] b, T[] c) { return a; }
+    public static void main(String[] args) {
+        Object first = choose(array(date()), new File[0], new String[0]);
+        Object second = choose(array(date()), new Path[0], new File[0]);
+        Object third = choose(array(date()), new Date[0], new java.sql.Date[0]);
+        ((Object[]) first)[0] = "text";
+        ((Object[]) second)[0] = 1;
+        ((Object[]) third)[0] = new Date();
+        for (Object row : new Object[] {first, second, third}) {
+            System.out.println(row.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(compare_program("array-sibling-target", allowed),
+        b"[Ljava.io.Serializable;\n[Ljava.lang.Comparable;\n[Ljava.util.Date;\n");
+}

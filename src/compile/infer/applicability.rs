@@ -4123,11 +4123,21 @@ fn boxed_array_target(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> Optio
 
 // A class-bounded factory cannot supply the whole array for <T> T[] f(T...).
 // A bound on T itself may change the component independently of the caller.
-pub(super) fn plain_array_factory(ctx: &Context<'_, '_>, arg: &Expr, allow_interface: bool) -> bool {
+pub(super) fn plain_array_factory(
+    ctx: &Context<'_, '_>, arg: &Expr, outer: &Solver<'_, '_, '_>, i: usize, site: LiftSite,
+) -> bool {
+    let component = &outer.vars[i];
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let [input] = args.as_slice() else { return false };
     let Some(nested) = single_variable_factory(ctx, input) else { return false };
-    if !nested.vars[0].upper.iter().all(|b| nested.generic_supertypes(b).is_empty()) {
+    // During applicability the inherited type arguments can still
+    // conflict with a sibling. Once the other arguments have supplied
+    // a component target, use it for the array unless the input is raw.
+    let joined = site == LiftSite::ArgumentTarget
+        && component.lower.iter().filter(|t| proper(t)).nth(1).is_some();
+    if !nested.vars[0].upper.iter().all(|b| nested.generic_supertypes(b).is_empty()
+        || joined && matches!(b, Type::Object(n) if ctx.classes.get(n).is_ok_and(|c|
+            !c.signature.as_deref().is_some_and(|s| s.starts_with('<'))))) {
         return false;
     }
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
@@ -4135,6 +4145,10 @@ pub(super) fn plain_array_factory(ctx: &Context<'_, '_>, arg: &Expr, allow_inter
     if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS == 0 { return false; }
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    // An interface bound still needs joint inference with any sibling
+    // that is open or has already widened to Object.
+    let allow_interface = component.lower.iter().all(|t| !is_object(t) && (proper(t)
+        || ivar(t).is_some_and(|j| outer.vars[j].lower.iter().any(proper))));
     solver.vars.len() == 1 && solver.vars[0].upper.len() == 1
         && solver.vars[0].upper.iter().all(|b| is_object(b) || allow_interface && matches!(b, Type::Object(n)
             if ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE != 0)))
@@ -5096,7 +5110,7 @@ pub(super) fn argument_target_uncached(
         if ctx.pertinent_reference_branch(arg) {
             solver.branch_operands(ctx, arg, &f)?;
         } else {
-            lifted = solver.lifted_argument(ctx, arg, &f)?;
+            lifted = solver.lifted_input(ctx, arg, &f, LiftSite::ArgumentTarget)?;
         }
     }
     let lifted_end = solver.vars.len();
@@ -5693,9 +5707,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 ivar(c).filter(|&j| lower.contains(c) && self.vars[j].upper.first().is_some_and(is_object))
             }) else { continue };
             if self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
-                && bounds.iter().any(|t| matches!(t, Type::Parameterized(n, _)
-                    if self.supertype(bound, n).is_some_and(|s| matches!(s, Type::Parameterized(..))
-                        && !self.assignable(&s, t))))
+                && (types::glb(self.classes, vec![bound.clone(), candidate.clone()]).non_error().is_none()
+                    || bounds.iter().any(|t| matches!(t, Type::Parameterized(n, _)
+                        if self.supertype(bound, n).is_some_and(|s| matches!(s, Type::Parameterized(..))
+                            && !self.assignable(&s, t)))))
             {
                 return Some((i, component));
             }
