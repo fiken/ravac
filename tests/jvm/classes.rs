@@ -2649,3 +2649,58 @@ fn pruned_assertions_preserve_default_serial_version_uids() {
         assert_eq!(result.stdout, b"42\n7\ntick\nlive\n");
     }
 }
+
+#[test]
+fn nested_abstract_subclass_preserves_the_serialized_bridge_signature() {
+    let src = r#"package demo;
+        import java.io.*;
+        interface Source<T> { Object value(T key); }
+        abstract class Base implements Source<String>, Serializable {
+            public abstract String value(String key);
+            static abstract class Child extends Base {}
+        }
+        abstract class Late {
+            public abstract String value(String key);
+            static abstract class Child extends Late implements Source<String> {}
+        }
+        abstract class Specialized<T> implements Source<T> {
+            public abstract String value(String key);
+            static abstract class Child extends Specialized<String> {}
+        }
+        class Leaf extends Base.Child {
+            public String value(String key) { return key; }
+        }
+        class Main {
+            public static void main(String[] args) throws Exception {
+                Class<?> c = Base.Child.class;
+                System.out.println(ObjectStreamClass.lookup(c).getSerialVersionUID());
+                System.out.println(c.getDeclaredMethod("value", Object.class).isBridge());
+                System.out.println(Late.Child.class.getDeclaredMethods().length);
+                System.out.println(Specialized.Child.class.getDeclaredMethods().length);
+                Source<String> source = new Leaf();
+                System.out.println(source.value("ok"));
+            }
+        }
+    "#;
+    assert!(compare_program("nested-abstract-bridge", src).ends_with(b"true\n0\n0\nok\n"));
+}
+
+#[test]
+fn nested_class_bridges_the_parent_override_of_a_covariant_default() {
+    let src = r#"package demo;
+        interface Root { Object value(); }
+        interface Source extends Root { default String value() { return "default"; } }
+        class Base implements Source {
+            public String value() { return "base"; }
+            static class Child extends Base {}
+        }
+        class Main {
+            public static void main(String[] args) throws Exception {
+                System.out.println(Base.Child.class.getDeclaredMethod("value").isBridge());
+                Root source = new Base.Child();
+                System.out.println(source.value());
+            }
+        }
+    "#;
+    assert_eq!(compare_program("nested-default-bridge", src), b"true\nbase\n");
+}

@@ -1068,16 +1068,18 @@ pub(super) fn check_implementations<'a>(
                     package(&class.name) == package(&owner.name)
                 })
                 && let Some((declaring, target)) =
-                    inherited_implementation(class, &receiver, owner, required, supers, classes)
+                    inherited_implementation(class, &receiver, owner, required, supers, classes)?
             {
-                if let Some(problem) = clashes::inherited_override_problem(
-                    classes,
-                    &receiver,
-                    class.hierarchy_sites.as_ref().map(|s| s.declaration),
-                    (declaring, target),
-                    (owner, required),
-                    raw,
-                ) {
+                if target.flags & ABSTRACT == 0
+                    && let Some(problem) = clashes::inherited_override_problem(
+                        classes,
+                        &receiver,
+                        class.hierarchy_sites.as_ref().map(|s| s.declaration),
+                        (declaring, target),
+                        (owner, required),
+                        raw,
+                    )
+                {
                     return Ok(Implementations::Invalid(problem));
                 }
                 let parent = supers[0];
@@ -1343,6 +1345,7 @@ fn interface_candidate(
     }
     if let Some(&(c, m)) = candidates.iter().find(|(c, _)| c.flags & INTERFACE == 0) {
         return Ok(m.flags & ABSTRACT == 0
+            && !pending_bridge(class, c, m, required)
             && clashes::adapted_return(classes, &receiver, c, m, owner, required));
     }
     candidates.reverse();
@@ -1367,7 +1370,7 @@ fn inherited_implementation<'a>(
     required: &Method,
     supers: &[&'a Class],
     classes: &Classes<'_>,
-) -> Option<(&'a Class, &'a Method)> {
+) -> Result<Option<(&'a Class, &'a Method)>> {
     let mut same_package = true;
     for &parent in supers {
         same_package &= package(&class.name) == package(&parent.name);
@@ -1382,8 +1385,22 @@ fn inherited_implementation<'a>(
             {
                 continue;
             }
-            if candidate.flags & ABSTRACT == 0 {
-                return Some((parent, candidate));
+            // A nested abstract subclass also gets the bridge its enclosing
+            // superclass will generate for an abstract override.
+            if candidate.flags & ABSTRACT == 0
+                || class.flags & ABSTRACT != 0
+                    && pending_bridge(class, parent, candidate, required)
+                    && classes.is_subtype(&parent.name, &owner.name)?
+                    && clashes::adapted_return(
+                        classes,
+                        &types::instance_type(classes, parent)?,
+                        parent,
+                        candidate,
+                        owner,
+                        required,
+                    )
+            {
+                return Ok(Some((parent, candidate)));
             }
             abstract_here = true;
         }
@@ -1391,7 +1408,7 @@ fn inherited_implementation<'a>(
             break;
         }
     }
-    None
+    Ok(None)
 }
 
 /// javac's `TransTypes` translates a class nested in its superclass before it adds the
@@ -1644,7 +1661,8 @@ fn bridge(
         let member = pool.interface_method(&class.name, &target.name, &target.descriptor());
         code.invoke_interface(member, target.parameter_slots() as usize, delta)?;
     } else {
-        let (owner, opcode) = if inherited {
+        // An abstract target needs virtual dispatch to the concrete subclass.
+        let (owner, opcode) = if inherited && target.flags & ABSTRACT == 0 {
             (class.parent.as_deref().unwrap(), 0xb7)
         } else {
             (class.name.as_str(), 0xb6)
