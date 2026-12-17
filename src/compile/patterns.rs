@@ -709,9 +709,7 @@ impl<'a> Context<'a, '_> {
         if bound {
             // An enclosing merged switch bound the record.
         } else if mismatch.is_none() && case_selector.is_some() {
-            if !types::assignable(self.classes, &source.erased(), &target.erased())? {
-                self.checkcast(target)?;
-            }
+            self.cast_case_selector(source, target)?;
             self.code.store(slot, target)?;
             self.bind_wide_record(slot, target);
         } else if mismatch.is_none() {

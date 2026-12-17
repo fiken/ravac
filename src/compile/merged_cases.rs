@@ -532,9 +532,7 @@ impl Context<'_, '_> {
                         .hoisted_slot(hoisting::record_key(record))
                         .ok_or("merged case without a hoisted slot")?;
                     self.code.load(slot, selector)?;
-                    if !types::assignable(self.classes, &selector.erased(), &ty)? {
-                        self.checkcast(&ty)?;
-                    }
+                    self.cast_case_selector(selector, &ty)?;
                     self.bind_merged(target, &ty)?;
                     bound = true;
                 }

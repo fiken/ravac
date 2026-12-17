@@ -3013,3 +3013,42 @@ class Main {
 "#;
     assert_eq!(compare_program("merged-record-cleanup", source), b"integer 7 1\n");
 }
+
+#[test]
+fn concrete_record_selectors_use_the_target_release_type() {
+    let w = Workspace::new("record-selector-release");
+    let source = r#"package demo;
+class Main {
+    static int reads;
+    record Row(Object key, Object value) {
+        public Object value() {
+            if (++reads > 8) throw new AssertionError("repeated match");
+            return value;
+        }
+    }
+    static int choose(Row row) {
+        return switch (row) {
+            case Row(String k, Integer v) -> 1;
+            case Row(Object k, Integer v) -> 2;
+            case Row(Object k, Object v) -> 3;
+        };
+    }
+    public static void main(String[] args) {
+        System.out.println(choose(new Row("s", 7)));
+        System.out.println(choose(new Row(null, 7)));
+        System.out.println(choose(new Row(null, "s")));
+    }
+}"#;
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&w.0).args(["--release", "21", "-d", out, "Main.java"]));
+        w.0.join(out)
+    };
+    let ours = compile(ravac(), "ours");
+    assert_eq!(execute(&ours).stdout, b"1\n2\n3\n");
+    // javac 21 repeatedly selects the second case for the last input.
+    if javac_major() >= 23 {
+        let reference = compile(jdk("javac"), "reference");
+        assert_eq!(instructions(&ours, "demo.Main"), instructions(&reference, "demo.Main"));
+    }
+}

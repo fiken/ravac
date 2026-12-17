@@ -53,6 +53,11 @@ def minimum_level(suite):
     return int(m.group(2)) if m.group(1) == "1" else int(m.group(1))
 
 
+# javac 21 loops when a null record component selects the last nested
+# case and a later component fails. Compare the corrected translation
+# on JDK 25 while still targeting class files for Java 21.
+NULL_RECORD_CASES = {"RecordPatternTest.testRecPatExhaust010", "RecordPatternTest.testRecPatExhaust015"}
+
 RAW = []
 
 
@@ -62,6 +67,8 @@ def plan(case):
     preview = level > 25 or (level > 21 and any("EnablePreviews" in o or "enable-preview" in o for o in case["options"]))
     jdk = 21 if level <= 21 else 25
     flags = ["--release", str(jdk)] + (["--enable-preview"] if preview else []) + RAW
+    if case.get("id") in NULL_RECORD_CASES:
+        jdk = 25
     names = case["files"][0::2]
     first = names[0]
     main = first[:-5].replace("/", ".") if first.endswith(".java") else None

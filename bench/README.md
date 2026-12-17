@@ -120,6 +120,8 @@ python3 bench/ecj/groups.py work/ecj-results/r1         # group failures by caus
 python3 bench/ecj/ecj.py show --output work/ecj-results/r1 'GenericTypeTest.test0010'
 ```
 
+Two Java 21 cases, `RecordPatternTest.testRecPatExhaust010` and `RecordPatternTest.testRecPatExhaust015`, use JDK 25 with `--release 21` for both compilers. The code javac 21 generates can loop when the first record component is null and a later pattern fails. The Cargo pattern tests run that input on Java 21 as well.
+
 A case passes when ravac and javac accept the same code, print the same diagnostics, and produce the same bytecode apart from constant pool order. Programs that can run must also print the same output. `run` fails if a case in `ecj/passed.txt` no longer passes.
 
 ### Cargo tests

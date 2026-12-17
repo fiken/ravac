@@ -2374,15 +2374,7 @@ impl Context<'_, '_> {
                 }
             } else {
                 self.code.load(slot, selector)?;
-                let selector =
-                    if self.classes.compiler_level >= 23 && self.classes.target_level < 23 {
-                        Type::Object("java/lang/Object".into())
-                    } else {
-                        selector.erased()
-                    };
-                if !types::assignable(self.classes, &selector, &ty.erased())? {
-                    self.checkcast(&ty)?;
-                }
+                self.cast_case_selector(selector, &ty)?;
             }
             // An enclosing binary or conditional expression declares the binding.
             let key = group.labels.iter().find_map(|label| match label {
@@ -2596,6 +2588,20 @@ impl Context<'_, '_> {
         let body = vec![self.code.jump(0xa7, 0)];
         let taken = std::mem::replace(&mut self.finals, branch.taken);
         Ok((body, branch.jumps, taken))
+    }
+
+    /// When targeting older class files javac uses Object as the
+    /// typeSwitch selector, even for a switch on a concrete record.
+    pub(super) fn cast_case_selector(&mut self, selector: &Type, target: &Type) -> Result<()> {
+        let source = if self.classes.compiler_level >= 23 && self.classes.target_level < 23 {
+            Type::Object("java/lang/Object".into())
+        } else {
+            selector.erased()
+        };
+        if !types::assignable(self.classes, &source, &target.erased())? {
+            self.checkcast(target)?;
+        }
+        Ok(())
     }
 
     /// javac's `Attr`: a switch over an int-convertible or enum selector without patterns or `case
