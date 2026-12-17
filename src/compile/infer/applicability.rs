@@ -4666,12 +4666,11 @@ fn shared_array_component(c: &Type) -> bool {
     matches!(c, Type::Object(_) | Type::Parameterized(..) | Type::Member(..)) && !c.contains_variable(&|_| true)
 }
 
-// In Box<T[]> join(T[], T[]), a fresh recursive result on one arm
-// can fix the runtime component of both arguments to the wildcard
-// bound. Only apply that constraint after overload selection.
+// A pair of fresh array factories can use the same wildcard target
+// after overload selection in both join(T, T) and join(T[], T[]).
 pub(in crate::compile) fn shared_array_target(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
-    args: &[Expr], target: Option<&Type>,
+    args: &[Expr], target: Option<&Type>, overloaded: bool,
 ) -> Option<(Type, bool)> {
     let [first, last] = args else { return None };
     if method.flags & VARARGS != 0 || !method.generic() || method.fixed_parameters { return None; }
@@ -4691,7 +4690,13 @@ pub(in crate::compile) fn shared_array_target(
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let [a, b] = sig.params.as_slice() else { return None };
-    let (i, 1) = array_variable(a)? else { return None };
+    let (i, rank @ 0..=1) = array_variable(a)? else { return None };
+    // A recursive key fixes the component only for an array formal.
+    // With plain T the solver may instead infer an intersection
+    // requiring a cast of the first array.
+    // An array overload can impose stricter bounds. Retargeting the
+    // fallback T parameters would hide a conflict in that overload.
+    if rank == 0 && (recursive || overloaded) { return None; }
     (a == b && solver.vars[i].upper.iter().all(is_object)
         && sig.result.direct_arguments() == std::slice::from_ref(a)
         && sig.result.declared_name() == t.declared_name())

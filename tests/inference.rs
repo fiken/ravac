@@ -13784,3 +13784,56 @@ class Main {
         b"true\ntrue\ntrue\ntrue\ncast\n".repeat(2)
     );
 }
+
+#[test]
+fn shared_type_argument_keeps_the_array_bound_unless_a_recursive_key_constrains_it() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class A {}
+    interface I {}
+    static <X extends A & Comparable<X>> X key() { return null; }
+    static <X extends I> X i() { return null; }
+    static <X extends List<?>> X list() { return null; }
+    static <X extends List<Number>> X numbers() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... v) { return v; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends ArrayList<? extends Number>[]> v =
+            join(arr(new LinkedList<String>()),flag ? arr(list()) : arr(numbers()));
+        System.out.println(v.a().getClass() == ArrayList[].class && v.b().getClass() == ArrayList[].class);
+        try {
+            Box<? extends java.io.Serializable[]> w =
+                join(arr(new A()),flag ? arr(key()) : arr(i()));
+            throw new AssertionError(w);
+        } catch (ClassCastException ok) { System.out.println("cast"); }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("shared-type-array-bound", source),
+        b"true\ncast\ntrue\ncast\n"
+    );
+}
+
+#[test]
+fn shared_array_target_cannot_hide_an_overload_bound_conflict() {
+    let workspace = Workspace::new("shared-array-overload-bound");
+    let source = workspace.0.join("Bad.java");
+    std::fs::write(&source, r#"class Bad {
+    static <T> T id(T x) { return x; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... v) { return v; }
+    record Box<T>() {}
+    static <T> Box<T> opt(T a,T b) { return new Box<>(); }
+    static <T extends Number> Box<T[]> opt(T[] a,T[] b) { return new Box<>(); }
+    static void test(boolean flag) {
+        Box<? extends String[]> v = opt(arr(id(null)),flag ? arr(id(null)) : arr(id(null)));
+    }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.prob.found.req"));
+    }
+}

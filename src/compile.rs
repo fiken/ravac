@@ -4808,6 +4808,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe
             .call_parens
             .push(self.call_parens.last().copied().flatten().or(offset));
+        let overloaded = candidates.len() > 1;
         let base = candidates.as_ptr();
         let call = probe.select(
             owner,
@@ -4866,7 +4867,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target);
+        let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target, overloaded);
         let shared_component = if let Some((array, recursive)) = shared {
             params.fill(array);
             recursive
