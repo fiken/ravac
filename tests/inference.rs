@@ -13216,3 +13216,53 @@ class Main {
         b"number\nnumber\nnumber\n"
     );
 }
+
+#[test]
+fn independent_array_arguments_keep_their_components_with_unrelated_parameters() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(Object first, Object second) {}
+    static <T> Box<T> pair(T a, T b, int n) { return new Box<>(a, b); }
+    static <T> T id(T x) { return x; }
+    static <T> Box<T> two(T a, T b) { return new Box<>(a, b); }
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    public static void main(String[] args) {
+        Box<?> x = pair(dep(1), dep("s"), args.length == 0 ? 1 : 0);
+        System.out.println(x.first().getClass().getName());
+        System.out.println(x.second().getClass().getName());
+        Box<?> y = pair(dep(1), new Runnable[0], 1);
+        System.out.println(y.first().getClass().getName());
+        Box<? extends Object[]> z = two(dep(1), dep("s"));
+        System.out.println(z.first().getClass().getName());
+        Box<?> wrapped = two(dep(1), id(dep("hi")));
+        System.out.println(((String[]) wrapped.second()).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("independent-array-arguments", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.String;\n[Ljava.lang.Integer;\n[Ljava.lang.Integer;\n[Ljava.lang.String;\n"
+    );
+}
+
+#[test]
+fn wildcard_list_arguments_keep_their_nested_array_targets() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    record Box<T>(Object value) {}
+    @SafeVarargs static <K,V extends K> V[] dep(K key, V... values) { return values; }
+    static <T> Box<T> pair(T a, List<? extends T> b) { return new Box<>(b.get(0)); }
+    static <T> String read(T a, List<? extends T> b, int n) {
+        return ((String[]) b.get(0)).getClass().getName();
+    }
+    public static void main(String[] args) {
+        Box<?> x = pair(dep(1), Collections.singletonList(dep("hi")));
+        System.out.println(((String[]) x.value()).getClass().getName());
+        System.out.println(read(dep(1), Collections.singletonList(dep("hi")), 1));
+    }
+}"#;
+    assert_eq!(
+        compare_program("wildcard-list-array-arguments", source),
+        b"[Ljava.lang.String;\n[Ljava.lang.String;\n"
+    );
+}

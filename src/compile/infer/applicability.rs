@@ -4529,6 +4529,21 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, input_kind: ArrayIn
             matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
 }
 
+// In f(T, int, T) the int is independent of both array arguments.
+// A later poly call (even id(array(...))) may still require a joint
+// solution. Only split off factories that can infer their own component.
+fn shared_array_arguments(
+    ctx: &Context<'_, '_>, params: &[Type], param: &Type, index: usize, args: &[Expr],
+) -> bool {
+    matches!(args[0], Expr::Call(..))
+        && params.iter().filter(|p| *p == param).nth(1).is_some()
+        && params.iter().all(|p| p == param || proper(p))
+        && params[index + 1..].iter().zip(&args[1..]).all(|(p, arg)| {
+            p != param || standalone_sibling(arg)
+                || dependent_array_input(ctx, arg).is_some_and(|key| independent_key(ctx, key))
+        })
+}
+
 // In f(V v, K k) and f(V v, K... rest) with V extends K, the sibling
 // supplies a lower bound for K. Other parameters such as List<K> can
 // fix K by equality unless the corresponding argument is null.
@@ -4766,14 +4781,18 @@ pub(super) fn argument_target_uncached(
         }
     }
     // For f(T, T) or f(T...), each argument supplies a lower bound.
+    // Extra fixed parameters like int in f(T, int, T) leave T free,
+    // as does a target Box<?> or Box<? extends Object[]> for Box<T>.
     // A sibling Runnable[] must not become the component target of an
     // independent Integer[] factory before the two bounds are joined.
     // A formal such as List<? extends T> also adds only a lower
     // bound, whereas List<T> can constrain T by equality.
     if total > 1 && total >= params.len() - usize::from(expanded)
         && let Some(v) = ivar(&f)
+        && let independent = (!varargs && shared_array_arguments(ctx, &params, &f, index, args))
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
-            || array_pair() && outer_target.is_some_and(accepts_arrays)
+            || (array_pair() || independent && result_type.direct_arguments() == std::slice::from_ref(&f))
+                && outer_target.is_some_and(accepts_arrays)
                 && dependent_array_input(ctx, arg).is_some_and(|input|
                     index == 0 || independent_key(ctx, input))
             // Box<?, A> leaves the first variable free. A lower-bounded
@@ -4794,7 +4813,7 @@ pub(super) fn argument_target_uncached(
                     && result_type.direct_arguments().iter().zip(t.direct_arguments())
                         .all(|(var, a)| var != bound || *a == Type::Wildcard)
             }))
-        && params[..params.len() - usize::from(expanded)].iter().enumerate().all(|(j, p)| {
+        && (independent || params[..params.len() - usize::from(expanded)].iter().enumerate().all(|(j, p)| {
             *p == f || expanded && ivar(p).is_some_and(|i| solver.vars[i].upper.iter().all(is_object))
                 || matches!(p, Type::Parameterized(_, xs)
                 if matches!(xs.as_slice(), [Type::Extends(t)] if **t == f))
@@ -4802,7 +4821,7 @@ pub(super) fn argument_target_uncached(
                 && (j < index || specificity::all_results(&args[j - index], &mut |a| {
                     !poly(a) || matches!(a, Expr::Lambda(l) if l.params.is_empty())
                 }))
-        })
+        }))
         && (!expanded || component.as_ref() == Some(&f))
         // Null siblings alone cannot constrain the array. Avoid walking
         // each suffix of a forwarding chain such as pick(pick(x, null),
