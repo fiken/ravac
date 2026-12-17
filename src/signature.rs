@@ -118,17 +118,20 @@ pub(crate) fn bound<'a>(rest: &mut &'a str) -> Option<&'a str> {
 
 type Formals<'a> = (Vec<(&'a str, Vec<&'a str>)>, &'a str);
 pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
-    let mut rest = signature.strip_prefix('<')?;
+    if signature.as_bytes().first() != Some(&b'<') {
+        return None;
+    }
+    let mut rest = &signature[1..];
     let mut parameters = vec![];
-    while !rest.starts_with('>') {
+    while rest.as_bytes().first() != Some(&b'>') {
         let (name, tail) = rest.split_once(':')?;
         rest = tail;
-        let mut bounds = vec![];
-        if !rest.starts_with(':') {
+        let mut bounds = Vec::with_capacity(1);
+        if rest.as_bytes().first() != Some(&b':') {
             bounds.push(bound(&mut rest)?);
         }
-        while let Some(tail) = rest.strip_prefix(':') {
-            rest = tail;
+        while rest.as_bytes().first() == Some(&b':') {
+            rest = &rest[1..];
             bounds.push(bound(&mut rest)?);
         }
         parameters.push((name, bounds));

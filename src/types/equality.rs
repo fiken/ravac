@@ -151,6 +151,8 @@ pub(crate) fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
                 .get(name)
                 .ok()
                 .and_then(|class| class.signature.as_deref())
+                // Only immediate extends arguments use this declaration's bounds.
+                .filter(|_| args.iter().any(|arg| matches!(arg, Type::Extends(_))))
                 .and_then(formals)
                 .map(|(parameters, _)| parameters)
                 .unwrap_or_default();
