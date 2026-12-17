@@ -14851,3 +14851,34 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("retry-varargs-after-conflict", &source), b"1 2\n");
 }
+
+#[test]
+fn a_nested_varargs_choice_can_make_the_outer_call_fixed_arity() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> choose(T first, T... rest) {
+        System.out.print("V");
+        return new Box<>(first);
+    }
+    static <T> Box<T> choose(Box<T> box, T value) {
+        System.out.print("F");
+        return box;
+    }
+    static <T> Box<T> choose(Box<T> box, Box<?>... rest) {
+        System.out.print("B");
+        return box;
+    }
+    static Object test(boolean flag) {
+        Box<Integer> n = new Box<>(1);
+        Box<String> s = new Box<>("s");
+        return choose(choose(flag ? s : n, n), "x");
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+        System.out.println(test(false));
+    }
+}"#;
+    assert_eq!(compare_program("nested-arity", source),
+        b"VFBox[value=Box[value=s]]\nVFBox[value=Box[value=1]]\n");
+}

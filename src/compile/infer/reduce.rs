@@ -1633,9 +1633,17 @@ impl<'e> Solver<'_, '_, 'e> {
     ) -> Option<&'m calls::Candidate<'a>> {
         // Select the overload without the enclosing bounds for standalone
         // arguments and for lambdas whose result is still unconstrained.
+        // A varargs overload can also be selected for a nested call or branch.
+        // Use the ordinary applicability phases before lifting its result:
+        // expanding the array too early can change the enclosing overload.
+        let mixed_arity = methods.iter().any(|m| m.flags & VARARGS != 0)
+            && methods.iter().any(|m| m.flags & VARARGS == 0);
         if methods.len() > 1
             && self.vars.len() != 0
             && args.iter().all(|a| {
+                if mixed_arity && matches!(a, Expr::Conditional(..) | Expr::Switch(_) | Expr::Call(..)) {
+                    return true;
+                }
                 if !poly_argument(ctx, a) { return true; }
                 let Expr::Lambda(lambda) = a else { return false };
                 let LambdaBody::Value(body) = &lambda.body else { return false };
