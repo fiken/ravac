@@ -4098,6 +4098,25 @@ fn boxed_array_target(ctx: &Context<'_, '_>, arg: &Expr, target: &Type) -> Optio
     })
 }
 
+// A class-bounded factory cannot supply the whole array for <T> T[] f(T...).
+// A bound on T itself may change the component independently of the caller.
+pub(super) fn plain_array_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = arg else { return false };
+    let [input] = args.as_slice() else { return false };
+    let Some(nested) = single_variable_factory(ctx, input) else { return false };
+    if !nested.vars[0].upper.iter().all(|b| nested.generic_supertypes(b).is_empty()) {
+        return false;
+    }
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS == 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(sig.params.as_slice(), [p] if p == &sig.result)
+        && matches!(&sig.result, Type::Array(t, _) if ivar(t) == Some(0))
+}
+
 pub(in crate::compile) fn boxed_array_call(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     let Expr::Call(receiver, name, args, None, _) = arg else { return false };
     let [first, rest @ ..] = args.as_slice() else { return false };

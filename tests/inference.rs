@@ -12745,3 +12745,34 @@ class Main {
         b"[Ljava.io.Serializable;\ntext\n[Ljava.io.Serializable;\ntext\n"
     );
 }
+
+#[test]
+fn array_siblings_constrain_the_component_of_a_nested_factory() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static class A {}
+    static <X extends A> X value() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] pair(T[] first, T[] second) { return first; }
+    static <T> T[] three(T[] first, T[] second, T[] third) { return first; }
+    static <T> T[] id(T[] values) { return values; }
+    static <T> T[] fixed(List<T> list, T[] values) { return values; }
+    public static void main(String[] args) {
+        String[] strings = new String[0];
+        Integer[] integers = new Integer[0];
+        Object a = pair(array(value()), args.length == 0 ? strings : integers);
+        Object b = three(array(value()), strings, integers);
+        var mixed = List.of("text", 1);
+        Object c = fixed(mixed, id(array(value())));
+        for (Object row : new Object[] {a, b, c}) {
+            ((Object[]) row)[0] = "text";
+            System.out.println(row.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-array-sibling-intersection", source),
+        b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n"
+    );
+}

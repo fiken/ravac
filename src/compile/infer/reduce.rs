@@ -574,13 +574,21 @@ impl<'e> Solver<'_, '_, 'e> {
                     || matches!(t, Type::Object(name) if matches!(name.as_str(), "java/lang/Cloneable" | "java/io/Serializable")))
                     && v.eq.is_empty() && v.lower.iter().all(|t| matches!(t, Type::Array(..)))
             });
-            // An invariant sibling can also fix the component of T[].
-            // For example, List.of("a", 1) can bind T to an intersection
-            // through a List<T> formal before we lift the array factory.
-            attempt.check_array_rank = array_result || matches!(f, Type::Array(t, _)
-                if ivar(t).is_some_and(|i| self.vars[i].eq.iter()
-                    .any(|bound| matches!(bound, Type::Object(_))
-                        || matches!(bound, Type::Intersection(_)) && proper(bound))));
+            let array_input = if let Type::Array(t, _) = f && let Some(i) = ivar(t) {
+                let v = &self.vars[i];
+                // An invariant sibling such as List<T> can fix the component
+                // of T[] to a class or an intersection before lifting.
+                v.eq.iter().any(|bound| matches!(bound, Type::Object(_))
+                    || matches!(bound, Type::Intersection(_)) && proper(bound))
+                    // With array siblings the component can still be open.
+                    // A nullary factory with a plain class bound contributes
+                    // an element. Inherited generic bounds such as Comparable<X>
+                    // still need joint inference with the other components.
+                    || v.lower.iter().all(proper) && applicability::plain_array_factory(ctx, arg)
+            } else {
+                false
+            };
+            attempt.check_array_rank = array_result || array_input;
             if let Some(result) = attempt.lift_call(ctx, arg) {
                 if array_result
                     && let Type::Array(t, _) = &result
