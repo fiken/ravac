@@ -11993,3 +11993,25 @@ class Main {
         b"[Ljava.lang.Number;\n1.5\n[Ljava.lang.Object;\n"
     );
 }
+
+#[test]
+fn independent_recursive_inputs_keep_the_object_array_target() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<? super X>> X lower() { return null; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <T> T[] make(T key, T... rest) { return rest; }
+    public static void main(String[] args) {
+        Object[] result = make(lower(), number());
+        result[0] = new Object();
+        System.out.println(result.getClass().getName());
+        Object[] mixed = make(lower(), null, number());
+        mixed[0] = new Object();
+        System.out.println(mixed.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-object-array", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
+    );
+}

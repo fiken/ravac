@@ -827,12 +827,19 @@ fn invocation(
         && let Some(i) = ivar(p)
         && solver.vars[i].declared_upper_count == 1
         && let Some(goal @ Type::Array(t, _)) = target
-        && !is_object(t) && solver.vars[i].upper.first() == Some(t)
+        && solver.vars[i].upper.first() == Some(t)
         && let Some((ctx, [input, rest @ ..])) = sources
         && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
     {
         let recursive = factory.vars[0].recursive_upper(0);
-        let use_target = if matches!(rest, [tail] if array_as_element(&solver, tail, goal, t)) {
+        // Two independent recursive inputs can leave a common interface
+        // as the erasure even when neither constrains the array to it.
+        let use_target = if is_object(t) {
+            recursive && rest.iter().any(|arg| !matches!(arg, Expr::Null))
+                && rest.iter().all(|arg| matches!(arg, Expr::Null) ||
+                    factory_variable(ctx, arg, FactoryPosition::BoxedInput)
+                        .is_some_and(|s| s.vars[0].recursive_upper(0)))
+        } else if matches!(rest, [tail] if array_as_element(&solver, tail, goal, t)) {
             recursive
         } else {
             let fresh = matches!(&values[i], Type::Variable(name, _)
