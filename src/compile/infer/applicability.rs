@@ -958,7 +958,7 @@ fn invocation(
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component)
             || ctx.array_target == crate::compile::ArrayTarget::Component
-                && matches!(component.as_ref(), Type::Object(_))
+                && shared_array_component(component)
                 && solver.assignable(&values[child], component))
     {
         values[child] = (**component).clone();
@@ -4661,6 +4661,13 @@ pub(in crate::compile) fn fixed_array_branch(
         && recursive_array_branches(ctx, arg, Some(class), true)
 }
 
+// The saved argument and its varargs allocation must agree on the
+// component. G<?> is reifiable, but G<String> can constrain inference
+// through its type argument and must stay in the joint solve.
+fn shared_array_component(c: &Type) -> bool {
+    matches!(c, Type::Object(_) | Type::Parameterized(..)) && c.reifiable()
+}
+
 // In Box<T[]> join(T[], T[]), a fresh recursive result on one arm
 // can fix the runtime component of both arguments to the wildcard
 // bound. Only apply that constraint after overload selection.
@@ -4673,7 +4680,7 @@ pub(in crate::compile) fn shared_array_target(
     let t = method.inference_target.as_ref().or(target)?;
     let [Type::Extends(bound)] = t.direct_arguments() else { return None };
     let Type::Array(c, _) = bound.as_ref() else { return None };
-    if !matches!(c.as_ref(), Type::Object(_)) || is_object(c)
+    if !shared_array_component(c) || is_object(c)
         || !matches!(last, Expr::Conditional(..) | Expr::Switch(..))
     {
         return None;
