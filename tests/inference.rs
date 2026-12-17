@@ -13266,3 +13266,31 @@ class Main {
         b"[Ljava.lang.String;\n[Ljava.lang.String;\n"
     );
 }
+
+#[test]
+fn recursive_overloads_resolve_dependent_factory_results_before_forwarding() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <X,Y extends X> Y narrow(X x) { return null; }
+    static <Y extends X,X> Y reverse(X x) { return null; }
+    static <X,Y extends X> Y take(X x, Supplier<Y> f) { return f.get(); }
+    static <T> String pick(T t) { return "object"; }
+    static <T extends Comparable<? super T>> String pick(T t) { return "cmp"; }
+    static <T> String number(T t) { return "object"; }
+    static <T extends Number & Comparable<T>> String number(T t) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(narrow(1)));
+        System.out.println(pick(id(narrow(1))));
+        System.out.println(pick(id(narrow(null))));
+        System.out.println(number(reverse("s")));
+        System.out.println(number(id(reverse(null))));
+        System.out.println(number(args.length == 0 ? take(1, () -> null) : null));
+    }
+}"#;
+    assert_eq!(
+        compare_program("dependent-factory-overloads", source),
+        b"cmp\nobject\ncmp\nnumber\nnumber\nnumber\n"
+    );
+}

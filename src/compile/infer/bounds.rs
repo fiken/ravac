@@ -9,6 +9,8 @@ pub(super) struct Var {
     pub(super) factory_component: bool,
     /// The method's only formal is A<? super T> and no result depends on T.
     pub(super) projected_capture: bool,
+    /// Factory result Y extends X with only direct variable parameters.
+    pub(super) direct_dependent_result: bool,
     /// Declared in a class file.
     pub(super) binary: bool,
     pub(super) name: String,

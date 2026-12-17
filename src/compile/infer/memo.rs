@@ -331,6 +331,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     diamond_parameter: var.diamond_parameter,
                     factory_component: var.factory_component,
                     projected_capture: var.projected_capture,
+                    direct_dependent_result: var.direct_dependent_result,
                     binary: var.binary,
                     name: var.name.clone(),
                     eq: var.eq.remap(renumber, map),

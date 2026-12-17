@@ -409,6 +409,11 @@ impl<'e> Solver<'_, '_, 'e> {
         );
         if first == 0 {
             self.fixed_result = proper(&result);
+        } else if let Some(i) = ivar(&result)
+            && i >= first && self.declared_parent(i).is_some()
+            && params.iter().all(|p| ivar(p).is_some())
+        {
+            self.vars[i].direct_dependent_result = true;
         }
         if let [Type::Parameterized(_, args)] = params.as_slice()
             && proper(&result)

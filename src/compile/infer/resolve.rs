@@ -1239,12 +1239,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if cyclic && (dependent || self.fixed_result && remaining.len() >= 2
                 && remaining.iter().any(|&a| !self.vars[a].lower.is_empty() && self.vars[a].recursive_upper(a)))
                 && let mut set = self.cycle(batch[0], &remaining)
-                && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
                 && (self.order_recursive_result_bounds(&mut set)
-                    || dependent && remaining.iter().any(|&a| {
-                        let var = &self.vars[a];
-                        var.upper.iter().take(var.declared_upper_count).any(|t| ivar(t).is_some())
-                    }) && self.dependent_callback_result(&set))
+                    || dependent && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
+                        && remaining.iter().any(|&a| self.declared_parent(a).is_some())
+                        && self.dependent_callback_result(&set))
             {
                 if self.open_upper_chain(&set)
                     && let Err(Uninferred::Upper(failed @ (_, None))) =
@@ -1624,24 +1622,41 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if !self.fixed_result || set.len() < 2 {
             return false;
         }
+        // In <X,Y extends X> Y factory(X arg), X is a second upper
+        // bound of the leaf Y. A retry of this node defaults X to
+        // Object. A proper input bound on X and an intervening call
+        // such as id(factory(1)) still need joint resolution.
+        let parent = set.iter().find_map(|&leaf| {
+            if !self.vars[leaf].direct_dependent_result || !self.vars[leaf].lower.is_empty() { return None; }
+            let parent = self.declared_parent(leaf)?;
+            let p = &self.vars[parent];
+            (set.len() >= 3 && !self.had_deferred && set.contains(&parent)
+                && p.upper.iter().all(is_object) && p.eq.is_empty()
+                && p.lower.iter().filter_map(ivar).eq([leaf])
+                && (set.len() == 3 || !p.lower.iter().any(proper)))
+                .then_some((leaf, parent))
+        });
+        let len = set.len() - usize::from(parent.is_some());
         let Some(&root) = set.iter().find(|&&a| {
             let var = &self.vars[a];
-            var.lower.len() + 1 == set.len() && var.recursive_upper(a)
+            var.lower.len() + 1 == len && var.recursive_upper(a)
                 && var.upper.len() == var.declared_upper_count
         }) else { return false };
         // In a linear chain, incorporation leaves exactly one variable
         // with each lower-bound count. Sibling results must stay separate.
-        let mut chain = vec![usize::MAX; set.len()];
+        let mut chain = vec![usize::MAX; len];
         // As in equivalent(), separate source and binary declarations
         // cannot be treated as one forwarding chain.
         let mut binary = None;
         for &a in set.iter() {
+            if parent.is_some_and(|(_, p)| a == p) { continue; }
             let var = &self.vars[a];
             if a != root && binary.replace(var.binary).is_some_and(|b| b != var.binary) {
                 return false;
             }
             if !var.eq.is_empty() || !var.lower.iter().all(|t| ivar(t).is_some())
-                || a != root && !var.upper.iter().take(var.declared_upper_count).all(is_object)
+                || a != root && !var.upper.iter().take(var.declared_upper_count).all(|t|
+                    is_object(t) || parent.is_some_and(|(leaf, p)| a == leaf && ivar(t) == Some(p)))
             {
                 return false;
             }
@@ -1649,7 +1664,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if *slot != usize::MAX { return false; }
             *slot = a;
         }
-        set.copy_from_slice(&chain);
+        set[..len].copy_from_slice(&chain);
+        if let Some((_, p)) = parent { set[len] = p; }
         true
     }
 
