@@ -1855,3 +1855,33 @@ public class Helper {
         }
     }
 }
+
+#[test]
+fn implicit_field_owners_in_a_call_chain_are_discovered_together() {
+    let w = Workspace::new("source-path-call-chain");
+    let package = w.0.join("demo");
+    fs::create_dir(&package).unwrap();
+    let mut chain = String::from("new Main()");
+    for i in 0..48 {
+        fs::write(
+            package.join(format!("F{i}.java")),
+            format!("package demo; class F{i} {{ static int VALUE = {i}; }}"),
+        ).unwrap();
+        chain.push_str(&format!(".add(F{i}.VALUE)"));
+    }
+    fs::write(package.join("Hidden.java"), "invalid").unwrap();
+    fs::write(package.join("Main.java"), format!(r#"package demo;
+class Main {{
+    int VALUE;
+    Main add(int value) {{ VALUE += value; return this; }}
+    public static void main(String[] args) {{
+        Main Hidden = new Main();
+        System.out.println({chain}.add(Hidden.VALUE).VALUE);
+    }}
+}}"#)).unwrap();
+    let output = success(crate::common::ravac().current_dir(&w.0)
+        .env("RAVAC_JOBS_STATS", "1").env("RAVAC_JOBS", "1")
+        .args(["--source-path", ".", "-d", "out", "demo/Main.java"]));
+    assert_eq!(execute(&w.0.join("out")).stdout, b"1128\n");
+    assert!(String::from_utf8_lossy(&output.stderr).matches("ravac-jobs: tokenize").count() < 6);
+}

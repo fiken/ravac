@@ -5405,6 +5405,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 let qualifier = self.receiver_qualifier(expr, site.map(|s| s.selector));
                 self.receiver_depth = outer_depth;
                 self.super_leak = outer;
+                if qualifier.is_err() && matches!(expr, Expr::Call(..)) && self.classes.discovering() {
+                    self.discover_arguments(args);
+                }
                 Some(qualifier?)
             }
         };
@@ -5418,6 +5421,17 @@ impl<'a, 'p> Context<'a, 'p> {
             (access_frames, own_result),
             annotations,
         )
+    }
+    // A missing source in the receiver already forces a restart. Resolve simple
+    // field arguments as the chain unwinds so each link need not start a new round.
+    // Use ordinary name lookup to respect local variables shadowing source types.
+    #[inline(never)]
+    fn discover_arguments(&self, args: &[Expr]) {
+        for arg in args {
+            if matches!(arg, Expr::Field(base, _, _) if matches!(base.as_ref(), Expr::Name(..))) {
+                let _ = self.evidence(arg);
+            }
+        }
     }
     #[inline(never)]
     fn bootstrap_println(&mut self, args: &[Expr]) -> Result<Type> {
