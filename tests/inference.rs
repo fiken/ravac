@@ -13316,6 +13316,8 @@ class Main {
     }
     public static void main(String[] args) {
         System.out.println(pick(narrow(1)));
+        System.out.println(pick(id(narrow(1))));
+        System.out.println(pick(via(narrow(1), 2)));
         System.out.println(pick(from(1, 2)));
         System.out.println(pick(id(id(narrow(1)))));
         System.out.println(pick(via(id(from(1, 2)), 1)));
@@ -13323,6 +13325,6 @@ class Main {
 }"#;
     assert_eq!(
         compare_program("dependent-factory-varargs", source),
-        b"number\nnumber\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
+        b"number\nnumber\nnumber\nnumber\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
     );
 }

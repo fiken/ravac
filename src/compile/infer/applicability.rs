@@ -702,14 +702,29 @@ fn varargs_prefix(
     Some((start, bounds))
 }
 
-fn dependent_factory_result(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+fn dependent_factory_result(ctx: &Context<'_, '_>, expr: &Expr, forward: bool) -> bool {
     let Expr::Call(receiver, name, args, None, _) = expr else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
     let [method] = methods.as_slice() else { return false };
     if method.raw_receiver || method.fixed_parameters { return false; }
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
-    ivar(&sig.result).and_then(|i| solver.declared_parent(i)).is_some()
+    let Some(result) = ivar(&sig.result) else { return false; };
+    if solver.declared_parent(result).is_some() { return true; }
+    // With one unconstrained forwarding variable, javac can still
+    // solve it to the array type. Two pending variables may have
+    // incompatible upper bounds when the invocation is retried.
+    if !forward || method.flags & VARARGS != 0 || !solver.vars[result].upper.iter().all(is_object)
+        || args.len() != sig.params.len()
+    {
+        return false;
+    }
+    let mut input = None;
+    for (param, arg) in sig.params.iter().zip(args) {
+        if proper(param) || matches!(arg, Expr::Null) { continue; }
+        if param != &sig.result || input.replace(arg).is_some() { return false; }
+    }
+    input.is_some_and(|arg| dependent_factory_result(ctx, arg, false))
 }
 
 /// Invocation type inference for a generic method whose arguments all have
@@ -792,7 +807,7 @@ fn invocation(
                 && (dependent || !upper.contains_variable(&fresh)
                     || actual.len() == 1 && proper(&result_type)
                         && sources.is_some_and(|(ctx, args)| matches!(args,
-                            [arg] if dependent_factory_result(ctx, arg))))
+                            [arg] if dependent_factory_result(ctx, arg, true))))
                 && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
                 && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
             {
@@ -6002,6 +6017,15 @@ impl<'e> Solver<'_, '_, 'e> {
                 && free_result_signature(ctx, None, method) && free_result_argument(ctx, args).is_some();
             if widen { attempt.add_eq(0, object()).ok()?; }
             let mut solved = attempt.clone();
+            // Try the fixed array parameter with its fresh component
+            // before considering the expanded parameter. Otherwise a
+            // conflict in the expanded form can hide a valid fixed call.
+            if !expand && self.vars.len() == 1 && self.vars[0].recursive_upper(0)
+                && matches!(params.as_slice(), [Type::Array(t, _)] if ivar(t) == Some(0))
+                && matches!(args, [arg] if dependent_factory_result(ctx, arg, true))
+            {
+                solved.fresh_prefix = Some(super::fresh_prefix(""));
+            }
             let values = solved.solve().or_else(|| {
                 if !expand && fixed_array_factory(ctx, &attempt, self.vars.len(), &params, args) {
                     // A separate recursive parameter of the fixed method
