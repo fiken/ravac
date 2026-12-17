@@ -12133,3 +12133,39 @@ class Main {
         b"[Ljava.lang.Integer;\n1.5\n1.5\n[Ljava.lang.Double;\n"
     );
 }
+
+#[test]
+fn fresh_number_input_does_not_require_a_number_array() {
+    let source = r#"package demo;
+import java.util.Arrays;
+class Main {
+    static <T extends Number> T number() { return null; }
+    static <T extends Number> T pass(T t) { return t; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    @SafeVarargs static <T> T[] pack(T key, T... xs) { return xs; }
+    static void write(Object[] result) {
+        result[0] = new Object();
+        System.out.println(result.getClass().getName());
+    }
+    public static void main(String[] args) {
+        Object[] a = array(number());
+        Object[] b = array(number(), "text");
+        Object[] c = Arrays.asList(array(number()), new Integer[0]).get(0);
+        Object[] d = pack(number(), "text");
+        Object[] reference = array(number(), new String[0]);
+        Object[] e = array(pass(1));
+        Object[] f = array((Number) null);
+        write(a);
+        write(b);
+        write(c);
+        write(d);
+        reference[0] = new Object();
+        System.out.println(e.getClass().getName());
+        System.out.println(f.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("fresh-number-array", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n[Ljava.lang.Number;\n"
+    );
+}

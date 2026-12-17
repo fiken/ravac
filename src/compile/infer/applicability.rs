@@ -795,6 +795,34 @@ fn invocation(
     {
         values[child] = (**component).clone();
     }
+    // With no proper lower bound from the elements of T...,
+    // a factory's upper bound need not be the runtime component.
+    if expanded && target_error.is_none()
+        && params.last() == Some(&result_type)
+        && let Type::Array(element, _) = &result_type
+        && let Some(i) = ivar(element)
+        && (params.len() == 1 || params.len() == 2 && params[0] == **element)
+        && solver.vars[i].upper.iter().take(solver.vars[i].declared_upper_count).all(is_object)
+        && let Some((ctx, inputs)) = sources
+        && inputs.len() == actual.len()
+        && inputs.iter().any(|arg| matches!(arg, Expr::Call(..)))
+        && (inputs.iter().all(|arg| matches!(arg, Expr::Null)
+            || factory_variable(ctx, arg, FactoryPosition::BoxedInput)
+                .is_some_and(|s| !s.vars[0].recursive_upper(0)))
+            || actual.len() == 2 && actual.iter().any(|ty|
+                matches!(ty, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE)))
+                && actual.iter().any(|ty| !ty.reference()
+                    || matches!(ty, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))))
+    {
+        if let Some(Type::Array(c, _)) = target
+            && matches!(c.as_ref(), Type::Object(_))
+            && solver.assignable(&values[i], c)
+        {
+            values[i] = (**c).clone();
+        } else if target.is_none_or(is_object) {
+            values[i] = object();
+        }
+    }
     // When the only component inferred for a returned varargs array is
     // fresh, javac reifies the array using its target. Keep the declared
     // constraints of the component, including secondary interface bounds.
