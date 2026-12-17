@@ -489,6 +489,8 @@ enum ArrayTarget {
     Assignment,
     Inferred,
     Fixed,
+    /// A component shared with a conditional array argument.
+    Component,
     Dependent,
 }
 
@@ -4760,6 +4762,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: None,
+                shared_component: false,
                 expand: false,
             }));
         }
@@ -4787,6 +4790,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: Some(index),
+                shared_component: false,
                 expand: false,
             }));
         }
@@ -4862,6 +4866,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target);
+        let shared_component = shared.is_some();
+        if let Some(array) = shared {
+            params.fill(array);
+        }
         if self.pool.emitting && !self.probing_types && call.method.generic()
             && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
             && let Some(at) = self.call_parens.last().copied().flatten()
@@ -4887,6 +4896,7 @@ impl<'a, 'p> Context<'a, 'p> {
             captured: call.captured,
             uncaptured,
             selected,
+            shared_component,
             expand: call.expand,
         }))
     }
@@ -5002,10 +5012,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 // A saved argument already has its instantiated parameter.
                 // Retain enclosing dependencies but scope fixed targets to
                 // the immediate argument that supplies the array.
-                ctx.array_target = match ArrayTarget::for_argument(ctx, index, ty, arg, candidates) {
-                    target @ (ArrayTarget::Fixed | ArrayTarget::Assignment) => target,
-                    _ if previous == ArrayTarget::Dependent => previous,
-                    _ => ArrayTarget::Inferred,
+                ctx.array_target = if parameters.shared_component {
+                    ArrayTarget::Component
+                } else {
+                    match ArrayTarget::for_argument(ctx, index, ty, arg, candidates) {
+                        target @ (ArrayTarget::Fixed | ArrayTarget::Assignment) => target,
+                        _ if previous == ArrayTarget::Dependent => previous,
+                        _ => ArrayTarget::Inferred,
+                    }
                 };
                 let (actual, unchecked) =
                     ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
@@ -10700,6 +10714,7 @@ struct BranchParameters {
     /// Arguments whose own captures the enclosing inference did not see.
     uncaptured: Vec<usize>,
     selected: Option<usize>,
+    shared_component: bool,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,
 }

@@ -956,6 +956,9 @@ fn invocation(
                 .is_some_and(|s| !s.vars[0].recursive_upper(0))
             || ctx.array_target == crate::compile::ArrayTarget::Fixed
                 && matches!(component.as_ref(), Type::Intersection(_))
+                && solver.assignable(&values[child], component)
+            || ctx.array_target == crate::compile::ArrayTarget::Component
+                && matches!(component.as_ref(), Type::Object(_))
                 && solver.assignable(&values[child], component))
     {
         values[child] = (**component).clone();
@@ -4656,6 +4659,52 @@ pub(in crate::compile) fn fixed_array_branch(
         && class.declared_name().is_some_and(|n|
             ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE == 0))
         && recursive_array_branches(ctx, arg, Some(class), true)
+}
+
+// In Box<T[]> join(T[], T[]), a fresh recursive result on one arm
+// can fix the runtime component of both arguments to the wildcard
+// bound. Only apply that constraint after overload selection.
+pub(in crate::compile) fn shared_array_target(
+    ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
+    args: &[Expr], target: Option<&Type>,
+) -> Option<Type> {
+    let [first, last] = args else { return None };
+    if method.flags & VARARGS != 0 || !method.generic() || method.fixed_parameters { return None; }
+    let t = method.inference_target.as_ref().or(target)?;
+    let [Type::Extends(bound)] = t.direct_arguments() else { return None };
+    let Type::Array(c, _) = bound.as_ref() else { return None };
+    if !matches!(c.as_ref(), Type::Object(_)) || is_object(c)
+        || !fresh_array_branches(ctx, last) || !fresh_array_peer(ctx, first)
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    let [a, b] = sig.params.as_slice() else { return None };
+    let (i, 1) = array_variable(a)? else { return None };
+    (a == b && solver.vars[i].upper.iter().all(is_object)
+        && sig.result.direct_arguments() == std::slice::from_ref(a)
+        && sig.result.declared_name() == t.declared_name())
+        .then(|| (**bound).clone())
+}
+
+fn fresh_array_peer(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    if let Some(key) = dependent_array_input(ctx, arg) {
+        return !poly_argument(ctx, key) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some();
+    }
+    matches!(bounded_array_type(ctx, arg, ArrayBound::NullInput), Some(Type::Array(c, _))
+        if c.declared_name().is_some_and(|n| ctx.classes.get(n).is_ok_and(|s| s.flags & INTERFACE == 0)))
+}
+
+fn fresh_array_branches(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let mut recursive = false;
+    matches!(arg, Expr::Conditional(..) | Expr::Switch(..))
+        && specificity::all_results(arg, &mut |part| {
+            let Some(key) = dependent_array_input(ctx, part) else { return false };
+            let Some(input) = factory_variable(ctx, key, FactoryPosition::BoxedInput) else { return false };
+            recursive |= input.vars[0].recursive_upper(0);
+            true
+        }) && recursive
 }
 
 fn recursive_array_branches(

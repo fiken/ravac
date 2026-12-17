@@ -13661,3 +13661,55 @@ fn scalar_factories_do_not_hide_incompatible_bounds() {
         }
     }
 }
+
+#[test]
+fn saved_array_arguments_share_the_component_of_fresh_switch_results() {
+    let source = r#"package demo;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    static <X extends CharSequence> X text() { return null; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T[]> join(T[] a,T[] b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Runnable[]> v = join(arr(1), switch (flag ? 1 : 0) {
+            case 1 -> arr(n());
+            default -> arr(text());
+        });
+        System.out.println(v.a().getClass() == Runnable[].class && v.b().getClass() == Runnable[].class);
+        Box<? extends Runnable[]> w = join(arr(1), flag ? arr(n()) : arr(text()));
+        System.out.println(w.a().getClass() == Runnable[].class && w.b().getClass() == Runnable[].class);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("saved-array-switch-component", source),
+        b"true\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn overloaded_and_single_array_factories_preserve_the_interface_component() {
+    let source = r#"package demo;
+class Main {
+    interface I {}
+    static <X extends I & Comparable<X>> X key() { return null; }
+    static <T> T id(T x) { return x; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T[]> single(T[] a,T[] b) { return new Box<>(a,b); }
+    static <T> Box<T[]> pair(T[] a,T[] b) { return new Box<>(a,b); }
+    static <T> Box<T[]> pair(T a,T b) { throw new AssertionError(); }
+    static void test(boolean flag) {
+        Box<? extends I[]> v = pair(arr("s"), flag ? arr(key()) : arr(id(null)));
+        Box<? extends I[]> w = single(arr("s"), flag ? arr(key()) : arr(id(null)));
+        System.out.println(v.a().getClass() == I[].class && v.b().getClass() == I[].class);
+        System.out.println(w.a().getClass() == I[].class && w.b().getClass() == I[].class);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("overloaded-array-component", source),
+        b"true\ntrue\ntrue\ntrue\n"
+    );
+}
