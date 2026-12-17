@@ -293,6 +293,9 @@ pub(super) fn with_temps(
     locals: Vec<Type>,
     temps: &[(usize, impl Borrow<Type>)],
 ) -> Vec<Type> {
+    if temps.is_empty() {
+        return locals;
+    }
     // One entry per slot; `None` continues a two-slot type.
     let mut slots: Vec<Option<Type>> = vec![];
     let mut slotless = vec![];

@@ -1211,9 +1211,15 @@ impl Code {
         pos
     }
     /// A wide conditional jump is negated over a `goto_w`, so the code after it needs a frame.
-    pub fn fall_through(&mut self, locals: Vec<Type>, parameters: usize) {
+    pub fn fall_through(&mut self, mut locals: Vec<Type>, parameters: usize) {
         debug_assert_eq!(self.depth, 0);
         self.parameters = parameters;
+        // Unclaimed trailing slots have the same verification type as
+        // omitted ones. Reserve no space for them in each wide frame.
+        while locals.last() == Some(&Type::Wildcard) {
+            locals.pop();
+        }
+        locals.shrink_to_fit();
         let frame = Frame::new(locals, &self.held);
         self.wide_frames.insert(self.position(), frame);
     }
