@@ -14611,3 +14611,32 @@ public class Main {
 }"#;
     assert_eq!(compare_program("conditional-factory-varargs", source), b"[2, null]\n[1, null]\n");
 }
+
+#[test]
+fn wildcard_factory_arms_must_fit_a_fixed_overload_before_selection() {
+    let source = r#"package demo;
+public class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> of(T t) { return new Box<>(t); }
+    static <T> Box<? extends T> upper(T t) { return of(t); }
+    static <T> Box<? super T> lower(T t) { return of(t); }
+    static Number read(Box<? extends Number> n) { return n.value(); }
+    static String read(Object o) { return "fallback"; }
+    static String sink(Box<? super Integer> n) { return "super"; }
+    static String sink(Object n) { return "object"; }
+    static Object third(boolean b) { return sink(b ? upper(1) : of(2)); }
+    static Object first(boolean b) { return read(b ? of(1) : lower(1)); }
+    static Object second(boolean b) { return read(b ? upper("x") : of(2)); }
+    static Object valid(boolean b) { return read(b ? upper(3) : of(4)); }
+    public static void main(String[] args) {
+        System.out.println(first(true));
+        System.out.println(second(false));
+        System.out.println(third(true));
+        System.out.println(valid(true));
+    }
+}"#;
+    assert_eq!(
+        compare_program("wildcard-factory-arm-overload", source),
+        b"fallback\nfallback\nobject\n3\n"
+    );
+}

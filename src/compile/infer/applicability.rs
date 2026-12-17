@@ -3506,13 +3506,26 @@ pub(super) fn arguments_applicable<'e>(
             // the result of a call and its recursive interface bounds.
             // Check each arm in its own scope before selecting an overload.
             if arg.branches()
-                && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Wildcard])
+                && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Super(_) | Type::Wildcard])
                 && let Some(scopes) = scopes.as_ref()
                 && !specificity::all_results(arg, &mut |arm| {
                     !matches!(arm, Expr::Call(_, _, _, None, _)) || scopes.with_scope(ctx, arm, |ctx| {
                         let mut probe = solver.clone();
-                        probe.lifted_argument(ctx, arm, formal).is_none()
-                            || !probe.incompatible_wildcard(solver.vars.len(), formal)
+                        let start = solver.vars.len();
+                        if probe.lifted_argument(ctx, arm, formal).is_none() {
+                            return true;
+                        }
+                        if probe.incompatible_wildcard(start, formal) {
+                            return false;
+                        }
+                        // A capture can hide a result like Box<? super T> from a
+                        // fixed Box<? extends Number> target. Leave nested calls
+                        // to joint inference to avoid resolving whole subtrees again.
+                        let check_capture = matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Super(_)])
+                            && proper(formal)
+                            && probe.vars.iter_from(start).any(|v| v.capture.is_some())
+                            && !nested_calls(arg, 1);
+                        !check_capture || ctx.accepts_target(arm, formal)
                     })
                 })
             {
