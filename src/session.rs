@@ -120,7 +120,7 @@ pub fn compile(
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
     let body_roots = Default::default();
-    let body = session.signatures_only.then(|| syntax::Lookup {
+    let body = (session.signatures_only || emit_count < inputs.len()).then(|| syntax::Lookup {
         import_roots: &body_roots,
         arity: &|_| Ok(None),
         parameters: &|_| Ok(syntax::ClassParameters::None),

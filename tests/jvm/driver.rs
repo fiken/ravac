@@ -1821,3 +1821,37 @@ fn source_path_batches_member_dependencies_without_loading_shadowed_types() {
     assert!(w.0.join("out/F64.class").is_file());
     assert!(String::from_utf8_lossy(&output.stderr).matches("ravac-jobs: tokenize").count() < 6);
 }
+
+#[test]
+fn implicit_none_does_not_load_types_used_only_in_dependency_bodies() {
+    let w = Workspace::new("implicit-body");
+    fs::create_dir(w.0.join("lib")).unwrap();
+    fs::write(w.0.join("Main.java"), r#"
+class Main {
+    lib.Helper helper;
+    Runnable task = new Runnable() { public void run() {} };
+}"#).unwrap();
+    fs::write(w.0.join("lib/Helper.java"), r#"
+package lib;
+public class Helper {
+    void use() { Hidden h = new Hidden(); }
+}"#).unwrap();
+    fs::write(w.0.join("lib/Hidden.java"), "package lib; class Hidden extends Missing {}").unwrap();
+    for (compiler, dest) in [
+        (jdk("javac"), "jdk"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "rust"),
+    ] {
+        let compile = |mode: &str, source: &str| {
+            let mut cmd = Command::new(compiler.get_program());
+            cmd.current_dir(&w.0).args(["-d", dest, "-sourcepath", ".", mode, source]);
+            cmd
+        };
+        success(&mut compile("-implicit:none", "Main.java"));
+        assert!(w.0.join(dest).join("Main$1.class").exists());
+        assert!(!w.0.join(dest).join("lib/Helper.class").exists());
+        for (mode, source) in [("-implicit:class", "Main.java"), ("-implicit:none", "lib/Helper.java")] {
+            let result = compile(mode, source).output().unwrap();
+            assert_eq!(result.status.code(), Some(1));
+        }
+    }
+}

@@ -104,9 +104,7 @@ impl<'s> Parsed<'s> {
         let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
         let mut recover_lexical = recoverable;
 
-        let index_local = |class: &Class, members| {
-            if session.signatures_only { Ok(()) } else { libraries.index_local_parents(class, members) }
-        };
+        let explicit = syntax::Lookup { body: None, ..*lookup };
         let mut source_checks = Vec::with_capacity(sources.len());
         let mut syntax_failed = false;
         let mut syntax_positions = HashSet::default();
@@ -175,9 +173,15 @@ impl<'s> Parsed<'s> {
             } else {
                 None
             };
+            // With -implicit:none, javac parses a dependency for its signatures
+            // without resolving names in its method bodies.
+            let signatures_only = session.signatures_only || i >= session.emit_count;
+            let index_local = |class: &Class, members| {
+                if signatures_only { Ok(()) } else { libraries.index_local_parents(class, members) }
+            };
             let parsed = source
                     .parse(
-                        &lookup,
+                        if signatures_only { lookup } else { &explicit },
                         &index_local,
                         qualified_parents,
                         &mut source_checks[i],
@@ -227,7 +231,11 @@ impl<'s> Parsed<'s> {
                         },
                     )
                     .map(|mut group| {
-                        if session.signatures_only {
+                        if signatures_only {
+                            // The body lookup deliberately leaves those names unresolved.
+                            source_checks[i].enter_issues.retain(|issue| {
+                                issue.phase != syntax::missing::Phase::Body
+                            });
                             // Body-local classes and their member classes
                             // cannot contribute to the enclosing signature.
                             let mut hidden: HashSet<_> = group.iter()
