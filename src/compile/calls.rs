@@ -2376,6 +2376,25 @@ impl<'a> Context<'a, '_> {
         infer::recursive_identity_call(self, expr, &methods).then_some(false)
     }
 
+    // For an invariant formal List<T>, a sole wildcard input fixes T to
+    // its capture. Null supplies no constraint. Even an empty diamond
+    // must accept that same capture through its bounds and supertypes.
+    fn single_branch_input(&self, arg: &Expr, ty: &Type) -> bool {
+        let captured = types::capture_conversion(self.classes, ty.clone(), arg);
+        let mut inputs = 0;
+        matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            && specificity::all_results(arg, &mut |part| {
+                if matches!(part, Expr::New(_, args, true, _) if args.values.is_empty()) {
+                    return self.accepts_target(part, &captured);
+                }
+                if !matches!(part, Expr::Null) {
+                    inputs += 1;
+                }
+                inputs <= 1
+            })
+            && inputs == 1
+    }
+
     /// Whether the enclosing inference sees the type of `arg` uncaptured: a nested generic call
     /// that returns one of its own type parameters is not instantiated before a wildcard formal
     /// (JLS 18.5.2.1), and a functional result is checked against a bare variable's instantiation.
@@ -3217,7 +3236,11 @@ impl<'a> Context<'a, '_> {
                     || methods
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
-                    && !inferred_branch_target
+                    && (!inferred_branch_target
+                        || matches!(ty.direct_arguments(), [Type::Extends(_)])
+                            && methods.iter().all(|m| m.generic_formal(index)
+                                .is_some_and(|t| matches!(t.direct_arguments(), [Type::Variable(..)])))
+                            && self.single_branch_input(arg, &ty))
                     && !functional
                 {
                     types::capture_conversion(self.classes, ty, arg)

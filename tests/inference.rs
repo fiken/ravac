@@ -14726,3 +14726,47 @@ class Main {
         b"integer\ninteger\nobject\n"
     );
 }
+
+#[test]
+fn an_empty_diamond_shares_a_wildcard_branch_capture_in_an_invariant_formal() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class Items<T extends Number> extends ArrayList<T> {}
+    static <T extends Number> List<T> copy(List<T> xs) { return xs; }
+    static <T extends Number> List<T> copy(Collection<T> xs) { throw new AssertionError(); }
+    static List<? extends Integer> choose(boolean flag, List<? extends Integer> xs) {
+        return copy(flag ? new Items<>() : xs);
+    }
+    static List<? extends Integer> pick(int n, List<? extends Integer> xs) {
+        return copy(switch (n) { case 0 -> xs; default -> new ArrayList<>(); });
+    }
+    public static void main(String[] args) {
+        List<Integer> xs = List.of(7);
+        System.out.println(choose(true, xs));
+        System.out.println(choose(false, xs));
+        System.out.println(pick(0, xs));
+        System.out.println(pick(1, xs));
+    }
+}"#;
+    assert_eq!(compare_program("diamond-wildcard-branch", source), b"[]\n[7]\n[7]\n[]\n");
+}
+
+#[test]
+fn an_empty_diamond_cannot_narrow_a_sibling_capture() {
+    let source = r#"import java.util.*;
+class Main {
+    static class Narrow<T extends Integer> extends ArrayList<T> {}
+    static <T extends Number> List<T> copy(List<T> xs) { return xs; }
+    static List<? extends Number> pick(boolean b, List<? extends Number> xs) {
+        return copy(b ? new Narrow<>() : xs);
+    }
+}"#;
+    let w = Workspace::new("diamond-capture-bounds");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+    }
+}
