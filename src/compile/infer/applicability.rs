@@ -832,9 +832,15 @@ fn invocation(
         && let Some(factory) = factory_variable(ctx, input, FactoryPosition::BoxedInput)
     {
         let recursive = factory.vars[0].recursive_upper(0);
-        // Two independent recursive inputs can leave a common interface
-        // as the erasure even when neither constrains the array to it.
-        let use_target = if is_object(t) {
+        // If the scalar could instantiate the recursive input, the first
+        // argument would already have that type. A remaining fresh variable
+        // must not narrow the runtime array to a shared interface.
+        let use_target = if recursive && matches!(actual, [Type::Variable(name, _), tail]
+            if name.starts_with(crate::syntax::FRESH_VARIABLE)
+                && (!tail.reference() || matches!(tail, Type::Object(_))))
+        {
+            true
+        } else if is_object(t) {
             recursive && rest.iter().any(|arg| !matches!(arg, Expr::Null))
                 && rest.iter().all(|arg| matches!(arg, Expr::Null) ||
                     factory_variable(ctx, arg, FactoryPosition::BoxedInput)

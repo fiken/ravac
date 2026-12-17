@@ -12015,3 +12015,27 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
     );
 }
+
+#[test]
+fn incompatible_scalar_does_not_narrow_a_recursive_varargs_array() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Runnable & Comparable<X>> X task() { return null; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A> A[] make(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Object[] boxed = make(task(), 1);
+        boxed[0] = new Object();
+        Object[] reference = make(number(), "text");
+        reference[0] = new Object();
+        Object[] compatible = make(number(), 1);
+        System.out.println(boxed.getClass().getName());
+        System.out.println(reference.getClass().getName());
+        System.out.println(compatible.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-scalar-array", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n"
+    );
+}
