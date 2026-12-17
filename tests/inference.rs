@@ -14807,3 +14807,22 @@ class Main {
 }"#;
     assert_eq!(compare_program("lower-bounded-sibling", source), b"[1, 42]\n");
 }
+
+#[test]
+fn invariant_result_fixes_the_target_of_repeated_varargs_callbacks() {
+    let args = vec!["() -> 1, Main::value"; 128].join(", ");
+    let source = format!(r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {{
+    static int value() {{ return 2; }}
+    static String value(String s) {{ return s; }}
+    public static void main(String[] args) {{
+        List<Supplier<Integer>> items = Arrays.asList({args});
+        int sum = 0;
+        for (Supplier<Integer> item : items) sum += item.get();
+        System.out.println(sum);
+    }}
+}}"#);
+    assert_eq!(compare_program("invariant-varargs-callbacks", &source), b"384\n");
+}

@@ -4173,6 +4173,31 @@ pub(in crate::compile) fn argument_target(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<Type> {
+    // In <T> C<T> of(T...), a target C<F> fixes T by equality. Once an
+    // earlier argument used F, later lambdas and references share that target.
+    // Avoid rebuilding the inference problem for each remaining suffix.
+    if method.flags & VARARGS != 0 && !method.competing_overload
+        && matches!(args.first(), Some(Expr::Lambda(_) | Expr::MethodReference(..)))
+        && let Some(goal @ Type::Parameterized(owner, arguments)) = target
+        && method.inference_target.as_ref() == Some(goal)
+        && let [element @ (Type::Object(_) | Type::Parameterized(..))] = arguments.as_slice()
+        && prefix.last() == Some(element) && proper(element)
+        && let [Type::Array(component, _)] = method.params.as_slice()
+        && component.as_ref() == element
+    {
+        let mut solver = Solver::new(ctx.classes);
+        solver.jls = true;
+        if let Some(MethodType { params, result: Type::Parameterized(name, result), .. }) =
+            solver.method_type(method.owner, receiver, method)
+            && name == *owner && solver.vars.len() == 1
+            && let [Type::Array(item, _)] = params.as_slice()
+            && ivar(item) == Some(0)
+            && let [parameter] = result.as_slice()
+            && ivar(parameter) == Some(0)
+        {
+            return Some(element.clone());
+        }
+    }
     cached_argument_target(ctx, method, receiver, prefix, args, target, false, true)
 }
 
