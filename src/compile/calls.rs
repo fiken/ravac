@@ -3977,6 +3977,12 @@ impl<'a> Context<'a, '_> {
                         let Type::Capture(capture) = ty else {
                             return None;
                         };
+                        // Projecting Root<?> to Node<?> before capture would create
+                        // a new Node capture instead of retaining the one from Root.
+                        // Let the argument supply its own type before widening.
+                        if capture.owner != *owner {
+                            return None;
+                        }
                         *ty = capture.wildcard.clone();
                     }
                 }

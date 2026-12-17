@@ -439,3 +439,35 @@ class Main {
 }"#,
     );
 }
+
+// Reduced from Hibernate ORM's ConcreteSqmSelectQueryPlan.selections.
+#[test]
+fn diamond_preserves_a_subtype_capture_in_a_nested_call() {
+    assert_eq!(
+        compare_program(
+            "hibernate-selection-capture",
+            r#"package demo;
+import java.util.*;
+class Main {
+    interface Node<T> {}
+    static class Root<T> implements Node<T> {}
+    static class Selection<T> {
+        final Node<T> node;
+        Selection(Node<T> node, String alias) { this.node = node; }
+    }
+    static List<Selection<?>> selections(List<Root<?>> roots) {
+        return Collections.singletonList(new Selection<>(roots.get(0), null));
+    }
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static void main(String[] args) {
+        Root<String> root = new Root<>();
+        System.out.println(selections(List.of(root)).get(0).node == root);
+        Node<Integer> other = new Node<>() {};
+        List raw = List.of(other);
+        System.out.println(selections(raw).get(0) instanceof Selection);
+    }
+}"#,
+        ),
+        b"true\ntrue\n"
+    );
+}
