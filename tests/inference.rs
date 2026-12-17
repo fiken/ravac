@@ -11968,3 +11968,28 @@ class Main {
         b"[Ljava.util.List;\nok\n"
     );
 }
+
+#[test]
+fn returning_one_of_two_arrays_does_not_narrow_its_runtime_component() {
+    let source = r#"package demo;
+import java.util.Arrays;
+class Main {
+    static <T> T first(T a, T b) { return a; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A extends Number> A[] make(A key, A... rest) { return rest; }
+    @SafeVarargs static <A> A[] plain(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Number[] result = first(make(number()), new Integer[0]);
+        Number[] copy = Arrays.copyOf(result, 1);
+        copy[0] = 1.5;
+        System.out.println(copy.getClass().getName());
+        System.out.println(copy[0]);
+        Object[] objects = first(plain(number()), new Integer[0]);
+        System.out.println(objects.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("returned-array-pair", source),
+        b"[Ljava.lang.Number;\n1.5\n[Ljava.lang.Object;\n"
+    );
+}

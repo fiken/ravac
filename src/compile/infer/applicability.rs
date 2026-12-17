@@ -3931,7 +3931,7 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound<'a> { Own, Sibling, ScalarComponent, Concrete(&'a Type) }
+enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ObjectComponent, Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
@@ -3943,7 +3943,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     let [m] = methods.as_slice() else { return None };
     if m.flags & VARARGS == 0 || m.raw_receiver || m.fixed_parameters
-        || !matches!(m.result.erased(), Type::Array(t, _) if !is_object(&t)
+        || !matches!(m.result.erased(), Type::Array(t, _) if (!is_object(&t) || matches!(kind, ArrayBound::ObjectComponent))
             && (own_target || t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))))
     {
         return None;
@@ -3960,7 +3960,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
                     || s.vars[0].recursive_upper(0) && match kind {
-                        ArrayBound::ScalarComponent => true,
+                        ArrayBound::ScalarComponent | ArrayBound::ObjectComponent => true,
                         // A shared upper bound can determine the erasure of
                         // the enclosing parameter. Keep joint inference then.
                         ArrayBound::Concrete(c) => !s.vars[0].upper.iter()
@@ -3997,7 +3997,11 @@ pub(in crate::compile) fn paired_array_allocation(
         }
         _ => return None,
     }
-    let array = bounded_array_type(ctx, arg, ArrayBound::ScalarComponent)?;
+    let target = method.inference_target.as_ref().or(target);
+    let kind = if matches!(target, Some(Type::Array(t, _)) if is_object(t)) {
+        ArrayBound::ObjectComponent
+    } else { ArrayBound::ScalarComponent };
+    let array = bounded_array_type(ctx, arg, kind)?;
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let a = match sig.params.as_slice() {
@@ -4005,12 +4009,14 @@ pub(in crate::compile) fn paired_array_allocation(
         [Type::Array(c, _)] if method.flags & VARARGS != 0 => c.as_ref(),
         _ => return None,
     };
-    if !solver.vars[ivar(a)?].upper.iter().all(is_object)
-        || sig.result.direct_arguments() != std::slice::from_ref(a)
-    {
-        return None;
+    if !solver.vars[ivar(a)?].upper.iter().all(is_object) { return None; }
+    // In T first(T, T), the concrete sibling is a lower bound. It must
+    // not narrow an array whose declared bound matches the result target.
+    if sig.result == *a && matches!(sibling, Expr::NewArray(..)) && target == Some(&array) {
+        return Some(array);
     }
-    if let Some(t) = method.inference_target.as_ref().or(target) {
+    if sig.result.direct_arguments() != std::slice::from_ref(a) { return None; }
+    if let Some(t) = target {
         if t.declared_name() != sig.result.declared_name() { return None; }
         match t.direct_arguments() {
             [Type::Wildcard] => {}
