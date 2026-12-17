@@ -14058,3 +14058,26 @@ class Main<T> {
 }"#;
     assert_eq!(compare_program("local-diamond-map-views", source), b"[k]\n[k=v]\n");
 }
+
+#[test]
+fn nested_forwarding_calls_keep_the_supplier_capture_during_overload_selection() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static class Box<T extends Number> {
+        T value;
+        Box(T value) { this.value = value; }
+        <R extends Number> R pick(Function<T,R> f, R v) { return v; }
+        Object pick(Function<T,?> f, Object v) { return f.apply(value); }
+    }
+    static <T> T id(T x) { return x; }
+    static <T> T item(Supplier<T> f) { return f.get(); }
+    public static void main(String[] args) {
+        Box<?> a = new Box<>(1);
+        Box<?> b = new Box<>(2d);
+        Object x = a.pick(t -> null, id(id(item(() -> b.value))));
+        System.out.println(x);
+    }
+}"#;
+    assert_eq!(compare_program("nested-supplier-argument", source), b"2.0\n");
+}

@@ -769,7 +769,16 @@ fn project_factory_array(
 // A target capture can flow back through id(first(null, null)) or
 // id(fromSupplier(() -> null)). A non-null input to the inner call
 // can impose a different bound even if the inferred types look alike.
-fn capture_factory(ctx: &Context<'_, '_>, arg: &Expr, capture: Option<&Type>) -> bool {
+fn capture_factory(ctx: &Context<'_, '_>, mut arg: &Expr, capture: Option<&Type>) -> bool {
+    // Follow unary poly calls such as id(id(item(() -> box.value))).
+    // An explicit type argument or a standalone call fixes its own type.
+    while capture.is_some()
+        && let Expr::Call(_, _, args, None, _) = arg
+        && let [next @ Expr::Call(..)] = args.as_slice()
+        && poly_argument(ctx, arg)
+    {
+        arg = next;
+    }
     let Expr::Call(_, _, args, None, _) = arg else { return false };
     args.iter().all(|arg| match arg {
         Expr::Null => true,
