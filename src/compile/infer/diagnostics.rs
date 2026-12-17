@@ -4189,7 +4189,8 @@ pub(in crate::compile) fn invocation_issue(
     target: &Type,
     nested: bool,
 ) -> Option<InvocationIssue> {
-    invocation_issue_for_target(ctx, method, receiver, args, target, nested)
+    let mode = if nested { InvocationMode::Nested } else { InvocationMode::Normal };
+    invocation_issue_for_target(ctx, method, receiver, args, target, mode)
         .unwrap_or_else(|rejection| Some(InvocationIssue::Inapplicable(rejection)))
 }
 
@@ -4949,13 +4950,34 @@ fn rejection(
     solver.applicability(ctx, method, &params, args)?.err()
 }
 
+enum InvocationMode {
+    Normal,
+    Nested,
+    BeforeDeferred,
+}
+
+pub(in crate::compile) fn early_callback_conflict(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<String> {
+    match invocation_issue_for_target(
+        ctx, method, receiver, args, target, InvocationMode::BeforeDeferred,
+    ) {
+        Ok(Some(InvocationIssue::Target(reason))) => Some(reason),
+        _ => None,
+    }
+}
+
 fn invocation_issue_for_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
-    nested: bool,
+    mode: InvocationMode,
 ) -> std::result::Result<Option<InvocationIssue>, Rejection> {
     if !method
         .owner
@@ -4970,7 +4992,7 @@ fn invocation_issue_for_target(
     solver.infer_captures = true;
     solver.trace = Some(Box::default());
     solver.proper_first = true;
-    solver.declared_first = nested;
+    solver.declared_first = matches!(mode, InvocationMode::Nested);
     let Some(MethodType { params, result, .. }) =
         solver.method_type(method.owner, receiver, method)
     else {
@@ -5070,6 +5092,20 @@ fn invocation_issue_for_target(
         if poly(arg) && !pertinent(ctx, arg, param) {
             nodes.push(Deferred::outer(arg, param));
         }
+    }
+    if matches!(mode, InvocationMode::BeforeDeferred) {
+        // A ready callback may already cause an unchecked invocation.
+        // Only a callback waiting for input inference needs the target first.
+        solver.deferred = nodes;
+        solver.reduce_ready_callbacks(ctx, 0);
+        if solver.unchecked || solver.deferred.is_empty()
+            || solver.deferred.iter().any(|n| solver.proper_callback_inputs(ctx, &n.formal))
+        {
+            return Ok(None);
+        }
+        solver.failure = None;
+        return Ok(solver.return_compatible(&result, target).err()
+            .and_then(|_| solver.failure_message()).map(InvocationIssue::Target));
     }
     solver.failure = None;
     if solver.return_compatible(&result, target).is_err() {

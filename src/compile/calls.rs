@@ -5111,6 +5111,18 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(None);
         }
+        // An unchecked callback result erases the return type, so assignment
+        // conversion cannot report an earlier target constraint conflict.
+        if functional_unchecked
+            && let CallContext::Target(target) = context
+            && let [method] = methods
+            && method.generic() && !method.fixed_parameters
+            && let Some(reason) =
+                infer::early_callback_conflict(self, method, receiver_type, args, target)
+        {
+            method.forced_target_error = true;
+            method.target_error = Some(reason);
+        }
         // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()

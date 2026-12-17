@@ -15315,3 +15315,25 @@ class Main {
         b"Object\nInteger\nObject\nObject\n"
     );
 }
+
+#[test]
+fn target_conflicts_precede_unchecked_results_of_deferred_callbacks() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    record Box<T>(T value) {}
+    static Box raw(Object x) { return new Box<>(x); }
+    static Box<String> raw(String x) { return new Box<>(x); }
+    static <T> Box<T> call(Function<T, Box<T>> f, T... rest) { return null; }
+    static <T> Box<T> fixed(Function<Object, Box<T>> f, T... rest) { return null; }
+    static <T> Box<T> pair(Function<T, Box<T>> f, T second) { return null; }
+    void test() {
+        Box<String> a = call(x -> raw(x), 1, 2);
+        Box<String> b = call(Bad::raw, 1, 2);
+        Box<String> c = fixed(x -> raw(x), 1, 2);
+        Box<String> d = fixed(Bad::raw, 1, 2);
+        Box<String> e = pair(x -> raw(x), 1);
+    }
+}"#;
+    let errors = compare_diagnostics("early-callback-bounds", &[("Bad.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds").count(), 3);
+}
