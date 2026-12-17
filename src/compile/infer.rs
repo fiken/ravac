@@ -169,6 +169,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     deferred: Vec<Deferred<'e>>,
     /// Remains true after reduction takes the deferred nodes from the queue.
     had_deferred: bool,
+    /// The enclosing method's return type is independent of inference.
+    fixed_result: bool,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
@@ -235,6 +237,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             captured_calls: None,
             deferred: vec![],
             had_deferred: false,
+            fixed_result: false,
             failure: None,
             fresh_prefix: None,
             uninferred_nodes: false,
@@ -404,6 +407,9 @@ impl<'e> Solver<'_, '_, 'e> {
             &mut params,
             &mut result,
         );
+        if first == 0 {
+            self.fixed_result = proper(&result);
+        }
         if let [Type::Parameterized(_, args)] = params.as_slice()
             && proper(&result)
             && let [Type::Super(t)] = args.as_slice()

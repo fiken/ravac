@@ -1235,14 +1235,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => {}
                 }
             }
-            if cyclic && self.uninferred_nodes && remaining.len() >= 3
-                && remaining.iter().any(|&a| {
-                    let var = &self.vars[a];
-                    var.upper.iter().take(var.declared_upper_count).any(|t| ivar(t).is_some())
-                })
-                && let set = self.cycle(batch[0], &remaining)
+            if cyclic && remaining.len() >= 3 && (self.uninferred_nodes || self.fixed_result && self.had_deferred)
+                && let mut set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
-                && self.dependent_callback_result(&set)
+                && (self.order_recursive_callback_bounds(&mut set)
+                    || self.uninferred_nodes && remaining.iter().any(|&a| {
+                        let var = &self.vars[a];
+                        var.upper.iter().take(var.declared_upper_count).any(|t| ivar(t).is_some())
+                    }) && self.dependent_callback_result(&set))
             {
                 if self.open_upper_chain(&set)
                     && let Err(Uninferred::Upper(failed @ (_, None))) =
@@ -1611,6 +1611,37 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             && var.upper.iter().any(|t| ivar(t).is_some_and(|i| {
                 parent.is_none_or(|p| i != p && !self.vars[p].upper.contains(t))
             }))
+    }
+
+    // In pick(id(map(x, f))), the deferred result flows through id into
+    // a recursive bound such as T extends Comparable<? super T>. Complete
+    // T before the variables that inherit its bound. fresh_variables_checked
+    // visits the set backwards, and incorporation has added transitive lowers.
+    fn order_recursive_callback_bounds(&self, set: &mut [usize]) -> bool {
+        if !self.fixed_result || !self.had_deferred || set.len() < 3 {
+            return false;
+        }
+        let Some(&root) = set.iter().find(|&&a| {
+            let var = &self.vars[a];
+            var.lower.len() + 1 == set.len() && var.recursive_upper(a)
+                && var.upper.len() == var.declared_upper_count
+        }) else { return false };
+        // In a linear chain, incorporation leaves exactly one variable
+        // with each lower-bound count. Sibling results must stay separate.
+        let mut chain = vec![usize::MAX; set.len()];
+        for &a in set.iter() {
+            let var = &self.vars[a];
+            if !var.eq.is_empty() || !var.lower.iter().all(|t| ivar(t).is_some())
+                || a != root && !var.upper.iter().take(var.declared_upper_count).all(is_object)
+            {
+                return false;
+            }
+            let Some(slot) = chain.get_mut(var.lower.len()) else { return false };
+            if *slot != usize::MAX { return false; }
+            *slot = a;
+        }
+        set.copy_from_slice(&chain);
+        true
     }
 
     // U extends T and another argument X extends F<X> constrains T.

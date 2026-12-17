@@ -13065,3 +13065,50 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn forwarded_lambda_results_keep_the_recursive_overload_applicable() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    static <T> T from(Supplier<T> f) { return f.get(); }
+    static <T> T choose(T a, T b) { return b; }
+    static <T> T id(T x) { return x; }
+    static <U,T> T map(U u, Function<U,T> f) { return f.apply(u); }
+    static <T> String pick(T x) { return "object"; }
+    static <T extends Comparable<? super T>> String pick(T x) { return "comparable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(id(map(1, s -> s.hashCode()))));
+        System.out.println(pick(map(1, s -> s.hashCode())));
+        System.out.println(pick(from(() -> map(1, s -> s.hashCode()))));
+        System.out.println(pick(choose(map(1, x -> 1), map(1, x -> 1))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-overload-lambda", source),
+        b"comparable\ncomparable\ncomparable\nobject\n",
+    );
+}
+
+#[test]
+fn recursive_result_bounds_still_constrain_the_enclosing_invocation() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <T> T output(Function<String, T> f) { return f.apply("ok"); }
+    static <T extends Comparable<? super T>> T comp(T value) { return value; }
+    static <T> T id(T x) { return x; }
+    static <T> String pick(T x) { return "object"; }
+    static <T extends Comparable<T>> String pick(T x) { return "cmp"; }
+    Object test() { return pick(id(comp(id(output(s -> 1))))); }
+}"#;
+    let workspace = Workspace::new("nested-recursive-result");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
