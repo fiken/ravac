@@ -769,13 +769,21 @@ fn project_factory_array(
 // A target capture can flow back through id(first(null, null)) or
 // id(fromSupplier(() -> null)). A non-null input to the inner call
 // can impose a different bound even if the inferred types look alike.
-fn capture_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+fn capture_factory(ctx: &Context<'_, '_>, arg: &Expr, capture: Option<&Type>) -> bool {
     let Expr::Call(_, _, args, None, _) = arg else { return false };
     args.iter().all(|arg| match arg {
         Expr::Null => true,
         Expr::Lambda(l) if l.params.is_empty() => {
             let results = specificity::lambda_results(l);
-            !results.is_empty() && results.iter().all(|e| matches!(e, Expr::Null))
+            // A standalone result like () -> box.value can supply the
+            // exact capture to an unbounded forwarding method. A poly
+            // result may instead impose bounds of its own.
+            !results.is_empty() && results.iter().all(|e| {
+                matches!(e, Expr::Null)
+                    || capture.is_some_and(|t| {
+                        !poly_argument(ctx, e) && ctx.evidence(e).as_ref() == Some(t)
+                    })
+            })
         }
         _ => false,
     }) && poly_argument(ctx, arg)
@@ -870,7 +878,10 @@ fn invocation(
                 && {
                     let source = sources.and_then(|(ctx, args)| args.get(i).map(|expr| (ctx, expr)));
                     target == Some(a) && p == &result_type
-                        && source.is_some_and(|(ctx, arg)| capture_factory(ctx, arg))
+                        && source.is_some_and(|(ctx, arg)| {
+                            let unbounded = solver.vars[var].upper.iter().all(is_object);
+                            capture_factory(ctx, arg, unbounded.then_some(a))
+                        })
                         || solver.sibling_capture(a, var, actual, &params, source)
                 }
             {

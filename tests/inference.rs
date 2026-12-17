@@ -14020,14 +14020,17 @@ class Main {
         }
     }
     static <S,T extends S> T second(S x, T y) { return y; }
+    static <T> T item(java.util.function.Supplier<T> f) { return f.get(); }
     static <T> T id(T x) { return x; }
     public static void main(String[] args) {
         W<?> box = new W<A>();
         Object a = box.pick(s -> null, id(second(box.value, null)));
         Object b = box.pick(s -> s, id(id(null)));
+        Object c = box.pick(s -> null, id(item(() -> box.value)));
+        Object d = box.pick(s -> null, id(item(() -> second(box.value, null))));
     }
 }"#;
-    assert_eq!(compare_program("nested-capture-input", source), b"object\nnode\n");
+    assert_eq!(compare_program("nested-capture-input", source), b"object\nnode\nnode\nobject\n");
 }
 
 #[test]
