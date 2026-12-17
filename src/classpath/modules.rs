@@ -292,6 +292,7 @@ pub(crate) struct SystemModules {
     hidden: HashMap<String, (String, Hidden)>,
     /// Only patches of the module whose declaration is being compiled.
     pub(super) own_patches: HashSet<std::path::PathBuf>,
+    pub(super) binary_patches: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     patch_exports: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     observable: HashMap<String, ModuleFacts>,
     /// Present on the module paths, but excluded by --limit-modules.
@@ -568,7 +569,7 @@ impl SystemModules {
             .patches
             .iter()
             .map(|p| patch(p).0)
-            .filter(|name| reader.is_none_or(|module| module == *name))
+            .filter(|name| reader.is_some_and(|module| module == *name))
             .collect();
         let mut hidden = HashMap::default();
         let mut visible = HashMap::default();
@@ -635,6 +636,19 @@ impl SystemModules {
         // A package exported by a readable module remains visible if another module has the same
         // package.
         hidden.retain(|package, _| !visible.contains_key(package));
+        // Keep the owner of visible packages before dropping patched modules from
+        // exporters. Only the module providing a package can override its classes.
+        let binary_patches = options.patches.iter().filter_map(|option| {
+            let (module, paths) = patch(option);
+            if !resolved.contains(module) {
+                return None;
+            }
+            let packages = visible.iter()
+                .filter(|(_, owner)| owner.as_str() == module)
+                .map(|(package, _)| package.clone())
+                .collect();
+            Some((std::env::split_paths(paths).collect(), packages))
+        }).collect();
         // Cycles introduced by --add-reads are legal. Restrict lookups
         // in a later module to its exports to the current reader.
         let mut forward_roots = Vec::new();
@@ -653,6 +667,7 @@ impl SystemModules {
             source_path: options.module_source_path,
             reader: reader.map(str::to_owned),
             hidden,
+            binary_patches,
             own_patches,
             patch_exports,
             warnings,

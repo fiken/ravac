@@ -2839,3 +2839,61 @@ fn implicit_module_name_warnings_share_the_readers_warning_budget() {
     let (ok, raw) = check("chain", &["-Xlint:deprecation", "-Xmaxwarns", "1"]);
     assert!(ok && raw.contains("compiler.note.deprecated.filename"));
 }
+
+// Elasticsearch supplies replacements for preview classes of java.base in a patch JAR.
+#[test]
+fn binary_patch_precedes_platform_classes_and_release_signatures() {
+    let w = Workspace::new("patch-platform");
+    write(
+        &w.0,
+        "src/java/util/Random.java",
+        "package java.util; public class Random { public static final String PATCH = \"yes\"; }",
+    );
+    success(jdk("javac").current_dir(&w.0).args([
+        "--patch-module", "java.base=src", "-d", "classes", "src/java/util/Random.java",
+    ]));
+    success(jdk("jar").current_dir(&w.0).args(["cf", "patch.jar", "-C", "classes", "."]));
+    write(&w.0, "client/module-info.java", "module client {}");
+    write(
+        &w.0,
+        "client/demo/Use.java",
+        "package demo; class Use { String value = java.util.Random.PATCH; }",
+    );
+    accepted(&w, "runtime", &["--patch-module", "java.base=classes", "client/demo/Use.java"]);
+    accepted(&w, "signatures", &[
+        "--release", "17", "--patch-module", "java.base=patch.jar",
+        "client/module-info.java", "client/demo/Use.java",
+    ]);
+    // A named module puts -d on the search path, but not ahead of the first patch.
+    write(&w.0, "src/java/util/Random.java", "package java.util; public class Random {}");
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(jdk("javac").current_dir(&w.0).args([
+            "--patch-module", "java.base=src", "-d", out, "src/java/util/Random.java",
+        ]));
+        let mut patches = std::ffi::OsString::from("java.base=");
+        patches.push(std::env::join_paths(["patch.jar", out]).unwrap());
+        success(compiler.current_dir(&w.0)
+            .args(["-d", out, "--patch-module"])
+            .arg(patches)
+            .args(["client/module-info.java", "client/demo/Use.java"]));
+    }
+}
+
+#[test]
+fn patching_a_platform_class_does_not_export_its_package() {
+    let w = Workspace::new("patch-hidden");
+    write(
+        &w.0,
+        "src/jdk/internal/misc/Unsafe.java",
+        "package jdk.internal.misc; public class Unsafe { public static final int PATCH = 1; }",
+    );
+    success(jdk("javac").current_dir(&w.0).args([
+        "--patch-module", "java.base=src", "-d", "classes", "src/jdk/internal/misc/Unsafe.java",
+    ]));
+    write(&w.0, "Use.java", "class Use { int i = jdk.internal.misc.Unsafe.PATCH; }");
+    rejected(&w, "hidden", &["--patch-module", "java.base=classes", "Use.java"]);
+    accepted(&w, "exported", &[
+        "--patch-module", "java.base=classes",
+        "--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "Use.java",
+    ]);
+}

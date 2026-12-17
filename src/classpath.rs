@@ -714,6 +714,32 @@ impl SearchPath {
         Ok(None)
     }
 
+    fn patch_entry(
+        &mut self,
+        package: &str,
+        class_file: &str,
+        jmod_file: &str,
+        platform: Platform,
+    ) -> Result<Option<usize>> {
+        let Some(graph) = platform.modules.get() else { return Ok(None) };
+        for (paths, packages) in &graph.binary_patches {
+            if !packages.contains(package) {
+                continue;
+            }
+            // The destination can also be a patch root. Its position on the
+            // class path must not change the order specified by --patch-module.
+            for path in paths {
+                for i in platform.system_count..self.binary_count {
+                    let entry = &mut self.entries[i];
+                    if entry.path == *path && entry.contains_class(class_file, jmod_file)? {
+                        return Ok(Some(i));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// With `decoded`, `read` receives only the first bytes if `Entry::decoded` already holds the
     /// decoded class.
     fn read_class<T>(
@@ -723,25 +749,28 @@ impl SearchPath {
         decoded: bool,
         read: impl FnOnce(ClassBytes, Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
-        let mut signature = match &mut self.signatures {
-            Some(signatures) => signatures.read(name)?,
-            None => None,
-        };
+        let package = ArchiveIndex::package(name);
         let jmod_file = format!("classes/{name}.class");
         let class_file = &jmod_file["classes/".len()..];
-        let mut binary = match signature {
-            Some(_) => None,
-            None => self.class_entry(name, class_file, &jmod_file, platform.modules.get())?,
-        };
-        let package = ArchiveIndex::package(name);
-        if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
-            if !package.is_empty() && self.module_package(package, platform)? {
-                return Ok(None);
+        // A binary patch can replace even a runtime image class or ct.sym signature.
+        let mut binary = self.patch_entry(package, class_file, &jmod_file, platform)?;
+        let mut signature = None;
+        if binary.is_none() {
+            if let Some(signatures) = &mut self.signatures {
+                signature = signatures.read(name)?;
             }
-        } else if self.class_path_package(package, platform)? {
-            match self.class_path_entry(platform.class_path, class_file, &jmod_file)? {
-                Some(i) => (signature, binary) = (None, Some(i)),
-                None => drop(platform.hidden.write().insert(name.to_owned())),
+            if signature.is_none() {
+                binary = self.class_entry(name, class_file, &jmod_file, platform.modules.get())?;
+            }
+            if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
+                if !package.is_empty() && self.module_package(package, platform)? {
+                    return Ok(None);
+                }
+            } else if self.class_path_package(package, platform)? {
+                match self.class_path_entry(platform.class_path, class_file, &jmod_file)? {
+                    Some(i) => (signature, binary) = (None, Some(i)),
+                    None => drop(platform.hidden.write().insert(name.to_owned())),
+                }
             }
         }
         if let Some(bytes) = signature {
@@ -1056,7 +1085,8 @@ impl Libraries {
         candidates.retain(|(module, _)| !upgraded.contains(&module.name));
         let (located, located_entries): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
         let located_names: Vec<_> = located.iter().map(|d| d.name.clone()).collect();
-        let patch_paths = if options.patch_reader.is_some() {
+        let compiling_patch = options.patch_reader.is_some();
+        let patch_paths = if compiling_patch || options.module.is_none() {
             options.patch_paths()?
         } else {
             Vec::new()
@@ -1097,13 +1127,15 @@ impl Libraries {
         let named = modules.get().is_some_and(|m| m.reader().is_some());
         let (class_path, source_roots) = class_path(named);
         entries.extend(class_path.entries(versions.target));
-        // Binary patches override the original classes on the module path.
+        // Keep binary patches out of the unnamed module. When compiling a patch,
+        // its own entries also supply packages absent from the original descriptor.
         if !patch_paths.is_empty() {
             let patches: Vec<_> = entries
                 .extract_if(module_count.., |entry| patch_paths.contains(&entry.path))
                 .collect();
+            let at = if compiling_patch { system_count } else { module_count };
             module_count += patches.len();
-            entries.splice(system_count..system_count, patches);
+            entries.splice(at..at, patches);
         }
         let binary_count = entries.len();
         let mut sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
