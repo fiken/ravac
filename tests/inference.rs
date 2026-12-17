@@ -15366,3 +15366,27 @@ class Main {
         b"Object\nString\nInteger\n"
     );
 }
+
+#[test]
+fn unchecked_callback_results_still_erase_after_wildcard_instantiation() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Box<T>(T value) {}
+    interface Reader<T> { Box<? extends T> read(T x); }
+    static Box raw(Object x) { return new Box<>(x); }
+    static <T> Box<T> read(Reader<T> fn, T... rest) { return null; }
+    static <T> Box<T> fixed(Function<Object, Box<? extends T>> fn, T... rest) { return null; }
+    static String pick(Box<Integer> x) { return "integer"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        System.out.println(pick(read(Main::raw)));
+        System.out.println(pick(fixed(x -> raw(x))));
+        System.out.println(pick(fixed(Main::raw)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("callback-wildcard-overload", source),
+        b"integer\ninteger\ninteger\n"
+    );
+}

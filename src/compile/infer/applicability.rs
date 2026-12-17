@@ -4182,6 +4182,44 @@ pub(in crate::compile) fn paired_array_target(
     Some(meet.array_of(1))
 }
 
+impl<'e> Solver<'_, '_, 'e> {
+    fn ready_unchecked_callback(&self, ctx: &Context<'_, '_>, value: &'e Expr, param: &Type) -> bool {
+        if !matches!(value, Expr::MethodReference(base, name, ..) if ctx.exact_reference(base, name))
+            && !ctx.functional_signature(param).is_ok_and(|(_, inputs, _)| inputs.iter().all(proper))
+        {
+            return false;
+        }
+        let mut check = self.clone();
+        check.functional(ctx, value, param).is_some() && check.unchecked
+    }
+}
+
+// Substituting Object can turn ? extends T into an unbounded wildcard,
+// hiding an unchecked conversion that occurred during applicability.
+// Check callbacks that did not need the target to resolve their inputs.
+pub(in crate::compile) fn unchecked_callback_result(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    actual: &[Type],
+) -> bool {
+    args.iter().zip(actual).enumerate().any(|(index, (arg, ty))| {
+        if !matches!(arg, Expr::MethodReference(..) | Expr::Lambda(..))
+            || !ctx.functional_signature(ty).is_ok_and(|(_, _, result)| {
+                wildcarded(&result) && result.reifiable()
+            })
+        {
+            return false;
+        }
+        let mut solver = Solver::new(ctx.classes);
+        let Some(mt) = solver.method_type(method.owner, receiver, method) else { return false };
+        mt.params.get(index).is_some_and(|formal| {
+            solver.ready_unchecked_callback(ctx, arg, formal)
+        })
+    })
+}
+
 /// The target type for the argument expression `args[0]`, passed to `method` after
 /// arguments of types `prefix`, inferred per JLS 18.5.2: the element type for a
 /// variable-arity argument. `target` is the target type of the invocation itself.
@@ -5764,13 +5802,7 @@ pub(super) fn argument_target_uncached(
             return false;
         }
         let Some(param) = param_for(index + k) else { return false };
-        if !matches!(value, Expr::MethodReference(base, name, ..) if ctx.exact_reference(base, name))
-            && !ctx.functional_signature(&param).is_ok_and(|(_, inputs, _)| inputs.iter().all(proper))
-        {
-            return false;
-        }
-        let mut check = solver.clone();
-        check.functional(ctx, value, &param).is_some() && check.unchecked
+        solver.ready_unchecked_callback(ctx, value, &param)
     });
     let unchecked_input = unchecked_input
         || method.inference_target.as_ref().or(target).is_some() && unchecked_callback();

@@ -5078,6 +5078,9 @@ impl<'a> Context<'a, '_> {
         )? {
             return Ok(selected);
         }
+        let functional_unchecked = functional_unchecked
+            || matches!(methods, [m] if m.generic() && !m.fixed_parameters
+                && infer::unchecked_callback_result(self, m, receiver_type, args, &actual));
         // An unchecked branch may already have the parameter type here.
         // Infer the varargs array without a target, as for the erased result.
         let unchecked = functional_unchecked
