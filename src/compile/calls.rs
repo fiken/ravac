@@ -4237,9 +4237,9 @@ impl<'a> Context<'a, '_> {
             // conversion in sync when the component stays fresh.
             let old_site = self.fresh_array_site;
             self.fresh_array_site = fresh_site.or(old_site);
-            // Allocate at the erasure, but keep the full intersection for
-            // the enclosing invocation's wildcard constraint.
-            let erased = allocated.then(|| target.erased());
+            // Preserve reifiable wildcard bounds during nested inference.
+            // Only non-reifiable targets need an erased allocation type.
+            let erased = (allocated && !target.reifiable()).then(|| target.erased());
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(erased.as_ref().unwrap_or(target)));
             self.fresh_array_site = old_site;
             let typed = if fresh_site.is_some() || allocated {

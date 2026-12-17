@@ -3944,7 +3944,7 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ObjectComponent, Concrete(&'a Type) }
+enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ExactComponent(&'a Type), Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
@@ -3956,7 +3956,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     let [m] = methods.as_slice() else { return None };
     if m.flags & VARARGS == 0 || m.raw_receiver || m.fixed_parameters
-        || !matches!(m.result.erased(), Type::Array(t, _) if (!is_object(&t) || matches!(kind, ArrayBound::ObjectComponent))
+        || !matches!(m.result.erased(), Type::Array(t, _) if (!is_object(&t) || matches!(kind, ArrayBound::ExactComponent(_)))
             && (own_target || t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))))
     {
         return None;
@@ -3964,7 +3964,10 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(m.owner, site.as_ref(), m)?;
     (solver.vars.len() == 1 && solver.vars[0].declared_upper_count == 1
-        && solver.vars[0].upper.iter().all(|t| matches!(t, Type::Object(_)))
+        && solver.vars[0].upper.iter().all(|t| match kind {
+            ArrayBound::ExactComponent(c) => t == c,
+            _ => matches!(t, Type::Object(_)),
+        })
         && matches!(sig.params.as_slice(), [p, a] if a == &sig.result && ivar(p) == Some(0)
             && matches!(a, Type::Array(t, _) if **t == *p))
         && if own_target {
@@ -3973,7 +3976,7 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
                     // An array already implements Cloneable and Serializable.
                     // Keep the sibling's possible array component in that case.
                     || s.vars[0].recursive_upper(0) && match kind {
-                        ArrayBound::ScalarComponent | ArrayBound::ObjectComponent => true,
+                        ArrayBound::ScalarComponent | ArrayBound::ExactComponent(_) => true,
                         // A shared upper bound can determine the erasure of
                         // the enclosing parameter. Keep joint inference then.
                         ArrayBound::Concrete(c) => !s.vars[0].upper.iter()
@@ -3985,7 +3988,10 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
         } else {
             single_variable_factory(ctx, input).is_some()
         })
-        .then(|| m.result.erased())
+        .then(|| match kind {
+            ArrayBound::ExactComponent(t) => t.clone().array_of(1),
+            _ => m.result.erased(),
+        })
 }
 
 // The input of a bounded varargs factory may satisfy interfaces that
@@ -4011,9 +4017,12 @@ pub(in crate::compile) fn paired_array_allocation(
         _ => return None,
     }
     let target = method.inference_target.as_ref().or(target);
-    let kind = if matches!(target, Some(Type::Array(t, _)) if is_object(t)) {
-        ArrayBound::ObjectComponent
-    } else { ArrayBound::ScalarComponent };
+    // Preserve a reifiable target such as Comparable<?>[] through inference.
+    // Erasing its component here would lose the exact bound of the factory.
+    let kind = match target {
+        Some(Type::Array(t, _)) if t.reifiable() => ArrayBound::ExactComponent(t),
+        _ => ArrayBound::ScalarComponent,
+    };
     let array = bounded_array_type(ctx, arg, kind)?;
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;

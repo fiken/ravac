@@ -12039,3 +12039,39 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n"
     );
 }
+
+#[test]
+fn returned_array_preserves_a_reifiable_wildcard_bound() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
+class Main {
+    static <T> T first(T a, T b) { return a; }
+    static <X extends Comparable<X>> X rec() { return null; }
+    @SafeVarargs static <A extends Comparable<?>> A[] make(A key, A... rest) { return rest; }
+    static <X extends Number & Comparable<X>> X number() { return null; }
+    @SafeVarargs static <A extends List<?>> A[] lists(A key, A... rest) { return rest; }
+    interface Q<T> {}
+    interface S extends Q<String> {}
+    static class B implements Q<Integer> {}
+    static <X extends S & Comparable<X>> X sub() { return null; }
+    @SafeVarargs static <A extends Q<?>> A[] values(A key, A... rest) { return rest; }
+    public static void main(String[] args) {
+        Comparable<?>[] result = first(make(rec()), new Integer[0]);
+        Comparable<?>[] copy = Arrays.copyOf(result, 1);
+        copy[0] = "text";
+        System.out.println(copy.getClass().getName());
+        List<?>[] lists = first(lists(number()), new ArrayList[0]);
+        Arrays.copyOf(lists, 1)[0] = new ArrayList<>();
+        System.out.println(lists.getClass().getName());
+        Q<?>[] values = first(values(sub()), new B[0]);
+        Arrays.copyOf(values, 1)[0] = new B();
+        System.out.println(values.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("wildcard-array-pair", source),
+        b"[Ljava.lang.Comparable;\n[Ljava.util.List;\n[Ldemo.Main$Q;\n"
+    );
+}
