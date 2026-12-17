@@ -2831,7 +2831,9 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         // javac generates no code for the arm a constant condition drops.
-        let dropped = if yes.contains_switch() || no.contains_switch() {
+        let attach_yes = yes.contains_switch();
+        let attach_no = no.contains_switch();
+        let dropped = if attach_yes || attach_no {
             self.lowered_condition(condition)?.map(|value| !value)
         } else {
             None
@@ -2841,7 +2843,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let split = self.false_outcome(condition).is_some();
         let (mut yes_false, mut no_false) = (None, None);
         let errors = self.diagnostic_count();
-        let (left, mut left_code) = self.arm_code(yes, dropped == Some(true), 0, |s| {
+        let (left, mut left_code) = self.arm_code(attach_yes, dropped == Some(true), 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
@@ -2871,7 +2873,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let errors = self.diagnostic_count();
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
-        let (right, mut right_code) = self.arm_code(no, dropped == Some(false), ahead, |s| {
+        let (right, mut right_code) = self.arm_code(attach_no, dropped == Some(false), ahead, |s| {
             // The condition's jumps land here, also after the `goto` of a constant one.
             if landed {
                 s.code.set_alive(alive);
@@ -10218,7 +10220,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// operands held below the conditional, as javac generates the arm in place.
     fn arm_code<T>(
         &mut self,
-        arm: &Expr,
+        attach: bool,
         dropped: bool,
         ahead: usize,
         f: impl FnOnce(&mut Self) -> T,
@@ -10235,7 +10237,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 result
             });
         }
-        if !arm.contains_switch() {
+        if !attach {
             return self.nested_code_ahead(ahead, f);
         }
         let nested = self.code.nested_attached(ahead);
