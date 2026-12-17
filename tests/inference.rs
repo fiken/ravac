@@ -12668,3 +12668,51 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.io.Serializable;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
     );
 }
+
+#[test]
+fn factory_array_results_inherit_branch_and_callback_targets() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static <X extends Number> X number() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T id(T t) { return t; }
+    static <T> T apply(Supplier<T> s) { return s.get(); }
+    static <T> T map(Function<Integer, T> f) { return f.apply(1); }
+    static <T> T one(Supplier<T> s, T other) { return s.get(); }
+    static Object test() { return apply(() -> array(number())); }
+    static Number[] numbers() { return apply(() -> array(number())); }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        Object branch = id(flag ? array(number()) : new Number[0]);
+        Object block = apply(() -> {
+            if (flag) return array(number());
+            return new Number[0];
+        });
+        Object primitive = id(flag ? array(number()) : new int[0]);
+        Object sibling = one(() -> array(number()), new Number[0]);
+        for (Object row : new Object[] {test(), branch, block, sibling, primitive}) {
+            ((Object[]) row)[0] = "text";
+            System.out.println(row.getClass().getName());
+        }
+        Number[] data = id(flag ? array(number()) : new Integer[0]);
+        data[0] = 1.5;
+        Comparable<?>[] mapped = map((Integer x) -> array(number()));
+        mapped[0] = (Comparable<String>) s -> 0;
+        Comparable<Integer>[] typed = map((Integer x) -> array(number()));
+        typed[0] = 1;
+        System.out.println(typed.getClass().getName());
+        System.out.println(numbers().getClass().getName());
+        System.out.println(data.getClass().getName());
+        System.out.println(mapped.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-array-result-targets", source),
+        concat!(
+            "[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n",
+            "[Ljava.lang.Object;\n[Ljava.lang.Comparable;\n",
+            "[Ljava.lang.Number;\n[Ljava.lang.Number;\n[Ljava.lang.Comparable;\n",
+        ).as_bytes()
+    );
+}

@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Var {
     pub(super) diamond_parameter: bool,
+    /// Component of a varargs result returned from a lambda or a poly branch.
+    pub(super) factory_component: bool,
     /// The method's only formal is A<? super T> and no result depends on T.
     pub(super) projected_capture: bool,
     /// Declared in a class file.

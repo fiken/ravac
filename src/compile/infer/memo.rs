@@ -329,6 +329,7 @@ impl<'e> Solver<'_, '_, 'e> {
             } else {
                 self.vars.push(Var {
                     diamond_parameter: var.diamond_parameter,
+                    factory_component: var.factory_component,
                     projected_capture: var.projected_capture,
                     binary: var.binary,
                     name: var.name.clone(),

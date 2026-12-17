@@ -436,7 +436,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         }
                         let mut attempt = self.clone();
                         let pending = attempt.deferred.len();
-                        attempt.argument(p, body, &result)?;
+                        attempt.result_operand(p, body, &result)?;
                         // Reduce only the call's own deferred arguments here.
                         let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
                         attempt.reduce_deferred(p)?;

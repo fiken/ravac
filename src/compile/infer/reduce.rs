@@ -517,6 +517,17 @@ impl<'e> Solver<'_, '_, 'e> {
         arg: &'e Expr,
         f: &Type,
     ) -> Option<Option<Type>> {
+        self.lifted_input(ctx, arg, f, false)
+    }
+
+    pub(super) fn result_operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        if poly(arg) { return self.operand(ctx, arg, f); }
+        self.lifted_input(ctx, arg, f, true).map(drop)
+    }
+
+    fn lifted_input(
+        &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, result_operand: bool,
+    ) -> Option<Option<Type>> {
         if self.applicability_only && self.deferred_callback_branch(ctx, arg, f) {
             self.defer(arg, f);
             return Some(None);
@@ -553,12 +564,34 @@ impl<'e> Solver<'_, '_, 'e> {
             // A generic method invocation is a poly expression: its inference
             // variables join this bound set (JLS 18.5.2.2).
             let mut attempt = self.clone();
-            // An invariant sibling can fix the component of T[] before
-            // this call is lifted. Leave intersections and open types to joint inference.
-            attempt.check_array_rank = matches!(f, Type::Array(t, _)
+            // A result expression can be the first constraint on the
+            // enclosing variable. A class-bounded factory cannot supply
+            // the entire array, even before that variable is resolved.
+            let array_result = result_operand && ivar(f).is_some_and(|i| {
+                let v = &self.vars[i];
+                v.upper.iter().all(|t| is_object(t)
+                    || matches!(t, Type::Array(c, _) if proper(c))
+                    || matches!(t, Type::Object(name) if matches!(name.as_str(), "java/lang/Cloneable" | "java/io/Serializable")))
+                    && v.eq.is_empty() && v.lower.iter().all(|t| matches!(t, Type::Array(..)))
+            });
+            // An invariant sibling can also fix the component of T[].
+            attempt.check_array_rank = array_result || matches!(f, Type::Array(t, _)
                 if ivar(t).is_some_and(|i| self.vars[i].eq.iter()
                     .any(|bound| matches!(bound, Type::Object(_)))));
             if let Some(result) = attempt.lift_call(ctx, arg) {
+                if array_result
+                    && let Type::Array(t, _) = &result
+                    && let Some(i) = ivar(t)
+                    && i >= self.vars.len()
+                    && attempt.vars[i].upper.iter().all(is_object)
+                    && attempt.vars[i].lower.len() == 1
+                    && let Some(child) = attempt.vars[i].lower.first().and_then(ivar)
+                    && child > i && attempt.vars[child].lower.is_empty()
+                    && attempt.vars[child].declared_upper_count == 1
+                    && matches!(attempt.vars[child].upper.first(), Some(t @ Type::Object(_)) if !is_object(t))
+                {
+                    attempt.vars[i].factory_component = true;
+                }
                 attempt.check_array_rank = self.check_array_rank;
                 // A parameterized bound cannot admit an array. For a nested
                 // array argument, retry by element also for a single class bound.
@@ -693,7 +726,7 @@ impl<'e> Solver<'_, '_, 'e> {
         scopes: &BranchScopes,
     ) -> Option<()> {
         let first = self.deferred.len();
-        scopes.with_scope(ctx, expr, |ctx| self.operand(ctx, expr, formal))?;
+        scopes.with_scope(ctx, expr, |ctx| self.result_operand(ctx, expr, formal))?;
         if matches!(scopes, BranchScopes::Arms(_)) {
             let pending = &mut self.deferred[first..];
             scopes.inherit(expr, pending);

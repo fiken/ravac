@@ -978,11 +978,15 @@ fn invocation(
                     || matches!(ty, Type::Object(_) | Type::Parameterized(..) | Type::Array(..))))
     {
         if let Some(Type::Array(c, _)) = target
-            && matches!(c.as_ref(), Type::Object(_))
-            && solver.assignable(&values[i], c)
+            && (matches!(c.as_ref(), Type::Object(_))
+                || matches!(c.as_ref(), Type::Parameterized(..) if proper(c)))
+            && (solver.assignable(&values[i], c)
+                || types::unchecked_conversion(classes, &values[i], c).unwrap_or(false))
         {
             values[i] = (**c).clone();
-        } else if target.is_none_or(is_object) {
+        } else if target.is_none_or(|t| is_object(t)
+            || !matches!(t, Type::Array(..)) && solver.assignable(&object().array_of(1), t))
+        {
             values[i] = object();
         }
     }

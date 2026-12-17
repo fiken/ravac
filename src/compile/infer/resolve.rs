@@ -742,6 +742,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 );
             }
         }
+        // Wait for the enclosing target before reifying the array.
+        // A sibling's narrower array must not determine the runtime
+        // component of an independent factory in a branch or lambda.
+        for i in 1..self.vars.len() {
+            let v = &self.vars[i];
+            if v.factory_component && v.eq.is_empty() && v.upper.iter().all(proper)
+                && let Some(bound) = types::glb(self.classes, v.upper.iter().cloned().collect()).non_error()
+            {
+                self.add_eq(i, bound).ok()?;
+            }
+        }
         let all = (0..self.vars.len()).collect();
         self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?
             .into_iter()
