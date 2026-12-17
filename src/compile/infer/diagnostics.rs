@@ -2668,6 +2668,30 @@ pub(in crate::compile) fn eager_argument_failure(
     eager_callback_error(ctx, solver, &result, &object(), args, Some((method, varargs)))
 }
 
+impl Solver<'_, '_, '_> {
+    // A nested lambda with proper parameter types can contribute its return
+    // constraints before the enclosing invocation fixes its result. Only
+    // lambdas waiting for input inference must see the eager instantiation.
+    fn reduce_ready_callbacks(&mut self, ctx: &Context<'_, '_>) {
+        let mut pending = std::mem::take(&mut self.deferred);
+        pending.retain(|node| {
+            if !implicit_lambda(node.expr) || !self.proper_callback_inputs(ctx, &node.formal) {
+                return true;
+            }
+            let mut trial = self.clone();
+            if node.scopes.with_scope(ctx, node.expr, |ctx| {
+                trial.functional(ctx, node.expr, &node.formal)
+            }).is_none() {
+                return true;
+            }
+            *self = trial;
+            false
+        });
+        pending.append(&mut self.deferred);
+        self.deferred = pending;
+    }
+}
+
 fn eager_callback_error(
     ctx: &Context<'_, '_>,
     mut solver: Solver<'_, '_, '_>,
@@ -2682,6 +2706,10 @@ fn eager_callback_error(
         || solver.vars[r].eq.iter().any(proper)
         || solver.vars[r].lower.iter().filter(|t| proper(t)).nth(1).is_none()
     {
+        return None;
+    }
+    solver.reduce_ready_callbacks(ctx);
+    if solver.deferred.is_empty() {
         return None;
     }
     solver.return_compatible(result, target).ok()?;
@@ -5021,6 +5049,12 @@ fn invocation_issue_for_target(
     }
     if solver.incorporate_declared(0..own).is_none() {
         return Ok(None);
+    }
+    if !solver.deferred.is_empty()
+        && let Some(i) = ivar(&result)
+        && solver.vars[i].lower.iter().filter(|t| proper(t)).nth(1).is_some()
+    {
+        solver.reduce_ready_callbacks(ctx);
     }
     let mut nodes = std::mem::take(&mut solver.deferred);
     for (arg, param) in args.iter().zip(&expanded_params) {

@@ -12964,3 +12964,22 @@ class Main {
 }"#;
     assert_eq!(compare_program("recursive-callback-null", source), b"object\nobject\n");
 }
+
+#[test]
+fn nested_lambda_with_fixed_parameter_contributes_before_result_instantiation() {
+    compare_program(
+        "fixed-parameter-lambda-inference",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T> T choose(T a, T b) { return b; }
+    static <T> T output(Function<String, T> f) { return f.apply("ready"); }
+    static void number(Number value) { System.out.println(value); }
+    public static void main(String[] args) {
+        number(choose(4L, choose(1, output(s -> 5L))));
+        Object result = choose(4L, choose(1, output(s -> s)));
+        System.out.println(result);
+    }
+}"#,
+    );
+}
