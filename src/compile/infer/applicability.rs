@@ -2410,7 +2410,7 @@ pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FactoryPosition { Any, Input, FreeInput, Result, LinkedResult, Element, BoxedInput }
+enum FactoryPosition { Any, Input, FreeInput, Result, LinkedResult, Element, BoxedInput, ScalarKey }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
@@ -2420,6 +2420,7 @@ fn factory_variable<'a>(
     let Expr::Call(receiver, name, inner, None, _) = first else { return None };
     if !inner.is_empty()
         && !(position == FactoryPosition::BoxedInput && matches!(inner.as_slice(), [Expr::Null]))
+        && !(position == FactoryPosition::ScalarKey && matches!(inner.as_slice(), [v] if !poly_argument(ctx, v)))
     {
         return None;
     }
@@ -2453,6 +2454,18 @@ fn factory_variable<'a>(
             return None;
         }
     }
+    // A non-null scalar can supply an independent array or recursive
+    // bound. Retain joint inference unless the key has one class bound.
+    if position == FactoryPosition::ScalarKey && !inner.is_empty()
+        && !matches!(inner.as_slice(), [Expr::Null])
+    {
+        let upper = &input.vars[0].upper;
+        if upper.len() != 1 || is_object(&upper[0]) || !matches!(&upper[0], Type::Object(name)
+            if ctx.classes.get(name).is_ok_and(|c| c.flags & (INTERFACE | FINAL) == 0))
+        {
+            return None;
+        }
+    }
     // The callback result can use the fresh varargs component. An
     // independent first argument still needs its original erasure.
     if matches!(position, FactoryPosition::Input | FactoryPosition::FreeInput | FactoryPosition::Element) && factory.flags & VARARGS != 0
@@ -2460,7 +2473,8 @@ fn factory_variable<'a>(
     {
         return None;
     }
-    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput | FactoryPosition::BoxedInput) && !input.vars[0].upper.iter().all(|bound| {
+    if !matches!(position, FactoryPosition::Any | FactoryPosition::FreeInput
+        | FactoryPosition::BoxedInput | FactoryPosition::ScalarKey) && !input.vars[0].upper.iter().all(|bound| {
         is_object(bound) || bound.declared_name().is_some_and(|name| {
             ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
         })
@@ -4010,7 +4024,7 @@ pub(in crate::compile) fn bounded_branch_target(
     if k >= i || !sig.params.iter().enumerate().all(|(j,p)| j == k || j == i || proper(p)) { return None; }
     let Type::Array(class, _) = bounded_array_type(ctx, &args[k], ArrayBound::NullInput)? else { return None };
     if ctx.classes.get(class.declared_name()?).ok()?.flags & FINAL != 0 { return None; }
-    recursive_array_branches(ctx, &args[i], None).then(|| (**bound).clone())
+    recursive_array_branches(ctx, &args[i], None, true).then(|| (**bound).clone())
 }
 
 // The first argument may have acquired an intersection such as
@@ -4641,17 +4655,22 @@ pub(in crate::compile) fn fixed_array_branch(
     matches!(arg, Expr::Conditional(..) | Expr::Switch(..))
         && class.declared_name().is_some_and(|n|
             ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE == 0))
-        && recursive_array_branches(ctx, arg, Some(class))
+        && recursive_array_branches(ctx, arg, Some(class), true)
 }
 
-fn recursive_array_branches(ctx: &Context<'_, '_>, arg: &Expr, class: Option<&Type>) -> bool {
+fn recursive_array_branches(
+    ctx: &Context<'_, '_>, arg: &Expr, class: Option<&Type>, later: bool,
+) -> bool {
+    // A scalar input contributes a lower bound. Leave it in joint
+    // inference until the other array has supplied its constraints.
+    let position = if later { FactoryPosition::ScalarKey } else { FactoryPosition::BoxedInput };
     let mut anchored = false;
     specificity::all_results(arg, &mut |part| dependent_array_input(ctx, part).is_some_and(|key| {
         if let Some(factory) = recursive_factory(ctx, key) {
             anchored |= class.is_none_or(|c| factory.vars[0].upper.contains(c));
             true
         } else {
-            !poly_argument(ctx, key) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some()
+            !poly_argument(ctx, key) || factory_variable(ctx, key, position).is_some()
         }
     })) && anchored
 }
@@ -4690,7 +4709,7 @@ fn branch_array_bound(
         && matches!(last, Expr::Conditional(..) | Expr::Switch(..))
         && dependent_array_input(ctx, arg).is_some_and(|key|
             matches!(key, Expr::Null) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some())
-        && recursive_array_branches(ctx, last, None)
+        && recursive_array_branches(ctx, last, None, true)
     {
         return true;
     }
@@ -4723,7 +4742,7 @@ fn branch_array_bound(
         }
         _ => false,
     };
-    compatible && recursive_array_branches(ctx, arg, None)
+    compatible && recursive_array_branches(ctx, arg, None, first.is_some())
 }
 
 // In f(T, int, T) the int is independent of both array arguments.

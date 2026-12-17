@@ -13606,3 +13606,58 @@ class Main {
         b"true\ncast\ntrue\ncast\n"
     );
 }
+
+#[test]
+fn scalar_factory_in_a_later_branch_retains_its_own_component() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    static <X extends Number> X number(X x) { return x; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = join(seq(null), flag ? arr(n()) : arr(number(1)));
+        System.out.println(v.a().getClass().getComponentType().getSimpleName() + "/"
+                + v.b().getClass().getComponentType().getSimpleName());
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("scalar-factory-branch", source),
+        b"Number/Number\nNumber/Integer\n"
+    );
+}
+
+#[test]
+fn scalar_factories_do_not_hide_incompatible_bounds() {
+    let source = r#"class Bad {
+    static class A {}
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    static <X extends Runnable & Comparable<X>> X r() { return null; }
+    static <X extends Number> X number(X x) { return x; }
+    static <X extends String> X text(X x) { return x; }
+    static <X extends Comparable<X>> X self(X x) { return x; }
+    static <X> X id(X x) { return x; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static <T> Box<T> run(T a,int i,T b) { return new Box<>(a,b); }
+    void test(boolean flag) { BODY }
+}"#;
+    let workspace = Workspace::new("scalar-factory-incompatible-branch");
+    let file = workspace.0.join("Bad.java");
+    for body in [
+        "Box<? extends A[]> v = join(flag ? arr(n()) : arr(number(1)), arr(n()));",
+        r#"Box<? extends A[]> v = run(arr(1), 1, flag ? arr(self("s")) : arr(r()));"#,
+        r#"Box<? extends Integer[]> v = run(arr(1), 1, flag ? arr(text("s")) : arr(r()));"#,
+        "Box<? extends Comparable[]> v = run(arr(null), 1, flag ? arr(id(new int[0])) : arr(r()));",
+    ] {
+        std::fs::write(&file, source.replace("BODY", body)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        }
+    }
+}
