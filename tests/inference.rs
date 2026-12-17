@@ -14587,3 +14587,27 @@ public class Main {
         }
     }
 }
+
+#[test]
+fn conditional_factories_share_the_extends_bound_of_a_varargs_element() {
+    // Reduced from Guava Futures.successfulAsList(...).get().
+    let source = r#"package demo;
+import java.util.*;
+public class Main {
+    record Box<T>(T get) {}
+    static <T> Box<T> of(T t) { return new Box<>(t); }
+    static <T> Box<T> copy(Box<T> b) { return b; }
+    @SafeVarargs static <T> Box<List<T>> all(Box<? extends T>... items) {
+        return new Box<>(Arrays.asList(items[0].get(), items[1].get()));
+    }
+    static <T> Box<List<T>> all(Iterable<? extends Box<? extends T>> items) { return null; }
+    static Object values(boolean flag) {
+        return all(flag ? of((Number) 2) : flag ? of((Number) 2) : of(1), copy(of(null))).get();
+    }
+    public static void main(String[] args) {
+        System.out.println(values(true));
+        System.out.println(values(false));
+    }
+}"#;
+    assert_eq!(compare_program("conditional-factory-varargs", source), b"[2, null]\n[1, null]\n");
+}

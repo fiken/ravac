@@ -4249,7 +4249,9 @@ impl<'a> Context<'a, '_> {
                                 || (self.pertinent_reference_branch(arg)
                                     || infer::functional_branch(arg)
                                     || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                                        && target.direct_arguments().iter().any(|t| matches!(t, Type::Super(_))))
+                                        // A shared bound inferred from the arms must not
+                                        // become a fresh capture when checking them again.
+                                        && target.direct_arguments().iter().any(|t| matches!(t, Type::Super(_) | Type::Extends(_))))
                                     && infer_target(
                                         self,
                                         method,
