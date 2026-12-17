@@ -13742,3 +13742,33 @@ class Main {
         b"Number/Number\nInteger/Number\nInteger/Integer\nNumber/Number\nInteger/Number\nInteger/Integer\n"
     );
 }
+
+#[test]
+fn trailing_branch_preserves_both_recursive_array_arguments() {
+    let source = r#"package demo;
+class Main {
+    static class A {}
+    interface I {}
+    static <X extends A & Comparable<X>> X key() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... v) { return v; }
+    @SafeVarargs static <T extends A> T[] as(T t,T... v) { return v; }
+    @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... v) { return v; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b,long x) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends A[]> v = join(arr(key()),seq(null),flag ? 2 : 4);
+        System.out.println(v.a().getClass() == A[].class && v.b().getClass() == A[].class);
+        Box<? extends A[]> u = join(seq(null),arr(key()),flag ? 2 : 4);
+        System.out.println(u.a().getClass() == A[].class && u.b().getClass() == A[].class);
+        try {
+            Box<? extends I[]> w = join(as(null),arr(key()),flag ? 2 : 4);
+            throw new AssertionError(w);
+        } catch (ClassCastException ok) { System.out.println("cast"); }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("trailing-array-branch", source),
+        b"true\ntrue\ncast\ntrue\ntrue\ncast\n"
+    );
+}

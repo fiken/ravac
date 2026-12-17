@@ -4754,7 +4754,17 @@ fn branch_array_bound(
             Some(Type::Array(element, _)) => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
             _ => false,
         };
-        return fresh && shared_array_key(ctx, last).is_some_and(Expr::branches);
+        if fresh && shared_array_key(ctx, last).is_some_and(Expr::branches) { return true; }
+        // An independent argument can branch while one or both arrays
+        // are on the stack. A null input supplies no lower bound.
+        if !args[1..].iter().any(Expr::branches) { return false; }
+        if let Some(earlier) = first {
+            return matches!(earlier, Type::Array(c, _) if c.erased().declared_name() == Some(component))
+                && dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some();
+        }
+        if fresh { return bounded_array_type(ctx, last, ArrayBound::NullInput).is_some(); }
+        return dependent_array_input(ctx, last).and_then(|key| recursive_factory(ctx, key)).is_some()
+            && bounded_array_type(ctx, arg, ArrayBound::NullInput).is_some();
     }
     // A concrete sibling can fix the erasure of an intersection before
     // its interface bound. Keep those constraints in the joint solve.
