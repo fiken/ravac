@@ -12869,3 +12869,34 @@ class Main {
 }"#;
     assert_eq!(compare_program("callback-parent-bound", source), b"2\nspecific\n3\nspecific\n");
 }
+
+#[test]
+fn expanded_varargs_competitor_preserves_fixed_callback_bounds() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X> X any() { return null; }
+    static <X extends Comparable<X> & Runnable> X job() { return null; }
+    static <X extends Comparable<X>, Y extends X> X value() { return null; }
+    @SafeVarargs static <X> X first(X... values) { return values[0]; }
+    @SafeVarargs static <X extends Comparable<? super X>> X apply(X... xs) {
+        throw new AssertionError();
+    }
+    static <T, U extends T, V extends U, W> V apply(T t, U u, Function<? super V, ? extends U> fn) {
+        fn.apply(null);
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    public static void main(String[] args) {
+        System.out.println(pick(switch (args.length) {
+            case 0 -> apply(job(), any(), x -> {
+                if (args.length == 0) return first(value());
+                return null;
+            });
+            default -> null;
+        }));
+    }
+}"#;
+    assert_eq!(compare_program("fixed-callback-over-varargs", source), b"object\n");
+}

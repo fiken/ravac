@@ -2762,7 +2762,18 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let Some(Expr::Lambda(lambda)) = args.last() else { return false };
     let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args)
         else { return false };
-    let [method] = methods.as_slice() else { return false };
+    // A competing varargs method that requires expansion cannot
+    // participate in the fixed-arity phase of overload resolution.
+    let method = match methods.as_slice() {
+        [method] => method,
+        _ => {
+            if !matches!(args.as_slice(), [_, Expr::Call(..), _]) { return false; }
+            let mut fixed = methods.iter().filter(|m| m.params.len() == args.len());
+            let Some(method) = fixed.next() else { return false; };
+            if method.flags & VARARGS != 0 || fixed.next().is_some() { return false; }
+            method
+        }
+    };
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
