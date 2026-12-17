@@ -8,6 +8,39 @@ pub(crate) fn interfaces<'a>(
     Ok(interface_closure(class, supers, classes)?.0)
 }
 
+/// Preserve traversal order while indexing long hierarchies by binary name.
+/// Most classes have only a handful of ancestors and need no extra allocation.
+#[derive(Default)]
+pub(crate) struct ClassOrder<'a> {
+    classes: Vec<&'a Class>,
+    names: HashSet<&'a str>,
+}
+
+impl<'a> ClassOrder<'a> {
+    const INDEX_AT: usize = 12;
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        if self.classes.len() < Self::INDEX_AT {
+            self.classes.iter().any(|c| c.name == name)
+        } else {
+            self.names.contains(name)
+        }
+    }
+
+    pub(crate) fn push(&mut self, class: &'a Class) {
+        self.classes.push(class);
+        if self.classes.len() == Self::INDEX_AT {
+            self.names.extend(self.classes.iter().map(|c| c.name.as_str()));
+        } else if self.classes.len() > Self::INDEX_AT {
+            self.names.insert(&class.name);
+        }
+    }
+
+    pub(crate) fn into_classes(self) -> Vec<&'a Class> {
+        self.classes
+    }
+}
+
 pub(crate) fn interface_closure<'a>(
     class: &'a Class,
     supers: &[&'a Class],
@@ -15,15 +48,15 @@ pub(crate) fn interface_closure<'a>(
 ) -> crate::classpath::HierarchyResult<(Vec<&'a Class>, Option<usize>)> {
     fn visit<'a>(
         owner: &Class,
-        name: &str,
+        name: &'a str,
         classes: &'a Classes<'_>,
-        active: &mut HashSet<String>,
-        result: &mut Vec<&'a Class>,
+        active: &mut HashSet<&'a str>,
+        result: &mut ClassOrder<'a>,
     ) -> crate::classpath::HierarchyResult<()> {
         if active.contains(name) {
             return Err(format!("cyclic interface {name}").into());
         }
-        if result.iter().any(|c| c.name == name) {
+        if result.contains(name) {
             return Ok(());
         }
         let interface = classes.supertype(owner, name, true)?;
@@ -32,7 +65,7 @@ pub(crate) fn interface_closure<'a>(
             return Ok(());
         }
         result.push(interface);
-        active.insert(name.to_owned());
+        active.insert(name);
         for parent in &interface.interfaces {
             visit(interface, parent, classes, active, result)?;
         }
@@ -40,18 +73,18 @@ pub(crate) fn interface_closure<'a>(
         Ok(())
     }
 
-    let mut result = vec![];
+    let mut result = ClassOrder::default();
     let mut active = HashSet::default();
     let mut default_only = None;
     for owner in std::iter::once(class).chain(supers.iter().copied()) {
         if owner.flags & (ABSTRACT | INTERFACE | ENUM) == 0 {
-            default_only.get_or_insert(result.len());
+            default_only.get_or_insert(result.classes.len());
         }
         for name in &owner.interfaces {
             visit(owner, name, classes, &mut active, &mut result)?;
         }
     }
-    Ok((result, default_only))
+    Ok((result.classes, default_only))
 }
 
 /// First occurrence of each class in javac's membersClosure order.

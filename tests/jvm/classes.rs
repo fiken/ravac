@@ -2706,6 +2706,29 @@ fn nested_class_bridges_the_parent_override_of_a_covariant_default() {
 }
 
 #[test]
+fn deep_interfaces_share_ancestors_and_keep_bridge_dispatch() {
+    let mut source = String::from(
+        "package demo; interface I0<T> { Object value(T key); default int depth() { return 1; } }\n",
+    );
+    for i in 1..=24 {
+        source.push_str(&format!("interface I{i}<T> extends I{}<T> {{}}\n", i - 1));
+    }
+    source.push_str(r#"
+        interface Right extends I12<String> { CharSequence value(String key); }
+        public class Main implements I24<String>, Right {
+            public String value(String key) { return key + depth(); }
+            public static void main(String[] args) {
+                I0<String> root = new Main();
+                Right other = new Main();
+                System.out.print(root.value("left"));
+                System.out.println(other.value("right"));
+            }
+        }
+    "#);
+    assert_eq!(compare_program("deep-interface-bridges", &source), b"left1right1\n");
+}
+
+#[test]
 fn a_second_interface_reuses_the_same_superclass_bridge() {
     let src = r#"package demo;
         import java.io.*;

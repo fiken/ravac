@@ -1675,8 +1675,8 @@ pub(super) fn overrides<'a>(
 /// Supertypes in the order javac's `TransTypes.addBridges` visits them: each superclass followed by
 /// its interfaces, depth first, then the class's own interfaces.
 pub(super) fn bridge_search_order<'a>(class: &Class, classes: &'a Classes<'_>) -> Vec<&'a Class> {
-    fn visit<'a>(class: &'a Class, classes: &'a Classes<'_>, out: &mut Vec<&'a Class>) {
-        if out.iter().any(|c| c.name == class.name) {
+    fn visit<'a>(class: &'a Class, classes: &'a Classes<'_>, out: &mut types::ClassOrder<'a>) {
+        if out.contains(&class.name) {
             return;
         }
         out.push(class);
@@ -1686,10 +1686,10 @@ pub(super) fn bridge_search_order<'a>(class: &Class, classes: &'a Classes<'_>) -
             }
         }
     }
-    let mut out = vec![];
+    let mut out = types::ClassOrder::default();
     let mut parent = class.parent.as_deref();
     while let Some(name) = parent
-        && !out.iter().any(|c: &&Class| c.name == name)
+        && !out.contains(name)
         && let Ok(Some(superclass)) = classes.find(name)
     {
         visit(superclass, classes, &mut out);
@@ -1700,7 +1700,7 @@ pub(super) fn bridge_search_order<'a>(class: &Class, classes: &'a Classes<'_>) -
             visit(interface, classes, &mut out);
         }
     }
-    out
+    out.into_classes()
 }
 
 /// Where javac first meets the method a bridge implements: the supertype's position in
