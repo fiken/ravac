@@ -159,7 +159,7 @@ impl<'a> Source<'a> {
                 i += 1;
                 continue;
             }
-            if tail.starts_with("//") {
+            if byte == b'/' && tail.starts_with("//") {
                 let mut length = tail.find(['\r', '\n']).unwrap_or(tail.len());
                 if doc_comments == Some(true) && tail.starts_with("///") {
                     let first_line = length;
@@ -171,7 +171,7 @@ impl<'a> Source<'a> {
                 i += length;
                 continue;
             }
-            if let Some(comment) = tail.strip_prefix("/*") {
+            if byte == b'/' && let Some(comment) = tail.strip_prefix("/*") {
                 let Some(end) = comment.find("*/") else {
                     self.lexical_errors.push((i, i, LexicalError::UnclosedComment));
                     self.token_ends.insert(i, source.len());
@@ -255,7 +255,9 @@ impl<'a> Source<'a> {
                     continue;
                 }
                 len
-            } else if numbers::is_literal(tail) {
+            } else if byte.is_ascii_digit()
+                || (byte == b'.' || !byte.is_ascii()) && numbers::is_literal(tail)
+            {
                 let len = numbers::length(tail, self.compiler_release);
                 let token = &tail[..len];
                 let first = self.lexical_errors.len();
@@ -309,21 +311,19 @@ impl<'a> Source<'a> {
                 self.words.push((i, word));
                 i += len;
                 continue;
-            } else if tail.starts_with(">>>=") {
+            } else if tail.as_bytes().first_chunk() == Some(b">>>=") {
                 4
-            } else if ["...", "<<=", ">>="].iter().any(|op| tail.starts_with(op)) {
+            } else if matches!(tail.as_bytes().first_chunk(), Some(b"..." | b"<<=" | b">>=")) {
                 3
-            } else if tail.starts_with("..") {
+            } else if tail.as_bytes().first_chunk() == Some(b"..") {
                 self.lexical_errors
                     .push((i, i + 1, LexicalError::IllegalDot));
                 2
-            } else if [
-                "==", "!=", "<=", ">=", "++", "--", "&&", "||", "::", "->", "+=", "-=", "*=", "/=",
-                "%=", "&=", "|=", "^=",
-            ]
-            .iter()
-            .any(|s| tail.starts_with(s))
-            {
+            } else if matches!(
+                tail.as_bytes().first_chunk(),
+                Some(b"==" | b"!=" | b"<=" | b">=" | b"++" | b"--" | b"&&" | b"||" | b"::"
+                    | b"->" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=")
+            ) {
                 2
             } else if b"(){}[];:.,=+-*/%<>@!?|&^~".contains(&byte) {
                 1
