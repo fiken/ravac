@@ -4,6 +4,30 @@ mod common;
 use common::{Workspace, compare_program, execute, javap, jdk, ravac, success};
 use std::{fs, path::Path};
 
+#[test]
+fn repeated_stack_operands_keep_their_positions_at_branches_and_handlers() {
+    compare_program(
+        "repeated-frame-operands",
+        r#"package demo;
+public class Main {
+    static String combine(int i, long a, long b, long c, String x, String y, String z) {
+        return i + ":" + a + b + c + x + y + z;
+    }
+    static String value(boolean b) {
+        try {
+            return combine(5, 1L, 2L, b ? 3L : 4L, "x", "y", b ? "z" : "w");
+        } catch (RuntimeException e) {
+            return "caught";
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(value(true));
+        System.out.println(value(false));
+    }
+}"#,
+    );
+}
+
 /// Per-method `javap -c -p` output without constant pool indices.
 fn methods(classes: &Path, class: &str) -> Vec<(String, String)> {
     let output = success(

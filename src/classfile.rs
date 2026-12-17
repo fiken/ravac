@@ -220,6 +220,9 @@ struct Frame {
     stack: Option<Held>,
     /// Top first so an enclosing expression can add operands at the end.
     held: Vec<Held>,
+    /// Extra copies of the first held operand. Deeply nested concatenations
+    /// can hold the same String below every branch.
+    held_repeats: usize,
     held_allocations: bool,
     /// At an entry point, which has a frame without a jump to it.
     entry: bool,
@@ -250,6 +253,7 @@ impl Frame {
             uninitialized: vec![],
             stack: None,
             held: Vec::new(),
+            held_repeats: 0,
             held_allocations: false,
             entry: false,
         };
@@ -259,7 +263,19 @@ impl Frame {
 
     fn hold_below(&mut self, items: &[Held]) {
         self.held_allocations |= items.iter().any(|item| matches!(item, Held::Uninitialized(_)));
-        self.held.extend(items.iter().rev().cloned());
+        for item in items.iter().rev() {
+            // Capture equality does not compare upper bounds, which can
+            // change the verification type. Only fold concrete operands.
+            if self.held.len() == 1
+                && matches!(item, Held::Class(_) | Held::Value(Type::Object(_) | Type::Int
+                    | Type::Long | Type::Float | Type::Double | Type::Null))
+                && self.held[0] == *item
+            {
+                self.held_repeats += 1;
+            } else {
+                self.held.push(item.clone());
+            }
+        }
     }
 
     fn relocate(&mut self, offsets: impl Fn(usize) -> usize) {
@@ -1330,6 +1346,7 @@ impl Code {
         let entry = self.position();
         let frame = self.frame(locals);
         frame.held.clear();
+        frame.held_repeats = 0;
         frame.held_allocations = false;
         frame.stack = Some(Held::Value(Type::Object(common.to_owned().into())));
         let site = self.try_site;
@@ -1443,6 +1460,7 @@ impl Code {
                     uninitialized,
                     stack,
                     held,
+                    held_repeats,
                     ..
                 },
             ) in self.frames
@@ -1478,8 +1496,10 @@ impl Code {
                     }
                     verification_type(&mut table, &ty, pool)?;
                 }
-                count(&mut table, held.len() + usize::from(stack.is_some()))?;
-                for item in held.into_iter().rev().chain(stack) {
+                count(&mut table, held.len() + held_repeats + usize::from(stack.is_some()))?;
+                let held_len = held.len();
+                for (index, item) in held.into_iter().rev().chain(stack).enumerate() {
+                    let start = table.len();
                     match item {
                         Held::Value(ty) => verification_type(&mut table, &ty, pool)?,
                         Held::Class(class) => {
@@ -1491,6 +1511,12 @@ impl Code {
                             count(&mut table, at)?;
                         }
                         Held::UninitializedThis => table.push(6),
+                    }
+                    if held_repeats > 0 && index + 1 == held_len {
+                        let end = table.len();
+                        for _ in 0..held_repeats {
+                            table.extend_from_within(start..end);
+                        }
                     }
                 }
             }
