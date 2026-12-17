@@ -6847,6 +6847,7 @@ fn joint_argument_target(
     solver.incorporate_declared(0..own)?;
     let formal = params.get(index)?;
     let partial = |solver: &Solver| recover.then(|| solver.instantiate(formal)).filter(proper);
+    solver.prepare_callback_result(ctx, &result, 0);
     if solver.return_compatible(&result, target).is_err() {
         return partial(&solver);
     }

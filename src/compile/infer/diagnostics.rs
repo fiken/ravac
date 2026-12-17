@@ -2531,6 +2531,7 @@ pub(in crate::compile) fn nested_callback_bounds(
     {
         return Some((actual, reason, String::new()));
     }
+    solver.prepare_callback_result(ctx, &result, 0);
     solver.return_compatible(&result, target).ok()?;
     let nodes = std::mem::take(&mut solver.deferred);
     let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true)?;
@@ -5026,12 +5027,7 @@ fn invocation_issue_for_target(
     if solver.incorporate_declared(0..own).is_none() {
         return Ok(None);
     }
-    if !solver.deferred.is_empty()
-        && let Some(i) = ivar(&result)
-        && solver.vars[i].lower.iter().filter(|t| proper(t)).nth(1).is_some()
-    {
-        solver.reduce_ready_callbacks(ctx, 0);
-    }
+    solver.prepare_callback_result(ctx, &result, 0);
     let mut nodes = std::mem::take(&mut solver.deferred);
     for (arg, param) in args.iter().zip(&expanded_params) {
         if poly(arg) && !pertinent(ctx, arg, param) {

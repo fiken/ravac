@@ -13003,3 +13003,45 @@ class Main {
 }"#;
     assert_eq!(compare_program("lifted-lambda-varargs", source), b"java.lang.Object\njava.lang.Object\n");
 }
+
+#[test]
+fn switch_callback_uses_the_same_inferred_target_for_diagnostics_and_codegen() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T> T output(Function<String, T> f) { return f.apply("ok"); }
+    static <T> T last(T... xs) { return xs[xs.length - 1]; }
+    static String pick(Number n) { return n == null ? "null" : n.getClass().getSimpleName(); }
+    static String pick(Object o) { return "object"; }
+    public static void main(String[] args) {
+        for (int i = 0; i < 2; i++) {
+            System.out.println(pick(last(4L, switch (i) {
+                case 0 -> output(s -> (short) 1);
+                default -> (Integer) null;
+            })));
+        }
+    }
+}"#;
+    assert_eq!(compare_program("switch-callback-target", source), b"Short\nnull\n");
+}
+
+#[test]
+fn nested_lambda_failure_does_not_reopen_generic_overload_selection() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <T> T choose(T a, T b) { return b; }
+    static <T> T output(Function<String, T> f) { return f.apply("ok"); }
+    static <T> void pick(T x) {}
+    static <T extends Number> void pick(T x) {}
+    void test(boolean flag) { pick(choose(4L, flag ? output(s -> s) : 1)); }
+}"#;
+    let workspace = Workspace::new("nested-lambda-generic-overload");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

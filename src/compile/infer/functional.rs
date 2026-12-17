@@ -16,6 +16,17 @@ impl<'e> Solver<'_, '_, 'e> {
             .is_ok_and(|(_, inputs, _)| inputs.iter().all(|p| proper(&self.instantiate(p))))
     }
 
+    // Distinct lower bounds can trigger eager result instantiation in
+    // return_compatible. Include any ready lambda results before that step.
+    pub(super) fn prepare_callback_result(&mut self, ctx: &Context<'_, '_>, result: &Type, first: usize) {
+        if self.deferred.len() > first
+            && let Some(i) = ivar(result)
+            && self.vars[i].lower.iter().filter(|t| proper(t)).nth(1).is_some()
+        {
+            self.reduce_ready_callbacks(ctx, first);
+        }
+    }
+
     // A nested lambda with proper parameter types can contribute its return
     // constraints before the enclosing invocation fixes its result. Only
     // lambdas waiting for input inference must see the eager instantiation.

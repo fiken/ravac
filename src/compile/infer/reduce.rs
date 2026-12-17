@@ -625,11 +625,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 {
                     return None;
                 }
-                if !self.applicability_only && attempt.deferred.len() > self.deferred.len()
-                    && let Some(i) = ivar(&result)
-                    && attempt.vars[i].lower.iter().filter(|t| proper(t)).nth(1).is_some()
-                {
-                    attempt.reduce_ready_callbacks(ctx, self.deferred.len());
+                if !self.applicability_only {
+                    attempt.prepare_callback_result(ctx, &result, self.deferred.len());
                 }
                 *self = attempt;
                 self.return_compatible(&result, f).ok()?;

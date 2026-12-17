@@ -6267,6 +6267,18 @@ impl<'a> Context<'a, '_> {
             }
             return selected.map(|_| ControlFlow::Break(None));
         }
+        // An implicit lambda can invalidate the chosen method after
+        // applicability. Retrying with standalone argument types would
+        // silently select a less specific generic overload.
+        if ambiguous.is_none() && applicable.len() > 1
+            && selected.as_ref().is_err_and(|error| {
+                expected_signature(error).is_some_and(crate::signature::names_variable)
+            })
+            && applicable.iter().all(|&i| methods[i].generic())
+            && args.iter().any(|arg| self.has_nested_callback(arg))
+        {
+            return selected.map(|_| ControlFlow::Break(None));
+        }
         let returns_void = |i: usize| {
             let param = methods[i].functional_parameter(0)?;
             let (_, _, result) = self.functional_signature(&param).ok()?;
