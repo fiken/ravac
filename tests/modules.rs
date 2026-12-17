@@ -2998,3 +2998,67 @@ fn a_binary_patch_rejects_split_packages_from_additional_reads() {
         ], &format!("{reader} reads package visible from both"));
     }
 }
+
+#[test]
+fn implicit_sources_in_module_bodies_preserve_lookup_and_completion_order() {
+    let w = Workspace::new("module-body-discovery");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/First.java", "package p; class First { int x = A.FIELD; }");
+    write(&w.0, "src/p/B.java", "package p; class B { static int x() { return 1; } }");
+    write(&w.0, "src/q/Shadow.java", r#"package q;
+public class Shadow {
+    public static final Shadow B = new Shadow();
+    public int x() { return 4; }
+}"#);
+    let mut sources = vec!["src/module-info.java".to_owned()];
+    for i in 0..6 {
+        let path = format!("src/p/P{i}.java");
+        write(&w.0, &path, &format!("package p; class P{i} {{}}"));
+        sources.push(path);
+    }
+    sources.extend(["src/q/Shadow.java", "src/p/First.java", "src/p/Second.java"].map(String::from));
+    for auxiliary in [false, true] {
+        let shadow = if auxiliary { "class Shadow {}" } else { "" };
+        write(&w.0, "src/p/A.java", &format!(
+            "package p; class A {{ static int FIELD = C.x(); }} {shadow}"
+        ));
+        let second = if auxiliary {
+            // The new p.Shadow hides q.Shadow, so B becomes a class instead of a field.
+            "package p; import q.*; class Second { int f() {
+                return new Shadow() { int get() { return B.x(); } }.get();
+            }}"
+        } else {
+            // Both files need A. Only First grows the pending source queue.
+            "package p; class Second {
+                Second go(int i) { return this; }
+                Second test() { return new Second().go(A.FIELD).go(B.x()); }
+            }"
+        };
+        write(&w.0, "src/p/Second.java", second);
+        for duplicate in [false, true] {
+            let extra = if duplicate { "class B { static int x() { return 3; } }" } else { "" };
+            write(&w.0, "src/p/C.java", &format!(
+                "package p; class C {{ static int x() {{ return 2; }} }} {extra}"
+            ));
+            for (name, mut compiler) in [("jdk", jdk("javac")), ("rust", ravac())] {
+                let out = format!("{name}-{auxiliary}-{duplicate}");
+                let result = compiler.current_dir(&w.0)
+                    .env("RAVAC_JOBS", "1").env("RAVAC_JOBS_STATS", "1")
+                    .args(["--source-path", "src", "-d", &out]).args(&sources)
+                    .output().unwrap();
+                let log = String::from_utf8_lossy(&result.stderr);
+                assert_eq!(result.status.code(), Some(i32::from(duplicate)), "{out}: {log}");
+                if duplicate {
+                    assert!(log.contains("duplicate class: p.B"), "{out}: {log}");
+                } else {
+                    for file in ["First", "Second", "A", "B", "C", "P0"] {
+                        assert!(w.0.join(format!("{out}/p/{file}.class")).is_file(), "{out}: {log}");
+                    }
+                    if !auxiliary && name == "rust" {
+                        assert!(log.contains("checking implicit source dependencies"), "{log}");
+                    }
+                }
+            }
+        }
+    }
+}

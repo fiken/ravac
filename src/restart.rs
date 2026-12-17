@@ -23,6 +23,9 @@ pub enum Reason {
     WideJumps,
     /// Class lookup found source files to compile with the others.
     Sources,
+    /// No further implicit sources were found in the partial body pass.
+    /// Run all bodies before reporting diagnostics or publishing output.
+    CompleteBodies,
 }
 
 /// Deferred bodies are unfilled. The panic hook reads this to hide `UnfilledBody`.

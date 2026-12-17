@@ -1597,8 +1597,12 @@ impl Libraries {
         std::mem::take(&mut self.path.borrow_mut().sources.pending)
     }
 
+    pub fn pending_source_count(&self) -> usize {
+        self.path.borrow().sources.pending.len()
+    }
+
     pub fn discovering(&self) -> bool {
-        !self.path.borrow().sources.pending.is_empty()
+        self.pending_source_count() != 0
     }
 
     /// Grows when a loaded class file is invalid and changes the result of `is_bad_class`.

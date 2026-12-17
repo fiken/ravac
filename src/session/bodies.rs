@@ -208,6 +208,26 @@ impl<'c, 'd> Bodies<'c, 'd> {
         };
         console::phase("checks");
         let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
+        // During serial module builds, one implicit source can pull in another
+        // from a method body. Follow these requests before retrying every body.
+        // Only use file indices when implicit sources are appended, and skip
+        // the partial pass unless it saves at least half the files.
+        let previous = session.source_requests.take();
+        let mut requested = Vec::new();
+        let track_sources = schedule_output && can_split && !parallel
+            && binary.policy.is_none() && session.header_dir.is_none() && emit_count == usize::MAX;
+        let probing = track_sources && !previous.is_empty()
+            && previous.iter().filter(|&&active| !active).count() * 2 >= files
+            // An auxiliary class can shadow a type in a previously successful
+            // body, changing which other source files it requests.
+            && units.iter().zip(origins).all(|(class, &file)| {
+                file < previous.len() || class.enclosing.is_some()
+                    || inputs[file].file_stem().and_then(|s| s.to_str())
+                        == class.name.rsplit('/').next()
+            });
+        if probing && crate::options::env().jobs_stats {
+            eprintln!("ravac-jobs: checking implicit source dependencies");
+        }
         let group_ends = group_ends(&units, &sequence, &classes);
         let jobs = parallel::jobs(files);
         // Build before fork so children share the tables.
@@ -452,7 +472,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             let class = &units[i];
             let file = origins[i];
-            if file >= emit_count {
+            if file >= emit_count || probing && previous.get(file) == Some(&false) {
                 continue;
             }
             if split.skips(file) {
@@ -537,6 +557,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             if let Some(errors) = &recovery_errors {
                 classes.preserve_output.set(diagnostics.is_empty() && !errors.contains(&i));
             }
+            let prior = track_sources.then(|| binary.pending_source_count());
             let output = compile::compile_shared(
                 class,
                 &classes,
@@ -587,6 +608,15 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             let failure = classes.plain_failure.take();
             let mut attr = classes.plain_attr.take();
+            if let Some(count) = prior
+                && (!matches!(&output, Ok(Some(_))) || failure.is_some()
+                    || !attr.is_empty() || count != binary.pending_source_count())
+            {
+                // Two files may request the same missing class. Only the first
+                // grows the queue, but both need to try again with that class.
+                requested.resize(files, false);
+                requested[file] = true;
+            }
             attr.sort_by_key(|(order, _, _)| *order);
             for (order, offset, message) in attr {
                 if let Some(name) = &message.bad_class
@@ -1011,6 +1041,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
         }
         console::phase("bodies");
+        if track_sources && binary.discovering() {
+            session.source_requests.set(requested);
+        }
+        if probing {
+            // The partial pass never reports diagnostics or writes class files.
+            let reason = if binary.discovering() { Reason::Sources } else { Reason::CompleteBodies };
+            return Ok(ControlFlow::Break(Outcome::Restart(reason)));
+        }
         if compile::wide::count() > wide_methods {
             split.abort();
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));

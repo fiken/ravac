@@ -1216,6 +1216,7 @@ fn compile_inputs(
         inputs.len()
     };
     let mut qualified_parents = crate::hash::HashMap::default();
+    let source_requests = std::cell::Cell::new(Vec::new());
     let mut scanned_files = 0;
     let mut source_names = crate::hash::HashSet::default();
     // Without the Unix output-path checks a deferred header build
@@ -1241,6 +1242,7 @@ fn compile_inputs(
         let printed = console::printed();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let session = session::Session {
+                source_requests: &source_requests,
                 inputs: &inputs,
                 texts: &texts,
                 binary: &libraries,
@@ -1277,6 +1279,7 @@ fn compile_inputs(
                 }
                 continue;
             }
+            Ok(Outcome::Restart(Reason::CompleteBodies)) => continue,
             Ok(Outcome::Restart(Reason::OrderedOutput)) => {
                 debug_assert!(defer_allowed);
                 defer_allowed = false;

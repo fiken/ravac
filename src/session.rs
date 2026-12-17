@@ -333,6 +333,8 @@ pub fn print_diagnostics(
 /// Inputs fixed for one compilation round.
 #[derive(Clone, Copy)]
 pub struct Session<'a> {
+    /// Files with unresolved bodies to revisit while looking for implicit sources.
+    pub source_requests: &'a Cell<Vec<bool>>,
     pub inputs: &'a [PathBuf],
     pub texts: &'a [Translated],
     pub binary: &'a Libraries,
