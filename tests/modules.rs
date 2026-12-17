@@ -2897,3 +2897,22 @@ fn patching_a_platform_class_does_not_export_its_package() {
         "--add-exports", "java.base/jdk.internal.misc=ALL-UNNAMED", "Use.java",
     ]);
 }
+
+// Jackson's tests supply their own descriptor and patch it with the main sources.
+// Maven also puts the compiled production module on the module path.
+#[test]
+fn source_module_shadows_its_binary_when_loading_implicit_patch_sources() {
+    let w = Workspace::new("source-shadows-module");
+    write(&w.0, "src/module-info.java", "module client { exports p; }");
+    write(&w.0, "src/p/A.java", "package p; public class A { public B b; }");
+    write(&w.0, "src/p/B.java", "package p; public class B {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "compiled", "src/module-info.java", "src/p/A.java", "src/p/B.java",
+    ]));
+    write(&w.0, "tests/module-info.java", "module client { opens p; }");
+    write(&w.0, "tests/q/T.java", "package q; class T { p.A a; }");
+    accepted(&w, "implicit", &[
+        "-p", "compiled", "--patch-module", "client=src", "-sourcepath", "tests",
+        "tests/module-info.java", "tests/q/T.java",
+    ]);
+}

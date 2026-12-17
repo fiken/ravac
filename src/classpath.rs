@@ -1079,8 +1079,11 @@ impl Libraries {
         }
         let external = module_path::locate(&options.module_path, versions.target, &mut unusable_modules)?;
         candidates.extend(external.into_iter().filter(|(module, _)| {
-            options.module_source_path.as_ref()
-                .is_none_or(|layout| !layout.contains_module(&module.name))
+            // A test descriptor can redeclare a production module on the module path.
+            // Its old classes must not suppress implicit compilation of patched sources.
+            own != Some(module.name.as_str())
+                && options.module_source_path.as_ref()
+                    .is_none_or(|layout| !layout.contains_module(&module.name))
         }));
         candidates.retain(|(module, _)| !upgraded.contains(&module.name));
         let (located, located_entries): (Vec<_>, Vec<_>) = candidates.into_iter().unzip();
