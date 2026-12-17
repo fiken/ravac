@@ -167,7 +167,7 @@ impl<'e> Solver<'_, '_, 'e> {
     /// `lift_call_result` for a call whose lifted variables, as javac's argument cache
     /// keeps a nested call's partially inferred type, are reused by later lifts of the
     /// same call in the same scope; renumbered when other variables precede them.
-    pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize, Box<[Type]>)> {
+    pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr, speculative: bool) -> Option<(Type, usize, Box<[Type]>)> {
         let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
         // A replayed lift does not record the origins of its variables.
         if scoped_variables || self.origins.is_some() {
@@ -205,6 +205,14 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             return Some(self.replay(&record));
         }
+        // Only a speculative lift discards the entire solver on failure. A
+        // diagnostic may still need its partial bounds, so never skip that work.
+        let remember = speculative && self.trace.is_none() && self.failure.is_none();
+        if remember && probes.borrow().failed_lifts.get(&key)
+            .is_some_and(|steps| self.steps + steps <= MAX_STEPS)
+        {
+            return None;
+        }
         let held = self.vars.clone();
         let start = LiftStart {
             deferred: self.deferred.len(),
@@ -216,7 +224,16 @@ impl<'e> Solver<'_, '_, 'e> {
             node_failure: self.node_failure.is_some(),
             lifted_from: self.lifted_from,
         };
-        let (result, method, thrown) = self.lift_call_method(ctx, call, |_| true)?;
+        let Some((result, method, thrown)) = self.lift_call_method(ctx, call, |_| true) else {
+            // Cache only a bound conflict on variables owned by the call.
+            // A step limit or a failed lookup alone is not such a conflict.
+            if remember && self.steps <= MAX_STEPS && self.failure.is_some()
+                && self.closed_lift(&held, &start, None, &[])
+            {
+                probes.borrow_mut().failed_lifts.insert(key, self.steps - start.steps);
+            }
+            return None;
+        };
         if let Some(record) = self.record_lift(held, &start, &result, method, &thrown) {
             probes
                 .borrow_mut()
@@ -226,23 +243,22 @@ impl<'e> Solver<'_, '_, 'e> {
         Some((result, method, thrown))
     }
 
-    fn record_lift(
+    fn closed_lift(
         &self,
-        held: Vars,
+        held: &Vars,
         start: &LiftStart,
-        result: &Type,
-        method: usize,
+        result: Option<&Type>,
         thrown: &[Type],
-    ) -> Option<LiftRecord> {
+    ) -> bool {
         let first = held.len();
-        let unchanged = self.vars.extends(&held);
+        let unchanged = self.vars.extends(held);
         let own = |t: &Type| {
             let mut own = true;
             visit(t, &mut |i| own &= i >= first);
             own
         };
         let captured = self.captured_calls.as_deref().unwrap_or_default();
-        let closed = unchanged
+        unchanged
             && self.deferred.len() >= start.deferred
             && captured.len() >= start.captured
             && self.trace.as_ref().map_or(0, |t| t.methods.len()) == start.trace
@@ -256,7 +272,7 @@ impl<'e> Solver<'_, '_, 'e> {
             && self
                 .lifted_from
                 .is_none_or(|a| a >= first || start.lifted_from.is_some())
-            && own(result)
+            && result.is_none_or(own)
             && thrown.iter().all(own)
             && self.vars.iter_from(first).all(|v| {
                 v.capture.as_ref().is_none_or(|c| {
@@ -275,7 +291,20 @@ impl<'e> Solver<'_, '_, 'e> {
                 .all(|d| own(&d.formal) && (d.variables.is_empty() || d.variables.start >= first))
             && captured[start.captured..]
                 .iter()
-                .all(|c| own(&c.target) && own(&c.actual));
+                .all(|c| own(&c.target) && own(&c.actual))
+    }
+
+    fn record_lift(
+        &self,
+        held: Vars,
+        start: &LiftStart,
+        result: &Type,
+        method: usize,
+        thrown: &[Type],
+    ) -> Option<LiftRecord> {
+        let first = held.len();
+        let captured = self.captured_calls.as_deref().unwrap_or_default();
+        let closed = self.closed_lift(&held, start, Some(result), thrown);
         closed.then(|| LiftRecord {
             first,
             method,

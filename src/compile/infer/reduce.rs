@@ -723,7 +723,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 false
             };
             attempt.check_array_rank = array_result || array_input;
-            if let Some(result) = attempt.lift_call(ctx, arg) {
+            if let Some(result) = attempt.lift_call_inner(ctx, arg, true) {
                 if array_result
                     && let Type::Array(t, _) = &result
                     && let Some(i) = ivar(t)
@@ -1252,8 +1252,12 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Adds the inference variables and argument constraints of a nested generic
     /// method invocation, returning its return type in terms of those variables.
     pub(super) fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
+        self.lift_call_inner(ctx, call, false)
+    }
+
+    fn lift_call_inner(&mut self, ctx: &Context<'_, '_>, call: &'e Expr, speculative: bool) -> Option<Type> {
         let first = self.captured_calls.as_ref().map_or(0, Vec::len);
-        let (declared, method, thrown) = self.lift_call_cached(ctx, call)?;
+        let (declared, method, thrown) = self.lift_call_cached(ctx, call, speculative)?;
         self.lifted_calls = Some(std::rc::Rc::new(LiftedCall {
             site: std::ptr::from_ref(call) as usize,
             method,

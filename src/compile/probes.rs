@@ -84,6 +84,7 @@ pub(super) struct LambdaProbes {
     pub(super) diamonds: HashMap<(usize, u64), Result<Option<infer::Diamond>>>,
     pub(super) evidence: HashMap<(usize, u64), Option<Type>>,
     pub(super) overloads: HashMap<(usize, u64), Option<usize>>,
+    pub(super) failed_lifts: HashMap<(usize, u64), usize>,
     pub(super) lifts: HashMap<(usize, u64), Rc<infer::LiftRecord>>,
     pub(super) covered: HashMap<(usize, u64), Box<[Type]>>,
     pub(super) applicable: HashMap<(usize, u64), Option<bool>>,

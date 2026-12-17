@@ -14826,3 +14826,28 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("invariant-varargs-callbacks", &source), b"384\n");
 }
+
+#[test]
+fn nested_calls_retry_varargs_after_a_fixed_arity_bound_conflict() {
+    let mut chain = String::from("first");
+    for _ in 0..5 {
+        chain = format!("choose(flag ? {chain} : second, second)");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    record Box<T>(T value) {{}}
+    static <T> Box<T> choose(T first, T... rest) {{ return new Box<>(first); }}
+    static <T> Box<T> choose(Box<T> box, T value) {{ return new Box<>(value); }}
+    static <T> Box<T> choose(Box<T> box, Box<?>... rest) {{ return box; }}
+    static int test(boolean flag) {{
+        Box<Integer> first = new Box<>(1);
+        Box<Integer> second = new Box<>(2);
+        Box<Integer> result = {chain};
+        return result.value();
+    }}
+    public static void main(String[] args) {{
+        System.out.println(test(true) + " " + test(false));
+    }}
+}}"#);
+    assert_eq!(compare_program("retry-varargs-after-conflict", &source), b"1 2\n");
+}
