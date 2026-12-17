@@ -874,6 +874,22 @@ fn invocation(
     {
         values[child] = (**component).clone();
     }
+    // A failed class join can leave an unrelated interface first in
+    // the intersection. Reify the declared interface for this varargs
+    // array when the factory and the other inputs cannot share a class.
+    if expanded && let Some(Type::Array(element, _)) = params.last()
+        && let Some(i) = ivar(element)
+        && solver.vars[i].declared_upper_count == 1
+        && let Some(bound) = solver.vars[i].upper.first()
+        && matches!(&values[i], Type::Intersection(_))
+        && proper(bound) && !solver.assignable(&values[i].erased(), &bound.erased())
+        && !matches!(target, Some(Type::Array(c, _)) if !solver.assignable(&bound.erased(), &c.erased()))
+        && let Some((ctx, inputs)) = sources
+        && actual.len() == inputs.len()
+        && conflicting_factory(ctx, inputs, actual)
+    {
+        values[i] = bound.clone();
+    }
     // A factory and an independent caller variable may acquire a
     // shared interface when their standalone types are joined. With no
     // constraint from the return type javac reifies the declared bound.
@@ -3036,6 +3052,35 @@ pub(in crate::compile) fn candidate_applicable(
     result
 }
 
+// Resolving T from a caller variable first can constrain a nested
+// factory X to that variable and discard an applicable interface
+// overload. Resolve X against the interface before joining the inputs.
+fn interface_factory_overload(solver: &Solver<'_, '_, '_>, own: usize) -> bool {
+    if own != 1 || solver.vars.len() <= own {
+        return false;
+    }
+    let v = &solver.vars[0];
+    if v.declared_upper_count != 1 || !v.eq.is_empty()
+        || !v.upper.first().is_some_and(|t| !is_object(t) && t.class_name().is_some_and(|n|
+            solver.classes.get(&n).is_ok_and(|c| c.flags & INTERFACE != 0)))
+        || !v.lower.iter().any(|t| matches!(t, Type::Variable(name, _)
+            if !name.starts_with(crate::syntax::FRESH_VARIABLE)) && proper(t))
+    {
+        return false;
+    }
+    let siblings: Vec<_> = v.lower.iter().filter(|t| proper(t) && **t != Type::Null).cloned().collect();
+    if !siblings.iter().any(|t| !matches!(t, Type::Variable(..))) {
+        return false;
+    }
+    let Some(join) = types::common_reference_type(solver.classes, &siblings) else { return false };
+    v.lower.iter().filter_map(ivar).any(|i| {
+        let child = &solver.vars[i];
+        child.lower.is_empty() && child.eq.is_empty() && child.declared_upper_count == 1
+            && matches!(child.upper.first(), Some(t @ Type::Object(_)) if !is_object(t)
+                && types::glb(solver.classes, vec![t.clone(), join.erased()]).non_error().is_none())
+    })
+}
+
 fn applicable_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -3429,6 +3474,9 @@ pub(super) fn arguments_applicable<'e>(
     {
         return Some(solver.clone().solution().is_some()
             || solver.add_eq(parent, object()).is_ok() && solver.solution().is_some());
+    }
+    if reduced && resolve && interface_factory_overload(&solver, own) {
+        return Some(solver.clone().solution().is_some() || solver.solve_all(true).is_some());
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
@@ -5174,7 +5222,8 @@ pub(super) fn argument_target_uncached(
             matches!(p.direct_arguments(), [Type::Super(a)] if **a == f)
         })
         && ivar(&f).is_some_and(|i| solver.open_lower_with_sibling(i, original_vars));
-    let values = if open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
+    let values = if method.competing_overload && interface_factory_overload(&solver, original_vars)
+        || open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
         && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()
         && prefix.iter().all(|t| !t.contains_variable(&|_| true))

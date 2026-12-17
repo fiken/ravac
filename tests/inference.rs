@@ -12514,3 +12514,50 @@ class Main {
         b"true\n"
     );
 }
+
+#[test]
+fn overload_inference_preserves_the_interface_bound_of_a_nested_factory() {
+    let source = r#"package demo;
+class Main {
+    static class A {}
+    static <T extends A> T make() { return null; }
+    static <T> T[] choose(T a, T b, T c) { System.out.println("object"); return null; }
+    static <T extends java.io.Serializable> T[] choose(T a, T b, T c) {
+        System.out.println("serializable");
+        return null;
+    }
+    static <X extends Number & Comparable<X>> Object test(X x) {
+        var a = choose(make(), x, 1);
+        Object b = choose(make(), x, 1);
+        choose(make(), x, 1);
+        return (Object[]) choose(make(), x, 1);
+    }
+    public static void main(String[] args) { test(1); }
+}"#;
+    assert_eq!(
+        compare_program("factory-interface-overloads", source),
+        b"serializable\nserializable\nserializable\nserializable\n"
+    );
+}
+
+#[test]
+fn overloaded_varargs_array_uses_the_applicable_interface_erasure() {
+    let source = r#"package demo;
+class Main {
+    static <T extends java.util.ArrayList> T task() { return null; }
+    @SafeVarargs static <T> T[] pick(T... ts) { return ts; }
+    @SafeVarargs static <T extends Comparable<?>> T[] pick(T... ts) { return ts; }
+    static <X extends Number & Comparable<X>> Comparable<?>[] test(X x) {
+        return pick(task(), x, 1);
+    }
+    public static void main(String[] args) {
+        Comparable<?>[] data = test(1);
+        data[0] = (Comparable<String>) (value -> 0);
+        System.out.println(data.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-interface-erasure", source),
+        b"[Ljava.lang.Comparable;\n"
+    );
+}
