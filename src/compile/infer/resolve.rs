@@ -1602,23 +1602,44 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let var = var.clone();
-            let me = || inference(r);
-            for e in var.eq.iter().filter(|t| resolved(t)) {
-                let s = substitute(e, values);
-                if s != *e && self.equal(&me(), &s).is_err() {
-                    return None;
-                }
-            }
-            for u in var.upper.iter().filter(|t| resolved(t)) {
-                let s = substitute(u, values);
-                if s != *u && self.subtype(&me(), &s).is_err() {
-                    return None;
-                }
-            }
-            for l in var.lower.iter().filter(|t| resolved(t)) {
-                let s = substitute(l, values);
-                if s != *l && self.subtype(&s, &me()).is_err() {
-                    return None;
+            for (kind, bounds) in [
+                (Bound::Eq, &var.eq),
+                (Bound::Upper, &var.upper),
+                (Bound::Lower, &var.lower),
+            ] {
+                // Multiple variables often resolve to the same class. Borrow
+                // direct replacements and incorporate each run only once.
+                // Count even a redundant reduction against the step limit.
+                let mut previous = None;
+                for t in bounds {
+                    let nested;
+                    let value = if let Some(i) = ivar(t) {
+                        let Some(Some(value)) = values.get(i) else { continue };
+                        if let Type::Object(name) = value {
+                            if previous == Some(name) {
+                                self.step().ok()?;
+                                continue;
+                            }
+                            previous = Some(name);
+                        } else {
+                            previous = None;
+                        }
+                        value
+                    } else if resolved(t) {
+                        nested = substitute(t, values);
+                        previous = None;
+                        &nested
+                    } else {
+                        continue;
+                    };
+                    if value != t {
+                        let me = inference(r);
+                        match kind {
+                            Bound::Eq => self.equal(&me, value),
+                            Bound::Upper => self.subtype(&me, value),
+                            Bound::Lower => self.subtype(value, &me),
+                        }.ok()?;
+                    }
                 }
             }
         }

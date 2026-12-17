@@ -15412,3 +15412,29 @@ class Main {
         b"integer\ninteger\n"
     );
 }
+
+#[test]
+fn repeated_resolved_bounds_keep_the_last_distinct_constraint() {
+    let mut params = String::new();
+    let mut formals = String::new();
+    let mut args = String::new();
+    for i in 0..24 {
+        params.push_str(&format!(", X{i} extends T"));
+        formals.push_str(&format!(", X{i} x{i}"));
+        args.push_str(", 1");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    static <T{params}, Y extends T> T first(T a{formals}, Y y) {{ return a; }}
+    static String pick(Integer i) {{ return "integer"; }}
+    static String pick(Number n) {{ return "number"; }}
+    public static void main(String[] args) {{
+        System.out.println(pick(first(0{args}, 2)));
+        System.out.println(pick(first(0{args}, 2L)));
+    }}
+}}"#);
+    assert_eq!(
+        compare_program("repeated-resolved-bounds", &source),
+        b"integer\nnumber\n"
+    );
+}
