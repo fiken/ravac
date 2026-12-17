@@ -388,6 +388,14 @@ impl Code {
         }
     }
 
+    pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
+        if self.assertion_init_end > 0 {
+            self.blanks.removed.push(0..self.assertion_init_end);
+            self.compact()?;
+        }
+        Ok(())
+    }
+
     pub fn discard_empty_try(&mut self, start: usize) {
         let end = self.position();
         if let Some(last) = self.blanks.removed.last_mut()
@@ -768,6 +776,7 @@ impl Code {
         self.frames = frames;
         self.distant_jumps.clear();
         self.initialized_this_at = offsets[self.initialized_this_at];
+        self.assertion_init_end = offsets[self.assertion_init_end];
         if let Some(store) = self.outer_this_store {
             self.outer_this_store = live[store.end - 3].then_some(super::OuterStore {
                 start: offsets[store.start],

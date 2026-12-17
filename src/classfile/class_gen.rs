@@ -47,6 +47,8 @@ pub(super) struct DuplicateLambda {
 #[derive(Default)]
 pub struct ClassGen {
     pub emitting: bool,
+    /// At least one assert survives constant folding in this class.
+    pub uses_assertion_status: bool,
     pub enum_map: Option<String>,
     pub long_string_reported: bool,
     /// The last statement or expression with pattern bindings of its own, whose offset javac's

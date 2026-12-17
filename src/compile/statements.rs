@@ -11,7 +11,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.prepare_local_class(binary)?;
             }
             Stmt::Assert(condition, detail) => {
-                return self.assert_statement(stmt, condition, detail);
+                // Lower.visitAssert skips constant true assertions, but their
+                // condition and detail still need attribution and flow checks.
+                let skip = self.folded_boolean(condition, false)? == Some(true);
+                return self.pruned_branch(skip, |s| s.assert_statement(stmt, condition, detail));
             }
             Stmt::Resource(local, init, body, offset) => {
                 let falls = self.resource(local.as_deref(), init, body, *offset)?;
@@ -80,6 +83,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb2, flag, 1);
                 let next = self.jump_if(0x99, -1);
                 self.code.land(next, self.frame_locals())?;
+                self.code.assertion_init_end = self.code.position();
             }
             Stmt::ForEach(local, iterable, body) => {
                 let first = self.final_write_sites.len();
@@ -97,7 +101,14 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Break(label) => return self.break_statement(stmt, label),
             Stmt::Local(local, init) => return self.local_statement(local, init),
-            Stmt::InitStatic(index, expr) => return self.init_static(*index, expr),
+            Stmt::InitStatic(index, expr) => {
+                let falls = self.init_static(*index, expr)?;
+                let field = &self.class.fields[*index];
+                if field.hidden_synthetic() && field.name == ASSERTIONS_DISABLED {
+                    self.code.assertion_init_end = self.code.position();
+                }
+                return Ok(falls);
+            }
             Stmt::Assign(lhs, rhs) => {
                 self.assignment(lhs, rhs, None)?;
             }
@@ -161,7 +172,9 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<bool> {
         let scope = self.locals.len();
         let before = self.finals.clone();
-        let flag = self.assertion_flag(stmt.offset)?;
+        let live = self.code.skipped == 0;
+        self.pool.uses_assertion_status |= live;
+        let flag = self.assertion_flag(if live { stmt.offset } else { None })?;
         self.code.indexed(0xb2, flag, 1);
         let disabled = self.jump_if(0x9a, -1);
         let success = self.condition_jumps(condition, true)?;

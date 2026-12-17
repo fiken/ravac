@@ -9754,15 +9754,24 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
     fn lowered_condition(&mut self, condition: &Expr) -> Result<Option<bool>> {
+        self.folded_boolean(condition, true)
+    }
+
+    /// Lower.visitAssert checks the translated expression's constant type. Unlike
+    /// an if, it does not apply Lower.expValue to null comparisons.
+    fn folded_boolean(&mut self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
         if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
             return Ok(Some(value));
         }
         if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
             let and = matches!(condition, Expr::And(..));
-            return Ok(match self.lowered_condition(a)? {
-                Some(value) if value == and => self.lowered_condition(b)?,
+            return Ok(match self.folded_boolean(a, fold_null)? {
+                Some(value) if value == and => self.folded_boolean(b, fold_null)?,
                 decided => decided,
             });
+        }
+        if !fold_null {
+            return Ok(None);
         }
         let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = condition else {
             return Ok(None);

@@ -2577,3 +2577,75 @@ fn named_local_class_captures_follow_the_declaration() {
     );
     assert_eq!(output, b"10\n7\n");
 }
+
+#[test]
+fn pruned_assertions_preserve_default_serial_version_uids() {
+    let w = Workspace::new("pruned-assertions");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        import java.io.*;
+        class Main {
+            static class Data implements Serializable {
+                static final boolean ON = true;
+                int value = 42;
+                int read() {
+                    assert ON : value;
+                    if (!ON) { assert value < 0; }
+                    return value;
+                }
+            }
+            static class Extra implements Serializable {
+                static int k = switch (Integer.parseInt("1")) { case 1 -> 7; default -> 0; };
+                void check() { assert true || k < 0; }
+            }
+            static class Mixed {
+                boolean tick() { System.out.println("tick"); return true; }
+                void check(boolean ok) {
+                    assert true;
+                    assert (tick() ? null : null) == null || ok;
+                    assert ok : "live";
+                }
+            }
+            public static void main(String[] args) throws Exception {
+                if (args.length == 0) {
+                    try (var out = new ObjectOutputStream(System.out)) {
+                        out.writeObject(new Data());
+                        out.writeObject(new Extra());
+                    }
+                } else {
+                    try (var in = new ObjectInputStream(new FileInputStream(args[0]))) {
+                        System.out.println(((Data) in.readObject()).read());
+                        ((Extra) in.readObject()).check();
+                        System.out.println(Extra.k);
+                    }
+                    try { new Mixed().check(false); }
+                    catch (AssertionError e) { System.out.println(e.getMessage()); }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let reference = w.0.join("reference");
+    let ours = w.0.join("ours");
+    for (out, mut compiler) in [
+        (&reference, jdk("javac")),
+        (&ours, Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        fs::create_dir(out).unwrap();
+        success(compiler.arg("-d").arg(out).arg(&file));
+    }
+    let stream = w.0.join("objects.ser");
+    for (writer, reader) in [(&reference, &ours), (&ours, &reference)] {
+        fs::write(&stream, execute(writer).stdout).unwrap();
+        let result = success(
+            jdk("java")
+                .args(["-Xverify:all", "-ea", "-cp"])
+                .arg(reader)
+                .arg("demo.Main")
+                .arg(&stream),
+        );
+        assert_eq!(result.stdout, b"42\n7\ntick\nlive\n");
+    }
+}

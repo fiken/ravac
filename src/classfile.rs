@@ -259,6 +259,8 @@ struct OuterStore {
 
 #[derive(Default)]
 pub struct Code {
+    /// End of the synthetic assertion prologue at the start of <clinit>.
+    pub assertion_init_end: usize,
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
     /// The erased type of an intersection-typed read that ends at this position, where it
@@ -1902,17 +1904,26 @@ fn write_header(body: &mut Vec<u8>, class: &Class, pool: &mut ConstantPool) -> R
 fn write_fields(
     body: &mut Vec<u8>,
     class: &Class,
-    pool: &mut ConstantPool,
+    pool: &mut ClassGen,
     classes: &Classes<'_>,
     outer: Option<&str>,
     outer_field: bool,
 ) -> Result<()> {
     let captures: Vec<_> = class.local_captures().map(|c| &c.field).collect();
+    // The parser appends the synthetic field before we know which assertions survive Lower.
+    let mut fields = class.fields.as_slice();
+    if !pool.uses_assertion_status
+        && let Some((field, rest)) = fields.split_last()
+        && field.hidden_synthetic()
+        && field.name == crate::syntax::ASSERTIONS_DISABLED
+    {
+        fields = rest;
+    }
     count(
         body,
-        class.fields.len() + captures.len() + usize::from(outer_field),
+        fields.len() + captures.len() + usize::from(outer_field),
     )?;
-    for field in class.fields.iter().chain(captures) {
+    for field in fields.iter().chain(captures) {
         u2(body, field.flags);
         u2(body, pool.utf(&field.name));
         u2(body, pool.descriptor(&field.ty.descriptor()));
@@ -1972,14 +1983,7 @@ fn write_methods(
     classes: &Classes<'_>,
     context: &MethodContext<'_>,
 ) -> Result<()> {
-    let elide_clinit = class.methods.iter().zip(&methods).any(|(method, code)| {
-        method.name == "<clinit>"
-            && code.as_ref().is_some_and(|c| c.bytes == [0xb1])
-            && method
-                .body
-                .iter()
-                .all(|s| matches!(s.kind, crate::syntax::Stmt::InitStatic(..)))
-    });
+    let mut elide_clinit = false;
     // javac 21 emits source methods, bridges and lambdas, followed by methods from `Lower`
     // (`$values`, access methods) and finally `<clinit>` from `Gen`.
     let late = |m: &crate::syntax::Method| {
@@ -1988,8 +1992,21 @@ fn write_methods(
     let mut ordered: Vec<(&crate::syntax::Method, Option<Code>)> = vec![];
     let mut lowered = vec![];
     let mut clinit = None;
-    for (method, code) in class.methods.iter().zip(methods) {
+    for (method, mut code) in class.methods.iter().zip(methods) {
         if method.name == "<clinit>" {
+            if let Some(init) = &mut code {
+                if !pool.uses_assertion_status {
+                    init.discard_assertion_init()?;
+                }
+                elide_clinit = init.bytes == [0xb1]
+                    && method.body.iter().all(|s| {
+                        matches!(
+                            s.kind,
+                            crate::syntax::Stmt::InitStatic(..)
+                                | crate::syntax::Stmt::AssertionStatus
+                        )
+                    });
+            }
             clinit = Some((method, code));
         } else if late(method) {
             lowered.push((method, code));
