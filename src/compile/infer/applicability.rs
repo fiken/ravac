@@ -702,6 +702,16 @@ fn varargs_prefix(
     Some((start, bounds))
 }
 
+fn dependent_factory_result(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = expr else { return false };
+    let Some((site, methods)) = invoked_methods(ctx, receiver.as_deref(), name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    ivar(&sig.result).and_then(|i| solver.declared_parent(i)).is_some()
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
@@ -776,7 +786,13 @@ fn invocation(
                         && target.is_none_or(|t| *t == Type::Void || is_object(t)))
                 && let upper = bound.resolved()
                 && matches!(&*upper, Type::Array(..))
-                && (dependent || !upper.contains_variable(&fresh))
+                // A sole factory result can carry the fresh component of
+                // the selected array parameter itself. A forwarding call
+                // may still have incompatible intermediate upper bounds.
+                && (dependent || !upper.contains_variable(&fresh)
+                    || actual.len() == 1 && proper(&result_type)
+                        && sources.is_some_and(|(ctx, args)| matches!(args,
+                            [arg] if dependent_factory_result(ctx, arg))))
                 && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
                 && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
             {

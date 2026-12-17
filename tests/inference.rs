@@ -13299,3 +13299,30 @@ class Main {
         b"cmp\nobject\ncmp\nnumber\nnumber\nnumber\n"
     );
 }
+
+#[test]
+fn dependent_factory_results_supply_a_single_fixed_varargs_array() {
+    let source = r#"package demo;
+class Main {
+    static <X,Y extends X> Y narrow(X x) { return null; }
+    static <X,Y extends X> Y from(X x, int n) { return null; }
+    static <T> T id(T x) { return x; }
+    static <T> T via(T x, int i) { return x; }
+    @SafeVarargs static <T> String pick(T... a) {
+        return a == null ? "object" : a.getClass().getName();
+    }
+    @SafeVarargs static <T extends Number & Comparable<? super T>> String pick(T... a) {
+        return a == null ? "number" : a.getClass().getName();
+    }
+    public static void main(String[] args) {
+        System.out.println(pick(narrow(1)));
+        System.out.println(pick(from(1, 2)));
+        System.out.println(pick(id(id(narrow(1)))));
+        System.out.println(pick(via(id(from(1, 2)), 1)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("dependent-factory-varargs", source),
+        b"number\nnumber\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
+    );
+}
