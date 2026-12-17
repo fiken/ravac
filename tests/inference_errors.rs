@@ -5798,3 +5798,21 @@ class Test {
     let errors = compare_diagnostics("callback-parameterized-bounds", &[("Test.java", source)], &[]);
     assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.util.function.Supplier<java.lang.Number>"), "{errors}");
 }
+
+#[test]
+fn inherited_wildcard_target_checks_the_declaration_order_of_dependent_bounds() {
+    let source = r#"import java.util.*;
+import java.util.function.Function;
+class Both {
+    static <T extends Collection<?>, V extends T> V simple(T t) { return null; }
+    static <T extends Collection<?>, U extends T, V extends U> V chain(T t) { return null; }
+    static <T, U extends T, V extends U> V apply(T t, Function<V, U> f) { return null; }
+    static <T extends Collection<?>, V extends U, U extends T> V reordered(T t) { return null; }
+    static List<? super Number> ordered(ArrayList<Integer> y) { return reordered(y); }
+    static Collection<? super Number> valid(List<Integer> y) { return simple(y); }
+    static Collection<? super Number> invalid(List<Integer> y) { return chain(y); }
+    static List<? super Number> callback(ArrayList<Integer> y) { return apply(y, x -> x); }
+}"#;
+    let errors = compare_diagnostics("inherited-wildcard-target", &[("Both.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.upper.bounds: V").count(), 2, "{errors}");
+}

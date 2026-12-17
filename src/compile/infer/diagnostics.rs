@@ -5076,6 +5076,33 @@ fn invocation_issue_for_target(
     let retry = solver.clone();
     let mut pending = false;
     if let Some(values) = solver.solve_for_target(expanded, target, &mut pending) {
+        // Incorporation skips wildcard arguments. A resolved intersection
+        // can still inherit a parameterization incompatible with its target.
+        // With V <: U <: T, javac fixes U before V when U is declared first.
+        // A forward reference to U or a direct V <: T can still widen T.
+        if let Type::Parameterized(name, _) = target
+            && let Some(i) = ivar(&result)
+            && let Some(mid) = solver.declared_parent(i)
+            && mid < i
+            && solver.declared_parent(mid).is_some()
+            && let Type::Intersection(bounds) = &values[i]
+            && bounds.contains(target)
+            && bounds.iter().any(|bound| {
+                matches!(bound, Type::Parameterized(n, _) if n != name)
+                    && matches!(solver.supertype(bound, name), Some(Type::Parameterized(..)))
+                    && !solver.assignable(bound, target)
+            })
+        {
+            let mut original = retry;
+            // Omit the instantiations added while reducing deferred arguments.
+            let last = original.vars[i].upper.iter().position(|u| u == target);
+            if let Some(last) = last {
+                let upper = original.vars[i].upper.iter().take(last + 1).cloned().collect::<Vec<_>>();
+                original.vars[i].upper = upper.into();
+            }
+            original.failure = Some((i, Bound::Upper, Bound::Upper));
+            return Ok(original.failure_message().map(InvocationIssue::Target));
+        }
         if solver.unchecked && !retry.unchecked && solver.vars.len() > own
             && !ctx.probing_types && !ctx.lambda_argument
         {
