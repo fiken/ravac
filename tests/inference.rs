@@ -13962,3 +13962,37 @@ class Example {
         assert_eq!(output.status.code(), Some(1));
     }
 }
+
+#[test]
+fn recursive_overload_preserves_target_typed_arguments() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    interface Node<T extends Node<T>> { T self(); }
+    record Leaf() implements Node<Leaf> {
+        public Leaf self() { return this; }
+    }
+    record Box<T extends Node<T>>(T value) {
+        <R extends Node<R>> String pick(Function<T,R> f, R other) {
+            return "node";
+        }
+        String pick(Function<T,?> f, Object other) {
+            return "object";
+        }
+    }
+    static class Source { <T> T get() { return null; } }
+    static <T> T first(T a, T b) { return a; }
+    static <T> T item(Supplier<T> f) { return f.get(); }
+    static <T> T id(T value) { return value; }
+    public static void main(String[] args) {
+        Box<?> box = new Box<>(new Leaf());
+        Object obj = new Source();
+        System.out.println(box.pick(s -> s, obj instanceof Source src ? src.get() : null));
+        System.out.println(box.pick(s -> s, first(null, null)));
+        System.out.println(box.pick(s -> s, item(() -> null)));
+        System.out.println(box.pick(s -> s, args.length == 0 ? id(null) : null));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-overload", source), b"node\n".repeat(4));
+}

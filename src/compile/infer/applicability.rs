@@ -81,11 +81,17 @@ impl Solver<'_, '_, '_> {
             };
             n == m && args.iter().zip(bounds).any(|(arg, bound)| {
                 // Function<S, R> can pin R to a capture that also targets
-                // id(null). A standalone value still contributes its upper
-                // bound, even if its type is the same capture.
+                // a nested invocation. Preserve it only when every non-null
+                // arm is a poly call. A standalone value contributes its
+                // upper bound even when it has the same capture.
                 if arg == capture && ivar(bound) == Some(var) {
                     return source.is_some_and(|(ctx, expr)| {
-                        factory_variable(ctx, expr, FactoryPosition::BoxedInput).is_some()
+                        let Some(scopes) = BranchScopes::collect(ctx, expr) else { return false };
+                        scopes.all_results(ctx, expr, &mut |part| {
+                            matches!(part, Expr::Null)
+                                || matches!(part, Expr::Call(..))
+                                    && scopes.with_scope(ctx, part, |ctx| poly_argument(ctx, part))
+                        })
                     });
                 }
                 let Type::Super(t) = bound else { return false };
