@@ -4710,6 +4710,13 @@ pub(in crate::compile) fn shared_array_target(
         .then(|| ((**bound).clone(), recursive))
 }
 
+// A conditional key can be evaluated against the shared component
+// when each result is independent or uses diamond with no arguments.
+fn independent_array_key(ctx: &Context<'_, '_>, key: &Expr) -> bool {
+    specificity::all_results(key, &mut |part|
+        independent_key(ctx, part) || matches!(part, Expr::New(_, args, true, _) if args.values.is_empty()))
+}
+
 // Both arguments receive the target. A recursive key additionally
 // fixes the runtime array component. Without it, the first key can
 // still reify a narrower array, e.g. Integer[] under Number[].
@@ -4725,6 +4732,7 @@ fn shared_array_inputs(ctx: &Context<'_, '_>, first: &Expr, last: &Expr) -> Opti
     }
     if let Some(key) = dependent_array_input(ctx, first) {
         if !poly_argument(ctx, key) { return Some(recursive); }
+        if !recursive && independent_array_key(ctx, key) { return Some(false); }
         let input = factory_variable(ctx, key, FactoryPosition::BoxedInput)?;
         return Some(recursive || input.vars[0].recursive_upper(0));
     }
@@ -4939,6 +4947,19 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    // In T[] relay(T[]), a parameterized component can be lost when
+    // an empty varargs array is first inferred as Object[]. Pass the
+    // target through before computing the frame at a later branch.
+    if total == 1 && !varargs && !method.competing_overload && f == result_type
+        && solver.vars.len() == 1 && matches!(array_variable(&f), Some((0, 1)))
+        && solver.vars[0].upper.iter().all(is_object)
+        && let Some(goal @ Type::Array(c, _)) = method.inference_target.as_ref().or(target)
+        && matches!(c.as_ref(), Type::Parameterized(..))
+        && !c.contains_variable(&|_| true)
+        && dependent_array_input(ctx, arg).is_some_and(|key| independent_array_key(ctx, key))
+    {
+        return Some(goal.clone());
+    }
     // In f(A, A...), target the recursive scalar call at the component
     // when its sibling is fresh or supplies one array-valued element.
     if total == 2 && varargs && solver.vars.len() == 1

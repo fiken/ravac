@@ -4787,6 +4787,15 @@ impl<'a> Context<'a, '_> {
         } else {
             methods
         };
+        // A fallback T[] relay(T[]) must not forward its target past
+        // an overload that can impose a stricter component bound.
+        if methods.len() > 1 && args.len() == 1 {
+            for m in methods.iter_mut() {
+                if m.flags & VARARGS == 0 && matches!(m.ret, Type::Array(..)) {
+                    m.competing_overload = true;
+                }
+            }
+        }
         // Include inherited and imported candidates. Expansion must not
         // displace a fixed-arity method that failed inference.
         if methods.len() > 1 && args.len() >= 3

@@ -13865,3 +13865,54 @@ class Main {
         b"Iterable\nIterable\nArrayList\n".repeat(2)
     );
 }
+
+#[test]
+fn array_targets_reach_independent_keys_and_forwarded_arguments() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class E<X> extends ArrayList<X> {}
+    static class F<X> extends ArrayList<String> {}
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <T extends List<?>> T list() { return null; }
+    static <T extends List<Number>> T numbers() { return null; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T[]> join(T[] a,T[] b) { return new Box<>(a,b); }
+    static <T> T[] relay(T[] a) { return a; }
+    static void test(boolean flag) {
+        ArrayList<? super Integer> key = null;
+        Box<? extends E<Number>[]> a = join(arr(flag ? key : null),flag ? arr(list()) : arr(numbers()));
+        Box<? extends E<Number>[]> b = join(arr(new ArrayList<>()),flag ? arr(list()) : arr(numbers()));
+        Collection<? extends Number> input = null;
+        F<?>[] c = flag ? relay(arr(input)) : null;
+        System.out.println(a.a().getClass() == E[].class && a.b().getClass() == E[].class);
+        System.out.println(b.a().getClass() == E[].class && b.b().getClass() == E[].class);
+        System.out.println(flag ? c.getClass() == F[].class : c == null);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("independent-array-key-branches", source),
+        b"true\n".repeat(6)
+    );
+}
+
+#[test]
+fn overloaded_array_forwarder_retains_the_stricter_bound() {
+    let workspace = Workspace::new("overloaded-array-forwarder");
+    let source = workspace.0.join("Bad.java");
+    std::fs::write(&source, r#"import java.util.*;
+class Bad {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... v) { return v; }
+    static <T> T[] select(T[] x) { return x; }
+    static <T extends List<Integer>> T[] select(T[] x) { return x; }
+    static <T> T[] relay(T[] x) { return x; }
+    static void test(boolean flag) {
+        Iterable<? extends String>[] x = relay(select(arr(flag ? (List<String>) null : null)));
+    }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+    }
+}

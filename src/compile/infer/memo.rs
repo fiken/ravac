@@ -56,6 +56,7 @@ pub(super) fn cached_argument_target(
         ctx.pool.emitting,
         ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
+        method.competing_overload,
         method.owner.name.as_str(),
         method.name.as_str(),
         method.binary_signature.as_deref().unwrap_or(""),
