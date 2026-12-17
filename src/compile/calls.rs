@@ -6271,9 +6271,9 @@ impl<'a> Context<'a, '_> {
         // applicability. Retrying with standalone argument types would
         // silently select a less specific generic overload.
         if ambiguous.is_none() && applicable.len() > 1
-            && selected.as_ref().is_err_and(|error| {
+            && (selected.as_ref().is_err_and(|error| {
                 expected_signature(error).is_some_and(crate::signature::names_variable)
-            })
+            }) || matches!(selected, Ok(None)) && self.diagnostic_count() > reported)
             && applicable.iter().all(|&i| methods[i].generic())
             && args.iter().any(|arg| self.has_nested_callback(arg))
         {

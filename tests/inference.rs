@@ -13045,3 +13045,23 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn selected_callback_bounds_are_enforced_in_both_diagnostic_modes() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <T> T output(Function<String, T> f) { return f.apply("ok"); }
+    static <T> String pick(T value) { return "object"; }
+    static <T extends CharSequence> String pick(T value) { return "text"; }
+    String test() { return pick(output(s -> 1)); }
+}"#;
+    let workspace = Workspace::new("selected-callback-diagnostics");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
