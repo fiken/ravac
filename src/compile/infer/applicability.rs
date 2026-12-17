@@ -954,6 +954,13 @@ fn invocation(
         && let Some((ctx, [input])) = sources
         && (factory_variable(ctx, input, FactoryPosition::BoxedInput)
                 .is_some_and(|s| !s.vars[0].recursive_upper(0))
+            // An ArrayList<Double> key cannot reify Iterable<? super Integer>
+            // even though its erasure implements Iterable.
+            || matches!(component.as_ref(), Type::Parameterized(..))
+                && matches!(actual, [Type::Parameterized(..)])
+                && matches!(&values[child], Type::Intersection(_))
+                && solver.assignable(&actual[0].erased(), &component.erased())
+                && !solver.assignable(&actual[0], component)
             || ctx.array_target == crate::compile::ArrayTarget::Fixed
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component)

@@ -13837,3 +13837,31 @@ fn shared_array_target_cannot_hide_an_overload_bound_conflict() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.prob.found.req"));
     }
 }
+
+#[test]
+fn incompatible_parameterization_cannot_narrow_a_varargs_array() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <T extends List<?>> T list() { return null; }
+    static <T extends List<Number>> T numbers() { return null; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T[]> join(T[] a,T[] b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Iterable<? super Integer>[] direct = arr(new ArrayList<Double>());
+        Box<? extends Iterable<? super Integer>[]> a =
+            join(arr(new ArrayList<Double>()),flag ? arr(list()) : arr(numbers()));
+        Box<? extends Iterable<? super Integer>[]> b =
+            join(arr(new ArrayList<Number>()),flag ? arr(list()) : arr(numbers()));
+        System.out.println(direct.getClass().getComponentType().getSimpleName());
+        System.out.println(a.a().getClass().getComponentType().getSimpleName());
+        System.out.println(b.a().getClass().getComponentType().getSimpleName());
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("array-component-parameterization", source),
+        b"Iterable\nIterable\nArrayList\n".repeat(2)
+    );
+}
