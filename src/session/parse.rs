@@ -70,6 +70,7 @@ impl<'s> Parsed<'s> {
         class_count: usize,
         mut duplicate_names: bool,
         defer: bool,
+        first: usize,
     ) -> Result<Self> {
         let Session {
             inputs,
@@ -123,6 +124,9 @@ impl<'s> Parsed<'s> {
         }
         console::phase("hierarchy");
         let parse_start = std::time::Instant::now();
+        if first > 0 && crate::options::env().jobs_stats {
+            eprintln!("ravac-jobs: parsing new implicit sources from file {first}");
+        }
         for (i, source) in sources.into_iter().enumerate() {
             declared.parsing.set(i);
             source_checks.push(syntax::SourceChecks {
@@ -135,6 +139,9 @@ impl<'s> Parsed<'s> {
                 compiler_release,
                 libraries.lint_identity,
             ));
+            if i < first {
+                continue;
+            }
             let path = &inputs[i];
             for (anchor, offset, issue) in &source.lexical_errors {
                 syntax_errors = true;

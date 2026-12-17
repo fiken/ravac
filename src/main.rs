@@ -1218,6 +1218,7 @@ fn compile_inputs(
     let mut qualified_parents = crate::hash::HashMap::default();
     let source_requests = std::cell::Cell::new(Vec::new());
     let mut scanned_files = 0;
+    let mut previous_inputs = 0;
     let mut source_names = crate::hash::HashSet::default();
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
@@ -1243,6 +1244,7 @@ fn compile_inputs(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let session = session::Session {
                 source_requests: &source_requests,
+                previous_inputs,
                 inputs: &inputs,
                 texts: &texts,
                 binary: &libraries,
@@ -1345,6 +1347,7 @@ fn compile_inputs(
             };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
+        previous_inputs = inputs.len();
         while !pending.is_empty() {
             let first_new = inputs.len();
             for (path, bytes) in pending {

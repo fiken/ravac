@@ -135,6 +135,17 @@ pub fn compile(
         ..lookup
     });
     let lookup = syntax::Lookup { body: body.as_ref(), ..lookup };
+    // A header already requested a restart. Parse the newly appended files
+    // to collect their dependencies, then discard the partial result. Always
+    // parse every input before resolving parents or reporting diagnostics.
+    let partial = !defer && binary.discovering() && session.module.is_some()
+        && emit_count == usize::MAX && session.previous_inputs > 0
+        && session.previous_inputs < inputs.len() && !duplicate_names
+        && headers.declarations[session.previous_inputs..].iter().enumerate().all(|(i, group)| {
+            let file = &inputs[session.previous_inputs + i];
+            group.iter().all(|d| d.owner.is_some()
+                || file.file_stem().and_then(|s| s.to_str()) == d.name.rsplit('/').next())
+        });
     let parsed = parse::Parsed::parse(
         session,
         headers.sources,
@@ -149,7 +160,11 @@ pub fn compile(
         class_count,
         duplicate_names,
         defer,
+        if partial { session.previous_inputs } else { 0 },
     )?;
+    if partial {
+        return Ok(Outcome::Restart(Reason::Sources));
+    }
     let parse::Parsed {
         units,
         origins,
@@ -335,6 +350,8 @@ pub fn print_diagnostics(
 pub struct Session<'a> {
     /// Files with unresolved bodies to revisit while looking for implicit sources.
     pub source_requests: &'a Cell<Vec<bool>>,
+    /// Input count before the latest batch of implicit sources was added.
+    pub previous_inputs: usize,
     pub inputs: &'a [PathBuf],
     pub texts: &'a [Translated],
     pub binary: &'a Libraries,

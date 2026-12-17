@@ -3062,3 +3062,29 @@ public class Shadow {
         }
     }
 }
+
+#[test]
+fn module_header_restarts_still_complete_implicit_method_bodies() {
+    let w = Workspace::new("module-header-restarts");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/Main.java", r#"package p;
+public class Main extends A {
+    public static void main(String[] args) { System.out.println(new Main().go()); }
+}"#);
+    write(&w.0, "src/p/A.java", "package p; class A extends B { int go() { return Body.n(); } }");
+    write(&w.0, "src/p/B.java", "package p; class B extends C {}");
+    write(&w.0, "src/p/C.java", "package p; class C extends D {}");
+    write(&w.0, "src/p/D.java", "package p; class D {}");
+    write(&w.0, "src/p/Body.java", "package p; class Body { static int n() { return 42; } }");
+    for (out, mut compiler) in [("jdk", jdk("javac")), ("rust", ravac())] {
+        let result = success(compiler.current_dir(&w.0)
+            .env("RAVAC_JOBS_STATS", "1")
+            .args(["--source-path", "src", "-d", out, "src/module-info.java", "src/p/Main.java"]));
+        if out == "rust" {
+            let log = String::from_utf8_lossy(&result.stderr);
+            assert!(log.contains("parsing new implicit sources"), "{log}");
+        }
+        let run = success(jdk("java").current_dir(&w.0).args(["-cp", out, "p.Main"]));
+        assert_eq!(run.stdout, b"42\n");
+    }
+}
