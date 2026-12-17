@@ -6233,6 +6233,10 @@ pub(super) fn argument_target_uncached(
     {
         cover(&body.expr, &result);
     }
+    // Checking the argument below can recurse into the entire call chain.
+    // Keeping every suffix's bounds and solution alive costs quadratic space.
+    drop(solver);
+    drop(values);
     // An implicit lambda's body is attributed against the inferred inputs, even when
     // the body itself contains an error.
     if implicit_lambda(arg)
