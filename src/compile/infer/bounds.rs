@@ -115,16 +115,81 @@ impl std::ops::Deref for Chunks {
 pub(super) struct Bounds {
     chunks: Chunks,
     len: usize,
-    // Most methods infer fewer than 64 variables. Keep their membership
-    // bits inline, including when a shared bound list is copied.
-    first: u64,
-    rest: Box<[u64]>,
+    variables: VariableBits,
+}
+
+// Most lists only mention early variables. A nested call often adds a
+// single link to a much later variable, even in a very short bound list.
+#[derive(Clone)]
+enum VariableBits {
+    // high is zero if there is no index >= 64.
+    Inline { low: u64, high: usize },
+    Dense(Box<[u64]>),
+}
+
+impl Default for VariableBits {
+    fn default() -> Self {
+        Self::Inline { low: 0, high: 0 }
+    }
+}
+
+impl VariableBits {
+    fn words(&self) -> usize {
+        match self {
+            Self::Inline { high, .. } => high / 64 + 1,
+            Self::Dense(bits) => bits.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Inline { low: 0, high: 0 })
+    }
+
+    #[inline]
+    fn word(&self, i: usize) -> u64 {
+        match self {
+            Self::Inline { low, .. } if i == 0 => *low,
+            Self::Inline { high, .. } if high / 64 == i => 1 << (high % 64),
+            Self::Inline { .. } => 0,
+            Self::Dense(bits) => bits.get(i).copied().unwrap_or_default(),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, i: usize) {
+        let bit = 1 << (i % 64);
+        match self {
+            Self::Inline { low, .. } if i < 64 => *low |= bit,
+            Self::Inline { high, .. } if *high == 0 || *high == i => *high = i,
+            Self::Dense(bits) if i / 64 < bits.len() => bits[i / 64] |= bit,
+            _ => self.grow(i),
+        }
+    }
+
+    fn grow(&mut self, i: usize) {
+        let mut bits = match self {
+            Self::Inline { low, high } => {
+                debug_assert!(*high >= 64 && i >= 64);
+                let mut bits = vec![0; i.max(*high) / 64 + 1];
+                bits[0] = *low;
+                bits[*high / 64] |= 1 << (*high % 64);
+                bits
+            }
+            Self::Dense(old) => {
+                let mut bits = vec![0; (i / 64 + 1).max(2 * old.len())];
+                bits[..old.len()].copy_from_slice(old);
+                bits
+            }
+        };
+        bits[i / 64] |= 1 << (i % 64);
+        *self = Self::Dense(bits.into_boxed_slice());
+    }
 }
 
 impl Bounds {
     pub(super) fn push(&mut self, t: Type) {
         if let Some(i) = ivar(&t) {
-            self.index(i);
+            self.variables.insert(i);
         }
         let t = Entry::new(t);
         match self.chunks.last_mut() {
@@ -140,35 +205,10 @@ impl Bounds {
         self.len += 1;
     }
 
-    #[inline]
-    fn word(&self, i: usize) -> u64 {
-        if i == 0 { self.first } else { self.rest.get(i - 1).copied().unwrap_or_default() }
-    }
-
-    #[inline]
-    fn index(&mut self, i: usize) {
-        let word = i / 64;
-        let bit = 1 << (i % 64);
-        if word == 0 {
-            self.first |= bit;
-        } else {
-            if self.rest.len() < word {
-                self.grow(word);
-            }
-            self.rest[word - 1] |= bit;
-        }
-    }
-
-    fn grow(&mut self, words: usize) {
-        let mut bits = vec![0; words.max(2 * self.rest.len())];
-        bits[..self.rest.len()].copy_from_slice(&self.rest);
-        self.rest = bits.into_boxed_slice();
-    }
-
     /// Rebuild a lifted list at a different variable offset. Preserve chunk
     /// boundaries, so indexing and the next push see the same layout.
     pub(super) fn remap(&self, shift: impl Fn(usize) -> usize, map: impl Fn(&Type) -> Type) -> Self {
-        if self.first == 0 && self.rest.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
+        if self.variables.is_empty() && self.iter().all(|t| matches!(t, Type::Object(_))) {
             return self.clone();
         }
         let mut result = Self {
@@ -178,14 +218,13 @@ impl Bounds {
                 Chunks::Empty
             },
             len: self.len,
-            first: 0,
-            rest: vec![0; self.rest.len()].into_boxed_slice(),
+            variables: VariableBits::default(),
         };
         for chunk in self.chunks.iter() {
             let copy: Vec<_> = chunk.iter().map(|t| {
                 if let Type::Inference(i) = t.ty() {
                     let j = shift(*i as usize);
-                    result.index(j);
+                    result.variables.insert(j);
                     Entry::variable(j)
                 } else if matches!(t.ty(), Type::Object(_)) {
                     t.clone()
@@ -201,7 +240,7 @@ impl Bounds {
     #[inline]
     pub(super) fn contains(&self, t: &Type) -> bool {
         if let Some(i) = ivar(t) {
-            self.word(i / 64) & (1 << (i % 64)) != 0
+            self.variables.word(i / 64) & (1 << (i % 64)) != 0
         } else {
             self.contains_other(t)
         }
@@ -232,13 +271,13 @@ impl Bounds {
         other_skip: Option<usize>,
     ) -> bool {
         let word = |bounds: &Self, i: usize, except: Option<usize>| {
-            let mut bits = bounds.word(i);
+            let mut bits = bounds.variables.word(i);
             if let Some(n) = except && n / 64 == i {
                 bits &= !(1 << (n % 64));
             }
             bits
         };
-        (0..=self.rest.len().max(other.rest.len()))
+        (0..self.variables.words().max(other.variables.words()))
             .all(|i| word(self, i, skip) == word(other, i, other_skip))
             && self.iter().all(|t| ivar(t).is_some() || other.contains(t))
             && other.iter().all(|t| ivar(t).is_some() || self.contains(t))
@@ -1007,4 +1046,19 @@ fn growing_shared_bounds_preserves_the_original_chunk() {
     assert_eq!(shifted[CHUNK - 1], inference(CHUNK));
     assert_eq!(shifted[CHUNK], object());
     assert_eq!(original[0], inference(0));
+}
+
+#[test]
+fn a_single_high_variable_survives_duplicates_and_growth() {
+    for indices in [[63, 64, 64, 65, 0, 256], [2048, 0, 2048, 64, 127, 63]] {
+        let mut bounds = Bounds::default();
+        for (n, i) in indices.into_iter().enumerate() {
+            let original = bounds.clone();
+            bounds.push(inference(i));
+            for j in [0, 1, 63, 64, 65, 127, 128, 256, 2047, 2048] {
+                assert_eq!(original.contains(&inference(j)), indices[..n].contains(&j));
+                assert_eq!(bounds.contains(&inference(j)), indices[..=n].contains(&j));
+            }
+        }
+    }
 }
