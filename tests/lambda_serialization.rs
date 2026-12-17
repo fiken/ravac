@@ -262,3 +262,40 @@ fn intersection_targets_reject_incompatible_descriptors() {
         }
     }
 }
+
+#[test]
+fn intersection_receivers_serialize_object_methods_as_virtual_handles() {
+    let output = compare_program(
+        "intersection-object-methods",
+        r#"package demo;
+import java.io.*;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    interface S<T> extends Supplier<T>, Serializable {}
+    interface P extends Predicate<Object>, Serializable {}
+    static <T> T copy(T fn) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new ObjectOutputStream(bytes)) { out.writeObject(fn); }
+        try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return (T) in.readObject();
+        }
+    }
+    static <T extends CharSequence & Comparable<T>> void text(T value) throws Exception {
+        S<String> display = value::toString;
+        System.out.println(copy(display).get());
+    }
+    static <T extends List<String> & Serializable> void list(T items) throws Exception {
+        S<Integer> hash = items::hashCode;
+        P eq = items::equals;
+        System.out.println(copy(hash).get() == items.hashCode());
+        System.out.println(copy(eq).test(items));
+    }
+    public static void main(String[] args) throws Exception {
+        text("hello");
+        list(new ArrayList<>(List.of("a")));
+    }
+}"#,
+    );
+    assert_eq!(output, b"hello\ntrue\ntrue\n");
+}

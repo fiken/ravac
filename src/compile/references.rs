@@ -307,6 +307,15 @@ fn functional_closure<'a>(
     Ok(closure)
 }
 
+fn is_object_method(method: &Method) -> bool {
+    match method.name.as_str() {
+        "equals" => method.descriptor() == "(Ljava/lang/Object;)Z",
+        "toString" => method.descriptor() == "()Ljava/lang/String;",
+        "hashCode" => method.descriptor() == "()I",
+        _ => false,
+    }
+}
+
 /// Abstract methods that together form the functional method, most derived first.
 fn functional_candidates<'a>(
     classes: &'a Classes<'a>,
@@ -339,12 +348,7 @@ fn functional_candidates<'a>(
         for method in &owner.methods {
             if !inherited(method)
                 || method.flags & ABSTRACT == 0
-                || match method.name.as_str() {
-                    "equals" => method.descriptor() == "(Ljava/lang/Object;)Z",
-                    "toString" => method.descriptor() == "()Ljava/lang/String;",
-                    "hashCode" => method.descriptor() == "()I",
-                    _ => false,
-                }
+                || is_object_method(method)
             {
                 continue;
             }
@@ -5120,6 +5124,7 @@ impl<'a> Context<'a, '_> {
                 ));
             }
         }
+        let intersection_receiver = owner_type.intersection_bounds().is_some();
         let mut captures = vec![];
         // Like javac's lambda for `Inner::new`, an instance method obtains its own enclosing
         // instance.
@@ -5368,11 +5373,19 @@ impl<'a> Context<'a, '_> {
                     .ok_or("missing access method")?,
             )
         } else {
-            // javac's handle names the declaring class, except for an `Object` method found
-            // through an interface, which Attr copies into the interface.
-            let owner = if method.owner.name == "java/lang/Object"
+            // An intersection inherits Object's implementation even when one of
+            // its interfaces redeclares the method. SerializedLambda reports the
+            // resolved virtual method, so the deserializer must agree with it.
+            let owner = if intersection_receiver
+                && method.owner.flags & INTERFACE != 0
+                && !is_static
+                && is_object_method(&method)
+            {
+                self.classes.get("java/lang/Object")?
+            } else if method.owner.name == "java/lang/Object"
                 && method.qualifier.flags & INTERFACE != 0
             {
+                // For ordinary interface lookup Attr copies the Object method into the interface.
                 method.qualifier
             } else {
                 method.owner
