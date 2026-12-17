@@ -12100,3 +12100,36 @@ class Main {
         b"[Ljava.lang.Comparable;\n[Ljava.lang.Comparable;\n"
     );
 }
+
+#[test]
+fn dependent_array_uses_the_list_bound_before_joining_a_narrower_sibling() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    @SafeVarargs static <K, V extends K> V[] values(K key, V... xs) { return xs; }
+    static <T> T any() { return null; }
+    static void write(Number[] row) {
+        Number[] copy = Arrays.copyOf(row, 1);
+        copy[0] = 1.5;
+        System.out.println(copy[0]);
+    }
+    public static void main(String[] args) {
+        List<? extends Number[]> a = Arrays.asList(values(new Object()), new Integer[0]);
+        List<? extends Number[]> b = List.of(new Integer[0], values(any()));
+        List<? extends Number[]> c = List.of(values(1.5), new Integer[0]);
+        List<? extends Object[]> d = List.of(new Integer[0], values(null));
+        Object[] objects = Arrays.copyOf(d.get(1), 1);
+        objects[0] = "text";
+        List<? extends Object[]> e = Arrays.asList(new Runnable[0], values(args.length == 0 ? null : 1));
+        System.out.println(e.get(1).getClass().getName());
+        write(a.get(0));
+        write(b.get(1));
+        System.out.println(c.get(0).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("dependent-array-sibling", source),
+        b"[Ljava.lang.Integer;\n1.5\n1.5\n[Ljava.lang.Double;\n"
+    );
+}

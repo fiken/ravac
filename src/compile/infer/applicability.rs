@@ -3897,6 +3897,11 @@ pub(in crate::compile) fn output_array_argument(
     Some((t, None))
 }
 
+fn independent_key(ctx: &Context<'_, '_>, input: &Expr) -> bool {
+    !poly_argument(ctx, input) || single_variable_factory(ctx, input)
+        .is_some_and(|s| s.vars[0].upper.iter().all(is_object))
+}
+
 // Recognize <K, V extends K> V[] dep(K, V...). Erasure alone misses
 // additional interface bounds on K that constrain the component.
 fn dependent_array_input<'e>(ctx: &Context<'_, '_>, arg: &'e Expr) -> Option<&'e Expr> {
@@ -4351,7 +4356,13 @@ pub(super) fn argument_target_uncached(
                 }
             }) && shared
         }
-        && independent_array_call(ctx, arg, ArrayInput::Covariant)
+        && (independent_array_call(ctx, arg, ArrayInput::Covariant)
+            // In <K, V extends K> V[] values(K, V...), an empty tail
+            // leaves the component constrained by K and the wildcard.
+            // A conditional key can still depend on the enclosing target.
+            || matches!(bound.as_ref(), Type::Array(c, _) if !matches!(**c, Type::Array(..)) && c.reifiable())
+                && dependent_array_input(ctx, arg).is_some_and(|input|
+                    !matches!(input, Expr::Conditional(..) | Expr::Switch(_)) && independent_key(ctx, input)))
     {
         return Some((**bound).clone());
     }
@@ -4391,7 +4402,7 @@ pub(super) fn argument_target_uncached(
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
             || array_pair() && outer_target.is_some_and(accepts_arrays)
                 && dependent_array_input(ctx, arg).is_some_and(|input|
-                    index == 0 || !matches!(input, Expr::Null) && !poly_argument(ctx, input))
+                    index == 0 || independent_key(ctx, input))
             // Box<?, A> leaves the first variable free. A lower-bounded
             // wildcard adds a lower bound just like a sibling argument.
             || expanded && method.inference_target.as_ref().or(target).is_some_and(|t| {
