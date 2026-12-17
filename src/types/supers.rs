@@ -708,8 +708,8 @@ pub(crate) fn lexical_parameters<'a>(
     Some(vars)
 }
 
-/// Adds the type variables of the enclosing scope that the bounds of the formals of a class in
-/// a local scope name, where nothing has bound them.
+/// Adds enclosing variables needed by signatures in a local scope,
+/// preserving any bindings already supplied by the receiver.
 pub(crate) fn bind_local_scope<'a>(class: &'a Class, vars: &mut Bindings<'a>) {
     let Some(sites) = &class.hierarchy_sites else {
         return;

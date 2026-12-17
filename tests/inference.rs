@@ -14029,3 +14029,29 @@ class Main {
 }"#;
     assert_eq!(compare_program("nested-capture-input", source), b"object\nnode\n");
 }
+
+#[test]
+fn local_diamond_resolves_enclosing_variables_used_only_in_the_constructor() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main<T> {
+    interface Source<U> { Collection<U> data(); }
+    void add(Supplier<Source<?>> make) {
+        System.out.println(make.get().data());
+    }
+    void test(Map<T,T> map) {
+        class View<U> implements Source<U> {
+            final Collection<U> data;
+            View(Function<Map<T,T>, Collection<U>> f) { data = f.apply(map); }
+            public Collection<U> data() { return data; }
+        }
+        add(() -> new View<>(m -> m.keySet()));
+        add(() -> new View<>(m -> m.entrySet()));
+    }
+    public static void main(String[] args) {
+        new Main<String>().test(Map.of("k", "v"));
+    }
+}"#;
+    assert_eq!(compare_program("local-diamond-map-views", source), b"[k]\n[k=v]\n");
+}

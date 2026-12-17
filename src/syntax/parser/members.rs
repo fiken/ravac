@@ -61,20 +61,33 @@ impl<'a> Parser<'a> {
             && let Some(sites) = &mut class.hierarchy_sites
         {
             let own = |name: &str| formals.iter().any(|(formal, _)| *formal == name);
-            for bound in formals.iter().flat_map(|(_, bounds)| bounds) {
-                let Some(ty) = crate::signature::read_placeholders(&mut &**bound) else {
-                    continue;
-                };
-                map_variable_bounds(&ty, &mut |name, _| {
-                    if !own(name)
-                        && !sites.enclosing_variables.iter().any(|(known, _)| known == name)
-                        && let Some(variable) = self.type_variables.get(name)
-                    {
-                        let ty = Type::Variable(name.into(), variable.bound.clone());
-                        sites.enclosing_variables.push((name.to_owned(), ty));
+            // A local class's constructor may use an enclosing variable
+            // even when no class bound names it. Diamond inference reads
+            // that signature after the enclosing scope is gone.
+            if class.local.is_some() {
+                for (name, variable) in &self.type_variables {
+                    if !own(name) && !variable.behind_static_boundary(self.static_boundary) {
+                        let ty = Type::Variable(name.as_str().into(), variable.bound.clone());
+                        sites.enclosing_variables.push((name.clone(), ty));
                     }
-                    None
-                });
+                }
+                sites.enclosing_variables.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            } else {
+                for bound in formals.iter().flat_map(|(_, bounds)| bounds) {
+                    let Some(ty) = crate::signature::read_placeholders(&mut &**bound) else {
+                        continue;
+                    };
+                    map_variable_bounds(&ty, &mut |name, _| {
+                        if !own(name)
+                            && !sites.enclosing_variables.iter().any(|(known, _)| known == name)
+                            && let Some(variable) = self.type_variables.get(name)
+                        {
+                            let ty = Type::Variable(name.into(), variable.bound.clone());
+                            sites.enclosing_variables.push((name.to_owned(), ty));
+                        }
+                        None
+                    });
+                }
             }
         }
         if class.local.is_some() || class.anonymous.is_some() {
