@@ -14533,3 +14533,57 @@ public class Main {
         b"specific\nspecific\naccepted\nfallback\npair\nbound\nother\n"
     );
 }
+
+#[test]
+fn supplier_factory_confirms_a_recursive_self_type_from_another_argument() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class Node<T,N extends Node<T,N>> {}
+    static class Leaf<T> extends Node<T,Leaf<T>> {}
+    static class Other<T> extends Node<T,Other<T>> {}
+    static <T> Node<T,? extends Leaf<T>> leaf(T v) { return new Leaf<T>(); }
+    static <T> Node<T,? extends Other<T>> other(T v) { return new Other<T>(); }
+    static <T,N extends Node<T,N>> String pair(Node<T,N> a, Supplier<Node<T,N>> b) {
+        return b.get().getClass().getSimpleName();
+    }
+    static String pair(Object a, Supplier<?> b) { return "fallback"; }
+    static <T,N extends Node<T,N>> String covariant(Node<T,N> a, Supplier<? extends Node<T,N>> b) {
+        return b.get().getClass().getSimpleName();
+    }
+    interface Tag {}
+    static class Tagged<T> extends Node<T,Tagged<T>> implements Tag {}
+    static <T> Node<T,? extends Tagged<T>> tagged(T t) { return new Tagged<T>(); }
+    static <T,N extends Node<T,N> & Tag> String bounded(Node<T,N> n, Supplier<Node<T,N>> b) {
+        return b.get().getClass().getSimpleName();
+    }
+    static String bounded(Object a, Supplier<?> b) { return "fallback"; }
+    public static void main(String[] args) {
+        System.out.println(bounded(tagged(1), () -> tagged(2)));
+        System.out.println(bounded(leaf(1), () -> leaf(2)));
+        System.out.println(pair(leaf(1), () -> leaf(2)));
+        System.out.println(covariant(leaf(1), () -> leaf(2)));
+        System.out.println(pair(leaf(1), () -> other(2)));
+        System.out.println(Main.<Integer,Leaf<Integer>>pair(new Leaf<>(), () -> leaf(2)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-supplier-factory", source),
+        b"Tagged\nfallback\nLeaf\nLeaf\nfallback\nfallback\n"
+    );
+    let w = Workspace::new("recursive-supplier-invariant");
+    for invalid in [
+        "Supplier<Node<Integer,Leaf<Integer>>> s = () -> leaf(1);",
+        "static <T,N extends Node<T,N>> void check(Node<T,N> a, Node<T,N> b) {}
+         void bad(boolean b) { check(b ? leaf(1) : other(1), null); }",
+        "static <T,N extends Node<T,N>> void check(Node<T,N> a, Node<T,N> b) {}
+         void bad(int i) { check(switch(i) { case 1 -> leaf(1); default -> other(1); }, null); }",
+    ] {
+        let source = source.replace("public static void main", &format!("{invalid} public static void main"));
+        std::fs::write(w.0.join("Main.java"), source).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.current_dir(&w.0).arg("Main.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

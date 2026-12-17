@@ -891,8 +891,18 @@ impl<'e> Solver<'_, '_, 'e> {
         formal: &Type,
         scopes: &BranchScopes,
     ) -> Option<()> {
+        self.scoped_reduction(ctx, expr, scopes, |s, p| s.result_operand(p, expr, formal))
+    }
+
+    pub(super) fn scoped_reduction(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        expr: &'e Expr,
+        scopes: &BranchScopes,
+        reduce: impl FnOnce(&mut Self, &Context<'_, '_>) -> Option<()>,
+    ) -> Option<()> {
         let first = self.deferred.len();
-        scopes.with_scope(ctx, expr, |ctx| self.result_operand(ctx, expr, formal))?;
+        scopes.with_scope(ctx, expr, |p| reduce(self, p))?;
         if matches!(scopes, BranchScopes::Arms(_)) {
             let pending = &mut self.deferred[first..];
             scopes.inherit(expr, pending);

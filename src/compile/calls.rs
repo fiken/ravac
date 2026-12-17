@@ -3258,6 +3258,65 @@ impl<'a> Context<'a, '_> {
         }))
     }
 
+    // A factory returning Node<T, ? extends Leaf<T>> can fix the
+    // recursive N in Supplier<Node<T,N>> to Leaf<T>. Check the factory
+    // against its wildcard target without changing the inferred argument
+    // type or widening an explicitly declared Supplier<Node<T,Leaf<T>>>.
+    fn recursive_lambda_target(
+        &self,
+        method: &Candidate<'_>,
+        receiver: Option<&Type>,
+        index: usize,
+        arg: &Expr,
+        param: &Type,
+    ) -> Option<Type> {
+        let Expr::Lambda(lambda) = arg else { return None };
+        if !lambda.params.is_empty() || !method.generic() || method.fixed_parameters {
+            return None;
+        }
+        let Type::Parameterized(sam, parameters) = param else { return None };
+        fn output_type(args: &[Type]) -> Option<&Type> {
+            match args {
+                [Type::Extends(t)] => Some(t),
+                [t] => Some(t),
+                _ => None,
+            }
+        }
+        let output = output_type(parameters)?;
+        let Type::Parameterized(owner, values) = output else { return None };
+        let formals = method.generic_member_parameters(self.classes, receiver).ok()??;
+        let declared = output_type(formals.get(index)?.direct_arguments())?;
+        let Type::Parameterized(name, args) = declared else { return None };
+        if owner != name || args.len() != values.len() {
+            return None;
+        }
+        let position = args.iter().zip(values).position(|(a, v)| {
+            let Type::Variable(_, bound) = a else { return false };
+            if !matches!(v, Type::Parameterized(..)) {
+                return false;
+            }
+            // Additional interface bounds were checked by the joint solve.
+            let resolved = bound.resolved();
+            let primary = match &*resolved {
+                Type::Intersection(bounds) => bounds.first(),
+                ty => Some(ty),
+            };
+            primary.is_some_and(|t| t.signature() == declared.signature())
+        })?;
+        let (_, inputs, result) = self.functional_signature(param).ok()?;
+        if !inputs.is_empty() || &result != output {
+            return None;
+        }
+        let results = specificity::lambda_results(lambda);
+        let [call @ Expr::Call(_, _, _, None, _)] = results.as_slice() else { return None };
+        if self.standalone_call(call).ok()? {
+            return None;
+        }
+        let mut projected = values.clone();
+        projected[position] = Type::Extends(Box::new(values[position].clone()));
+        Some(Type::Parameterized(sam.clone(), vec![Type::Parameterized(owner.clone(), projected)]))
+    }
+
     /// Types a lambda, method reference or array constructor argument against the candidates' functional parameters.
     fn functional_argument(
         &mut self,
@@ -3577,6 +3636,11 @@ impl<'a> Context<'a, '_> {
                     && let Some(site) = infer::fresh_array_site(self, method, receiver_type, args)
                 {
                     self.lambda_with_array(l, param, true, Some(site)).map(|_| param.clone())
+                } else if let [method] = &*methods
+                    && let Some(target) = self.recursive_lambda_target(method, receiver_type, index, arg, param)
+                {
+                    self.target_expr_uncached(arg, &target, FunctionalUse::DirectArgument)
+                        .map(|_| param.clone())
                 } else {
                     self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)
                 };

@@ -87,6 +87,15 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(self.instantiate(formal))
     }
 
+    // A single factory call can confirm a recursive self type fixed by
+    // a sibling argument. Keep independent lambda returns in the joint solve.
+    fn fixed_callback_self_type(&self, result: &Type) -> bool {
+        result.direct_arguments().iter().filter_map(ivar).any(|i| {
+            self.vars[i].recursive_upper(i)
+                && self.vars[i].eq.iter().any(|value| matches!(value, Type::Parameterized(..)))
+        })
+    }
+
     /// ‹e → R› for each result expression e of a lambda body, in its scope (JLS 18.2.1).
     pub(super) fn lambda_results(
         &mut self,
@@ -126,6 +135,7 @@ impl<'e> Solver<'_, '_, 'e> {
             self.resolve_function_inputs(&probe, result, true)?;
         }
         // Functional expressions within the results join the deferred nodes, in their scope.
+        let single = results.len() == 1 && lambda.params.is_empty();
         for e in results {
             if ctx.diamond_allocation(e).is_some() {
                 // As on the old path: a diamond that cannot be lifted, such as an anonymous
@@ -171,7 +181,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
             let mut attempt = self.clone();
-            if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
+            let reduced = if single && matches!(e, Expr::Call(..)) && self.fixed_callback_self_type(result) {
+                attempt.scoped_reduction(&probe, e, &scopes, |s, p| s.argument(p, e, result))
+            } else {
+                attempt.scoped_operand(&probe, e, result, &scopes)
+            };
+            if reduced.is_some() {
                 *self = attempt;
             } else if let Expr::Call(receiver, name, args, _, _) = e
                 && scopes
@@ -473,7 +488,11 @@ impl<'e> Solver<'_, '_, 'e> {
                         }
                         let mut attempt = self.clone();
                         let pending = attempt.deferred.len();
-                        attempt.result_operand(p, body, &result)?;
+                        if lambda.params.is_empty() && self.fixed_callback_self_type(&result) {
+                            attempt.argument(p, body, &result)?;
+                        } else {
+                            attempt.result_operand(p, body, &result)?;
+                        }
                         // Reduce only the call's own deferred arguments here.
                         let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
                         attempt.reduce_deferred(p)?;
