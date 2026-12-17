@@ -95,4 +95,7 @@ test_modules = [":clients", ":streams"]
 # These connect to the wildcard address their server socket reports, which this machine blocks.
 gradle_test_excludes = ["*SelectorTest.testConnectionsByClientMetric",
                         "*SelectorTest.testInboundConnectionsCountInConnectionCreationMetric",
-                        "*SelectorTest.testMuteOnOOM"]
+                        "*SelectorTest.testMuteOnOOM",
+                        # Flaky under load: a 50 ms wait can outlast a 100 ms delay, and the
+                        # failed test leaks a network thread that logs until the JVMs run out of heap.
+                        "*ApplicationEventHandlerTest.testDelayInInitializeResources"]
