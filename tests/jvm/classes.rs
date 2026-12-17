@@ -2726,3 +2726,26 @@ fn a_second_interface_reuses_the_same_superclass_bridge() {
     "#;
     assert!(compare_program("shared-interface-bridge", src).ends_with(b"\n0\nbase:ok\n"));
 }
+
+#[test]
+fn a_nested_subclass_bridges_a_concrete_grandparent_method() {
+    let src = r#"package demo;
+        import java.io.*;
+        class Grand {
+            public Object value() { return "grand"; }
+        }
+        class Base extends Grand implements Serializable {
+            public String value() { return "base"; }
+            static class Child extends Base {}
+        }
+        class Main {
+            public static void main(String[] args) throws Exception {
+                System.out.println(ObjectStreamClass.lookup(Base.Child.class).getSerialVersionUID());
+                System.out.println(Base.Child.class.getDeclaredMethod("value").isBridge());
+                Grand source = new Base.Child();
+                System.out.println(source.value());
+            }
+        }
+    "#;
+    assert!(compare_program("grandparent-bridge", src).ends_with(b"true\nbase\n"));
+}

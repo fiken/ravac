@@ -1199,10 +1199,57 @@ pub(super) fn check_implementations<'a>(
             }
         }
     }
+    if emitting
+        && let Some((&parent, ancestors)) = supers.split_first()
+        && parent.hierarchy_sites.is_some()
+        && class.lexically_within(parent)
+    {
+        enclosing_override_bridges(class, parent, ancestors, &mut bridges.generated, classes, pool)?;
+    }
     if class.flags & PUBLIC != 0 && pool.emitting {
         visibility_bridges(class, supers, &mut bridges.generated, classes, pool)?;
     }
     Ok(Implementations::Complete(flags))
+}
+
+// A concrete method in an ancestor can satisfy the descriptor check above
+// while the enclosing superclass still owes a bridge for its own override.
+fn enclosing_override_bridges(
+    class: &Class,
+    parent: &Class,
+    ancestors: &[&Class],
+    generated: &mut HashSet<(String, String)>,
+    classes: &Classes<'_>,
+    pool: &mut Pool,
+) -> Result<()> {
+    let receiver = types::instance_type(classes, parent)?;
+    for &owner in ancestors {
+        for prior in owner.methods.iter().filter(|m| {
+            m.flags & (PRIVATE | STATIC | ABSTRACT | FINAL | 0x0040) == 0
+                && !m.name.starts_with('<')
+        }) {
+            if prior.flags & (PUBLIC | PROTECTED) == 0
+                && !inherits_package_member(parent, owner, ancestors)
+            {
+                continue;
+            }
+            let key = (prior.name.clone(), prior.descriptor());
+            if !generated.contains(&key)
+                && !class.methods.iter().any(|m| m.name == prior.name && m.descriptor() == key.1)
+                && let Some(target) = parent.methods.iter().find(|m| {
+                    m.name == prior.name
+                        && m.flags & (PRIVATE | STATIC | 0x0040) == 0
+                        && m.params.len() == prior.params.len()
+                        && m.descriptor() != key.1
+                        && clashes::adapted_return(classes, &receiver, parent, m, owner, prior)
+                })
+            {
+                bridge(class, parent, target, prior, classes, pool)?;
+                generated.insert(key);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn visibility_bridges(
