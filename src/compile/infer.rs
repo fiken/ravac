@@ -129,6 +129,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     vars: Vars,
     /// Use known parts of an incomplete bound when the arguments do not determine the type.
     incomplete_bounds: Option<Box<Vec<(usize, Type)>>>,
+    /// Remaining cheap lookups paid for during one declared subtype bound.
+    edge_credits: Option<u8>,
     steps: usize,
     // On a failed nested invocation, retain the full bounds in incorporation order.
     trace: Option<Box<BoundTrace<'c>>>,
@@ -217,6 +219,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             classes,
             vars: Vars::default(),
             incomplete_bounds: None,
+            edge_credits: None,
             steps: 0,
             trace: None,
             unchecked: false,
@@ -298,7 +301,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if self.trace.is_some() && ivar(&bound).is_some() {
                     self.vars[first + i].upper.push(bound);
                 } else {
-                    self.subtype(&var, &bound).ok()?;
+                    self.declare_bound(|s| s.subtype(&var, &bound)).ok()?;
                 }
             }
             if !any {
@@ -310,12 +313,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Some(vars)
     }
 
+    fn declare_bound(&mut self, f: impl FnOnce(&mut Self) -> Outcome) -> Outcome {
+        let previous = self.edge_credits.replace(0);
+        let result = f(self);
+        self.edge_credits = previous;
+        result
+    }
+
     fn incorporate_declared(&mut self, vars: std::ops::Range<usize>) -> Option<()> {
         for i in vars {
             for j in 0..self.vars[i].declared_upper_count {
                 if let Some(upper) = ivar(&self.vars[i].upper[j]) {
                     let variable = inference(i);
-                    self.add_lower(upper, variable).ok()?;
+                    self.declare_bound(|s| s.add_lower(upper, variable)).ok()?;
                 }
             }
         }

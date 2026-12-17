@@ -846,6 +846,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Type>> {
+        // Every variable has the same class as both lower and upper
+        // bound. Incorporate its only possible value in one batch instead
+        // of repeatedly substituting it down the dependency chain.
+        if self.vars.len() >= 8 && self.incomplete_bounds.is_none()
+            && let Some(t @ Type::Object(_)) = self.common_lower().cloned()
+            && self.vars.iter().all(|v| !v.throws && v.upper.contains(&t))
+        {
+            for i in 0..self.vars.len() {
+                self.add_eq(i, t.clone()).ok()?;
+            }
+            return Some(vec![t; self.vars.len()]);
+        }
         // Equalities propagated along a chain can leave every variable
         // fixed to the same class. Replaying the links could only add
         // equalities that are already present.

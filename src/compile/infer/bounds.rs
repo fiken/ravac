@@ -488,6 +488,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // Incorporation (JLS 18.3.1).
 
     fn bound_subtype(&mut self, i: usize, from: &Type, to: &Type) -> Outcome {
+        // Incorporation can rediscover the same variable edge through
+        // every intermediate variable. Do not reduce a known edge again.
+        if let Some(credits) = self.edge_credits
+            && let (Some(a), Some(b)) = (ivar(from), ivar(to))
+            && if self.trace.is_some() {
+                self.known(b, Bound::Lower, from)
+            } else {
+                self.known(a, Bound::Upper, to)
+            }
+        {
+            // A known edge needs only an indexed lookup. Charge one step
+            // per group of four so dense declarations still have a budget.
+            if credits == 0 {
+                self.step()?;
+                self.edge_credits = Some(3);
+            } else {
+                self.edge_credits = Some(credits - 1);
+            }
+            return Ok(());
+        }
         self.subtype(from, to).or_else(|()| {
             // The argument has already been captured. Project its upper
             // bound by substitution for this declared bound, without

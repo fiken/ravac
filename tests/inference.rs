@@ -4563,19 +4563,31 @@ public class Main {
     assert_eq!(output, b"[] [b, a][x, y]{q=1}Stringtrue\n");
 }
 
-#[test]
-fn long_bound_chains_resolve_within_the_step_budget() {
-    let n = 100;
+fn bound_chain(n: usize) -> String {
     let parameters: Vec<String> = (1..n).map(|i| format!("T{i} extends T{}", i + 1)).collect();
     let formals: Vec<String> = (1..=n).map(|i| format!("T{i} x{i}")).collect();
     let actuals: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
-    let source = format!(
+    format!(
         "package demo;\npublic class Main {{\n    static <{}, T{n} extends Integer> T1 foo({}) {{ return x1; }}\n    public static void main(String[] args) {{ Object o = foo({}); System.out.println(o); }}\n}}\n",
         parameters.join(", "),
         formals.join(", "),
         actuals.join(", ")
-    );
-    assert_eq!(compare_program("long-bound-chain", &source), b"1\n");
+    )
+}
+
+#[test]
+fn long_bound_chains_resolve_within_the_step_budget() {
+    assert_eq!(compare_program("long-bound-chain", &bound_chain(100)), b"1\n");
+}
+
+#[test]
+fn rediscovered_variable_bounds_do_not_exhaust_the_step_budget() {
+    // javac 21 and 25 both print 1, but take over a minute on this chain.
+    let w = Workspace::new("dense-bound-chain");
+    let file = w.0.join("Main.java");
+    std::fs::write(&file, bound_chain(200)).unwrap();
+    success(ravac().arg("-d").arg(&w.0).arg(&file));
+    assert_eq!(execute(&w.0).stdout, b"1\n");
 }
 
 #[test]
