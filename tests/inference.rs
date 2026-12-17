@@ -12585,3 +12585,51 @@ class Main {
         b"true\ntrue\ntrue\n"
     );
 }
+
+#[test]
+fn null_array_arguments_keep_the_more_specific_fixed_arity_candidate() {
+    let source = r#"package demo;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T extends String> T text() { return null; }
+    static <T> T[] pick(T a, T b, T c) { throw new AssertionError(); }
+    @SafeVarargs static <T> T[] pick(T a, T b, T... xs) { return xs; }
+    static <T> T[] other(T a, T b, T c, T d) { throw new AssertionError(); }
+    @SafeVarargs static <T> T[] other(T a, T b, T c, T... xs) { return xs; }
+    static <A extends Number & Comparable<A>> Object poly(A a) {
+        return pick(text(), a, id(null));
+    }
+    static <A extends Number & Comparable<A>> Object plain(A a) {
+        return other(text(), a, 1, null);
+    }
+    public static void main(String[] args) {
+        System.out.println(poly(1) == null);
+        System.out.println(plain(1) == null);
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-null-array-overload", source),
+        b"true\ntrue\n"
+    );
+}
+
+#[test]
+fn an_unrelated_reference_overload_still_makes_a_null_argument_ambiguous() {
+    let workspace = Workspace::new("factory-null-array-ambiguous");
+    let source = workspace.0.join("Test.java");
+    std::fs::write(&source, r#"class Test {
+    static <T extends String> T text() { return null; }
+    static <T, U extends Comparable<U>> T[] pick(T a, T b, T c, U d) { return null; }
+    @SafeVarargs static <T> T[] pick(T a, T b, T c, T... xs) { return xs; }
+    static <A extends Number & Comparable<A>> Object test(A a) {
+        return pick(text(), a, 1, null);
+    }
+}
+"#).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&source).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

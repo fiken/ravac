@@ -3052,6 +3052,35 @@ pub(in crate::compile) fn candidate_applicable(
     result
 }
 
+// In f(T, T, T[]) a null or a poly invocation can occupy the array
+// slot without fixing T. Resolve the nested factory before the caller
+// variable so that fixed-arity applicability is not lost to expansion.
+fn fixed_array_factory(
+    ctx: &Context<'_, '_>,
+    solver: &Solver<'_, '_, '_>,
+    own: usize,
+    params: &[Type],
+    args: &[Expr],
+) -> bool {
+    let Some(index) = params.first().and_then(ivar).filter(|&i| i < own) else { return false };
+    let input = &solver.vars[index];
+    solver.vars.len() > own && params.len() >= 3
+        && params.last().is_some_and(Type::reference)
+        && params[..params.len() - 1].iter().all(|p| ivar(p) == Some(index))
+        && input.upper.iter().all(proper)
+        && input.eq.is_empty()
+        && input.lower.iter().any(|t| matches!(t, Type::Variable(..)) && proper(t))
+        && input.lower.iter().filter_map(ivar).any(|i| {
+            if i < own { return false; }
+            let child = &solver.vars[i];
+            child.lower.is_empty() && child.eq.is_empty() && child.declared_upper_count == 1
+                && matches!(child.upper.first(), Some(t @ Type::Object(_)) if !is_object(t))
+        })
+        && args.last().is_some_and(|last| matches!(last, Expr::Null)
+            || factory_variable(ctx, last, FactoryPosition::BoxedInput)
+                .is_some_and(|s| s.vars[0].upper.iter().all(is_object)))
+}
+
 // Resolving T from a caller variable first can constrain a nested
 // factory X to that variable and discard an applicable interface
 // overload. Resolve X against the interface before joining the inputs.
@@ -3475,7 +3504,9 @@ pub(super) fn arguments_applicable<'e>(
         return Some(solver.clone().solution().is_some()
             || solver.add_eq(parent, object()).is_ok() && solver.solution().is_some());
     }
-    if reduced && resolve && interface_factory_overload(&solver, own) {
+    if reduced && resolve && (interface_factory_overload(&solver, own)
+        || fixed_array_factory(ctx, &solver, own, params, args))
+    {
         return Some(solver.clone().solution().is_some() || solver.solve_all(true).is_some());
     }
     Some(reduced && (!resolve || solver.solution().is_some()))
@@ -5728,6 +5759,13 @@ impl<'e> Solver<'_, '_, 'e> {
             if widen { attempt.add_eq(0, object()).ok()?; }
             let mut solved = attempt.clone();
             let values = solved.solve().or_else(|| {
+                if !expand && fixed_array_factory(ctx, &attempt, self.vars.len(), &params, args) {
+                    // A separate recursive parameter of the fixed method
+                    // may still need a fresh type after the factory resolves.
+                    let mut retry = attempt.clone();
+                    retry.fresh_prefix = Some(super::fresh_prefix(""));
+                    return retry.solve_all(true);
+                }
                 // With T... and inputs X extends Number and A, resolving T
                 // to the caller's variable A first can impose X <: A.
                 // Resolve the bounded factory before joining both inputs.
