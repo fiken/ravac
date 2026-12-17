@@ -4667,17 +4667,18 @@ pub(in crate::compile) fn fixed_array_branch(
 pub(in crate::compile) fn shared_array_target(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
     args: &[Expr], target: Option<&Type>,
-) -> Option<Type> {
+) -> Option<(Type, bool)> {
     let [first, last] = args else { return None };
     if method.flags & VARARGS != 0 || !method.generic() || method.fixed_parameters { return None; }
     let t = method.inference_target.as_ref().or(target)?;
     let [Type::Extends(bound)] = t.direct_arguments() else { return None };
     let Type::Array(c, _) = bound.as_ref() else { return None };
     if !matches!(c.as_ref(), Type::Object(_)) || is_object(c)
-        || !fresh_array_branches(ctx, last) || !fresh_array_peer(ctx, first)
+        || !matches!(last, Expr::Conditional(..) | Expr::Switch(..))
     {
         return None;
     }
+    let recursive = shared_array_inputs(ctx, first, last)?;
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(method.owner, receiver, method)?;
     let [a, b] = sig.params.as_slice() else { return None };
@@ -4685,26 +4686,30 @@ pub(in crate::compile) fn shared_array_target(
     (a == b && solver.vars[i].upper.iter().all(is_object)
         && sig.result.direct_arguments() == std::slice::from_ref(a)
         && sig.result.declared_name() == t.declared_name())
-        .then(|| (**bound).clone())
+        .then(|| ((**bound).clone(), recursive))
 }
 
-fn fresh_array_peer(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    if let Some(key) = dependent_array_input(ctx, arg) {
-        return !poly_argument(ctx, key) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some();
-    }
-    matches!(bounded_array_type(ctx, arg, ArrayBound::NullInput), Some(Type::Array(c, _))
-        if c.declared_name().is_some_and(|n| ctx.classes.get(n).is_ok_and(|s| s.flags & INTERFACE == 0)))
-}
-
-fn fresh_array_branches(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+// Both arguments receive the target. A recursive key additionally
+// fixes the runtime array component. Without it, the first key can
+// still reify a narrower array, e.g. Integer[] under Number[].
+fn shared_array_inputs(ctx: &Context<'_, '_>, first: &Expr, last: &Expr) -> Option<bool> {
     let mut recursive = false;
-    matches!(arg, Expr::Conditional(..) | Expr::Switch(..))
-        && specificity::all_results(arg, &mut |part| {
-            let Some(key) = dependent_array_input(ctx, part) else { return false };
-            let Some(input) = factory_variable(ctx, key, FactoryPosition::BoxedInput) else { return false };
-            recursive |= input.vars[0].recursive_upper(0);
-            true
-        }) && recursive
+    if !specificity::all_results(last, &mut |part| {
+        let Some(key) = dependent_array_input(ctx, part) else { return false };
+        let Some(input) = factory_variable(ctx, key, FactoryPosition::BoxedInput) else { return false };
+        recursive |= input.vars[0].recursive_upper(0);
+        true
+    }) {
+        return None;
+    }
+    if let Some(key) = dependent_array_input(ctx, first) {
+        if !poly_argument(ctx, key) { return Some(recursive); }
+        let input = factory_variable(ctx, key, FactoryPosition::BoxedInput)?;
+        return Some(recursive || input.vars[0].recursive_upper(0));
+    }
+    (recursive && matches!(bounded_array_type(ctx, first, ArrayBound::NullInput), Some(Type::Array(c, _))
+        if c.declared_name().is_some_and(|n| ctx.classes.get(n).is_ok_and(|s| s.flags & INTERFACE == 0))))
+        .then_some(true)
 }
 
 fn recursive_array_branches(

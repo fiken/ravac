@@ -4867,10 +4867,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target);
-        let shared_component = shared.is_some();
-        if let Some(array) = shared {
+        let shared_component = if let Some((array, recursive)) = shared {
             params.fill(array);
-        }
+            recursive
+        } else {
+            false
+        };
         if self.pool.emitting && !self.probing_types && call.method.generic()
             && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
             && let Some(at) = self.call_parens.last().copied().flatten()

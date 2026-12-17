@@ -13713,3 +13713,32 @@ class Main {
         b"true\ntrue\ntrue\ntrue\n"
     );
 }
+
+#[test]
+fn unrelated_array_keys_cannot_narrow_the_shared_class_bound() {
+    let source = r#"package demo;
+class Main {
+    static class A {}
+    interface I {}
+    static <X extends A> X a() { return null; }
+    static <X extends I> X i() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T[]> join(T[] a,T[] b) { return new Box<>(a,b); }
+    static void print(Box<?> b) {
+        System.out.println(b.a().getClass().getComponentType().getSimpleName() + "/"
+                + b.b().getClass().getComponentType().getSimpleName());
+    }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = join(arr("s"), flag ? arr(a()) : arr(i()));
+        Box<? extends Number[]> w = join(arr(1), flag ? arr(a()) : arr(i()));
+        Box<? extends Integer[]> z = join(arr(new int[0]), flag ? arr(a()) : arr(i()));
+        print(v); print(w); print(z);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("unrelated-array-key", source),
+        b"Number/Number\nInteger/Number\nInteger/Integer\nNumber/Number\nInteger/Number\nInteger/Integer\n"
+    );
+}
