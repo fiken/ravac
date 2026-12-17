@@ -602,24 +602,25 @@ pub(super) fn runtime_exception_bound<'t>(
         .then_some(runtime)
 }
 
-fn nested_wildcard(ty: &Type) -> bool {
-    fn contains(ty: &Type) -> bool {
-        match ty {
-            Type::Wildcard | Type::Super(_) | Type::Extends(_) => true,
-            Type::Array(t, _) => contains(t),
-            Type::Member(outer, inner) => contains(outer) || contains(inner),
-            Type::Parameterized(_, args) => args.iter().any(contains),
-            _ => false,
-        }
+pub(super) fn contains_wildcard(ty: &Type) -> bool {
+    match ty {
+        Type::Wildcard | Type::Super(_) | Type::Extends(_) => true,
+        Type::Array(t, _) => contains_wildcard(t),
+        Type::Member(outer, inner) => contains_wildcard(outer) || contains_wildcard(inner),
+        Type::Parameterized(_, args) => args.iter().any(contains_wildcard),
+        _ => false,
     }
+}
+
+fn nested_wildcard(ty: &Type) -> bool {
     ty.direct_arguments().iter().any(|arg| {
         let inner = match arg {
             Type::Super(t) | Type::Extends(t) => &**t,
             t => t,
         };
         match inner {
-            Type::Array(t, _) => contains(t),
-            _ => inner.direct_arguments().iter().any(contains),
+            Type::Array(t, _) => contains_wildcard(t),
+            _ => inner.direct_arguments().iter().any(contains_wildcard),
         }
     })
 }

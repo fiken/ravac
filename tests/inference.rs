@@ -13328,3 +13328,57 @@ class Main {
         b"number\nnumber\nnumber\nnumber\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
     );
 }
+
+#[test]
+fn array_factory_projection_keeps_the_generic_result_target() {
+    let source = r#"package demo;
+class Main {
+    static <X,Y extends X> Y narrow(X x) { return null; }
+    static <T> T id(T x) { return x; }
+    @SafeVarargs static <T> T pick(T... a) {
+        System.out.println(a == null ? "obj" : a.getClass().getName());
+        return null;
+    }
+    @SafeVarargs static <T extends Comparable<T>> T pick(T... a) {
+        System.out.println(a == null ? "cmp" : a.getClass().getName());
+        return null;
+    }
+    public static void main(String[] args) {
+        Object a = pick(narrow(1));
+        Object b = pick(id(narrow(1)));
+        Object c = pick(id(id(narrow(1))));
+        Integer d = pick(narrow(1));
+        String e = pick(narrow("x"));
+        var f = pick(narrow(1));
+    }
+}"#;
+    assert_eq!(
+        compare_program("dependent-array-return-target", source),
+        b"cmp\ncmp\n[Ljava.lang.Object;\ncmp\ncmp\ncmp\n"
+    );
+}
+
+#[test]
+fn wildcard_and_enclosing_bounds_still_constrain_the_varargs_component() {
+    let workspace = Workspace::new("wildcard-array-return-target");
+    let source = workspace.0.join("Test.java");
+    for (bound, method) in [
+        ("Number & Comparable<T>", "Comparable<?> invalid() { return pick(id(narrow(1))); }"),
+        ("Number & Comparable<T>", "Comparable<?> invalid() { return id(pick(id(narrow(1)))); }"),
+        ("Comparable<T>", "Integer invalid() { return comp(pick(narrow(1))); }"),
+    ] {
+        let program = r#"class Test {
+    static <T> T id(T x) { return x; }
+    static <T extends Comparable<T>> T comp(T x) { return x; }
+    static <X,Y extends X> Y narrow(X x) { return null; }
+    @SafeVarargs static <T> T pick(T... args) { return null; }
+    @SafeVarargs static <T extends BOUND> T pick(T... args) { return null; }
+    METHOD
+}"#;
+        std::fs::write(&source, program.replace("BOUND", bound).replace("METHOD", method)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg(&source).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{method}: {output:?}");
+        }
+    }
+}

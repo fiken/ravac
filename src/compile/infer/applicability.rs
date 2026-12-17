@@ -727,6 +727,28 @@ fn dependent_factory_result(ctx: &Context<'_, '_>, expr: &Expr, forward: bool) -
     input.is_some_and(|arg| dependent_factory_result(ctx, arg, false))
 }
 
+/// A dependent factory can supply the fixed array even when its component
+/// still contains a fresh variable. If the result mentions that variable,
+/// wait for a final target. Enclosing invocations, speculative checks and
+/// wildcards can add constraints that projection would discard.
+fn project_factory_array(
+    sources: Option<(&Context<'_, '_>, &[Expr])>,
+    result: &Type,
+    context: CallContext,
+    argument: bool,
+) -> bool {
+    let Some((ctx, [arg])) = sources else { return false };
+    if !proper(result) {
+        if argument || ctx.probing_types { return false; }
+        match context {
+            CallContext::Target(t) if !generics::contains_wildcard(t) => {}
+            CallContext::LocalInitializer | CallContext::Discard => {}
+            _ => return false,
+        }
+    }
+    dependent_factory_result(ctx, arg, true)
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
@@ -796,18 +818,17 @@ fn invocation(
                             solver.linked_array_parent(ctx, method, &result_type, &params, t, args).is_some()
                         })
                     }))
-                && (dependent || proper(&result_type)
-                    || !matches!(context, CallContext::Infer)
-                        && target.is_none_or(|t| *t == Type::Void || is_object(t)))
                 && let upper = bound.resolved()
                 && matches!(&*upper, Type::Array(..))
+                && let factory = (actual.len() == 1
+                    && project_factory_array(sources, &result_type, context, argument))
+                && (factory || dependent || proper(&result_type)
+                    || !matches!(context, CallContext::Infer)
+                        && target.is_none_or(|t| *t == Type::Void || is_object(t)))
                 // A sole factory result can carry the fresh component of
                 // the selected array parameter itself. A forwarding call
                 // may still have incompatible intermediate upper bounds.
-                && (dependent || !upper.contains_variable(&fresh)
-                    || actual.len() == 1 && proper(&result_type)
-                        && sources.is_some_and(|(ctx, args)| matches!(args,
-                            [arg] if dependent_factory_result(ctx, arg, true))))
+                && (factory || dependent || !upper.contains_variable(&fresh))
                 && params.iter().filter(|t| matches!(t, Type::Array(..))).count() == 1
                 && !actual.iter().any(|other| !std::ptr::eq(a, other) && other.contains_variable(&fresh))
             {
