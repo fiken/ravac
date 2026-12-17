@@ -415,11 +415,29 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(index) = self.placeholder(key) {
             return Some(self.slot_at(index));
         }
+        // Index large groups once instead of searching the growing list for
+        // each declaration. Unified pattern keys still need the alias lookup.
+        let mut names = (decls.len() > 16 && self.hoist_aliases.is_empty()).then(|| {
+            self.locals
+                .iter()
+                .filter(|(name, _)| name.starts_with(PLACEHOLDER))
+                .map(|(name, _)| name.clone())
+                .collect::<HashSet<_>>()
+        });
+        let mut next = None;
         for decl in decls.iter() {
-            if self.placeholder(decl.key).is_none() {
-                let name = format!("{PLACEHOLDER}{}>", decl.key);
-                self.push_local(&name, &decl.ty);
+            let name = format!("{PLACEHOLDER}{}>", decl.key);
+            let present = match &mut names {
+                Some(names) => !names.insert(name.clone()),
+                None => self.placeholder(decl.key).is_some(),
+            };
+            if present {
+                continue;
             }
+            // Synthetic names never shadow slotless constants.
+            let alias = self.pending_alias.is_some();
+            let slot = self.push_local_at(&name, &decl.ty, next);
+            next = (!alias).then_some(slot + decl.ty.width() as usize);
         }
         let index = self.placeholder(key)?;
         Some(self.slot_at(index))

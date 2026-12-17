@@ -498,6 +498,27 @@ fn bindings_assigned_on_one_path_are_unassigned_after_a_dropped_goto() {
 }
 
 #[test]
+fn large_pattern_groups_keep_wide_slots_and_slotless_constants() {
+    let chain: String = (0..24)
+        .map(|i| format!("value instanceof W(long l{i}, Object x{i}) && l{i} == {i} ? l{i} : "))
+        .collect();
+    let source = format!(
+        r#"package demo;
+        class Main {{
+            record W(long number, Object text) {{}}
+            static long pick(Object value) {{
+                final int missing = -1;
+                return {chain}missing;
+            }}
+            public static void main(String[] args) {{
+                System.out.println(pick(new W(0, "a")) + " " + pick(new W(23, "b")) + " " + pick(null));
+            }}
+        }}"#
+    );
+    assert_eq!(compare_program("large-pattern-group", &source), b"0 23 -1\n");
+}
+
+#[test]
 fn blank_locals_after_wide_bindings_are_unassigned_at_their_slots() {
     let src = r#"package demo;
         class Main {

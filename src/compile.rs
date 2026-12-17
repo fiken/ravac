@@ -2143,6 +2143,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.locals[index].1 = Type::None;
     }
     fn push_local(&mut self, name: &str, ty: &Type) -> usize {
+        self.push_local_at(name, ty, None)
+    }
+    fn push_local_at(&mut self, name: &str, ty: &Type, next: Option<usize>) -> usize {
         let mut element = ty;
         while let Type::Array(component, _) = element {
             element = component;
@@ -2164,13 +2167,12 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals.local_writes.remove(name);
         }
         self.finals.unassigned.remove(name);
-        let slot = self.local_slots();
         let slot = match self.pending_alias.take() {
             Some(alias) => {
                 self.slot_aliases.insert(self.locals.len(), alias);
                 alias
             }
-            None => slot,
+            None => next.unwrap_or_else(|| self.local_slots()),
         };
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
