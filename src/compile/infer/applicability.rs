@@ -5844,14 +5844,16 @@ pub(super) fn argument_target_uncached(
         attempt.uninferred_nodes = true;
     }
     let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
-    // A deferred lambda result can be the first unchecked conversion.
+    // A deferred callback result can be the first unchecked conversion.
     // Recompute its target before reifying the varargs component.
-    // If the target was needed to infer a lambda parameter, the
+    // If the target was needed to infer a callback input, the
     // unchecked result came too late to discard that target.
     if let Some(mut retry) = standalone
         && attempt.unchecked
         && nodes.iter().all(|node| {
-            !implicit_lambda(node.expr) || retry.proper_callback_inputs(ctx, &node.formal)
+            let deferred = implicit_lambda(node.expr)
+                || matches!(node.expr, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name));
+            !deferred || retry.proper_callback_inputs(ctx, &node.formal)
         })
     {
         retry.deferred.clear();

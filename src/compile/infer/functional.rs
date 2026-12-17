@@ -435,6 +435,16 @@ impl<'e> Solver<'_, '_, 'e> {
             return None;
         }
         if result == Type::Void || proper(&result) {
+            // An exact reference has already selected its method. Even a
+            // fixed descriptor result can require unchecked conversion.
+            if exact && matches!(result, Type::Parameterized(..))
+                && let Expr::MethodReference(base, name, _, types) = arg
+                && let Ok(output) = ctx.reference_return_type(
+                    base, name, types.as_deref().and_then(InvocationTypes::explicit), &params, &result,
+                )
+            {
+                self.unchecked |= types::unchecked_warning(ctx.classes, &output, &result).unwrap_or(false);
+            }
             return Some(());
         }
         let outputs = match arg {

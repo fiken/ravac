@@ -15337,3 +15337,32 @@ class Bad {
     let errors = compare_diagnostics("early-callback-bounds", &[("Bad.java", source)], &[]);
     assert_eq!(errors.matches("compiler.misc.incompatible.bounds").count(), 3);
 }
+
+#[test]
+fn unchecked_method_reference_results_preserve_the_varargs_component() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Box<T>(T value) {}
+    static Box raw(Object x) { return new Box<>(x); }
+    static Box<Integer> raw(Integer x) { return new Box<>(x); }
+    static Box direct(Object x) { return raw(x); }
+    static <T> Box<T> fixed(Function<T, Box<String>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    static <A,T> Box<T> generic(Function<T, Box<A>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    public static void main(String[] args) {
+        Box<Integer> a = fixed(Main::direct);
+        Box<String> b = generic(Main::raw);
+        Box<Integer> c = generic(Main::raw);
+    }
+}"#;
+    assert_eq!(
+        compare_program("reference-varargs-component", source),
+        b"Object\nString\nInteger\n"
+    );
+}
