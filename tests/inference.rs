@@ -14203,3 +14203,26 @@ class Main {
 }"#;
     assert_eq!(compare_program("standalone-array-key", source), b"true\n".repeat(4));
 }
+
+#[test]
+fn lifted_diamond_captures_the_result_of_an_invariant_list_lookup() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    interface Node<T> {}
+    static class Root<T> implements Node<T> {}
+    static class Box<T> {
+        final Node<T> value;
+        Box(Node<T> value) { this.value = value; }
+    }
+    static <T> T first(List<T> values) { return values.get(0); }
+    static List<Box<?>> boxes(List<Root<? extends CharSequence>> roots) {
+        return Collections.singletonList(new Box<>(first(roots)));
+    }
+    public static void main(String[] args) {
+        Root<String> root = new Root<>();
+        System.out.println(boxes(List.of(root)).get(0).value == root);
+    }
+}"#;
+    assert_eq!(compare_program("lifted-diamond-list-capture", source), b"true\n");
+}

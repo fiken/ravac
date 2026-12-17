@@ -402,6 +402,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹R → T› for an invocation's return type, resolving R first where JLS 18.5.2.1
     /// requires it.
     pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {
+        self.return_compatible_at(r, t, None)
+    }
+
+    fn return_compatible_at(
+        &mut self, r: &Type, t: &Type, site: Option<&Expr>,
+    ) -> std::result::Result<(), ReturnError> {
         if let Some(a) = ivar(r) {
             let var = &self.vars[a];
             let sources = || var.eq.iter().chain(&var.lower);
@@ -438,11 +444,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .any(|b| types::wrapper_primitive(b).is_some());
             }
             if eager {
+                // In new Box<>(first(xs)), List<Root<?>> fixes the return
+                // variable of first(List<T>) by equality. Keep Root<?> for
+                // that equality, but let the lifted constructor see its
+                // capture before projecting to a parameter such as Node<U>.
+                let capture_site = site.filter(|_| {
+                    matches!(t, Type::Parameterized(..))
+                        && t.direct_arguments().iter().any(|arg|
+                            ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
+                        && var.eq.iter().any(|ty| wildcarded(ty) && proper(ty))
+                });
                 let values = self.clone().solve().ok_or(ReturnError::Incompatible)?;
                 self.add_eq(a, values[a].clone())
                     .map_err(|_| ReturnError::Incompatible)?;
+                let captured;
+                let result = if let Some(expr) = capture_site && wildcarded(&values[a]) {
+                    captured = types::capture_conversion(self.classes, values[a].clone(), expr);
+                    &captured
+                } else {
+                    &values[a]
+                };
                 return self
-                    .compatible(&values[a], t)
+                    .compatible(result, t)
                     .map_err(|_| ReturnError::Instantiated(a, values));
             }
             // javac checks a primitive target against its box by subtyping.
@@ -629,7 +652,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     attempt.prepare_callback_result(ctx, &result, self.deferred.len());
                 }
                 *self = attempt;
-                self.return_compatible(&result, f).ok()?;
+                self.return_compatible_at(&result, f, Some(arg)).ok()?;
                 return Some(Some(result));
             }
         }
