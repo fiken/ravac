@@ -9439,14 +9439,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(site) = site {
             self.warn_assignment(&element, ty, site, None)?;
         }
-        if ty.reference() {
-            if !types::assignable(self.classes, &element, ty)? {
-                self.convert_at(&element, ty, site, None)?;
-            } else if ty.erased() != Type::Object("java/lang/Object".into()) {
+        if !self.convertible(&element, ty, true)? {
+            self.convert_at(&element, ty, site, None)?;
+        } else if ty.reference() {
+            // Iterator.next returns Object even when the source conversion
+            // from a raw element to a parameterized loop variable is unchecked.
+            if ty.erased() != Type::Object("java/lang/Object".into()) {
                 self.checkcast(ty)?;
             }
-        } else if !self.convertible(&element, ty, true)? {
-            self.convert_at(&element, ty, site, None)?;
         } else {
             self.checkcast(&element)?;
             self.convert(&element, ty)?;

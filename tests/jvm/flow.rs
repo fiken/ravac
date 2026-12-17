@@ -24,6 +24,30 @@ fn enhanced_for_converts_array_and_iterable_elements() {
 }
 
 #[test]
+fn enhanced_for_casts_unchecked_elements_before_entering_the_body() {
+    let src = r#"package demo;
+import java.util.*;
+class Main {
+    static int size(List<? extends ArrayList> values) {
+        for (ArrayList<String> row : values) return row.size();
+        return -1;
+    }
+    static void visit(List<? extends List> values) {
+        for (List<String> row : values) System.out.println("entered");
+    }
+    public static void main(String[] args) {
+        System.out.println(size(List.of(new ArrayList<>(List.of("a", "b")))));
+        try {
+            visit((List) List.of(1));
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+    }
+}"#;
+    assert_eq!(compare_program("foreach-unchecked-element", src), b"2\ncast\n");
+}
+
+#[test]
 fn conditional_values_promote_before_boxing_and_preserve_branch_order() {
     let src = r#"package demo;
         class Main {
