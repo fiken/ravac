@@ -1465,3 +1465,42 @@ fn missing_functional_targets_preserve_lambda_body_diagnostics() {
         assert_eq!(check(ravac()), check(jdk("javac")));
     }
 }
+
+#[test]
+fn strict_overload_resolution_checks_unboxing_in_pattern_scopes() {
+    let source = r#"class Test {
+    static void pick(Number n) {}
+    static void pick(double d) {}
+    static void test(Object o) {
+        pick(o instanceof Integer x ? x : 3.3);
+        pick(!(o instanceof Integer x) ? 3.3 : x);
+        pick(o instanceof Integer x ? x.intValue() : 3.3);
+        pick(o instanceof Integer x ? x : Integer.valueOf(1));
+    }
+}"#;
+    let errors = compare_diagnostics("pattern-arm-unboxing", &[("Test.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.ref.ambiguous").count(), 2, "{errors}");
+}
+
+#[test]
+fn nested_numeric_conditionals_unbox_before_overload_selection() {
+    common::compare_program(
+        "nested-pattern-numeric-overload",
+        r#"package demo;
+class Main {
+    static String pick(Object o) { return "Object"; }
+    static String pick(int i) { return "int"; }
+    static void test(Object o) {
+        System.out.println(pick(o instanceof Integer x ? (x > 1 ? x : 3) : 1));
+        System.out.println(pick(switch (o) {
+            case Integer x -> x > 1 ? x : 3;
+            default -> 1;
+        }));
+    }
+    public static void main(String[] args) {
+        test(2);
+        test("s");
+    }
+}"#,
+    );
+}

@@ -1343,14 +1343,26 @@ pub(in crate::compile) fn non_generic_diamond(ctx: &Context<'_, '_>, arg: &Expr)
 /// Whether each result of a poly argument fits a strict invocation context (JLS 15.12.2.2):
 /// a poly result needs a reference formal, a standalone one no boxing. An erroneous result
 /// fits any formal.
-fn strict_results(ctx: &Context<'_, '_>, arg: &Expr, primitive: bool) -> bool {
-    specificity::all_results(arg, &mut |part| {
-        if matches!(part, Expr::Erroneous(..)) {
-            true
-        } else if poly_argument(ctx, part) {
+fn strict_results(ctx: &Context<'_, '_>, arg: &Expr, primitive: bool, scopes: &BranchScopes) -> bool {
+    // Classify nested conditionals in their own scope. In particular, a
+    // standalone numeric conditional can unbox its arms internally without
+    // requiring a loose conversion at the invocation.
+    match arg {
+        Expr::Switch(switch) => return specificity::switch_results(switch)
+            .into_iter().all(|r| strict_results(ctx, r, primitive, scopes)),
+        Expr::Conditional(_, a, b, _)
+            if scopes.with_scope(ctx, arg, |ctx| !standalone_conditional(ctx, a, b)) =>
+        {
+            return strict_results(ctx, a, primitive, scopes) && strict_results(ctx, b, primitive, scopes);
+        }
+        Expr::Erroneous(..) => return true,
+        _ => {}
+    }
+    scopes.with_scope(ctx, arg, |ctx| {
+        if poly_argument(ctx, arg) {
             !primitive
         } else {
-            ctx.evidence(part).is_none_or(|t| match t {
+            ctx.evidence(arg).is_none_or(|t| match t {
                 Type::Null => !primitive,
                 t => t.reference() != primitive,
             })
@@ -3291,10 +3303,13 @@ pub(super) fn arguments_applicable<'e>(
                     !matches!(part, Expr::Erroneous(..))
                         && (poly_argument(ctx, part) || ctx.evidence(part).is_some())
                 });
+            let scopes = std::cell::LazyCell::new(|| BranchScopes::collect(ctx, arg));
+            let strict_fit = || !strict
+                || strict_results(ctx, arg, primitive, scopes.as_ref().unwrap_or(&BranchScopes::Outer));
             // A pattern binding can make an otherwise unresolved arm valid.
             // Only apply error recovery if the arm is unresolved in its own scope.
             let erroneous = erroneous && (!scoped_branch(arg)
-                || BranchScopes::collect(ctx, arg).is_none_or(|scopes| {
+                || scopes.as_ref().is_none_or(|scopes| {
                     !specificity::all_results(arg, &mut |part| {
                         scopes.with_scope(ctx, part, |ctx| {
                             !matches!(part, Expr::Erroneous(..))
@@ -3317,7 +3332,7 @@ pub(super) fn arguments_applicable<'e>(
                             .is_some()
                     })
                 });
-                if !fits || strict && !strict_results(ctx, arg, primitive) {
+                if !fits || !strict_fit() {
                     return Some(false);
                 }
                 continue;
@@ -3339,7 +3354,7 @@ pub(super) fn arguments_applicable<'e>(
             // Check each arm in its own scope before selecting an overload.
             if arg.branches()
                 && matches!(formal.direct_arguments(), [Type::Extends(_) | Type::Wildcard])
-                && let Some(scopes) = BranchScopes::collect(ctx, arg)
+                && let Some(scopes) = scopes.as_ref()
                 && !specificity::all_results(arg, &mut |arm| {
                     !matches!(arm, Expr::Call(_, _, _, None, _)) || scopes.with_scope(ctx, arm, |ctx| {
                         let mut probe = solver.clone();
@@ -3367,7 +3382,7 @@ pub(super) fn arguments_applicable<'e>(
             };
             if lifted.is_some() && (!attempt.unchecked || checked_nested()) {
                 solver = attempt;
-                !strict || strict_results(ctx, arg, primitive)
+                strict_fit()
             } else {
                 nested_result = None;
                 nested_parameter = false;
