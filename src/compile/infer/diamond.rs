@@ -168,6 +168,7 @@ fn diamond_applicable(
     if sig.params.len() != args.len() {
         return None;
     }
+    solver.mark_direct_diamond(ctor, args);
     // Resolution is left to the diamond's own instantiation, which knows uninferred defaults.
     arguments_applicable(ctx, solver, args, &sig.params, phase, Resolution::Diamond)
 }
@@ -243,6 +244,7 @@ fn diamond_uncached(
                 solver.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let mut sig = solver.constructor_type(owner, Some(ctor), enclosing)?;
+            solver.mark_direct_diamond(ctor, args);
             if expand {
                 calls::expand_varargs(&mut sig.params, args.len())?;
             }
@@ -593,6 +595,22 @@ fn lifted_constructor(
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    // A direct call can fix a class variable by a wildcard capture, as
+    // in new C<>(first(xs), null). The applicability check and the
+    // instantiation must agree about the identity of that capture.
+    // Branches and generic constructors have additional constraints
+    // from other results or from the constructor's own type variables.
+    fn mark_direct_diamond(&mut self, ctor: &Method, args: &[Expr]) {
+        if !ctor.generic()
+            && args.iter().any(|arg| matches!(arg, Expr::Call(..)))
+            && !args.iter().any(Expr::branches)
+        {
+            for variable in self.vars.iter_mut_from(0) {
+                variable.diamond_parameter = true;
+            }
+        }
+    }
+
     fn diamond_solution(
         &mut self,
         ctx: &Context<'_, '_>,

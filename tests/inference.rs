@@ -14226,3 +14226,33 @@ class Main {
 }"#;
     assert_eq!(compare_program("lifted-diamond-list-capture", source), b"true\n");
 }
+
+#[test]
+fn diamond_overload_selection_preserves_repeated_captures() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.Supplier;
+class Main {
+    interface Pair<A,B> {}
+    static class Same<T> implements Pair<T,T> {}
+    static <T> T first(List<T> values) { return values.get(0); }
+    static class Choice<T> {
+        Choice(Pair<T,T> pair, T t) { System.out.println("pair"); }
+        Choice(Object pair, Object t) { System.out.println("object"); }
+    }
+    static class Single<T> {
+        Single(Pair<T,T> pair, T t) { System.out.println("single"); }
+    }
+    static class Convert<T> {
+        Convert(Pair<T,T> p, Supplier<T> s) { System.out.println(s.get()); }
+    }
+    static void test(boolean flag) {
+        List<Same<? super Integer>> values = Collections.singletonList(null);
+        List<Choice<?>> result = List.of(new Choice<>(first(values), null));
+        Object single = new Single<>(first(values), null);
+        List<Convert<?>> other = List.of(new Convert<>(flag ? first(values) : null, () -> 1));
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("repeated-diamond-capture", source), b"pair\nsingle\n1\npair\nsingle\n1\n");
+}
