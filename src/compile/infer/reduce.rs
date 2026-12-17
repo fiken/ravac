@@ -711,7 +711,15 @@ impl<'e> Solver<'_, '_, 'e> {
         // lower bound. Widening CAP to BaseStream<T, CAP> as for an
         // invocation argument loses CAP <: BaseStream<T, CAP>.
         if site == LiftSite::Result && matches!(actual, Type::Capture(_)) {
-            self.compatible(&actual, f).ok()?;
+            // For s -> s.sequential(), the return type is the occurrence
+            // of s inside its own bound. Reuse the local's full bound
+            // only for the identical capture, including the capture site.
+            let bound = if matches!(arg, Expr::Call(..)) {
+                ctx.locals.iter().rev().find(|(_, t)| *t == actual).map_or(&actual, |(_, t)| t)
+            } else {
+                &actual
+            };
+            self.compatible(bound, f).ok()?;
         } else {
             self.standalone_argument(ctx, arg, actual, f)?;
         }

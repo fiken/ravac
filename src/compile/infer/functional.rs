@@ -626,7 +626,15 @@ impl<'e> Solver<'_, '_, 'e> {
                 output
             };
             if output != Type::Null {
-                compatible &= self.compatible(&output, &result).is_ok();
+                // A method reference like BaseStream::sequential returns
+                // the receiver capture inside its own bound. Use the input
+                // occurrence, which still carries the full recursive bound.
+                let bound = if matches!(output, Type::Capture(_)) {
+                    params.iter().find(|p| **p == output).unwrap_or(&output)
+                } else {
+                    &output
+                };
+                compatible &= self.compatible(bound, &result).is_ok();
             }
         }
         compatible.then_some(())

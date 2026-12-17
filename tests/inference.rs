@@ -13934,6 +13934,8 @@ class Main {
     static <X> X id(X x) { return x; }
     static <T> void test(Data<T,?> data) {
         System.out.println(with(data).stream(s -> s) == data.value());
+        System.out.println(with(data).stream(BaseStream::sequential) == data.value());
+        System.out.println(with(data).stream(s -> s.sequential()) == data.value());
         System.out.println(with(data).pair(s -> s, id(null)) == data.value());
     }
     public static void main(String[] args) {
@@ -13941,7 +13943,7 @@ class Main {
         test(new Data<>(IntStream.of(42)));
     }
 }"#;
-    assert_eq!(compare_program("recursive-stream-capture", source), b"true\ntrue\ntrue\ntrue\n");
+    assert_eq!(compare_program("recursive-stream-capture", source), b"true\n".repeat(8));
 }
 
 #[test]
