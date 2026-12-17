@@ -5045,11 +5045,22 @@ impl<'a> Context<'a, '_> {
         )? {
             return Ok(selected);
         }
+        // An unchecked branch may already have the parameter type here.
+        // Infer the varargs array without a target, as for the erased result.
+        let unchecked = functional_unchecked
+            || matches!(check, ArgumentCheck::Invocation { unchecked: true, .. });
+        let inference_context = if unchecked
+            && matches!(methods, [m] if m.flags & VARARGS != 0 && m.generic())
+        {
+            CallContext::Standalone(offset)
+        } else {
+            context
+        };
         if let Some((reason, plain)) = self.prepare_candidates(
             owner,
             methods,
             args,
-            context,
+            inference_context,
             offset,
             check,
             receiver_type,

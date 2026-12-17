@@ -14947,3 +14947,100 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("linked-equalities", &source), b"same\ndifferent\n");
 }
+
+#[test]
+fn unchecked_calls_contribute_their_erased_result_but_checked_wrappers_do_not() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> both(Box<T> a, Box<T> b) { return a; }
+    static <T> Box<T> wrap(T t) { return new Box<>(t); }
+    static <T> Box<T> from(Box<T> a, Supplier<T> s) { return wrap(s.get()); }
+    static <T> T read(Box<T> a) { return a.value(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Box<Integer> x) { return "box"; }
+    public static void main(String[] args) {
+        Box<String> s = wrap("s");
+        Box raw = wrap(1);
+        System.out.println(pick(both(s, raw)));
+        System.out.println(pick(both(both(s, raw), s)));
+        System.out.println(pick(from(both(s, raw), () -> read(raw))));
+        System.out.println(pick(wrap(args.length == 0 ? both(s, raw) : s)));
+    }
+}"#;
+    assert_eq!(compare_program("unchecked-nested-erasure", source), b"box\nbox\nbox\nobject\n");
+}
+
+#[test]
+fn unchecked_branch_keeps_a_sibling_varargs_array_independent_of_the_target() {
+    let source = r#"package demo;
+class Main {
+    record Field<T>(T value) {}
+    static <T> Field<T> both(Field<T> a, Field<T> b) { return a; }
+    static <A,T> Field<T> other(Field<A> a, Field<T> b) { return b; }
+    static <A,T> Field<T> empty(Field<A> a, T... rest) {
+        System.out.println(rest.getClass().getComponentType());
+        return null;
+    }
+    static <T> Field<T> src(T... args) {
+        Object[] array = args;
+        array[0] = "str";
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Field<Integer> x) { return "field"; }
+    public static void main(String[] args) {
+        Field<Integer> n = new Field<>(1);
+        Field<String> s = new Field<>("s");
+        Field raw = n;
+        System.out.println(pick(other(args.length == 0 ? both(s, raw) : n, src(null, null))));
+        System.out.println(pick(empty(args.length == 0 ? both(s, raw) : n)));
+    }
+}"#;
+    assert_eq!(compare_program("unchecked-branch-array", source), b"field\nclass java.lang.Object\nfield\n");
+}
+
+#[test]
+fn inner_method_reference_keeps_the_target_of_the_enclosing_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.Function;
+class Main<T> {
+    class Node {
+        List<Node> children = new ArrayList<>();
+        Iterator<T> values() {
+            return flatMap(children.iterator(), Node::values);
+        }
+    }
+    static <K,V> Iterator<V> flatMap(Iterator<? extends K> in, Function<K,Iterator<? extends V>> f) {
+        return Collections.emptyIterator();
+    }
+    public static void main(String[] args) {
+        System.out.println(new Main<String>().new Node().values().hasNext());
+    }
+}"#;
+    assert_eq!(compare_program("inner-reference-target", source), b"false\n");
+}
+
+#[test]
+fn unchecked_lambda_result_does_not_narrow_the_varargs_array() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> both(Box<T> a, Box<T> b) { return a; }
+    static <T> Box<T> rep(Supplier<Box<T>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType());
+        return f.get();
+    }
+    public static void main(String[] args) {
+        Box<Object> s = new Box<>("s");
+        Box raw = new Box<>(1);
+        Box<Integer> a = rep(() -> both(s, raw), null, null);
+        Box<Integer> b = rep(() -> new Box<>(1), null, null);
+    }
+}"#;
+    assert_eq!(compare_program("unchecked-lambda-array", source),
+        b"class java.lang.Object\nclass java.lang.Integer\n");
+}

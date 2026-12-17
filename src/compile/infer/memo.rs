@@ -53,6 +53,7 @@ pub(super) fn cached_argument_target(
     let salt = (
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),
+        !prefix.is_empty() && ctx.unchecked_argument,
         ctx.pool.emitting,
         ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,

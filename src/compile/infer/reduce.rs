@@ -724,6 +724,17 @@ impl<'e> Solver<'_, '_, 'e> {
             };
             attempt.check_array_rank = array_result || array_input;
             if let Some(result) = attempt.lift_call_inner(ctx, arg, true) {
+                // An unchecked invocation contributes its erased result (JLS 15.12.2.6).
+                // A nested argument alone can set the flag, so verify erasure
+                // before dropping the constraints of the lifted call.
+                if attempt.unchecked && (matches!(result, Type::Parameterized(..))
+                    || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
+                    && let Some(actual) = ctx.evidence(arg)
+                    && actual == result.erased()
+                {
+                    self.standalone_argument(ctx, arg, actual, f)?;
+                    return Some(None);
+                }
                 if array_result
                     && let Type::Array(t, _) = &result
                     && let Some(i) = ivar(t)

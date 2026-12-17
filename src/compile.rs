@@ -4863,7 +4863,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .into_owned();
         // A nested generic call is typed against the target its result is inferred for,
         // which keeps the captures of its result.
-        if call.method.generic() && !call.method.fixed_parameters {
+        if call.method.generic() && !call.method.fixed_parameters && call.unchecked.is_none() {
             for (index, arg) in args.iter().enumerate() {
                 if matches!(arg, Expr::Call(..))
                     && call.method.inferred_parameter(index)

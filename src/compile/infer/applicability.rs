@@ -5743,18 +5743,26 @@ pub(super) fn argument_target_uncached(
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
         if ivar(&f).is_none() && ctx.exact_reference(base, name));
+    // A previous branch can already have been converted to the formal.
+    // An unchecked reference result does not erase the enclosing call.
+    let unchecked_input = solver.unchecked || (index > 0 && ctx.unchecked_argument);
     if exact_reference {
         let mut attempt = solver.clone();
         if attempt.functional(ctx, arg, &f).is_some() {
             solver = attempt;
         }
     }
+    let mut standalone = None;
     let mut conflict = false;
     if let Some(target) = method.inference_target.as_ref().or(target)
+        && !unchecked_input
         && result_type != Type::Void
     {
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
+            if varargs && poly(arg) {
+                standalone = Some(solver);
+            }
             solver = attempt;
         } else if (poly(arg) || method.branch_arguments)
             && method.inference_target.is_some()
@@ -5808,6 +5816,15 @@ pub(super) fn argument_target_uncached(
         attempt.uninferred_nodes = true;
     }
     let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+    // A deferred lambda result can be the first unchecked conversion.
+    // Recompute its target before reifying the varargs component.
+    if let Some(mut retry) = standalone
+        && attempt.unchecked
+    {
+        retry.deferred.clear();
+        failed = retry.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+        attempt = retry;
+    }
     if let Some(target) = dependent
         && (failed.as_ref().is_none_or(|failures| !failures.is_empty())
             || attempt.fixed_callback_result(solver.vars.len(), target, None))
