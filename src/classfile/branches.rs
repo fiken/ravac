@@ -249,13 +249,30 @@ impl ControlFlow<'_> {
 }
 
 impl BlankLocals {
-    /// Whether `slot` belongs to the switch whose case starts at `pc`. Its frame there holds only
-    /// the bindings of that case.
-    fn binds(&self, pc: usize, slot: usize) -> bool {
+    /// For each slot which may still need a blank mark, the corresponding
+    /// entry in this frame. Case bindings and existing marks take priority.
+    fn candidates(&self, pc: usize, frame: &super::Frame) -> Vec<Option<usize>> {
         let at = self.entries.partition_point(|&(entry, _)| entry < pc);
-        self.entries
-            .get(at)
-            .is_some_and(|&(entry, first)| entry == pc && first <= slot)
+        let limit = self.entries.get(at)
+            .filter(|&&(entry, _)| entry == pc)
+            .map_or(usize::MAX, |&(_, first)| first);
+        let marked = super::local_marks(frame.locals.len(), &frame.uninitialized);
+        let mut slots = Vec::with_capacity(frame.locals.len().min(limit));
+        for (index, ty) in frame.locals.iter().enumerate() {
+            if slots.len() >= limit {
+                break;
+            }
+            // Constants do not occupy a slot and the second half of a wide
+            // entry cannot be marked independently.
+            let width = ty.width();
+            if width > 0 {
+                slots.push((marked.get(index).is_none_or(Option::is_none)).then_some(index));
+                if width == 2 {
+                    slots.push(None);
+                }
+            }
+        }
+        slots
     }
 
     fn ranges(
@@ -270,7 +287,7 @@ impl BlankLocals {
             return result;
         }
         let incoming = flow.incoming_bounds(reachable);
-        let mut slots: HashMap<usize, Vec<usize>> = HashMap::default();
+        let mut slots = HashMap::default();
         for &((start, end, slot), frame_slot) in &self.scopes {
             let range = start..end;
             let first = self.stores.partition_point(|&(pc, _)| pc < start);
@@ -291,13 +308,10 @@ impl BlankLocals {
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
                     if (pc == end || unassigned[pc - start])
-                        && !self.binds(pc, frame_slot)
-                        && let Some(local) = frame_entry(
-                            &frame.locals,
-                            slots.entry(pc).or_insert_with(|| entry_slots(&frame.locals)),
-                            frame_slot,
-                        )
-                        && !frame.uninitialized.iter().any(|(index, _)| *index == local)
+                        && let Some(local) = slots.entry(pc)
+                            .or_insert_with(|| self.candidates(pc, frame))
+                            .get_mut(frame_slot)
+                            .and_then(Option::take)
                     {
                         frame.uninitialized.push((local, None));
                     }

@@ -216,13 +216,31 @@ impl Held {
 #[derive(Clone)]
 struct Frame {
     locals: Vec<Type>,
-    uninitialized: Vec<(usize, Option<usize>)>,
+    uninitialized: Vec<LocalMark>,
     stack: Option<Held>,
     /// Top first so an enclosing expression can add operands at the end.
     held: Vec<Held>,
     held_allocations: bool,
     /// At an entry point, which has a frame without a jump to it.
     entry: bool,
+}
+
+/// A local index and the bytecode offset of its allocation, or None for Top.
+type LocalMark = (usize, Option<usize>);
+
+/// The first mark for each local wins. Index the marks once per frame
+/// instead of searching them again for every slot in a large switch.
+fn local_marks(count: usize, marks: &[LocalMark]) -> Vec<Option<&LocalMark>> {
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let mut by_local = vec![None; count];
+    for mark in marks.iter().rev() {
+        if let Some(entry) = by_local.get_mut(mark.0) {
+            *entry = Some(mark);
+        }
+    }
+    by_local
 }
 
 impl Frame {
@@ -1440,9 +1458,7 @@ impl Code {
                     .count();
                 let slotless = locals.iter().filter(|ty| **ty == Type::Void).count();
                 count(&mut table, locals.len() + extra - slotless)?;
-                // The stable sort keeps the first mark of each local in front.
-                let mut marks = uninitialized;
-                marks.sort_by_key(|&(local, _)| local);
+                let marks = local_marks(locals.len(), &uninitialized);
                 for (index, ty) in locals.into_iter().enumerate() {
                     if ty == Type::Void {
                         continue;
@@ -1451,10 +1467,7 @@ impl Code {
                         table.push(6);
                         continue;
                     }
-                    let first = marks.partition_point(|&(local, _)| local < index);
-                    if let Some((_, allocation)) =
-                        marks.get(first).filter(|(local, _)| *local == index)
-                    {
+                    if let Some((_, allocation)) = marks.get(index).copied().flatten() {
                         if let Some(at) = allocation {
                             table.push(8);
                             count(&mut table, *at)?;

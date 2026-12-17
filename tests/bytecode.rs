@@ -2356,3 +2356,32 @@ class Main {
         b"1a2.5\n1a2.5/3b4.5\n1a2.5/3b4.5/5c6.5\n1a2.5/3b4.5/5c7.5\n"
     );
 }
+
+#[test]
+fn guarded_record_cases_keep_wide_bindings_and_outer_locals() {
+    let mut cases = String::new();
+    for i in 0..64 {
+        cases += &format!(
+            "case Pair(long x{i}, double y{i}) when x{i} == {i} -> x{i} + y{i};\n"
+        );
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    record Pair(long x, double y) {{}}
+    static double test(Object value, boolean b) {{
+        final int offset = 1;
+        long extra;
+        if (b) extra = 2; else extra = 3;
+        return extra + offset + switch (value) {{
+            {cases}
+            default -> -5.0;
+        }};
+    }}
+    public static void main(String[] args) {{
+        System.out.println(test(new Pair(0L, 4.5), true));
+        System.out.println(test(new Pair(63L, 0.5), false));
+        System.out.println(test("other", false));
+    }}
+}}"#);
+    assert_eq!(compare_program("guarded-record-locals", &source), b"7.5\n67.5\n-1.0\n");
+}

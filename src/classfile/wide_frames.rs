@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 type Local = Option<(Type, Option<usize>)>;
 
 fn slots(frame: &Frame) -> Vec<Local> {
-    let mut slots = vec![];
+    let marks = super::local_marks(frame.locals.len(), &frame.uninitialized);
+    let mut slots = Vec::with_capacity(frame.locals.len());
     for (index, ty) in frame.locals.iter().enumerate() {
         if *ty == Type::Void {
             continue;
         }
-        let mark = frame.uninitialized.iter().find(|(at, _)| *at == index);
+        let mark = marks.get(index).copied().flatten();
         slots.push(match mark {
             Some((_, None)) => None,
             _ if *ty == Type::Wildcard => None,
