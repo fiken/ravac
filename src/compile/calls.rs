@@ -326,6 +326,9 @@ impl ArrayTarget {
         if !matches!(target, Type::Array(..)) {
             return Self::Inferred;
         }
+        if index == 1 && infer::fixed_array_branch(ctx, target, arg) {
+            return Self::Fixed;
+        }
         if methods.iter().any(|m| m.generic() && m.binary_signature.as_deref()
             .is_some_and(|sig| sig.contains(":T")))
         {

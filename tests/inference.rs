@@ -13467,3 +13467,31 @@ class Main {
         b"Number/Number\nNumber\ncast\nNumber/Integer\nNumber\ncast\n"
     );
 }
+
+#[test]
+fn array_parameter_keeps_the_sibling_intersection_in_recursive_branches() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... values) { return values; }
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T[]> join(T[] a, T[] b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = join(seq(null), flag ? arr(n()) : arr(1));
+        System.out.println(v.a().getClass() == Number[].class && v.b().getClass() == Number[].class);
+        Box<? extends Number[]> w = join(seq(null), switch (flag ? 1 : 0) {
+            case 1 -> arr(1);
+            default -> arr(n());
+        });
+        System.out.println(w.b().getClass() == Number[].class);
+        Box<? extends Number[]> z = join(seq(null), flag ? arr(1) : arr(2));
+        System.out.println(z.b().getClass() == Integer[].class);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("array-parameter-branch-intersection", source),
+        b"true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+    );
+}

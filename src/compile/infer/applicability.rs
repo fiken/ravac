@@ -938,6 +938,8 @@ fn invocation(
     // In dep(K, V...) with V extends K, a nullary factory can supply
     // a fresh K. Without actual elements, the target fixes V even if
     // the key has already been approximated by its class bound.
+    // Likewise a fixed intersection may constrain both branches even
+    // when one key on its own would give a narrower array.
     if expanded && target_error.is_none() && let [key, array] = params.as_slice()
         && *array == result_type
         && let Type::Array(element, _) = array
@@ -949,7 +951,10 @@ fn invocation(
         && let Some(Type::Array(component, _)) = target
         && component.reference() && !component.contains_variable(&|_| true)
         && let Some((ctx, [input])) = sources
-        && single_variable_factory(ctx, input).is_some_and(|s| !s.vars[0].recursive_upper(0))
+        && (single_variable_factory(ctx, input).is_some_and(|s| !s.vars[0].recursive_upper(0))
+            || ctx.array_target == crate::compile::ArrayTarget::Fixed
+                && matches!(component.as_ref(), Type::Intersection(_))
+                && solver.assignable(&values[child], component))
     {
         values[child] = (**component).clone();
     }
@@ -4593,6 +4598,34 @@ fn shared_array_key<'e>(ctx: &Context<'_, '_>, mut arg: &'e Expr) -> Option<&'e 
     dependent_array_input(ctx, arg)
 }
 
+// For join(T[], T[]), a sibling may fix the component to C & I.
+// If a branch has a recursive input bounded by C, keep this intersection
+// throughout the conditional so that all arms reify C[].
+pub(in crate::compile) fn fixed_array_branch(
+    ctx: &Context<'_, '_>, target: &Type, arg: &Expr,
+) -> bool {
+    let Type::Array(c, _) = target else { return false };
+    let Type::Intersection(bounds) = c.as_ref() else { return false };
+    let Some(class) = bounds.first() else { return false };
+    matches!(arg, Expr::Conditional(..) | Expr::Switch(..))
+        && class.declared_name().is_some_and(|n|
+            ctx.classes.get(n).is_ok_and(|c| c.flags & INTERFACE == 0))
+        && recursive_array_branches(ctx, arg, Some(class))
+}
+
+fn recursive_array_branches(ctx: &Context<'_, '_>, arg: &Expr, class: Option<&Type>) -> bool {
+    let mut anchored = false;
+    specificity::all_results(arg, &mut |part| dependent_array_input(ctx, part).is_some_and(|key| {
+        if let Some(factory) = recursive_factory(ctx, key) {
+            anchored |= class.is_none_or(|c| factory.vars[0].upper.contains(c));
+            true
+        } else {
+            !poly_argument(ctx, key) || matches!(key, Expr::Call(_, _, inputs, None, _)
+                if matches!(inputs.as_slice(), [Expr::Null]) && identity_method(ctx, key))
+        }
+    })) && anchored
+}
+
 // In join(T, T), each branch of an array argument must leave a value
 // compatible with the frame at the join. A branch inside the second
 // factory also needs an accurate frame for the first argument.
@@ -4628,17 +4661,7 @@ fn branch_array_bound(
         },
         _ => false,
     };
-    if !compatible { return false; }
-    let mut recursive = false;
-    specificity::all_results(arg, &mut |part| dependent_array_input(ctx, part).is_some_and(|key| {
-        if recursive_factory(ctx, key).is_some() {
-            recursive = true;
-            true
-        } else {
-            !poly_argument(ctx, key) || matches!(key, Expr::Call(_, _, inputs, None, _)
-                if matches!(inputs.as_slice(), [Expr::Null]) && identity_method(ctx, key))
-        }
-    })) && recursive
+    compatible && recursive_array_branches(ctx, arg, None)
 }
 
 // In f(T, int, T) the int is independent of both array arguments.
@@ -4822,7 +4845,8 @@ pub(super) fn argument_target_uncached(
     // next argument needs the array in its stack map. Waiting for the
     // common type can leave Object[] on the stack where C[] is required.
     if !varargs && total == 2 && param_for(0) == param_for(1)
-        && ivar(&f).is_some_and(|i| solver.vars[i].upper.iter().all(is_object))
+        && let Some((i, rank @ 0..=1)) = array_variable(&f)
+        && solver.vars[i].upper.iter().all(is_object)
         && result_type.direct_arguments() == std::slice::from_ref(&f)
         && let Some(t) = method.inference_target.as_ref().or(target)
         && t.declared_name() == result_type.declared_name()
@@ -4830,9 +4854,15 @@ pub(super) fn argument_target_uncached(
         && let Type::Array(c, _) = bound.as_ref()
         && let Type::Object(name) = c.as_ref()
         && !is_object(c)
-        && branch_array_bound(ctx, prefix, args, name)
     {
-        return Some((**bound).clone());
+        if rank == 0 && branch_array_bound(ctx, prefix, args, name) {
+            return Some((**bound).clone());
+        }
+        if rank == 1 && let [ty] = prefix && ty.erased() == **bound
+            && fixed_array_branch(ctx, ty, arg)
+        {
+            return Some(ty.clone());
+        }
     }
     // A sibling may supply a narrower array than the upper bound
     // of List<? extends Number[]>. Attribute the factory against the
