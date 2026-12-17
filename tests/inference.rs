@@ -15526,3 +15526,26 @@ public class Main {
     let output = compare_program("nested-callback-dependencies", source);
     assert_eq!(output, b"string0\n");
 }
+
+#[test]
+fn branch_lambdas_resolve_before_the_callbacks_that_consume_their_results() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <A,B,C> C forward(A x, Function<A,B> f, Function<B,C> g) {
+        return g.apply(f.apply(x));
+    }
+    static <A,B,C> C reverse(A x, Function<B,C> g, Function<A,B> f) {
+        return g.apply(f.apply(x));
+    }
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        Object x = forward("a", b ? s -> s.trim() : s -> s.toString(), t -> t + 1);
+        Object y = reverse("abc", b ? t -> t + 1 : t -> t + 2,
+            switch (args.length) { case 0 -> s -> s.length(); default -> s -> s.indexOf('a'); });
+        System.out.println(x + ":" + y);
+    }
+}"#;
+    let output = compare_program("branch-callback-order", source);
+    assert_eq!(output, b"a1:4\n");
+}

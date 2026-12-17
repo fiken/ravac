@@ -5850,11 +5850,15 @@ pub(super) fn argument_target_uncached(
     // calls, in dependency order rather than source order.
     let mut nodes = std::mem::take(&mut solver.deferred);
     let first = nodes.len();
-    if poly(arg) {
+    // The result of a branch lambda can be the input of a sibling
+    // callback. Reduce them together before fixing either descriptor.
+    let grouped = branch_lambda && !bare_branch
+        && args[1..].iter().any(|e| poly(e) || has_branch_lambda(e));
+    if poly(arg) || grouped {
         nodes.push(Deferred::outer(arg, &f));
     }
     for (k, later) in args.iter().enumerate().skip(1) {
-        if poly(later) {
+        if poly(later) || grouped && has_branch_lambda(later) {
             nodes.push(Deferred::outer(later, &param_for(index + k)?));
         }
     }
@@ -5923,7 +5927,7 @@ pub(super) fn argument_target_uncached(
     }
     failed?;
     solver = attempt;
-    if bare_branch || branch_lambda {
+    if bare_branch || branch_lambda && !grouped {
         let formal = solver.resolve_function_inputs(ctx, &f, false)?;
         if bare_branch {
             return Some(formal);
