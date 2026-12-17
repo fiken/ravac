@@ -3944,7 +3944,7 @@ fn recursive_bounded_input(s: &Solver<'_, '_, '_>) -> bool {
         Some(Type::Object(_)))
 }
 
-enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ExactComponent(&'a Type), Concrete(&'a Type) }
+enum ArrayBound<'a> { Own, Sibling, ScalarComponent, ExactComponent(&'a Type), Covariant(&'a Type), Concrete(&'a Type) }
 
 // A varargs factory with a bounded component and no actual elements
 // needs its own erasure at the call site. Its fresh scalar input does
@@ -3956,13 +3956,26 @@ fn bounded_array_type(ctx: &Context<'_, '_>, arg: &Expr, kind: ArrayBound<'_>) -
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     let [m] = methods.as_slice() else { return None };
     if m.flags & VARARGS == 0 || m.raw_receiver || m.fixed_parameters
-        || !matches!(m.result.erased(), Type::Array(t, _) if (!is_object(&t) || matches!(kind, ArrayBound::ExactComponent(_)))
+        || !matches!(m.result.erased(), Type::Array(t, _) if (!is_object(&t) || matches!(kind, ArrayBound::ExactComponent(_) | ArrayBound::Covariant(_)))
             && (own_target || t.declared_name().is_some_and(|name| ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))))
     {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
     let sig = solver.method_type(m.owner, site.as_ref(), m)?;
+    // In f(array(rec()), new U[0]) with a covariant result, the
+    // expanded element can have its own recursive interface bound.
+    // The concrete sibling must not narrow that runtime component.
+    if let ArrayBound::Covariant(c) = kind
+        && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+        && matches!(sig.params.as_slice(), [a] if *a == sig.result
+            && matches!(a, Type::Array(t, _) if ivar(t) == Some(0)))
+    {
+        let input = factory_variable(ctx, input, FactoryPosition::BoxedInput)?;
+        let var = &input.vars[0];
+        return (var.recursive_upper(0) && var.upper.len() == 1 && var.upper[0].erased() == c.erased())
+            .then(|| c.clone().array_of(1));
+    }
     (solver.vars.len() == 1 && solver.vars[0].declared_upper_count == 1
         && solver.vars[0].upper.iter().all(|t| match kind {
             ArrayBound::ExactComponent(c) => t == c,
@@ -4021,6 +4034,10 @@ pub(in crate::compile) fn paired_array_allocation(
     // Erasing its component here would lose the exact bound of the factory.
     let kind = match target {
         Some(Type::Array(t, _)) if t.reifiable() => ArrayBound::ExactComponent(t),
+        Some(t) if matches!(sibling, Expr::NewArray(..))
+            && let [Type::Extends(b)] = t.direct_arguments()
+            && let Type::Array(c, _) = b.as_ref()
+            && matches!(c.as_ref(), Type::Parameterized(..)) && c.reifiable() => ArrayBound::Covariant(c),
         _ => ArrayBound::ScalarComponent,
     };
     let array = bounded_array_type(ctx, arg, kind)?;
@@ -4042,6 +4059,7 @@ pub(in crate::compile) fn paired_array_allocation(
         if t.declared_name() != sig.result.declared_name() { return None; }
         match t.direct_arguments() {
             [Type::Wildcard] => {}
+            [Type::Extends(b)] if **b == array && matches!(sibling, Expr::NewArray(..)) => {}
             [Type::Extends(b)] if matches!(b.as_ref(), Type::Array(c, _) if is_object(c)) => {}
             [Type::Extends(b)] if matches!(sibling, Expr::Call(..))
                 && matches!(prefix, [Type::Array(c, _)] if c.intersection_bounds().is_some()) => {

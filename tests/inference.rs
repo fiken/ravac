@@ -12075,3 +12075,28 @@ class Main {
         b"[Ljava.lang.Comparable;\n[Ljava.util.List;\n[Ldemo.Main$Q;\n"
     );
 }
+
+#[test]
+fn covariant_list_keeps_the_recursive_varargs_component() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static <X extends Comparable<X>> X req(X x) { return x; }
+    static void write(Comparable<?>[] row) {
+        row[0] = "ok";
+        System.out.println(row.getClass().getName());
+    }
+    public static void main(String[] args) {
+        List<? extends Comparable<?>[]> a = Arrays.asList(array(req(null)), new Integer[0]);
+        List<? extends Comparable<?>[]> b = List.of(new Integer[0], array(req(null)));
+        write(a.get(0));
+        write(b.get(1));
+    }
+}"#;
+    assert_eq!(
+        compare_program("covariant-list-array", source),
+        b"[Ljava.lang.Comparable;\n[Ljava.lang.Comparable;\n"
+    );
+}
