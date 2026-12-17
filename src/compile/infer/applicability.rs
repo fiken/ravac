@@ -86,6 +86,15 @@ impl Solver<'_, '_, '_> {
                 // upper bound even when it has the same capture.
                 if arg == capture && ivar(bound) == Some(var) {
                     return source.is_some_and(|(ctx, expr)| {
+                        // A saved argument may already have the capture fixed by a sibling.
+                        // Widening it would break that equality even for a valid write.
+                        if let Type::Capture(c) = capture
+                            && let Type::Super(lower) = &c.wildcard
+                            && let Some(input) = ctx.evidence(expr)
+                            && ctx.convertible(&input, lower, true).unwrap_or(false)
+                        {
+                            return true;
+                        }
                         let Some(scopes) = BranchScopes::collect(ctx, expr) else { return false };
                         scopes.all_results(ctx, expr, &mut |part| {
                             matches!(part, Expr::Null)

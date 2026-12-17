@@ -14789,3 +14789,21 @@ class Main {
 }"#;
     assert_eq!(compare_program("lower-bounded-branch", source), b"[42]\n");
 }
+
+#[test]
+fn a_sibling_argument_can_write_to_a_lower_bounded_branch() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <T> List<T> append(List<T> xs, T value) { xs.add(value); return xs; }
+    static List<? super Integer> choose(boolean flag, List<? super Integer> xs) {
+        return append(flag ? new ArrayList<>() : xs, 1);
+    }
+    public static void main(String[] args) {
+        List<Number> xs = new ArrayList<>();
+        choose(false, xs).add(42);
+        System.out.println(xs);
+    }
+}"#;
+    assert_eq!(compare_program("lower-bounded-sibling", source), b"[1, 42]\n");
+}
