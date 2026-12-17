@@ -580,11 +580,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 // of T[] to a class or an intersection before lifting.
                 v.eq.iter().any(|bound| matches!(bound, Type::Object(_))
                     || matches!(bound, Type::Intersection(_)) && proper(bound))
-                    // With array siblings the component can still be open.
+                    // Array siblings may still contain inference variables.
                     // A nullary factory with a plain class bound contributes
                     // an element. Inherited generic bounds such as Comparable<X>
                     // still need joint inference with the other components.
-                    || v.lower.iter().all(proper) && applicability::plain_array_factory(ctx, arg)
+                    || applicability::plain_array_factory(ctx, arg)
             } else {
                 false
             };

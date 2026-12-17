@@ -12776,3 +12776,35 @@ class Main {
         b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n"
     );
 }
+
+#[test]
+fn array_siblings_can_be_poly_expressions_themselves() {
+    let source = r#"package demo;
+class Main {
+    static class Base {}
+    static class Child extends Base {}
+    static <X extends Base> X value() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] replace(T[] source, T[] dest) {
+        dest[0] = source[0];
+        return dest;
+    }
+    static <T> T[] middle(T[] first, T[] dest, T[] last) {
+        dest[0] = first[0];
+        dest[0] = last[0];
+        return dest;
+    }
+    public static void main(String[] args) {
+        Object a = replace(args.length == 0 ? array(new Base()) : array(new Child()), array(value()));
+        Object b = middle(array(new Base()), array(value()), array(new Child()));
+        Object c = middle(array(value()), array(value()), array(new Child()));
+        for (Object row : new Object[] {a, b, c}) {
+            System.out.println(row.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("poly-array-siblings", source),
+        b"[Ldemo.Main$Base;\n[Ldemo.Main$Base;\n[Ldemo.Main$Child;\n"
+    );
+}
