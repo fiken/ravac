@@ -12225,3 +12225,75 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
     );
 }
+
+#[test]
+fn caller_variable_and_bounded_factory_resolve_before_varargs_allocation() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static <T extends Number> T number() { return null; }
+    static <T extends Integer> T integer() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    @SafeVarargs static <T> Object loose(T... xs) { return xs; }
+    @SafeVarargs static <T> Object typed(Class<T> c, T... xs) { return xs; }
+    static <T> Object mix(T a, T b) { return "fixed"; }
+    @SafeVarargs static <T> T[] mix(T... xs) { return xs; }
+    static <A> void test(A a, List<A> list) {
+        Object x = array(number(), a);
+        Object y = array(list.get(0), number());
+        System.out.println(x.getClass().getName());
+        System.out.println(y.getClass().getName());
+        System.out.println(mix(number(), a));
+    }
+    static <A extends Number> void bounded(A a) {
+        Object[] x = (Object[]) loose(integer(), a);
+        x[0] = "ok";
+        System.out.println(x.getClass().getName());
+        System.out.println(typed(Number.class, integer(), a).getClass().getName());
+    }
+    public static void main(String[] args) {
+        test("x", List.of("y"));
+        bounded(1);
+    }
+}"#;
+    assert_eq!(
+        compare_program("caller-and-factory", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\nfixed\n[Ljava.lang.Object;\n[Ljava.lang.Number;\n"
+    );
+}
+
+#[test]
+fn wildcard_list_and_exact_list_reify_different_varargs_components() {
+    let source = r#"package demo;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    static Object[] last;
+    static <T> T id(T value) { return value; }
+    static <T extends Integer> T integer() { return null; }
+    @SafeVarargs static <T> List<T> collect(T... xs) {
+        last = xs;
+        return Arrays.asList(xs);
+    }
+    static <A extends Number> void test(A value) {
+        List<?> any = collect(integer(), value);
+        last[0] = "ok";
+        System.out.println(any);
+        List<Number> exact = collect(integer(), value);
+        System.out.println(last.getClass().getName());
+        List<Object> objects = Arrays.asList(integer(), value);
+        objects.set(0, "ok");
+        System.out.println(objects);
+        var local = Arrays.asList(integer(), value);
+        local.set(0, "ok");
+        System.out.println(local);
+        List<? extends Number> nested = id(Arrays.asList(integer(), value));
+        System.out.println(nested.get(1));
+    }
+    public static void main(String[] args) { test(42); }
+}"#;
+    assert_eq!(
+        compare_program("factory-list-components", source),
+        b"[ok, 42]\n[Ljava.lang.Number;\n[ok, 42]\n[ok, 42]\n42\n"
+    );
+}

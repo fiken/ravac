@@ -795,6 +795,39 @@ fn invocation(
     {
         values[child] = (**component).clone();
     }
+    // A factory and an independent caller variable may acquire a
+    // shared interface when their standalone types are joined. With no
+    // constraint from the return type javac reifies Object[] instead.
+    if expanded && target_error.is_none()
+        && let Some(Type::Array(element, _)) = params.last()
+        && let Some(i) = ivar(element)
+        && (params.last() == Some(&result_type) || proper(&result_type)
+            || matches!(result_type.direct_arguments(), [t] if t == element.as_ref())
+                && (matches!(context, CallContext::LocalInitializer)
+                    || target.is_some_and(|t| matches!(t, Type::Object(_))
+                        || matches!(t.direct_arguments(), [arg] if arg.unbounded_wildcard()))))
+        && params[..params.len() - 1].iter().all(|p| p == element.as_ref())
+        && !matches!(values[i], Type::Variable(..))
+        && solver.vars[i].upper.iter().take(solver.vars[i].declared_upper_count).all(is_object)
+        && let Some((ctx, inputs)) = sources
+        && inputs.len() == actual.len()
+        && actual.iter().any(|t| matches!(t, Type::Variable(name, _)
+            if !name.starts_with(crate::syntax::FRESH_VARIABLE)))
+        && actual.iter().any(|t| !matches!(t, Type::Variable(..) | Type::Null))
+        && inputs.iter().zip(actual).all(|(arg, ty)| matches!(arg, Expr::Null)
+            || matches!(ty, Type::Variable(..))
+            || factory_variable(ctx, arg, FactoryPosition::BoxedInput)
+                .is_some_and(|s| !s.vars[0].recursive_upper(0)))
+    {
+        if params.last() != Some(&result_type) || target.is_none_or(is_object) {
+            values[i] = object();
+        } else if let Some(Type::Array(c, _)) = target
+            && matches!(c.as_ref(), Type::Object(_))
+            && solver.assignable(&values[i], c)
+        {
+            values[i] = (**c).clone();
+        }
+    }
     // With no proper lower bound from the elements of T...,
     // a factory's upper bound need not be the runtime component.
     if expanded && target_error.is_none()
@@ -5559,6 +5592,24 @@ impl<'e> Solver<'_, '_, 'e> {
             if widen { attempt.add_eq(0, object()).ok()?; }
             let mut solved = attempt.clone();
             let values = solved.solve().or_else(|| {
+                // With T... and inputs X extends Number and A, resolving T
+                // to the caller's variable A first can impose X <: A.
+                // Resolve the bounded factory before joining both inputs.
+                if let Some((child, Bound::Upper, Bound::Upper)) = solved.failure
+                    && child >= self.vars.len()
+                    && attempt.vars.iter_from(self.vars.len()).all(|v| v.lower.is_empty())
+                    && let Some(i) = params.last().and_then(ivar)
+                    && attempt.vars[i].upper.iter().take(attempt.vars[i].declared_upper_count).all(is_object)
+                    && attempt.vars[i].eq.is_empty()
+                    && attempt.vars[i].lower.iter().all(|t| ivar(t).is_some() || matches!(t, Type::Variable(..) | Type::Null))
+                    && params.iter().all(|p| ivar(p) == Some(i))
+                    && !args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+                    && attempt.vars[i].lower.iter().any(|t| matches!(t, Type::Variable(name, _)
+                        if !name.starts_with(crate::syntax::FRESH_VARIABLE)) && proper(t))
+                    && attempt.vars[i].lower.iter().any(|t| ivar(t) == Some(child))
+                {
+                    return attempt.clone().solve_all(true);
+                }
                 // A diagnostic trace delays incorporating X extends T. If an
                 // unbounded nested result acquired conflicting upper bounds,
                 // retry with the capture constraining T propagated to X.
