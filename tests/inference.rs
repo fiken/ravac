@@ -13926,17 +13926,20 @@ class Main {
     record Data<T,S extends BaseStream<T,S>>(S value) {}
     record Builder<T,S extends BaseStream<T,S>>(S value) {
         <U,R extends BaseStream<U,R>> R stream(Function<S,R> f) { return f.apply(value); }
+        <U,R extends BaseStream<U,R>> R pair(Function<S,R> f, R other) { return f.apply(value); }
     }
     static <T,S extends BaseStream<T,S>> Builder<T,S> with(Data<T,S> d) {
         return new Builder<>(d.value());
     }
+    static <X> X id(X x) { return x; }
     static <T> void test(Data<T,?> data) {
         System.out.println(with(data).stream(s -> s) == data.value());
+        System.out.println(with(data).pair(s -> s, id(null)) == data.value());
     }
     public static void main(String[] args) {
         test(new Data<>(Stream.of("x")));
         test(new Data<>(IntStream.of(42)));
     }
 }"#;
-    assert_eq!(compare_program("recursive-stream-capture", source), b"true\ntrue\n");
+    assert_eq!(compare_program("recursive-stream-capture", source), b"true\ntrue\ntrue\ntrue\n");
 }

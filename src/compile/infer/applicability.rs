@@ -77,6 +77,9 @@ impl Solver<'_, '_, '_> {
                 return false;
             };
             n == m && args.iter().zip(bounds).any(|(arg, bound)| {
+                // An invariant argument such as Function<S, R> can pin R
+                // directly to the capture returned by the lambda.
+                if arg == capture && ivar(bound) == Some(var) { return true; }
                 let Type::Super(t) = bound else { return false };
                 let Some(parent) = ivar(t) else { return false };
                 // A saved branch can have the inferred type ? super CAP,
