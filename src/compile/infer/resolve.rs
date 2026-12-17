@@ -418,7 +418,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn common_lower(&self) -> Option<&Type> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
         if self.vars.len() > 1
-            && let Some(t @ Type::Object(_)) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
+            && let Some(t) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
+            && match t {
+                Type::Object(_) => true,
+                // Field<Integer> is as fixed as Integer. Keep wildcard,
+                // capture and inference arguments on the general path.
+                Type::Parameterized(_, args) => args.iter().all(|a| matches!(a, Type::Object(_))),
+                _ => false,
+            }
             && self.vars.iter().all(|v| {
                 v.capture.is_none() && v.eq.is_empty() && v.lower.contains(t)
                     && v.lower.iter().all(|b| b == t || variable(b))
@@ -770,6 +777,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Type>> {
+        // Equalities propagated along a chain can leave every variable
+        // fixed to the same class. Replaying the links could only add
+        // equalities that are already present.
+        if self.vars.len() >= 8 && self.incomplete_bounds.is_none()
+            && let Some(t @ Type::Object(_)) = self.vars[0].eq.first()
+            && self.vars.iter().all(|v| {
+                !v.throws && v.capture.is_none() && v.lower.is_empty()
+                    && v.upper.iter().all(is_object) && v.eq.first() == Some(t)
+                    && v.eq.iter().skip(1).all(|b| ivar(b).is_some_and(|i| i < self.vars.len()))
+            })
+        {
+            return Some(vec![t.clone(); self.vars.len()]);
+        }
         if self.wildcard_upper_conflict().is_some() { return None; }
         if self.infer_captures && !self.had_deferred && self.deferred.is_empty() {
             self.widen_lower_captures().ok()?;

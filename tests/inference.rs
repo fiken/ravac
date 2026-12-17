@@ -14901,3 +14901,49 @@ class Main {
 }"#;
     assert_eq!(compare_program("lambda-return-capture", source), b"Box[value=1]\n");
 }
+
+#[test]
+fn nested_branches_share_a_concrete_parameterization_until_an_argument_changes() {
+    let mut nested = String::from("n");
+    for _ in 0..8 {
+        nested = format!("id(flag ? {nested} : n)");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    record Field<T>(T value) {{}}
+    static <T> T id(T x) {{ return x; }}
+    static <T> T first(T x, T y) {{ return x; }}
+    static String pick(Field<Integer> f) {{ return "integer"; }}
+    static String pick(Object o) {{ return "object"; }}
+    public static void main(String[] args) {{
+        boolean flag = args.length == 0;
+        Field<Integer> n = new Field<>(1);
+        Field<String> s = new Field<>("s");
+        System.out.println(pick({nested}));
+        System.out.println(pick(first({nested}, s)));
+    }}
+}}"#);
+    assert_eq!(compare_program("common-parameterized-lower", &source), b"integer\nobject\n");
+}
+
+#[test]
+fn linked_equalities_in_nested_calls_keep_the_innermost_type_constraint() {
+    let mut nested = String::from("n");
+    for _ in 0..12 {
+        nested = format!("choose({nested}, n)");
+    }
+    let source = format!(r#"package demo;
+class Main {{
+    record Field<T>(T value) {{}}
+    static <T> Field<T> choose(Field<T> a, Field<T> b) {{ return a; }}
+    static <T> String pick(Field<T> a, Field<T> b) {{ return "same"; }}
+    static String pick(Object a, Object b) {{ return "different"; }}
+    public static void main(String[] args) {{
+        Field<Integer> n = new Field<>(1);
+        Field<String> s = new Field<>("s");
+        System.out.println(pick({nested}, n));
+        System.out.println(pick({nested}, s));
+    }}
+}}"#);
+    assert_eq!(compare_program("linked-equalities", &source), b"same\ndifferent\n");
+}
