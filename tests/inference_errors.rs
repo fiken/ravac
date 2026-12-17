@@ -5780,3 +5780,21 @@ class Test {
         }
     }
 }
+
+#[test]
+fn deferred_callback_preserves_conflicting_parameterized_upper_bounds() {
+    let source = r#"import java.util.function.*;
+class Test {
+    static <T, U extends T, V extends U> V bridge(T t, U u, Function<? super V, ? extends U> fn) {
+        return null;
+    }
+    static Supplier<? extends Number> valid(Supplier<Integer> y) {
+        return bridge(y, null, x -> x);
+    }
+    static Supplier<Number> invalid(Supplier<Integer> y) {
+        return bridge(y, null, x -> x);
+    }
+}"#;
+    let errors = compare_diagnostics("callback-parameterized-bounds", &[("Test.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.upper.bounds: V, java.util.function.Supplier<java.lang.Number>"), "{errors}");
+}

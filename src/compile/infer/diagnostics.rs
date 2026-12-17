@@ -5048,6 +5048,22 @@ fn invocation_issue_for_target(
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())
     {
+        // Resolving a deferred callback can roll back the entire V <: U <: T
+        // cycle without retaining the conflicting instantiations. Report the
+        // original upper bounds of V when its target and the inferred T are
+        // incompatible parameterizations in the same inheritance chain.
+        if solver.node_failure.is_none() && solver.failure_message().is_none()
+            && let Some(i) = ivar(&result)
+            && let Type::Parameterized(name, _) = target
+            && let Some(mid) = solver.declared_parent(i)
+            && let Some(root) = solver.declared_parent(mid)
+            && let Some(source @ Type::Parameterized(n, _)) = &solver.proper_lowers()[root]
+            && (matches!(solver.supertype(source, name), Some(Type::Parameterized(..)))
+                || matches!(solver.supertype(target, n), Some(Type::Parameterized(..))))
+            && !solver.assignable(source, target) && !solver.assignable(target, source)
+        {
+            solver.failure = Some((i, Bound::Upper, Bound::Upper));
+        }
         return Ok(solver
             .node_failure
             .clone()
