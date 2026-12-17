@@ -4874,6 +4874,21 @@ impl<'a, 'p> Context<'a, 'p> {
                         target,
                     )
                 {
+                    // A forwarding call can carry a capture from a branch through
+                    // several invocations. Keep the original capture when the
+                    // inferred target only projects it back to its wildcard.
+                    if params[index].contains_capture() {
+                        let mut input = arg;
+                        while let Expr::Call(_, _, args, None, _) = input {
+                            let [next] = args.as_slice() else { break };
+                            input = next;
+                        }
+                        if input.branches() && params[index].captures_from(input)
+                            && infer::uncapture(&params[index], input) == own
+                        {
+                            continue;
+                        }
+                    }
                     params[index] = own;
                 }
             }

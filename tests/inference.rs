@@ -14640,3 +14640,33 @@ public class Main {
         b"fallback\nfallback\nobject\n3\n"
     );
 }
+
+#[test]
+fn forwarding_calls_keep_the_same_capture_of_a_branch_result() {
+    let source = r#"package demo;
+class Main {
+    record Pair<A,B>(A a,B b) {}
+    static <A,B> Pair<A,B> of(A a,B b) { return new Pair<>(a,b); }
+    static <T> T id(T t) { return t; }
+    static String pick(Pair<? extends Number,? extends String> v) { return "specific"; }
+    static String pick(Object v) { return "object"; }
+    static Object two(boolean flag) {
+        return pick(id(id(flag ? of("a",1) : of(1,"q"))));
+    }
+    static Object three(int i) {
+        return pick(id(id(id(switch (i) {
+            case 0 -> of("a",1);
+            default -> of(1,"q");
+        }))));
+    }
+    public static void main(String[] args) {
+        System.out.println(two(true));
+        System.out.println(three(1));
+        System.out.println(pick(id(id(args.length == 0 ? of(1,"a") : of(2L,"b")))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("forwarded-branch-capture", source),
+        b"object\nobject\nspecific\n"
+    );
+}
