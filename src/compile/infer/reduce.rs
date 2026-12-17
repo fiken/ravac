@@ -553,12 +553,27 @@ impl<'e> Solver<'_, '_, 'e> {
             // A generic method invocation is a poly expression: its inference
             // variables join this bound set (JLS 18.5.2.2).
             let mut attempt = self.clone();
+            // An invariant sibling can fix the component of T[] before
+            // this call is lifted. Leave intersections and open types to joint inference.
+            attempt.check_array_rank = matches!(f, Type::Array(t, _)
+                if ivar(t).is_some_and(|i| self.vars[i].eq.iter()
+                    .any(|bound| matches!(bound, Type::Object(_)))));
             if let Some(result) = attempt.lift_call(ctx, arg) {
-                // No array implements a parameterized interface or extends
-                // a parameterized class. Retry a varargs call by element.
+                attempt.check_array_rank = self.check_array_rank;
+                // A parameterized bound cannot admit an array. For a nested
+                // array argument, retry by element also for a single class bound.
+                // Linked variables and interface intersections still need
+                // joint inference.
                 if matches!(f, Type::Array(..))
                     && let Some(a) = ivar(&result)
-                    && attempt.vars[a].upper.iter().any(|u| matches!(u, Type::Parameterized(..)))
+                    && let var = &attempt.vars[a]
+                    && (var.upper.iter().any(|u| matches!(u, Type::Parameterized(..)))
+                        || self.check_array_rank
+                            && var.declared_upper_count == 1
+                            && var.upper.first().is_some_and(|u| {
+                                !is_object(u) && matches!(u, Type::Object(name)
+                                    if ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0))
+                            }))
                 {
                     return None;
                 }

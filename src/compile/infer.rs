@@ -180,6 +180,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Keeps of a nested call what its return type reaches, as javac does in overload
     /// resolution, and not what its implicit lambdas wait for.
     overload_phase: bool,
+    // Check the varargs rank when an equality fixes the outer array component.
+    check_array_rank: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
     /// The nested calls lifted into this bound set, with the methods they invoke.
@@ -237,6 +239,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             fresh_prefix: None,
             uninferred_nodes: false,
             overload_phase: false,
+            check_array_rank: false,
             jls: false,
             lifted_calls: None,
             containment: false,

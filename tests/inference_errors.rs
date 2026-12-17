@@ -5619,3 +5619,20 @@ fn wildcard_formal_checks_the_lifted_recursive_intersection() {
     let errors = compare_diagnostics("wildcard-lifted-bound", &[("Bounds.java", source)], &[]);
     assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 3);
 }
+
+#[test]
+fn nested_varargs_cannot_add_an_array_dimension_for_an_interface_bound() {
+    let source = r#"class Rank {
+    static <X extends CharSequence> X text() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static Object[][] test() { return array(array(text())); }
+}"#;
+    let w = common::Workspace::new("nested-array-rank");
+    std::fs::write(w.0.join("Rank.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let out = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Rank.java"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let errors = String::from_utf8(out.stderr).unwrap();
+        assert!(errors.contains("Rank.java:4:44: compiler.err.prob.found.req"), "{errors}");
+    }
+}

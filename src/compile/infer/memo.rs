@@ -191,6 +191,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.incomplete_bounds.is_some(),
                     self.uninferred_nodes,
                     self.overload_phase,
+                    self.check_array_rank,
                 ],
                 self.fresh_prefix.as_deref(),
             ),

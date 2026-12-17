@@ -12169,3 +12169,59 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Integer;\n[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn lifted_number_factory_is_a_varargs_element_in_a_nested_call() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static class Value {}
+    static <X extends Value> X value() { return null; }
+    static <T> T[] typed(Class<T> type, T[] array) { return array; }
+    static <X extends Number> X number() { return null; }
+    static <X extends Number, Y extends X> Y child() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static <T> T[] get(List<T> list, T[] array) { return array; }
+    static <T> T[] fixed(T[] array) { return array; }
+    static Object list() { return get(List.of(1), array(number())); }
+    public static void main(String[] args) {
+        System.out.println(list().getClass().getName());
+        Object accepted = get(List.<Cloneable>of(), array(number()));
+        System.out.println(accepted.getClass().getName());
+        Object typed = typed(java.io.Serializable.class, array(value()));
+        System.out.println(typed.getClass().getName());
+        Object indirect = fixed(array(child()));
+        ((Object[]) indirect)[0] = "ok";
+        System.out.println(indirect.getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("lifted-number-element", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.Cloneable;\n[Ljava.io.Serializable;\n[Ljava.lang.Object;\n"
+    );
+}
+
+#[test]
+fn unrelated_type_arguments_do_not_narrow_nested_varargs_arrays() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.Supplier;
+class Main {
+    static <X extends Number> X number() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static <T,U> List<T> pair(Class<U> type, T a, T b) { return Arrays.asList(a, b); }
+    static <T> T apply(Supplier<T> fn) { return fn.get(); }
+    public static void main(String[] args) {
+        List<? extends Object[]> a = pair(String.class, array(number()), new Number[0]);
+        List<? extends Object[]> b = apply(() -> List.of(array(number()), new Number[0]));
+        for (Object[] row : List.of(a.get(0), b.get(0))) {
+            row[0] = "ok";
+            System.out.println(row.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("unrelated-array-bound", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n"
+    );
+}
