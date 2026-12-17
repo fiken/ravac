@@ -13495,3 +13495,62 @@ class Main {
         b"true\ntrue\ntrue\ntrue\ntrue\ntrue\n"
     );
 }
+
+#[test]
+fn array_argument_frames_skip_independent_parameters() {
+    let source = r#"package demo;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <X extends Number & Comparable<X>> X n() { return null; }
+    static <T> T id(T t) { return t; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> pair(T a, long k, T b) { return new Box<>(a,b); }
+    static <T> Box<T> surround(String s, T a, T b, double d) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = pair(arr(n()), 1L, id(arr(flag ? 1 : "s")));
+        System.out.println(v.a().getClass() == Number[].class && v.b().getClass() == Number[].class);
+        Box<? extends Number[]> w = surround("s", flag ? arr(n()) : arr(1),
+                id(arr(flag ? 1 : "s")), 1.0);
+        System.out.println(w.a().getClass().getComponentType().getSimpleName() + "/"
+                + w.b().getClass().getComponentType().getSimpleName());
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("independent-array-argument-frames", source),
+        b"true\nNumber/Number\ntrue\nInteger/Number\n"
+    );
+}
+
+#[test]
+fn interface_array_cast_stays_in_the_selected_factory_branch() {
+    let source = r#"package demo;
+class Main {
+    static class A {}
+    static class B extends A {}
+    static <X extends A & Comparable<X>> X key() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> pair(T a,T b) { return new Box<>(a,b); }
+    static <T> Box<T> triple(T a,T b,int i) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        try {
+            Box<? extends Runnable[]> v = pair(arr(key()), flag ? arr(key()) : arr(new B()));
+            System.out.println(v.a().getClass() == Runnable[].class && v.b().getClass() == Runnable[].class);
+        } catch (ClassCastException e) { System.out.println("pair"); }
+        try {
+            Box<? extends Runnable[]> w = triple(arr(key()), flag ? arr(key()) : arr(new B()), 1);
+            System.out.println(w.a().getClass() == Runnable[].class && w.b().getClass() == Runnable[].class);
+        } catch (ClassCastException e) { System.out.println("triple"); }
+        try {
+            Box<? extends Runnable[]> u = triple(arr(null), flag ? arr(key()) : arr(new B()), 1);
+            System.out.println(u.a().getClass() == Runnable[].class && u.b().getClass() == Runnable[].class);
+        } catch (ClassCastException e) { System.out.println("null"); }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("interface-array-branch-cast", source),
+        b"true\ntrue\ntrue\npair\ntriple\nnull\n"
+    );
+}

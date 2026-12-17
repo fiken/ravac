@@ -4629,23 +4629,46 @@ fn recursive_array_branches(ctx: &Context<'_, '_>, arg: &Expr, class: Option<&Ty
 // In join(T, T), each branch of an array argument must leave a value
 // compatible with the frame at the join. A branch inside the second
 // factory also needs an accurate frame for the first argument.
+// A call such as join(T, long, T) has the same constraint. Ignore
+// unrelated arguments only if their formal types are already proper.
 fn branch_array_bound(
-    ctx: &Context<'_, '_>, prefix: &[Type], args: &[Expr], component: &str,
+    ctx: &Context<'_, '_>, params: &[Type], param: &Type,
+    prefix: &[Type], args: &[Expr], component: &str,
 ) -> bool {
-    let Some(arg) = args.first() else { return false };
-    if !args.iter().any(|e| matches!(e, Expr::Conditional(..) | Expr::Switch(..))) {
-        let fresh = match prefix {
-            [] => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
-            [Type::Array(element, _)] => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
+    let mut shared = params.iter().enumerate().filter(|(_, p)| *p == param);
+    let (Some((a, _)), Some((b, _)), None) = (shared.next(), shared.next(), shared.next()) else {
+        return false;
+    };
+    if !params.iter().all(|p| p == param || proper(p)) { return false; }
+    let first = prefix.get(a);
+    // The current parameter is one of the two matches. The later
+    // argument is still in the untyped suffix, possibly at index 0.
+    let arg = &args[0];
+    let last = &args[b - prefix.len()];
+    if ![arg, last].iter().any(|e| matches!(e, Expr::Conditional(..) | Expr::Switch(..))) {
+        let fresh = match first {
+            None => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
+            Some(Type::Array(element, _)) => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
             _ => false,
         };
-        return fresh && args.last().and_then(|e| shared_array_key(ctx, e)).is_some_and(Expr::branches);
+        return fresh && shared_array_key(ctx, last).is_some_and(Expr::branches);
     }
     // A concrete sibling can fix the erasure of an intersection before
     // its interface bound. Keep those constraints in the joint solve.
     let class_bound = ctx.classes.get(component).is_ok_and(|class| class.flags & INTERFACE == 0);
-    let compatible = match (prefix, args) {
-        ([], [_, sibling]) => specificity::all_results(sibling, &mut |part| {
+    if first.is_none() && !class_bound
+        && matches!(last, Expr::Conditional(..) | Expr::Switch(..))
+        && dependent_array_input(ctx, arg).is_some_and(|key|
+            matches!(key, Expr::Null) || recursive_factory(ctx, key).is_some())
+        && recursive_array_branches(ctx, last, None)
+    {
+        return true;
+    }
+    let compatible = match first {
+        None => specificity::all_results(last, &mut |part| {
+            if class_bound && shared_array_key(ctx, part).is_some_and(Expr::branches) {
+                return true;
+            }
             if let Some(key) = dependent_array_input(ctx, part) {
                 return class_bound && (!poly_argument(ctx, key) || recursive_factory(ctx, key).is_some());
             }
@@ -4654,11 +4677,20 @@ fn branch_array_bound(
                 && invoked_methods(ctx, base.as_deref(), name, inputs).is_some_and(|(_, methods)|
                     matches!(methods.as_slice(), [m] if m.flags & VARARGS != 0 && matches!(m.result, Type::Array(..))))
         }),
-        ([Type::Array(a, _)], [_]) => class_bound || {
+        Some(Type::Array(a, _)) if class_bound || a.variable_first()
+            || a.declared_name() == Some(component) => true,
+        Some(Type::Array(a, _)) => {
             let erased = a.erased();
-            !is_object(&erased) && erased.declared_name().is_some_and(|n|
+            if is_object(&erased) || !erased.declared_name().is_some_and(|n|
                 ctx.classes.get(n).is_ok_and(|s| s.flags & (FINAL | INTERFACE) == 0))
-        },
+            {
+                return false;
+            }
+            // With extra arguments, a provisional class can come from
+            // just one arm. Keep the interface constraint in joint
+            // inference to avoid a premature cast of the earlier array.
+            params.len() == 2
+        }
         _ => false,
     };
     compatible && recursive_array_branches(ctx, arg, None)
@@ -4844,7 +4876,7 @@ pub(super) fn argument_target_uncached(
     // fresh component. Apply the wildcard bound before a branch in the
     // next argument needs the array in its stack map. Waiting for the
     // common type can leave Object[] on the stack where C[] is required.
-    if !varargs && total == 2 && param_for(0) == param_for(1)
+    if !varargs && total >= 2
         && let Some((i, rank @ 0..=1)) = array_variable(&f)
         && solver.vars[i].upper.iter().all(is_object)
         && result_type.direct_arguments() == std::slice::from_ref(&f)
@@ -4855,10 +4887,11 @@ pub(super) fn argument_target_uncached(
         && let Type::Object(name) = c.as_ref()
         && !is_object(c)
     {
-        if rank == 0 && branch_array_bound(ctx, prefix, args, name) {
+        if rank == 0 && branch_array_bound(ctx, &params, &f, prefix, args, name) {
             return Some((**bound).clone());
         }
-        if rank == 1 && let [ty] = prefix && ty.erased() == **bound
+        if rank == 1 && total == 2 && param_for(0) == param_for(1)
+            && let [ty] = prefix && ty.erased() == **bound
             && fixed_array_branch(ctx, ty, arg)
         {
             return Some(ty.clone());
