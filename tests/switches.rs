@@ -1239,7 +1239,22 @@ fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     let ours = work.0.join("ours");
     assert_eq!(execute(&ours).stdout, b"3 0\n");
     // javac resolved the branch out of the monitor before the `break`: `k` stays in its frame.
-    assert!(javap(&ours, "demo.Main").contains("locals = [ int, int, long, int ]\nstack = []"));
+    // The append adds k and the monitor. The handler keeps both locals,
+    // then the chop at bytecode offset 47 removes only the monitor.
+    let frames = javap(&ours, "demo.Main");
+    assert!(frames.contains(
+        "frame_type = 255 /* full_frame */\n\
+         offset_delta = 16\n\
+         locals = [ int, int, long ]\n\
+         stack = []\n\
+         frame_type = 253 /* append */\n\
+         offset_delta = 16\n\
+         locals = [ int, class java/lang/Object ]\n\
+         frame_type = 69 /* same_locals_1_stack_item */\n\
+         stack = [ class java/lang/Throwable ]\n\
+         frame_type = 250 /* chop */\n\
+         offset_delta = 7"
+    ), "{frames}");
 }
 
 #[test]

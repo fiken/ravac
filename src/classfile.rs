@@ -101,6 +101,70 @@ fn frame_type(ty: &Type) -> Type {
     }
 }
 
+/// JVMS 4.7.4. Compare encoded verification types, so erasure, slotless
+/// constants and uninitialized values are handled exactly as in a full frame.
+/// The first frame is explicit since its implicit predecessor depends on the method descriptor.
+fn frame_header(
+    table: &mut Vec<u8>,
+    delta: usize,
+    stack: usize,
+    locals: usize,
+    encoded: &[u8],
+    previous: Option<(usize, &[u8])>,
+) -> Result<()> {
+    if let Some((old, bytes)) = previous
+        && locals <= usize::from(u16::MAX)
+    {
+        if stack <= 1 && locals == old && encoded == bytes {
+            if delta < 64 {
+                table.push((stack * 64 + delta) as u8);
+            } else {
+                table.push(if stack == 0 { 251 } else { 247 });
+                count(table, delta)?;
+            }
+            return Ok(());
+        }
+        if stack == 0 && locals.abs_diff(old) <= 3 {
+            if locals > old && encoded.starts_with(bytes) {
+                table.push(251 + (locals - old) as u8);
+                count(table, delta)?;
+                table.extend_from_slice(&encoded[bytes.len()..]);
+                return Ok(());
+            }
+            if locals < old && bytes.starts_with(encoded) {
+                table.push(251 - (old - locals) as u8);
+                count(table, delta)?;
+                return Ok(());
+            }
+        }
+    }
+    table.push(255);
+    count(table, delta)?;
+    count(table, locals)?;
+    table.extend_from_slice(encoded);
+    count(table, stack)
+}
+
+#[test]
+fn stack_map_headers_use_verification_entries_and_offset_deltas() {
+    let mut table = Vec::new();
+    let prev = Some((2, &[4, 7, 0, 8][..])); // long and a class
+    for (delta, stack, n, locals, expected) in [
+        (63, 0, 2, &[4, 7, 0, 8][..], &[63][..]),
+        (64, 0, 2, &[4, 7, 0, 8], &[251, 0, 64]),
+        (63, 1, 2, &[4, 7, 0, 8], &[127]),
+        (64, 1, 2, &[4, 7, 0, 8], &[247, 0, 64]),
+        (1, 0, 1, &[4], &[250, 0, 1]),
+        (2, 0, 5, &[4, 7, 0, 8, 1, 3, 6], &[254, 0, 2, 1, 3, 6]),
+        (3, 0, 1, &[1], &[255, 0, 3, 0, 1, 1, 0, 0]),
+        (0, 2, 2, &[4, 7, 0, 8], &[255, 0, 0, 0, 2, 4, 7, 0, 8, 0, 2]),
+    ] {
+        table.clear();
+        frame_header(&mut table, delta, stack, n, locals, prev).unwrap();
+        assert_eq!(table, expected);
+    }
+}
+
 fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) -> Result<()> {
     match ty {
         Type::Char | Type::Byte | Type::Short | Type::Int | Type::Boolean => table.push(1),
@@ -1452,6 +1516,9 @@ impl Code {
         if !self.frames.is_empty() {
             let mut table = vec![];
             count(&mut table, self.frames.len())?;
+            let mut previous = Vec::new();
+            let mut encoded = Vec::new();
+            let mut last_count = None;
             let mut next = 0;
             for (
                 offset,
@@ -1465,8 +1532,7 @@ impl Code {
                 },
             ) in self.frames
             {
-                table.push(255);
-                count(&mut table, offset - next)?;
+                let delta = offset - next;
                 next = offset + 1;
                 let extra = uninitialized
                     .iter()
@@ -1475,28 +1541,35 @@ impl Code {
                     })
                     .count();
                 let slotless = locals.iter().filter(|ty| **ty == Type::Void).count();
-                count(&mut table, locals.len() + extra - slotless)?;
+                let local_count = locals.len() + extra - slotless;
+                encoded.clear();
                 let marks = local_marks(locals.len(), &uninitialized);
                 for (index, ty) in locals.into_iter().enumerate() {
                     if ty == Type::Void {
                         continue;
                     }
                     if index == 0 && offset < self.initialized_this_at {
-                        table.push(6);
+                        encoded.push(6);
                         continue;
                     }
                     if let Some((_, allocation)) = marks.get(index).copied().flatten() {
                         if let Some(at) = allocation {
-                            table.push(8);
-                            count(&mut table, *at)?;
+                            encoded.push(8);
+                            count(&mut encoded, *at)?;
                         } else {
-                            table.resize(table.len() + ty.width() as usize, 0);
+                            encoded.resize(encoded.len() + ty.width() as usize, 0);
                         }
                         continue;
                     }
-                    verification_type(&mut table, &ty, pool)?;
+                    verification_type(&mut encoded, &ty, pool)?;
                 }
-                count(&mut table, held.len() + held_repeats + usize::from(stack.is_some()))?;
+                let stack_count = held.len() + held_repeats + usize::from(stack.is_some());
+                frame_header(
+                    &mut table, delta, stack_count, local_count, &encoded,
+                    last_count.map(|n| (n, previous.as_slice())),
+                )?;
+                std::mem::swap(&mut previous, &mut encoded);
+                last_count = Some(local_count);
                 let held_len = held.len();
                 for (index, item) in held.into_iter().rev().chain(stack).enumerate() {
                     let start = table.len();
