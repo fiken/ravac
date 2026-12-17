@@ -1026,7 +1026,8 @@ fn invocation(
                     || ctx.array_target == crate::compile::ArrayTarget::LambdaResult && values[child].variable_first())
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component)
-            || ctx.array_target == crate::compile::ArrayTarget::Component
+            || matches!(ctx.array_target, crate::compile::ArrayTarget::Component { array_parameter }
+                    if array_parameter || matches!(input, Expr::Null) || poly_argument(ctx, input))
                 && shared_array_component(component) && component.reifiable()
                 && solver.assignable(&values[child], component))
     {
@@ -4752,10 +4753,10 @@ fn array_operand<'e>(ctx: &Context<'_, '_>, mut e: &'e Expr) -> &'e Expr {
     e
 }
 
-// For join(id(flag ? array(f()) : other(null)), array(g())), all
-// results must be fresh. A concrete key can determine a narrower
-// runtime component and must stay in joint inference.
-fn fresh_array_branches(ctx: &Context<'_, '_>, args: [&Expr; 2]) -> bool {
+// In join(T, T) a standalone key supplies its own lower bound while
+// a fresh sibling still needs the shared target. In join(T[], T[]) the
+// array parameter can force both calls to use the same component.
+fn fresh_array_branches(ctx: &Context<'_, '_>, args: [&Expr; 2], scalar: bool) -> bool {
     let mut recursive = false;
     let mut branch = false;
     args.into_iter().all(|arg| {
@@ -4764,11 +4765,10 @@ fn fresh_array_branches(ctx: &Context<'_, '_>, args: [&Expr; 2]) -> bool {
         specificity::all_results(arm, &mut |part| {
             let part = array_operand(ctx, part);
             if let Some(key) = dependent_array_input(ctx, part) {
-                matches!(key, Expr::Null) || factory_variable(ctx, key, FactoryPosition::BoxedInput)
-                    .is_some_and(|input| {
-                        recursive |= input.vars[0].recursive_upper(0);
-                        true
-                    })
+                if matches!(key, Expr::Null) || scalar && !poly_argument(ctx, key) { return true; }
+                let Some(input) = factory_variable(ctx, key, FactoryPosition::BoxedInput) else { return false };
+                recursive |= input.vars[0].recursive_upper(0);
+                true
             } else {
                 matches!(part, Expr::Null) || bounded_array_type(ctx, part, ArrayBound::NullInput).is_some()
             }
@@ -4779,7 +4779,7 @@ fn fresh_array_branches(ctx: &Context<'_, '_>, args: [&Expr; 2]) -> bool {
 pub(in crate::compile) struct SharedArrayTarget {
     pub(in crate::compile) ty: Type,
     pub(in crate::compile) positions: Vec<usize>,
-    pub(in crate::compile) recursive: bool,
+    pub(in crate::compile) component: Option<crate::compile::ArrayTarget>,
 }
 
 // A pair of fresh array factories can use the same wildcard target
@@ -4788,11 +4788,11 @@ pub(in crate::compile) fn shared_array_target(
     ctx: &Context<'_, '_>, receiver: Option<&Type>, method: &calls::Candidate<'_>,
     args: &[Expr], target: Option<&Type>, overloaded: bool,
 ) -> Option<SharedArrayTarget> {
-    if ctx.array_target == crate::compile::ArrayTarget::Component
+    if matches!(ctx.array_target, crate::compile::ArrayTarget::Component { .. })
         && !overloaded && args.len() == 1 && forwards_array_component(ctx, receiver, method)
         && let Some(t @ Type::Array(..)) = target
     {
-        return Some(SharedArrayTarget { ty: t.clone(), positions: vec![0], recursive: true });
+        return Some(SharedArrayTarget { ty: t.clone(), positions: vec![0], component: Some(ctx.array_target) });
     }
     if args.len() < 2 { return None; }
     if method.flags & VARARGS != 0 || !method.generic() || method.fixed_parameters { return None; }
@@ -4806,12 +4806,12 @@ pub(in crate::compile) fn shared_array_target(
     let (i, rank @ 0..=1) = array_variable(a)? else { return None };
     // In join(long, T, String[], T) the other parameters cannot constrain
     // T. Only replace the two matching targets, even if another argument
-    // also produces an array. Keep non-fresh inputs in joint inference.
+    // also produces an array.
     if sig.params.len() != args.len() || !sig.params.iter().all(|p| p == a || proper(p)) { return None; }
     let mut shared = sig.params.iter().enumerate().filter_map(|(k, p)| (p == a).then_some(k));
     let (Some(left), Some(right), None) = (shared.next(), shared.next(), shared.next()) else { return None };
     let (first, last) = (&args[left], &args[right]);
-    let paired = !overloaded && c.reifiable() && fresh_array_branches(ctx, [first, last]);
+    let paired = !overloaded && c.reifiable() && fresh_array_branches(ctx, [first, last], rank == 0);
     if args.len() > 2 && !paired { return None; }
     let recursive = if paired {
         true
@@ -4823,7 +4823,7 @@ pub(in crate::compile) fn shared_array_target(
     // as G<Integer> its own G<String> bound may conflict, so leave
     // those constraints in joint inference unless the type is reifiable.
     if recursive && !c.reifiable() { return None; }
-    // Without two fresh inputs only an array formal fixes the component.
+    // Outside the paired case only an array formal fixes the component.
     // With plain T the solver may instead infer an intersection
     // requiring a cast of the first array.
     // An array overload can impose stricter bounds. Retargeting the
@@ -4831,7 +4831,11 @@ pub(in crate::compile) fn shared_array_target(
     if rank == 0 && !paired && (recursive || overloaded) { return None; }
     (solver.vars[i].upper.iter().all(is_object)
         && sig.result.declared_name() == t.declared_name())
-        .then(|| SharedArrayTarget { ty: (**bound).clone(), positions: vec![left, right], recursive })
+        .then(|| SharedArrayTarget {
+            ty: (**bound).clone(),
+            positions: vec![left, right],
+            component: recursive.then_some(crate::compile::ArrayTarget::Component { array_parameter: rank == 1 }),
+        })
 }
 
 // A conditional key can be evaluated against the shared component

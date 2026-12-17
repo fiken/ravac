@@ -491,7 +491,7 @@ enum ArrayTarget {
     Fixed,
     LambdaResult,
     /// A component shared with a conditional array argument.
-    Component,
+    Component { array_parameter: bool },
     Dependent,
 }
 
@@ -4773,7 +4773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: None,
-                shared_component: vec![],
+                shared_component: None,
                 expand: false,
             }));
         }
@@ -4801,7 +4801,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 captured: vec![],
                 uncaptured: vec![],
                 selected: Some(index),
-                shared_component: vec![],
+                shared_component: None,
                 expand: false,
             }));
         }
@@ -4883,9 +4883,9 @@ impl<'a, 'p> Context<'a, 'p> {
             for &index in &shared.positions {
                 params[index] = shared.ty.clone();
             }
-            if shared.recursive { shared.positions } else { vec![] }
+            shared.component.map(|kind| (shared.positions, kind))
         } else {
-            vec![]
+            None
         };
         if self.pool.emitting && !self.probing_types && call.method.generic()
             && matches!(args, [Expr::Conditional(..) | Expr::Switch(_)])
@@ -5028,8 +5028,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 // A saved argument already has its instantiated parameter.
                 // Retain enclosing dependencies but scope fixed targets to
                 // the immediate argument that supplies the array.
-                ctx.array_target = if parameters.shared_component.contains(&index) {
-                    ArrayTarget::Component
+                ctx.array_target = if let Some((positions, target)) = &parameters.shared_component
+                    && positions.contains(&index)
+                {
+                    *target
                 } else {
                     match ArrayTarget::for_argument(ctx, index, ty, arg, candidates) {
                         target @ (ArrayTarget::Fixed | ArrayTarget::Assignment) => target,
@@ -10740,7 +10742,7 @@ struct BranchParameters {
     uncaptured: Vec<usize>,
     selected: Option<usize>,
     /// Arguments whose fresh array factories share the result component.
-    shared_component: Vec<usize>,
+    shared_component: Option<(Vec<usize>, ArrayTarget)>,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,
 }

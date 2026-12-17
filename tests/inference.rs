@@ -14180,3 +14180,26 @@ class Main {
 }"#;
     assert_eq!(compare_program("array-branch-positions", source), b"true\ntrue\n");
 }
+
+#[test]
+fn standalone_array_keys_distinguish_plain_and_array_parameters() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T> join(T a, T b) { return new Box<>(a, b); }
+    static <T> Box<T[]> arrays(T[] a, T[] b) { return new Box<>(a, b); }
+    static <T> T id(T t) { return t; }
+    @SafeVarargs static <K,V extends K> V[] array(K k, V... values) { return values; }
+    @SafeVarargs static <T extends Runnable> T[] run(T k, T... values) { return values; }
+    static <T extends Number & Comparable<T>> T num() { return null; }
+    static void test(boolean flag) {
+        Box<? extends Number[]> x = join(array(1),
+                switch (flag ? 1 : 0) { case 1 -> id(array(num())); default -> run(null); });
+        Box<? extends Number[]> y = arrays(array(1), flag ? array(num()) : array(num()));
+        System.out.println(x.a().getClass() == Integer[].class && x.b().getClass() == Number[].class);
+        System.out.println(y.a().getClass() == Number[].class && y.b().getClass() == Number[].class);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(compare_program("standalone-array-key", source), b"true\n".repeat(4));
+}
