@@ -67,12 +67,53 @@ impl Entry {
     }
 }
 
+type Chunk = std::rc::Rc<Vec<Entry>>;
+
+/// Most bounds fit in a single chunk. Store that pointer inline until the list grows.
+#[derive(Clone, Default)]
+enum Chunks {
+    #[default]
+    Empty,
+    One(Chunk),
+    Many(Vec<Chunk>),
+}
+
+impl Chunks {
+    fn push(&mut self, chunk: Chunk) {
+        match self {
+            Self::Empty => *self = Self::One(chunk),
+            Self::One(first) => *self = Self::Many(vec![first.clone(), chunk]),
+            Self::Many(chunks) => chunks.push(chunk),
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut Chunk> {
+        match self {
+            Self::Empty => None,
+            Self::One(chunk) => Some(chunk),
+            Self::Many(chunks) => chunks.last_mut(),
+        }
+    }
+}
+
+impl std::ops::Deref for Chunks {
+    type Target = [Chunk];
+
+    fn deref(&self) -> &[Chunk] {
+        match self {
+            Self::Empty => &[],
+            Self::One(chunk) => std::slice::from_ref(chunk),
+            Self::Many(chunks) => chunks,
+        }
+    }
+}
+
 /// The bounds of one kind on a variable, with the plain inference variables among them
 /// indexed: incorporation asks again and again whether it already has one. The list lies in
 /// shared chunks, so a solver copy that adds a bound copies at most one chunk.
 #[derive(Clone, Default)]
 pub(super) struct Bounds {
-    chunks: Vec<std::rc::Rc<Vec<Entry>>>,
+    chunks: Chunks,
     len: usize,
     // Most methods infer fewer than 64 variables. Keep their membership
     // bits inline, including when a shared bound list is copied.
@@ -131,12 +172,16 @@ impl Bounds {
             return self.clone();
         }
         let mut result = Self {
-            chunks: Vec::with_capacity(self.chunks.len()),
+            chunks: if self.chunks.len() > 1 {
+                Chunks::Many(Vec::with_capacity(self.chunks.len()))
+            } else {
+                Chunks::Empty
+            },
             len: self.len,
             first: 0,
             rest: vec![0; self.rest.len()].into_boxed_slice(),
         };
-        for chunk in &self.chunks {
+        for chunk in self.chunks.iter() {
             let copy: Vec<_> = chunk.iter().map(|t| {
                 if let Type::Inference(i) = t.ty() {
                     let j = shift(*i as usize);
@@ -276,14 +321,14 @@ impl<'a> IntoIterator for &'a Bounds {
     type Item = &'a Type;
     type IntoIter = std::iter::Map<
         std::iter::FlatMap<
-            std::slice::Iter<'a, std::rc::Rc<Vec<Entry>>>,
+            std::slice::Iter<'a, Chunk>,
             std::slice::Iter<'a, Entry>,
-            fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry>,
+            fn(&'a Chunk) -> std::slice::Iter<'a, Entry>,
         >,
         fn(&'a Entry) -> &'a Type,
     >;
     fn into_iter(self) -> Self::IntoIter {
-        let entries: fn(&'a std::rc::Rc<Vec<Entry>>) -> std::slice::Iter<'a, Entry> = |c| c.iter();
+        let entries: fn(&'a Chunk) -> std::slice::Iter<'a, Entry> = |c| c.iter();
         self.chunks.iter().flat_map(entries).map(Entry::ty)
     }
 }
@@ -947,4 +992,19 @@ fn lifted_variable_suffix_preserves_order_and_isolation_across_chunks() {
         }
         vars.push(Var { name: n.to_string(), ..Var::default() }.into());
     }
+}
+
+#[test]
+fn growing_shared_bounds_preserves_the_original_chunk() {
+    let original: Bounds = (0..CHUNK).map(inference).collect();
+    let mut extended = original.clone();
+    extended.push(object());
+    assert_eq!(original.len(), CHUNK);
+    assert!(original.get(CHUNK).is_none());
+    assert_eq!(extended[CHUNK], object());
+    let shifted = extended.remap(|i| i + 1, Clone::clone);
+    assert_eq!(shifted[0], inference(1));
+    assert_eq!(shifted[CHUNK - 1], inference(CHUNK));
+    assert_eq!(shifted[CHUNK], object());
+    assert_eq!(original[0], inference(0));
 }
