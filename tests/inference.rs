@@ -14081,3 +14081,45 @@ class Main {
 }"#;
     assert_eq!(compare_program("nested-supplier-argument", source), b"2.0\n");
 }
+
+#[test]
+fn lambda_return_descriptor_fixes_the_component_of_dependent_varargs() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    record Box<T>(Object a, Object b) {}
+    static <T> Box<T> both(Supplier<? extends T> a, Supplier<? extends T> b) {
+        return new Box<>(a.get(), b.get());
+    }
+    @SafeVarargs static <K,V extends K> V[] array(K key, V... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] text(T key, T... values) { return values; }
+    static <T extends Number & Comparable<T>> T number() { return null; }
+    static <T> T take(Supplier<T> s) { return s.get(); }
+    static <T extends Comparable<T>> T comparable() { return null; }
+    interface Tag {}
+    static <T extends Tag> T tagged() { return null; }
+    static class Base {}
+    static <T extends Base & Comparable<T>> T base() { return null; }
+    static void test(boolean flag) {
+        Box<? extends Number[]> a = both(() -> array(number()), () -> text(null));
+        Box<? extends Integer[]> b = both(() -> { return array(tagged()); },
+                () -> switch (flag ? 1 : 0) { case 1 -> array(base()); default -> array("x"); });
+        System.out.println(a.a().getClass() == Number[].class && a.b().getClass() == Number[].class);
+        System.out.println(b.a().getClass() == Integer[].class && b.b().getClass() == Integer[].class);
+    }
+    public static void main(String[] args) {
+        test(true);
+        test(false);
+        try {
+            Box<? extends Runnable[]> nested = both(() -> text(null), () -> take(() -> array(comparable())));
+            System.out.println(nested.b());
+        } catch (ClassCastException expected) {
+            System.out.println(true);
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("lambda-return-array-erasure", source),
+        b"true\n".repeat(5)
+    );
+}

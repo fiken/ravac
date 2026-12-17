@@ -1007,8 +1007,12 @@ fn invocation(
         && ivar(key) == Some(parent)
         && solver.vars[parent].upper.iter().take(solver.vars[parent].declared_upper_count).all(is_object)
         && let Some(Type::Array(component, _)) = target
-        && component.reference() && !component.contains_variable(&|_| true)
         && let Some((ctx, [input])) = sources
+        && component.reference()
+        && (!component.contains_variable(&|_| true)
+            || ctx.array_target == crate::compile::ArrayTarget::LambdaResult
+                && matches!(component.as_ref(), Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+                && values[child].intersection_bounds().and_then(|bounds| bounds.first()) == Some(component.as_ref()))
         && (factory_variable(ctx, input, FactoryPosition::BoxedInput)
                 .is_some_and(|s| !s.vars[0].recursive_upper(0))
             // An ArrayList<Double> key cannot reify Iterable<? super Integer>
@@ -1018,7 +1022,8 @@ fn invocation(
                 && matches!(&values[child], Type::Intersection(_))
                 && solver.assignable(&actual[0].erased(), &component.erased())
                 && !solver.assignable(&actual[0], component)
-            || ctx.array_target == crate::compile::ArrayTarget::Fixed
+            || (ctx.array_target == crate::compile::ArrayTarget::Fixed
+                    || ctx.array_target == crate::compile::ArrayTarget::LambdaResult && values[child].variable_first())
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component)
             || ctx.array_target == crate::compile::ArrayTarget::Component

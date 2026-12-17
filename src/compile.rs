@@ -489,6 +489,7 @@ enum ArrayTarget {
     Assignment,
     Inferred,
     Fixed,
+    LambdaResult,
     /// A component shared with a conditional array argument.
     Component,
     Dependent,
@@ -2358,7 +2359,17 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.located_assignment(value, ty);
         }
         let actual = self.deferring_read(&value.expr, |s| {
-            s.conditional_arm(&value.expr, ConditionalContext::Argument(ty))
+            // The lambda's descriptor fixes the erasure of an intersection array
+            // even if inference on the call in its body yields a fresh type.
+            let previous = s.array_target;
+            // A nested callback can still depend on the enclosing call's
+            // inference, so its provisional descriptor is not a fixed target.
+            if s.lambda_site == s.outermost_lambda && matches!(ty, Type::Array(..)) {
+                s.array_target = ArrayTarget::LambdaResult;
+            }
+            let result = s.conditional_arm(&value.expr, ConditionalContext::Argument(ty));
+            s.array_target = previous;
+            result
         })?;
         self.coerce_erased_read(&value.expr, ty)?;
         let actual = types::capture_value(self.classes, actual, &value.expr);
