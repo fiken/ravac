@@ -13192,3 +13192,27 @@ class Main {
         }
     }
 }
+
+#[test]
+fn fixed_arguments_satisfy_the_erased_descriptor_across_stack_map_frames() {
+    let source = r#"package demo;
+class Main {
+    static <X extends CharSequence, Y extends X> Y chars(X x) { return null; }
+    static <T> String pick(T t) { return "object"; }
+    static <T extends Number & Comparable<? super T>> String pick(T t) { return "number"; }
+    static <X extends CharSequence, Y extends X> Y[] array(X x) { return null; }
+    static <T> String pair(T[] t, int n) { return "object"; }
+    static <T extends Number & Comparable<? super T>> String pair(T[] t, int n) { return "number"; }
+    static <T> String exact(T[] t, int n) { return "object"; }
+    static <T extends Number & Comparable<T>> String exact(T[] t, int n) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(chars("hello")));
+        System.out.println(pair(array("hello"), args.length == 0 ? 1 : 2));
+        System.out.println(exact(array(null), args.length == 0 ? 1 : 2));
+    }
+}"#;
+    assert_eq!(
+        compare_program("fixed-intersection-descriptor", source),
+        b"number\nnumber\nnumber\n"
+    );
+}

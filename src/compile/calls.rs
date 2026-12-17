@@ -6812,11 +6812,30 @@ impl<'a> Context<'a, '_> {
         }
         let fixed = method.params.len() - usize::from(expand);
         let mut args = code.into_iter().zip(actual);
-        for param in &method.params[..fixed] {
+        for (index, param) in method.params[..fixed].iter().enumerate() {
             let (arg, ty) = args.next().unwrap();
+            // A variable-first intersection erases to Object, even when
+            // the bytecode descriptor requires a narrower declared bound.
+            let descriptor = if (infer::array_leaf(param).variable_first()
+                || matches!(ty, Type::Array(..)) && infer::array_leaf(ty).variable_first())
+                && let Some((_, formal)) = method.method.params.get(index)
+                && !matches!(infer::array_leaf(formal).erased(), Type::Object(n) if n == "java/lang/Object")
+                && (param.erased() == formal.erased() || !self.needless_checkcast(param, formal)?)
+            {
+                Some(formal.erased())
+            } else {
+                None
+            };
+            let target = descriptor.as_ref().unwrap_or(param);
             self.code.append_expression(arg.code)?;
             if let Some(read) = arg.erased_read {
-                self.coerce_read(&read, param)?;
+                self.coerce_read(&read, target)?;
+            } else if let Some(bound) = &descriptor {
+                // A saved argument can lack a deferred read. Conversion
+                // leaves a variable-first array at its original erasure.
+                if !types::assignable(self.classes, &self.code.stack_type(ty), bound)? {
+                    self.checkcast(bound)?;
+                }
             } else if let (Type::Object(from), Type::Object(to)) = (ty.erased(), param.erased())
                 // `convert` casts an intersection itself.
                 && ty.intersection_bounds().is_none()
@@ -6828,7 +6847,7 @@ impl<'a> Context<'a, '_> {
             }
             self.convert(ty, param)?;
             if branching {
-                self.code.hold_value(param);
+                self.code.hold_value(target);
             }
         }
         if expand {
