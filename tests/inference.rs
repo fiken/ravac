@@ -13112,3 +13112,83 @@ class Bad {
         }
     }
 }
+
+#[test]
+fn implicit_lambda_results_preserve_recursive_bounds_with_a_class_constraint() {
+    let source = r#"package demo;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class Main {
+    static <T> T from(Supplier<T> s) { return s.get(); }
+    static <T> T elem(Collection<? extends T> values) { return null; }
+    static <T> T empty() { return null; }
+    static <T> T id(T x) { return x; }
+    static <U,T> T map(U u, Function<U,T> f) { return f.apply(u); }
+    static <T> String pick(T x) { return "object"; }
+    static <T extends Number & Comparable<? super T>> String pick(T x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(map(1, s -> s)));
+        System.out.println(pick(map(map(1, x -> x),s -> s)));
+        System.out.println(pick(id(map(1, s -> s))));
+        System.out.println(pick(args.length == 0 ? map(1, s -> s) : null));
+        System.out.println(pick(elem(new ArrayList<>())));
+        System.out.println(pick(empty()));
+        System.out.println(pick(from(() -> null)));
+        System.out.println(pick(switch (args.length) {
+            case 0 -> from(() -> null);
+            default -> null;
+        }));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-class-overload", source),
+        b"number\nnumber\nnumber\nnumber\nobject\nnumber\nnumber\nnumber\n",
+    );
+}
+
+#[test]
+fn recursive_overload_distinguishes_source_and_binary_factories() {
+    let work = Workspace::new("recursive-source-binary-factory");
+    let api = work.0.join("Api.java");
+    let client = work.0.join("Main.java");
+    std::fs::write(&api, r#"package demo;
+import java.util.List;
+import java.util.function.Function;
+public class Api {
+    public static <T> T id(T x) { return x; }
+    public static <T> T call(Function<String, T> fn) { return fn.apply("hi"); }
+    public static <T> List<T> values() { return null; }
+}"#).unwrap();
+    std::fs::write(&client, r#"package demo;
+import java.util.Collection;
+class Main {
+    static <T> T id(T x) { return x; }
+    static <T> T value() { return null; }
+    static <T> T elem(Collection<? extends T> c) { return null; }
+    static <T> String pick(T t) { return "object"; }
+    static <T extends Number & Comparable<T>> String pick(T t) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(elem(Api.values())));
+        System.out.println(pick(Api.id(id(value()))));
+        System.out.println(pick(Api.id(Api.call(s -> 1))));
+    }
+}"#).unwrap();
+    for (mode, expected) in [
+        ("source", "number\nnumber\nnumber\n"),
+        ("binary", "object\nobject\nnumber\n"),
+    ] {
+        for (name, mut compiler) in [("javac", common::jdk("javac")), ("ravac", ravac())] {
+            let dir = work.0.join(format!("{name}-{mode}"));
+            std::fs::create_dir(&dir).unwrap();
+            if mode == "binary" {
+                success(common::jdk("javac").arg("-d").arg(&dir).arg(&api));
+            } else {
+                compiler.arg(&api);
+            }
+            success(compiler.arg("-cp").arg(&dir).arg("-d").arg(&dir).arg(&client));
+            assert_eq!(execute(&dir).stdout, expected.as_bytes(), "{name} {mode}");
+        }
+    }
+}

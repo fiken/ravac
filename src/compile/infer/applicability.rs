@@ -1854,10 +1854,20 @@ fn identity_signature(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
 enum Forwarding { Fixed, Varargs }
 
 fn forwarding_method(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> Option<Forwarding> {
+    forwarding_origin(ctx, arg, allow_varargs).map(|(kind, _)| kind)
+}
+
+pub(super) fn matching_identity(ctx: &Context<'_, '_>, arg: &Expr, binary: bool) -> bool {
+    matches!(arg, Expr::Call(_, _, args, None, _) if args.len() == 1)
+        && forwarding_origin(ctx, arg, false).is_some_and(|(_, b)| b == binary)
+}
+
+fn forwarding_origin(ctx: &Context<'_, '_>, arg: &Expr, allow_varargs: bool) -> Option<(Forwarding, bool)> {
     let Expr::Call(receiver, name, args, None, _) = arg else { return None };
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     let [method] = methods.as_slice() else { return None };
-    forwarding_signature(ctx, site.as_ref(), method, args.len(), allow_varargs)
+    let kind = forwarding_signature(ctx, site.as_ref(), method, args.len(), allow_varargs)?;
+    Some((kind, method.owner.source.is_none()))
 }
 
 fn forwarding_signature(

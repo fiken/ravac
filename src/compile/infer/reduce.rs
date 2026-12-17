@@ -1248,6 +1248,8 @@ impl<'e> Solver<'_, '_, 'e> {
         // For adjacent <T> T id(T) calls the outer variable only
         // forwards the inner lower bounds. Keep both calls for emission,
         // and retain the full bound chain when tracing diagnostics.
+        // As in equivalent(), a binary and a source declaration have
+        // distinct bounds even when their signatures are identical.
         if let [inner @ Expr::Call(_, _, nested, None, _)] = args.as_slice()
             && matches!(nested.as_slice(), [Expr::Call(..)])
             && self.trace.is_none() && self.origins.is_none()
@@ -1260,7 +1262,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 && probe.vars[0].upper.iter().all(is_object)
                 && ivar(&sig.result) == Some(0)
                 && matches!(sig.params.as_slice(), [p] if p == &sig.result)
-                && identity_method(ctx, inner)
+                && applicability::matching_identity(ctx, inner, probe.vars[0].binary)
             {
                 let result = self.lift_call(ctx, inner)?;
                 return accepts(&result).then(|| (result, std::ptr::from_ref(method.method) as usize, Box::default()));

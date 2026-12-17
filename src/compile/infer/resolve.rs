@@ -1235,11 +1235,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => {}
                 }
             }
-            if cyclic && remaining.len() >= 3 && (self.uninferred_nodes || self.fixed_result && self.had_deferred)
+            let dependent = self.uninferred_nodes && remaining.len() >= 3;
+            if cyclic && (dependent || self.fixed_result && remaining.len() >= 2
+                && remaining.iter().any(|&a| !self.vars[a].lower.is_empty() && self.vars[a].recursive_upper(a)))
                 && let mut set = self.cycle(batch[0], &remaining)
                 && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
-                && (self.order_recursive_callback_bounds(&mut set)
-                    || self.uninferred_nodes && remaining.iter().any(|&a| {
+                && (self.order_recursive_result_bounds(&mut set)
+                    || dependent && remaining.iter().any(|&a| {
                         let var = &self.vars[a];
                         var.upper.iter().take(var.declared_upper_count).any(|t| ivar(t).is_some())
                     }) && self.dependent_callback_result(&set))
@@ -1613,12 +1615,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }))
     }
 
-    // In pick(id(map(x, f))), the deferred result flows through id into
-    // a recursive bound such as T extends Comparable<? super T>. Complete
+    // A poly result can flow directly or through calls such as id into
+    // a recursive bound like T extends Number & Comparable<T>. Even a
+    // supplier returning null leaves its result variable open. Complete
     // T before the variables that inherit its bound. fresh_variables_checked
     // visits the set backwards, and incorporation has added transitive lowers.
-    fn order_recursive_callback_bounds(&self, set: &mut [usize]) -> bool {
-        if !self.fixed_result || !self.had_deferred || set.len() < 3 {
+    fn order_recursive_result_bounds(&self, set: &mut [usize]) -> bool {
+        if !self.fixed_result || set.len() < 2 {
             return false;
         }
         let Some(&root) = set.iter().find(|&&a| {
@@ -1629,8 +1632,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // In a linear chain, incorporation leaves exactly one variable
         // with each lower-bound count. Sibling results must stay separate.
         let mut chain = vec![usize::MAX; set.len()];
+        // As in equivalent(), separate source and binary declarations
+        // cannot be treated as one forwarding chain.
+        let mut binary = None;
         for &a in set.iter() {
             let var = &self.vars[a];
+            if a != root && binary.replace(var.binary).is_some_and(|b| b != var.binary) {
+                return false;
+            }
             if !var.eq.is_empty() || !var.lower.iter().all(|t| ivar(t).is_some())
                 || a != root && !var.upper.iter().take(var.declared_upper_count).all(is_object)
             {
