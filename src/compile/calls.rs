@@ -2427,6 +2427,18 @@ impl<'a> Context<'a, '_> {
     ) -> bool {
         match method.generic_formal(index) {
             Some(Type::Variable(..)) => self.stuck_result(arg),
+            // A saved branch checked against Box<? super T> already carries
+            // the inferred upper bound on T. Capturing the wildcard again
+            // can erase the varargs array to Object[] instead of T[].
+            Some(formal) if method.flags & VARARGS != 0 && !method.fixed_parameters
+                && index + 1 < method.params.len()
+                && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && matches!(formal.direct_arguments(), [Type::Super(bound)]
+                    if matches!(&**bound, Type::Variable(..))
+                        && method.generic_formal(method.params.len() - 1).as_ref() == Some(&**bound)) =>
+            {
+                true
+            }
             Some(formal) if formal.direct_wildcard().is_some() => {
                 specificity::all_results(arg, &mut |part| {
                     infer::poly(part) || self.variable_call(part)

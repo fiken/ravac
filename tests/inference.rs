@@ -15218,3 +15218,27 @@ class Main {
         b"Object\nObject\nInteger\nInteger\n"
     );
 }
+
+#[test]
+fn lower_bounded_branch_preserves_the_inferred_varargs_component() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> down(Box<? super T> input, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    static String down(String input, String... rest) { return "unused"; }
+    static Object select(boolean flag, Box<Integer> n) {
+        return down(flag ? n : null);
+    }
+    static Object choose(int i, Box<Integer> n) {
+        return down(switch (i) { case 0 -> n; default -> new Box<>(2); });
+    }
+    public static void main(String[] args) {
+        select(true, new Box<>(1));
+        choose(1, new Box<>(1));
+    }
+}"#;
+    assert_eq!(compare_program("lower-bound-branch-array", source), b"Integer\nInteger\n");
+}
