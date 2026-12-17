@@ -58,6 +58,7 @@ impl Entry {
         }
     }
 
+    #[inline]
     fn ty(&self) -> &Type {
         match self {
             Self::Direct(ty) => ty,
@@ -164,14 +165,14 @@ impl Bounds {
     #[inline(never)]
     fn contains_other(&self, t: &Type) -> bool {
         if let Type::Object(n) = t {
-            // Object is usually declared first. A concrete target is often
-            // appended after the variables that forwarded the constraint.
+            // Declared bounds and concrete arguments often precede a long
+            // chain of inference variables. A target can also arrive last.
             let same = |u: &Entry| matches!(u.ty(), Type::Object(m) if n == m);
-            if n == "java/lang/Object" {
-                self.chunks.iter().any(|c| c.iter().any(same))
-            } else {
-                self.chunks.iter().rev().any(|c| c.iter().rev().any(same))
-            }
+            let Some((first, rest)) = self.chunks.split_first() else { return false };
+            let (head, tail) = first.split_at(first.len().min(4));
+            head.iter().any(same)
+                || rest.iter().rev().any(|c| c.iter().rev().any(same))
+                || tail.iter().rev().any(same)
         } else {
             self.iter().any(|u| u == t)
         }
@@ -868,5 +869,23 @@ fn bound_indices_follow_shifts_between_inline_and_extra_words() {
     b.push(inference(270));
     for i in 0..310 {
         assert_eq!(b.contains(&inference(i)), matches!(i, 0 | 3 | 63 | 64 | 129 | 270));
+    }
+}
+
+#[test]
+fn class_bounds_are_found_across_variable_chunks() {
+    let class = Type::Object("java/lang/Integer".into());
+    let mut bounds = Bounds::default();
+    assert!(!bounds.contains(&class));
+    for i in 0..=CHUNK * 2 {
+        let mut with_class = bounds.clone();
+        with_class.push(class.clone());
+        assert!(with_class.contains(&class));
+        for j in i..CHUNK * 2 {
+            with_class.push(inference(j));
+        }
+        assert!(with_class.contains(&class));
+        assert!(!with_class.contains(&object()));
+        bounds.push(inference(i));
     }
 }
