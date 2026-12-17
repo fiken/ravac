@@ -14283,3 +14283,35 @@ class Main<T> {
 }"#;
     assert_eq!(compare_program("diamond-lambda-shape", source), b"varargs\nvalue\nthrowable\nerror\n");
 }
+
+#[test]
+fn recursive_diamond_bounds_ground_lambda_parameters_at_branches() {
+    let source = r#"package demo;
+class Main {
+    interface Fn<T> { Object apply(T t); }
+    static class Upper<T extends Comparable<? super T>> {
+        Upper(Fn<? extends T> f) { System.out.println(f.apply(null)); }
+    }
+    static class Lower<T extends Comparable<T>> {
+        Lower(Fn<? super T> f) { System.out.println(f.apply(null)); }
+    }
+    interface BoundedFn<T extends Comparable<? super T>> { String apply(T t); }
+    static class Bounded<T extends Comparable<? super T>> {
+        Bounded(BoundedFn<? extends T> f) { System.out.println(f.apply(null)); }
+    }
+    static String select(Object o) { return "object"; }
+    static String select(Comparable<?> c) { return "comparable"; }
+    public static void main(String[] args) {
+        Upper<?> a = new Upper<>(x -> {
+            for (String s : args) System.out.println(s);
+            return select(x);
+        });
+        Bounded<?> c = new Bounded<>(x -> select(x));
+        Lower<?> b = new Lower<>(x -> {
+            if (x != null) return "value";
+            return select(x);
+        });
+    }
+}"#;
+    assert_eq!(compare_program("recursive-diamond-frame", source), b"comparable\ncomparable\ncomparable\n");
+}

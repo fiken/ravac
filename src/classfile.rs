@@ -139,9 +139,10 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
         Type::Null => table.push(5),
         // An unassigned local reserved for a hoisted pattern binding.
         Type::Wildcard => table.push(0),
-        Type::Void | Type::Extends(_) | Type::Super(_) => {
-            return Err("invalid verification type".into());
-        }
+        // A lambda parameter inferred from a recursive bound can still carry
+        // a wildcard. Use the same erasure for locals as for stack operands.
+        Type::Extends(_) | Type::Super(_) => verification_type(table, &frame_type(ty), pool)?,
+        Type::Void => return Err("invalid verification type".into()),
     }
     Ok(())
 }
