@@ -4017,6 +4017,9 @@ pub(in crate::compile) fn captured_call_argument<'e>(
         }
         let formal = &params[prefix.len()];
         for (_, _, ty) in &calls {
+            if !branch {
+                solver.fix_recursive_capture(ty, formal)?;
+            }
             solver.return_compatible(ty, formal).ok()?;
         }
         for &expr in &other {
@@ -4054,8 +4057,11 @@ pub(in crate::compile) fn captured_call_argument<'e>(
             solver.uninferred_nodes = false;
             resolved_lower = true;
         }
-        // Dependent declarations must keep the original capture when checking the other arguments.
-        if solver.dependent_declarations() {
+        // Preserve dependent captures for the remaining arguments and the result.
+        // An exact recursive argument with a fixed return type needs no projection.
+        if solver.dependent_declarations()
+            && (!proper(&result) || solver.vars.iter().any(|v| v.capture.is_some()))
+        {
             return None;
         }
         solver.incorporate_declared(outer.clone())?;

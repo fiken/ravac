@@ -14430,3 +14430,69 @@ fn nested_factories_cannot_unify_independent_wildcards() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn recursive_argument_with_a_fixed_self_type_selects_the_specific_overload() {
+    let source = r#"package demo;
+class Main {
+    static class Node<T,N extends Node<T,N>> {}
+    static class Leaf<T> extends Node<T,Leaf<T>> {}
+    static <T> Node<T,? extends Leaf<T>> leaf(T v) { return new Leaf<T>(); }
+    static <T> Node<T,?> node(T v) { return new Leaf<T>(); }
+    static <T,N extends Node<T,N>> String pair(Node<T,N> a, Node<T,N> b) {
+        return "specific";
+    }
+    static String pair(Object a, Object b) { return "fallback"; }
+    static class Other<T> extends Node<T,Other<T>> {}
+    static <T> Node<T,? extends Other<T>> other(T v) { return new Other<T>(); }
+    static String mixed(boolean b) { return pair(leaf(1), b ? leaf(1) : other(1)); }
+    static String nested(boolean b) { return pair(b ? b ? leaf(1) : null : null, b ? leaf(1) : other(1)); }
+    public static void main(String[] args) {
+        System.out.println(pair(leaf(1), leaf(2)));
+        System.out.println(pair(node(1), node(2)));
+        System.out.println(mixed(false));
+        System.out.println(nested(false));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-self-type-pair", source),
+        b"specific\nfallback\nfallback\nfallback\n"
+    );
+
+    // Fixing the first argument too early used to reject the fallback in
+    // diagnostic mode when the second argument had incompatible branches.
+    let w = Workspace::new("recursive-self-type-fallback");
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "-d", ".", "Main.java"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = common::jdk("java").current_dir(&w.0)
+            .args(["-cp", ".", "demo.Main"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"specific\nfallback\nfallback\nfallback\n");
+    }
+
+    // A concrete formal still requires an invariant type argument.
+    let bad = source.replace("public static void main", r#"
+    static <T> void direct(Node<T,Leaf<T>> n) {}
+    void invalid() { direct(leaf(1)); }
+    public static void main"#);
+    // Two alternatives of a conditional or switch must agree on a single self type.
+    let mixed = source.replace("public static void main", r#"
+    static <T,N extends Node<T,N>> void same(Node<T,N> x, Node<T,N> y) {}
+    static void invalid(boolean b) { same(b ? leaf(1) : other(1), null); }
+    public static void main"#);
+    let switch = mixed.replace(
+        "b ? leaf(1) : other(1)",
+        "switch (b ? 1 : 0) { case 1 -> leaf(1); default -> other(1); }",
+    );
+    let w = Workspace::new("invariant-recursive-parameter");
+    for invalid in [bad, mixed, switch] {
+        std::fs::write(w.0.join("Main.java"), invalid).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.current_dir(&w.0).arg("Main.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}

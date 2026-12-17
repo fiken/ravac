@@ -3422,6 +3422,13 @@ pub(super) fn arguments_applicable<'e>(
     let own = solver.vars.len();
     let mut nested_result = None;
     let mut nested_parameter = false;
+    // A branch may contribute several incompatible captures to the same
+    // parameter. Keep the siblings unfixed during overload selection.
+    let site = if args.iter().any(|a| matches!(a, Expr::Switch(_) | Expr::Conditional(..))) {
+        LiftSite::BranchSibling
+    } else {
+        LiftSite::Argument
+    };
     for (arg, formal) in args.iter().zip(params) {
         // javac's error type accepts any argument.
         if ctx.classes.erroneous_type(formal).unwrap_or(false) {
@@ -3486,7 +3493,7 @@ pub(super) fn arguments_applicable<'e>(
             let mut attempt = solver.clone();
             attempt.unchecked = false;
             let lifted = poly_argument(ctx, arg).then(|| {
-                let ty = attempt.lifted_argument(ctx, arg, formal)?;
+                let ty = attempt.lifted_input(ctx, arg, formal, site)?;
                 if args.len() == 1 {
                     nested_result = ty.as_ref().and_then(ivar);
                     nested_parameter = solver.vars.len() == 0

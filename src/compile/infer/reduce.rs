@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LiftSite {
+    BranchSibling,
     Argument,
     Result,
     ArgumentTarget,
@@ -399,6 +400,39 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    pub(super) fn fix_recursive_capture(&mut self, r: &Type, t: &Type) -> Option<()> {
+        // For Node<T, N extends Node<T, N>>, a capture of ? extends Leaf<T>
+        // must itself be Leaf<T> if Leaf<T> extends Node<T, Leaf<T>>. Otherwise
+        // it would inherit two distinct instantiations of Node. Incorporate
+        // this equality when the parameter also has a recursive bound.
+        if let (Type::Parameterized(owner, args), Type::Parameterized(name, to)) = (r, t)
+            && owner == name
+        {
+            for (from, want) in args.iter().zip(to) {
+                if let Some(i) = ivar(from)
+                    && let Some(c) = &self.vars[i].capture
+                    && c.owner == owner.as_str()
+                    && let Type::Extends(leaf) = &c.wildcard
+                    && matches!(&**leaf, Type::Parameterized(..))
+                    && let Some(j) = ivar(want)
+                    && self.vars[j].recursive_upper(j)
+                    && let Ok(class) = self.classes.get(owner)
+                    && let declared = class.declaration_type()
+                    && let Some(Type::Variable(_, bound)) = declared.direct_arguments().get(c.index)
+                    && bound.resolved().signature() == declared.signature()
+                    && self.supertype(leaf, owner).is_some_and(|t| {
+                        t.direct_arguments().get(c.index) == Some(leaf)
+                    })
+                {
+                    let exact = (**leaf).clone();
+                    self.vars[i].capture = None;
+                    self.add_eq(i, exact).ok()?;
+                }
+            }
+        }
+        Some(())
+    }
+
     /// ‹R → T› for an invocation's return type, resolving R first where JLS 18.5.2.1
     /// requires it.
     pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {
@@ -672,6 +706,9 @@ impl<'e> Solver<'_, '_, 'e> {
                     attempt.prepare_callback_result(ctx, &result, self.deferred.len());
                 }
                 *self = attempt;
+                if site == LiftSite::Argument {
+                    self.fix_recursive_capture(&result, f)?;
+                }
                 self.return_compatible_at(&result, f, Some(arg)).ok()?;
                 return Some(Some(result));
             }
@@ -688,7 +725,7 @@ impl<'e> Solver<'_, '_, 'e> {
             if f.reference() && matches!(scopes, BranchScopes::Outer)
                 && let Some(call) = nested_conditional_call(arg)
             {
-                if attempt.operand(ctx, call, f).is_some() {
+                if attempt.lifted_input(ctx, call, f, LiftSite::BranchSibling).is_some() {
                     *self = attempt;
                     return Some(None);
                 }
