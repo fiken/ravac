@@ -15505,3 +15505,24 @@ public class Main {
     let nested = format!("{}s{}", "requireNonNullElseGet(".repeat(20), ", () -> \" ok \")".repeat(20));
     assert_eq!(compare_program("nested-deferred", &source.replace("CHAIN", &nested)), b"ok\nok!\n");
 }
+
+#[test]
+fn nested_callbacks_follow_dependencies_before_choosing_an_overload() {
+    let source = r#"package demo;
+import java.util.function.Function;
+public class Main {
+    static <T,R> R apply(Function<T,R> fn, T value) { return fn.apply(value); }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        var result = apply(n -> n.substring(1),
+                     apply(n -> n.toString(),
+                     apply(n -> n + 20,
+                     apply(n -> n * 2,
+                     apply(n -> n.length(), "hello")))));
+        System.out.println(pick(result) + result);
+    }
+}"#;
+    let output = compare_program("nested-callback-dependencies", source);
+    assert_eq!(output, b"string0\n");
+}

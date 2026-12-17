@@ -997,6 +997,40 @@ impl<'e> Solver<'_, '_, 'e> {
         self.reduce_nodes_until_failure(ctx, nodes, scopes, false)
     }
 
+    // Choose the first node whose inputs do not depend on another
+    // node's outputs. Walk its dependencies once for all candidate outputs.
+    fn pick_stuck_node(&self, inputs: &[Vec<usize>], outputs: &[Vec<usize>]) -> usize {
+        if inputs.len() == 1 {
+            return 0;
+        }
+        // Mark with the node index so each walk starts with a fresh set.
+        let mut seen = vec![inputs.len(); self.vars.len()];
+        let mut pending = Vec::new();
+        for (i, variables) in inputs.iter().enumerate() {
+            pending.extend_from_slice(variables);
+            while let Some(a) = pending.pop() {
+                if seen[a] == i {
+                    continue;
+                }
+                seen[a] = i;
+                let var = &self.vars[a];
+                for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                    visit(t, &mut |d| {
+                        if seen[d] != i {
+                            pending.push(d);
+                        }
+                    });
+                }
+            }
+            if !outputs.iter().enumerate().any(|(j, out)| {
+                j != i && out.iter().any(|&b| seen.get(b) == Some(&i))
+            }) {
+                return i;
+            }
+        }
+        0
+    }
+
     pub(super) fn reduce_nodes_until_failure(
         &mut self,
         ctx: &Context<'_, '_>,
@@ -1023,16 +1057,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     .iter()
                     .map(|n| self.node_variables(ctx, n.expr, &n.formal, false))
                     .collect();
-                (0..nodes.len())
-                    .find(|&i| {
-                        !(0..nodes.len()).any(|j| {
-                            j != i
-                                && stuck[i].iter().any(|&a| {
-                                    outputs[j].iter().any(|&b| a == b || self.depends_on(a, b))
-                                })
-                        })
-                    })
-                    .unwrap_or(0)
+                self.pick_stuck_node(&stuck, &outputs)
             });
             if !stuck[pick].is_empty() {
                 self.resolve_some(&stuck[pick], false)?;
