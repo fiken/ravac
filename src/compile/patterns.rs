@@ -226,8 +226,14 @@ impl<'a> Context<'a, '_> {
     ) -> Result<bool> {
         let mut found = false;
         for &(left, left_outcome, right, right_outcome) in pairs {
+            // A left-associative && or || chain has its entire prefix on
+            // the left. Only walk it if the new operand introduces a binding.
+            let theirs = sides[right].bindings(right_outcome);
+            if theirs.is_empty() {
+                continue;
+            }
             let ours = sides[left].bindings(left_outcome);
-            for other in sides[right].bindings(right_outcome) {
+            for other in theirs {
                 if ours.iter().any(|local| {
                     local.name == other.name && !self.clashed_bindings.contains(&local.name_offset)
                 }) && self.clashed_bindings.insert(other.name_offset)
