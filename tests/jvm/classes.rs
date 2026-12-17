@@ -2704,3 +2704,25 @@ fn nested_class_bridges_the_parent_override_of_a_covariant_default() {
     "#;
     assert_eq!(compare_program("nested-default-bridge", src), b"true\nbase\n");
 }
+
+#[test]
+fn a_second_interface_reuses_the_same_superclass_bridge() {
+    let src = r#"package demo;
+        import java.io.*;
+        interface Left<T> { CharSequence value(T key); }
+        interface Right<T> { CharSequence value(T key); }
+        class Base implements Left<String>, Serializable {
+            public String value(String key) { return "base:" + key; }
+        }
+        class Child extends Base implements Right<String> {}
+        class Main {
+            public static void main(String[] args) {
+                System.out.println(ObjectStreamClass.lookup(Child.class).getSerialVersionUID());
+                System.out.println(Child.class.getDeclaredMethods().length);
+                Right<String> source = new Child();
+                System.out.println(source.value("ok"));
+            }
+        }
+    "#;
+    assert!(compare_program("shared-interface-bridge", src).ends_with(b"\n0\nbase:ok\n"));
+}

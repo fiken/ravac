@@ -1097,6 +1097,9 @@ pub(super) fn check_implementations<'a>(
                             owner,
                             required,
                         ))
+                    && !has_sibling_bridge(
+                        class, declaring, target, owner, required, interfaces, classes,
+                    )?
                 {
                     bridge(class, declaring, target, required, classes, pool)?;
                 }
@@ -1418,6 +1421,50 @@ fn pending_bridge(class: &Class, declaring: &Class, target: &Method, required: &
         && declaring.hierarchy_sites.is_some()
         && class.lexically_within(declaring)
         && target.descriptor() != required.descriptor()
+}
+
+// A source superclass has no synthetic methods in its declaration yet.
+// Its own override can already supply this descriptor via another interface.
+fn has_sibling_bridge(
+    class: &Class,
+    declaring: &Class,
+    target: &Method,
+    owner: &Class,
+    required: &Method,
+    interfaces: &[&Class],
+    classes: &Classes<'_>,
+) -> Result<bool> {
+    if declaring.hierarchy_sites.is_none()
+        || owner.flags & INTERFACE == 0
+        || target.flags & PUBLIC == 0
+        || pending_bridge(class, declaring, target, required)
+    {
+        return Ok(false);
+    }
+    let descriptor = required.descriptor();
+    for &interface in interfaces {
+        if interface.name == owner.name {
+            continue;
+        }
+        for method in &interface.methods {
+            if method.flags & (PRIVATE | STATIC | 0x0040) == 0
+                && method.name == required.name
+                && method.descriptor() == descriptor
+                && classes.is_subtype(&declaring.name, &interface.name)?
+                && clashes::adapted_return(
+                    classes,
+                    &types::instance_type(classes, declaring)?,
+                    declaring,
+                    target,
+                    interface,
+                    method,
+                )
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn inherited_bridge<'a>(
