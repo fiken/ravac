@@ -13577,3 +13577,32 @@ class Main {
         b"cast\ncast\n"
     );
 }
+
+#[test]
+fn null_input_factories_keep_the_target_of_the_conditional_array() {
+    let source = r#"package demo;
+class Main {
+    static class A {}
+    interface I {}
+    static <X extends A & Comparable<X>> X rec() { return null; }
+    static <X extends A> X key(X x) { return x; }
+    static <X extends A> X free() { return null; }
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    @SafeVarargs static <T extends CharSequence> T[] seq(T t,T... values) { return values; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends I[]> v = join(arr(key(null)), flag ? arr(rec()) : arr(free()));
+        System.out.println(v.a().getClass() == I[].class && v.b().getClass() == I[].class);
+        try {
+            Box<? extends Runnable[]> w = join(seq(null), flag ? arr(rec()) : arr(key(null)));
+            System.out.println(w);
+        } catch (ClassCastException expected) { System.out.println("cast"); }
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("null-input-array-branch", source),
+        b"true\ncast\ntrue\ncast\n"
+    );
+}

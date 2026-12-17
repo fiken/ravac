@@ -935,9 +935,10 @@ fn invocation(
         }
     }
     let mut values = target_values.or_else(|| solver.solve())?;
-    // In dep(K, V...) with V extends K, a nullary factory can supply
-    // a fresh K. Without actual elements, the target fixes V even if
-    // the key has already been approximated by its class bound.
+    // In dep(K, V...) with V extends K, a nullary factory or a
+    // generic factory called with null can supply a fresh K. Without
+    // actual elements the target fixes V even if the key has already
+    // been approximated by its class bound.
     // Likewise a fixed intersection may constrain both branches even
     // when one key on its own would give a narrower array.
     if expanded && target_error.is_none() && let [key, array] = params.as_slice()
@@ -951,7 +952,8 @@ fn invocation(
         && let Some(Type::Array(component, _)) = target
         && component.reference() && !component.contains_variable(&|_| true)
         && let Some((ctx, [input])) = sources
-        && (single_variable_factory(ctx, input).is_some_and(|s| !s.vars[0].recursive_upper(0))
+        && (factory_variable(ctx, input, FactoryPosition::BoxedInput)
+                .is_some_and(|s| !s.vars[0].recursive_upper(0))
             || ctx.array_target == crate::compile::ArrayTarget::Fixed
                 && matches!(component.as_ref(), Type::Intersection(_))
                 && solver.assignable(&values[child], component))
@@ -3984,7 +3986,7 @@ fn scoped_branch(expr: &Expr) -> bool {
     }
 }
 
-// A prior class-bounded factory supplies its own array class even
+// A prior bounded factory supplies its own array class even
 // when unrelated arguments separate the two shared parameters.
 pub(in crate::compile) fn bounded_branch_target(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>,
@@ -4007,7 +4009,7 @@ pub(in crate::compile) fn bounded_branch_target(
     let k = sig.params.iter().position(|p| p == f)?;
     if k >= i || !sig.params.iter().enumerate().all(|(j,p)| j == k || j == i || proper(p)) { return None; }
     let Type::Array(class, _) = bounded_array_type(ctx, &args[k], ArrayBound::NullInput)? else { return None };
-    if ctx.classes.get(class.declared_name()?).ok()?.flags & (FINAL | INTERFACE) != 0 { return None; }
+    if ctx.classes.get(class.declared_name()?).ok()?.flags & FINAL != 0 { return None; }
     recursive_array_branches(ctx, &args[i], None).then(|| (**bound).clone())
 }
 
@@ -4649,8 +4651,7 @@ fn recursive_array_branches(ctx: &Context<'_, '_>, arg: &Expr, class: Option<&Ty
             anchored |= class.is_none_or(|c| factory.vars[0].upper.contains(c));
             true
         } else {
-            !poly_argument(ctx, key) || matches!(key, Expr::Call(_, _, inputs, None, _)
-                if matches!(inputs.as_slice(), [Expr::Null]) && identity_method(ctx, key))
+            !poly_argument(ctx, key) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some()
         }
     })) && anchored
 }
@@ -4688,7 +4689,7 @@ fn branch_array_bound(
     if first.is_none() && !class_bound
         && matches!(last, Expr::Conditional(..) | Expr::Switch(..))
         && dependent_array_input(ctx, arg).is_some_and(|key|
-            matches!(key, Expr::Null) || recursive_factory(ctx, key).is_some())
+            matches!(key, Expr::Null) || factory_variable(ctx, key, FactoryPosition::BoxedInput).is_some())
         && recursive_array_branches(ctx, last, None)
     {
         return true;
