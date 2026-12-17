@@ -5756,3 +5756,27 @@ class Test {
     let errors = compare_diagnostics("callback-parent-conflict", &[("Test.java", source)], &[]);
     assert!(errors.contains("compiler.misc.inconvertible.types: java.lang.String, java.lang.Integer"), "{errors}");
 }
+
+#[test]
+fn implicit_lambda_parameter_checks_inferred_intersection_bounds() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Test {
+    static <T, U extends T, V extends U> V apply(T t, Function<V, U> fn) { return null; }
+    static <Y extends Number> CharSequence test(Y y) { return apply(y, x -> x); }
+}"#;
+    let list = source.replace("apply(y,", "apply(List.of(\"text\"),");
+    for (name, program, key) in [
+        ("variable", source, "compiler.err.type.var.may.not.be.followed.by.other.bounds"),
+        ("defaults", list.as_str(), "compiler.misc.incompatible.abstract.default"),
+    ] {
+        let w = common::Workspace::new(&format!("lambda-intersection-{name}"));
+        std::fs::write(w.0.join("Test.java"), program).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "Test.java"]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(key), "{output:?}");
+            assert!(!w.0.join("Test.class").exists());
+        }
+    }
+}

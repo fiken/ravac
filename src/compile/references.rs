@@ -1430,6 +1430,27 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
+        // An implicit parameter may acquire an intersection when the
+        // invocation target is incorporated. Check the inherited methods
+        // only after selection, never while probing another overload.
+        if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
+            for param in &params {
+                let Type::Intersection(bounds) = param else { continue; };
+                let raw = self.diagnostics.is_some();
+                let problem = if bounds.len() > 1 && matches!(bounds.first(), Some(Type::Variable(name, _))
+                    if !name.starts_with(crate::syntax::FRESH_VARIABLE))
+                {
+                    Some(crate::diagnostics::DeclarationError::BoundAfterVariable.message(raw))
+                } else {
+                    let package = self.class.name.rsplit_once('/').map_or("", |(p, _)| p);
+                    clashes::bound_conflict(lambda.offset, self.classes, bounds, package, raw)?
+                };
+                if let Some(message) = problem {
+                    self.attribution_error(lambda.offset, BodyError::MethodDeclaration(message));
+                    break;
+                }
+            }
+        }
         if sam.generic() && !self.raw_descriptor(&functional.descriptor, component)? {
             let message = |raw| {
                 self.generic_lambda_diagnostic(
