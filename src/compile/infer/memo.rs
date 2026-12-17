@@ -15,10 +15,10 @@ struct LiftStart {
 
 /// The variables, bounds and pending nodes one nested call added to a bound set.
 pub(in crate::compile) struct LiftRecord {
-    first: usize,
+    indices: std::ops::Range<usize>,
     method: usize,
     thrown: Box<[Type]>,
-    vars: Vec<SharedVar>,
+    vars: VarSuffix,
     deferred: Vec<DeferredRecord>,
     captured: Vec<CapturedCall>,
     result: Type,
@@ -307,10 +307,10 @@ impl<'e> Solver<'_, '_, 'e> {
         let captured = self.captured_calls.as_deref().unwrap_or_default();
         let closed = self.closed_lift(&held, start, Some(result), thrown);
         closed.then(|| LiftRecord {
-            first,
+            indices: first..self.vars.len(),
             method,
             thrown: thrown.into(),
-            vars: self.vars.iter_from(first).cloned().collect(),
+            vars: self.vars.suffix(first),
             deferred: self.deferred[start.deferred..]
                 .iter()
                 .map(|d| DeferredRecord {
@@ -342,9 +342,9 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn replay(&mut self, record: &LiftRecord) -> (Type, usize, Box<[Type]>) {
         let first = self.vars.len();
-        let shift = |i: usize| i + first - record.first;
-        let moved = first != record.first;
-        let own = record.first..record.first + record.vars.len();
+        let own = &record.indices;
+        let shift = |i: usize| i + first - own.start;
+        let moved = first != own.start;
         let map = |t: &Type| {
             let mut replace = |i: u32| own.contains(&(i as usize)).then(|| inference(shift(i as usize)));
             match t {
@@ -354,7 +354,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
         };
         let renumber = |i| if own.contains(&i) { shift(i) } else { i };
-        for var in &record.vars {
+        for var in record.vars.iter() {
             if !moved {
                 self.vars.push(var.clone());
             } else {

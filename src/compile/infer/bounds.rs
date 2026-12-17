@@ -322,7 +322,28 @@ pub(super) struct Vars {
     len: usize,
 }
 
+/// A lifted call owns a suffix of the solver's variables. Keep the first
+/// partial chunk separate so the record doesn't retain unrelated variables.
+pub(super) struct VarSuffix {
+    head: Box<[SharedVar]>,
+    tail: Box<[std::rc::Rc<Vec<SharedVar>>]>,
+}
+
+impl VarSuffix {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &SharedVar> {
+        self.head.iter().chain(self.tail.iter().flat_map(|c| c.iter()))
+    }
+}
+
 impl Vars {
+    pub(super) fn suffix(&self, first: usize) -> VarSuffix {
+        let end = first.next_multiple_of(CHUNK).min(self.len);
+        VarSuffix {
+            head: self.range(first..end).cloned().collect(),
+            tail: self.chunks[end.div_ceil(CHUNK)..].into(),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.len
     }
@@ -907,5 +928,23 @@ fn class_bounds_are_found_across_variable_chunks() {
         assert!(with_class.contains(&class));
         assert!(!with_class.contains(&object()));
         bounds.push(inference(i));
+    }
+}
+
+#[test]
+fn lifted_variable_suffix_preserves_order_and_isolation_across_chunks() {
+    let mut vars = Vars::default();
+    for n in 0..=CHUNK * 2 + 1 {
+        for start in 0..=n {
+            let saved = vars.suffix(start);
+            let mut branch = vars.clone();
+            branch.push(SharedVar::default());
+            for v in branch.iter_mut_from(start) {
+                v.name.clear();
+            }
+            let names: Vec<_> = saved.iter().map(|v| v.name.as_str()).collect();
+            assert_eq!(names, (start..n).map(|i| i.to_string()).collect::<Vec<_>>());
+        }
+        vars.push(Var { name: n.to_string(), ..Var::default() }.into());
     }
 }
