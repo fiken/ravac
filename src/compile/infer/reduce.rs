@@ -2,6 +2,8 @@
 
 use super::*;
 
+type NodeSignature = (Vec<Type>, Type);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LiftSite {
     BranchSibling,
@@ -675,7 +677,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // javac: a conditional or switch with a stuck functional result is one deferred node.
         if self.jls
             && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-            && !self.node_variables(ctx, arg, f, true).is_empty()
+            && !self.node_variables(ctx, arg, f, true, &mut None).is_empty()
         {
             self.defer(arg, f);
             return Some(None);
@@ -1039,15 +1041,19 @@ impl<'e> Solver<'_, '_, 'e> {
         stop: bool,
     ) -> Option<Vec<*const Expr>> {
         let mut failed = vec![];
+        // Each node keeps its formal type through reduction. Its descriptor
+        // is stable, but the unresolved variables in it change on every pass.
+        let mut signatures = Vec::new();
         loop {
             nodes.append(&mut self.deferred);
             if nodes.is_empty() {
                 return Some(failed);
             }
+            signatures.resize_with(nodes.len(), || None);
             // A ready node wins immediately. Only a fully stuck set needs the dependency graph.
             let mut stuck = Vec::new();
-            let ready = nodes.iter().position(|n| {
-                let inputs = self.node_variables(ctx, n.expr, &n.formal, true);
+            let ready = nodes.iter().zip(&mut signatures).position(|(n, sig)| {
+                let inputs = self.node_variables(ctx, n.expr, &n.formal, true, sig);
                 let ready = inputs.is_empty();
                 stuck.push(inputs);
                 ready
@@ -1055,13 +1061,15 @@ impl<'e> Solver<'_, '_, 'e> {
             let pick = ready.unwrap_or_else(|| {
                 let outputs: Vec<_> = nodes
                     .iter()
-                    .map(|n| self.node_variables(ctx, n.expr, &n.formal, false))
+                    .zip(&mut signatures)
+                    .map(|(n, sig)| self.node_variables(ctx, n.expr, &n.formal, false, sig))
                     .collect();
                 self.pick_stuck_node(&stuck, &outputs)
             });
             if !stuck[pick].is_empty() {
                 self.resolve_some(&stuck[pick], false)?;
             }
+            signatures.remove(pick);
             let node = nodes.remove(pick);
             let scopes = match node.scopes {
                 BranchScopes::Arms(_) => &node.scopes,
@@ -1167,6 +1175,7 @@ impl<'e> Solver<'_, '_, 'e> {
         expr: &Expr,
         formal: &Type,
         inputs: bool,
+        signature: &mut Option<NodeSignature>,
     ) -> Vec<usize> {
         let unresolved = |types: &[Type]| {
             let instantiated: Vec<_> = types.iter().map(|t| self.instantiate(t)).collect();
@@ -1174,8 +1183,8 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         match expr {
             Expr::Conditional(_, yes, no, _) => {
-                let mut all = self.node_variables(ctx, yes, formal, inputs);
-                for v in self.node_variables(ctx, no, formal, inputs) {
+                let mut all = self.node_variables(ctx, yes, formal, inputs, signature);
+                for v in self.node_variables(ctx, no, formal, inputs, signature) {
                     if !all.contains(&v) {
                         all.push(v);
                     }
@@ -1185,7 +1194,7 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::Switch(switch) => {
                 let mut all = vec![];
                 for r in specificity::switch_results(switch) {
-                    for v in self.node_variables(ctx, r, formal, inputs) {
+                    for v in self.node_variables(ctx, r, formal, inputs, signature) {
                         if !all.contains(&v) {
                             all.push(v);
                         }
@@ -1205,8 +1214,14 @@ impl<'e> Solver<'_, '_, 'e> {
                 vec![]
             };
         }
-        let Ok((_, params, result)) = ctx.functional_signature(formal) else {
-            return vec![];
+        let (params, result) = match signature {
+            Some(pair) => pair,
+            None => {
+                let Ok((_, params, result)) = ctx.functional_signature(formal) else {
+                    return vec![];
+                };
+                signature.insert((params, result))
+            }
         };
         let implicit = match expr {
             Expr::Lambda(lambda) => lambda.explicit_types.is_empty() && !lambda.params.is_empty(),
@@ -1214,7 +1229,7 @@ impl<'e> Solver<'_, '_, 'e> {
             _ => false,
         };
         let mut input = if implicit {
-            unresolved(&params)
+            unresolved(params)
         } else {
             vec![]
         };
@@ -1222,7 +1237,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // argument. Resolve those before checking returned callbacks.
         if (implicit && lambda_returns(expr, |r| matches!(r, Expr::MethodReference(..)))
             || lambda_returns(expr, implicit_lambda))
-            && let Ok((_, nested, _)) = ctx.functional_signature(&result)
+            && let Ok((_, nested, _)) = ctx.functional_signature(result)
         {
             for v in unresolved(&nested) {
                 if !input.contains(&v) {
@@ -1233,7 +1248,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if inputs {
             input
         } else {
-            let mut output = unresolved(std::slice::from_ref(&result));
+            let mut output = unresolved(std::slice::from_ref(result));
             output.retain(|v| !input.contains(v));
             output
         }
