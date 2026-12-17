@@ -14315,3 +14315,34 @@ class Main {
 }"#;
     assert_eq!(compare_program("recursive-diamond-frame", source), b"comparable\ncomparable\ncomparable\n");
 }
+
+#[test]
+fn diamond_callback_retains_recursive_intersection_for_overload_resolution() {
+    let source = r#"package demo;
+class Main {
+    interface Fn<T> { String apply(T t); }
+    static class Box<T extends Number & Comparable<? super T>> {
+        Box(Fn<? extends T> fn) { System.out.println(fn.apply(null)); }
+    }
+    static String select(Object o) { return "object"; }
+    static String select(Comparable<?> c) { return "comparable"; }
+    public static void main(String[] args) {
+        Box<?> direct = new Box<>(x -> select(x));
+        Box<?> block = new Box<>(x -> {
+            if (x != null) return "value";
+            return select(x);
+        });
+    }
+}"#;
+    assert_eq!(compare_program("recursive-lambda-overload", source), b"comparable\ncomparable\n");
+
+    let w = Workspace::new("recursive-lambda-ambiguity");
+    let ambiguous = source.replace("select(Object o)", "select(Number n)");
+    std::fs::write(w.0.join("Main.java"), ambiguous).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).arg("Main.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("ambiguous") && errors.contains("select"), "{errors}");
+    }
+}

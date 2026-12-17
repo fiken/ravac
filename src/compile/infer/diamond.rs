@@ -374,7 +374,28 @@ fn diamond_uncached(
                 .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
                 .map(|values| (values, solver.unchecked))
         };
-        let Some((values, solved_unchecked)) = contextual.or_else(standalone) else {
+        // A deferred lambda may need a fresh recursive input to resolve calls in
+        // its body. If its result contributes no inference constraints, instantiate
+        // the inputs first and let the normal constructor check type the body.
+        let fallback = || {
+            if !args.iter().any(implicit_lambda)
+                || !checked.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i))
+            {
+                return None;
+            }
+            for (arg, param) in args.iter().zip(&sig.params).filter(|(arg, _)| poly(arg)) {
+                if !implicit_lambda(arg) || !proper(&ctx.functional_signature(param).ok()?.2) {
+                    return None;
+                }
+            }
+            let mut attempt = checked.clone();
+            if let Some(target) = target {
+                attempt.compatible(&sig.result, target).ok()?;
+            }
+            attempt.solve_diamond(|known| defaults(index, known))
+                .map(|values| (values, attempt.unchecked))
+        };
+        let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback) else {
             if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
                 return Some(Err(message));
             }
