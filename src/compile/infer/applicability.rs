@@ -3248,18 +3248,7 @@ fn generic_result(method: &Method) -> bool {
 }
 
 pub(in crate::compile) fn generic_result_signature(signature: Option<&str>) -> bool {
-    let Some((formals, rest)) = signature.and_then(crate::signature::formals) else {
-        return false;
-    };
-    let result = rest.split_once(')').map_or("", |(_, r)| r);
-    let result = result.split('^').next().unwrap_or(result);
-    formals
-        .iter()
-        .any(|(name, _)| {
-            result.match_indices(&**name).any(|(i, _)| {
-                result[..i].ends_with('T') && result[i + name.len()..].starts_with(';')
-            })
-        })
+    signature.is_some_and(crate::signature::result_depends_on_formals)
 }
 
 /// JLS 15.12.2.2–.4 and 18.5.1: whether `method` is applicable to `args` in `phase`. An

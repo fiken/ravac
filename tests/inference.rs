@@ -15450,3 +15450,19 @@ class Main {{
         b"integer\nnumber\n"
     );
 }
+
+#[test]
+fn repeated_t_in_a_type_parameter_does_not_hide_a_poly_invocation() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static <TT extends Comparable<TT>> TT value() { return null; }
+    static <TT> TT get(Supplier<TT> f) { return f.get(); }
+    static String pick(Object x) { return "object"; }
+    static String pick(Comparable<?> x) { return "comparable"; }
+    public static void main(String[] args) {
+        System.out.println(pick(get(() -> value())));
+    }
+}"#;
+    assert_eq!(compare_program("repeated-t-poly", source), b"comparable\n");
+}
