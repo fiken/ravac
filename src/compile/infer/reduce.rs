@@ -1178,6 +1178,16 @@ impl<'e> Solver<'_, '_, 'e> {
         signature: &mut Option<NodeSignature>,
     ) -> Vec<usize> {
         let unresolved = |types: &[Type]| {
+            // A direct variable disappears on instantiation exactly when
+            // it has a proper equality bound. Avoid cloning its replacement.
+            if let [Type::Inference(i)] = types {
+                let i = *i as usize;
+                return if self.vars.get(i).is_some_and(|v| v.eq.iter().any(proper)) {
+                    vec![]
+                } else {
+                    vec![i]
+                };
+            }
             let instantiated: Vec<_> = types.iter().map(|t| self.instantiate(t)).collect();
             input_variables(&instantiated)
         };
