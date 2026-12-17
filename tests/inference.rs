@@ -15390,3 +15390,25 @@ class Main {
         b"integer\ninteger\ninteger\n"
     );
 }
+
+#[test]
+fn unchecked_callback_results_at_any_varargs_position_erase_the_result() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Box<T>(T value) {}
+    static Box raw(Object x) { return new Box<>(x); }
+    static String pick(Box<Integer> x) { return "integer"; }
+    static String pick(Object x) { return "object"; }
+    static <T> Box<T> several(Function<Object, Box<? extends T>>... fs) { return null; }
+    public static void main(String[] args) {
+        Box<Integer> a = several(x -> { return raw(x); });
+        System.out.println(pick(several(x -> null, Main::raw)));
+        System.out.println(pick(several(Main::raw, x -> null)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("callback-varargs-overload", source),
+        b"integer\ninteger\n"
+    );
+}

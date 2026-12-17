@@ -4204,6 +4204,7 @@ pub(in crate::compile) fn unchecked_callback_result(
     args: &[Expr],
     actual: &[Type],
 ) -> bool {
+    let mut signature = None;
     args.iter().zip(actual).enumerate().any(|(index, (arg, ty))| {
         if !matches!(arg, Expr::MethodReference(..) | Expr::Lambda(..))
             || !ctx.functional_signature(ty).is_ok_and(|(_, _, result)| {
@@ -4212,11 +4213,15 @@ pub(in crate::compile) fn unchecked_callback_result(
         {
             return false;
         }
-        let mut solver = Solver::new(ctx.classes);
-        let Some(mt) = solver.method_type(method.owner, receiver, method) else { return false };
-        mt.params.get(index).is_some_and(|formal| {
-            solver.ready_unchecked_callback(ctx, arg, formal)
-        })
+        let Some((solver, params)) = signature.get_or_insert_with(|| {
+            let mut solver = Solver::new(ctx.classes);
+            let mut mt = solver.method_type(method.owner, receiver, method)?;
+            if method.flags & VARARGS != 0 {
+                calls::expand_varargs(&mut mt.params, args.len())?;
+            }
+            Some((solver, mt.params))
+        }) else { return false };
+        params.get(index).is_some_and(|formal| solver.ready_unchecked_callback(ctx, arg, formal))
     })
 }
 
