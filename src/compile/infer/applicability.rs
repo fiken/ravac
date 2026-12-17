@@ -71,15 +71,23 @@ impl Solver<'_, '_, '_> {
     // In pick(A<? super T>, X) with X extends T, typing pick(a, id(null))
     // can give id(null) the very capture that constrains T. Keep it as the
     // lower bound of X. Widening it to its upper bound loses that identity.
-    fn sibling_capture(&self, capture: &Type, var: usize, actual: &[Type], params: &[Type]) -> bool {
+    fn sibling_capture(
+        &self, capture: &Type, var: usize, actual: &[Type], params: &[Type],
+        source: Option<(&Context<'_, '_>, &Expr)>,
+    ) -> bool {
         actual.iter().zip(params).any(|(arg, param)| {
             let (Type::Parameterized(n, args), Type::Parameterized(m, bounds)) = (arg, param) else {
                 return false;
             };
             n == m && args.iter().zip(bounds).any(|(arg, bound)| {
-                // An invariant argument such as Function<S, R> can pin R
-                // directly to the capture returned by the lambda.
-                if arg == capture && ivar(bound) == Some(var) { return true; }
+                // Function<S, R> can pin R to a capture that also targets
+                // id(null). A standalone value still contributes its upper
+                // bound, even if its type is the same capture.
+                if arg == capture && ivar(bound) == Some(var) {
+                    return source.is_some_and(|(ctx, expr)| {
+                        factory_variable(ctx, expr, FactoryPosition::BoxedInput).is_some()
+                    });
+                }
                 let Type::Super(t) = bound else { return false };
                 let Some(parent) = ivar(t) else { return false };
                 // A saved branch can have the inferred type ? super CAP,
@@ -802,7 +810,7 @@ fn invocation(
     let mut applicable = None;
     if actual.len() == params.len() {
         let mut attempt = solver.clone();
-        if actual.iter().zip(&params).all(|(a, p)| {
+        if actual.iter().zip(&params).enumerate().all(|(i, (a, p))| {
             // The typed argument of low(x) may be a fresh Y whose upper
             // bound is already an array. Use its component for T[] only
             // when no other argument still depends on a fresh variable.
@@ -838,7 +846,9 @@ fn invocation(
                 attempt.argument_compatible(&upper, p).is_ok()
             } else if matches!(a, Type::Capture(_))
                 && let Some(var) = ivar(p)
-                && solver.sibling_capture(a, var, actual, &params)
+                && solver.sibling_capture(a, var, actual, &params, sources.and_then(|(ctx, args)| {
+                    args.get(i).map(|expr| (ctx, expr))
+                }))
             {
                 attempt.compatible(a, p).is_ok()
             } else {

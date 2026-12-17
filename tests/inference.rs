@@ -13943,3 +13943,22 @@ class Main {
 }"#;
     assert_eq!(compare_program("recursive-stream-capture", source), b"true\ntrue\ntrue\ntrue\n");
 }
+
+#[test]
+fn captured_lambda_argument_keeps_its_upper_bound_for_ordinary_parameters() {
+    let workspace = Workspace::new("captured-lambda-argument");
+    let source = workspace.0.join("Example.java");
+    std::fs::write(&source, r#"import java.util.List;
+import java.util.function.BiConsumer;
+class Example {
+    static <E> void put(List<E> list, E e) { list.add(e); }
+    static <E> void each(List<E> list, BiConsumer<List<E>, E> f) {}
+    void test(List<? extends List<?>> items) {
+        each(items, (list, e) -> put(list, e));
+    }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+    }
+}
