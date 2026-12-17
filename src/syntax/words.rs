@@ -136,6 +136,7 @@ impl<'a> Words<'a> {
                         }
                         false
                     }
+                    b')' => grouped_qualifier(words, i),
                     b'@' | b'_' | b'&' => true,
                     _ => false,
                 },
@@ -187,6 +188,27 @@ impl<'a> Words<'a> {
         // SAFETY: same as in `new`.
         SPARE.set(unsafe { std::mem::transmute::<Vec<Word<'a>>, Vec<Word<'static>>>(list) });
     }
+}
+
+/// A grouped name used as a qualifier needs its opening position during declaration
+/// checks. Catch ordinary names here so a single `(value).method()` need not restart
+/// the whole build. More complex field accesses can still use the eager retry.
+pub fn grouped_qualifier(words: &[Word<'_>], close: usize) -> bool {
+    if !matches!(words.get(close + 1), Some((_, "." | "::"))) {
+        return false;
+    }
+    let mut end = close;
+    while end > 0 && words[end - 1].1 == ")" {
+        end -= 1;
+    }
+    while end >= 2 && super::identifier(words[end - 1].1) {
+        match words[end - 2].1 {
+            "(" => return end == 2 || !super::identifier(words[end - 3].1),
+            "." => end -= 2,
+            _ => break,
+        }
+    }
+    false
 }
 
 /// `new T(…) {` starts an anonymous class. An array initializer `new T[] {` does not. A token list

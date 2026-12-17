@@ -246,6 +246,21 @@ fn deferred_bodies_compile_like_eager_parsing() {
 }
 
 #[test]
+fn grouped_name_qualifiers_do_not_restart_deferred_builds() {
+    let (build, stats) = run(
+        "deferred_qualifiers",
+        r#"class Extra {
+            String text;
+            int size(String value) { return (value).length(); }
+            Runnable printer(Extra e) { return ((e.text))::trim; }
+        }"#,
+    );
+    assert_eq!(build.code, Some(0));
+    assert!(deferred_count(&stats) > 10, "{stats}");
+    assert!(!stats.contains("restarted"), "{stats}");
+}
+
+#[test]
 fn syntax_error_in_deferred_body_reports_like_eager_parsing() {
     let (build, stats) = run(
         "deferred_syntax",
