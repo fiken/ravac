@@ -12808,3 +12808,41 @@ class Main {
         b"[Ldemo.Main$Base;\n[Ldemo.Main$Base;\n[Ldemo.Main$Child;\n"
     );
 }
+
+#[test]
+fn interface_bounded_varargs_reify_the_shared_component_before_array_stores() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    static class Base {}
+    static class Parent extends Base implements Serializable {}
+    static final class Item extends Parent implements Cloneable {}
+    static <X extends Item> X item() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    @SafeVarargs static <T extends Serializable> T[] serial(T... values) { return values; }
+    @SafeVarargs static <T extends Cloneable> T[] cloneable(T... values) { return values; }
+    static <T> T[] replace(T[] first, T[] other) {
+        first[0] = other[0];
+        return first;
+    }
+    public static void main(String[] args) {
+        Object a = replace(serial(item()), array(new Base()));
+        Object b = replace(cloneable(item()), array(new Base()));
+        Object c = replace(array(item()), array(new Base()));
+        Object d = replace(serial(item()), array(new Parent()));
+        Object e = replace(serial(item()), array((Object) new Parent()));
+        Object[] f = serial(item());
+        f[0] = "text";
+        for (Object row : new Object[] {a, b, c, d, e, f}) {
+            System.out.println(row.getClass().getName());
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-interface-array-stores", source),
+        concat!(
+            "[Ldemo.Main$Base;\n[Ldemo.Main$Base;\n[Ldemo.Main$Base;\n",
+            "[Ldemo.Main$Parent;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n"
+        ).as_bytes()
+    );
+}

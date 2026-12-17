@@ -584,7 +584,11 @@ impl<'e> Solver<'_, '_, 'e> {
                     // A nullary factory with a plain class bound contributes
                     // an element. Inherited generic bounds such as Comparable<X>
                     // still need joint inference with the other components.
-                    || applicability::plain_array_factory(ctx, arg)
+                    // For an interface bound, a sibling that is still open
+                    // or already widened to Object needs joint inference.
+                    || applicability::plain_array_factory(ctx, arg,
+                        v.lower.iter().all(|t| !is_object(t) && (proper(t)
+                            || ivar(t).is_some_and(|j| self.vars[j].lower.iter().any(proper)))))
             } else {
                 false
             };
