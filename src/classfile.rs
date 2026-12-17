@@ -218,12 +218,32 @@ struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, Option<usize>)>,
     stack: Option<Held>,
+    /// Top first so an enclosing expression can add operands at the end.
     held: Vec<Held>,
+    held_allocations: bool,
     /// At an entry point, which has a frame without a jump to it.
     entry: bool,
 }
 
 impl Frame {
+    fn new(locals: Vec<Type>, held: &[Held]) -> Self {
+        let mut frame = Self {
+            locals,
+            uninitialized: vec![],
+            stack: None,
+            held: Vec::new(),
+            held_allocations: false,
+            entry: false,
+        };
+        frame.hold_below(held);
+        frame
+    }
+
+    fn hold_below(&mut self, items: &[Held]) {
+        self.held_allocations |= items.iter().any(|item| matches!(item, Held::Uninitialized(_)));
+        self.held.extend(items.iter().rev().cloned());
+    }
+
     fn relocate(&mut self, offsets: impl Fn(usize) -> usize) {
         for alloc in self
             .uninitialized
@@ -232,9 +252,16 @@ impl Frame {
         {
             *alloc = offsets(*alloc);
         }
-        for item in self.held.iter_mut().chain(&mut self.stack) {
-            if let Held::Uninitialized(at) = item {
-                *at = offsets(*at);
+        if let Some(Held::Uninitialized(at)) = &mut self.stack {
+            *at = offsets(*at);
+        }
+        // Most frames only hold initialized values. Scanning every operand
+        // at each enclosing append costs cubic time for nested branches.
+        if self.held_allocations {
+            for item in &mut self.held {
+                if let Held::Uninitialized(at) = item {
+                    *at = offsets(*at);
+                }
             }
         }
     }
@@ -420,7 +447,7 @@ impl Code {
             frame.relocate(|at| at + base);
             // Exception dispatch clears the operand stack.
             if !self.held.is_empty() && !expression.attached && !entries.contains(&pc) {
-                frame.held.splice(0..0, self.held.iter().cloned());
+                frame.hold_below(&self.held);
             }
             (base + pc, frame)
         });
@@ -436,7 +463,7 @@ impl Code {
         for (pc, mut frame) in expression.wide_frames {
             frame.relocate(|at| at + base);
             if !expression.attached {
-                frame.held.splice(0..0, self.held.iter().cloned());
+                frame.hold_below(&self.held);
             }
             self.wide_frames.insert(base + pc, frame);
         }
@@ -1089,13 +1116,7 @@ impl Code {
     pub fn fall_through(&mut self, locals: Vec<Type>, parameters: usize) {
         debug_assert_eq!(self.depth, 0);
         self.parameters = parameters;
-        let frame = Frame {
-            locals,
-            uninitialized: vec![],
-            stack: None,
-            held: self.held.clone(),
-            entry: false,
-        };
+        let frame = Frame::new(locals, &self.held);
         self.wide_frames.insert(self.position(), frame);
     }
     pub fn alive(&self) -> bool {
@@ -1177,13 +1198,7 @@ impl Code {
         self.frames
             .entry(pos)
             .and_modify(|frame| merge_frame_locals(&mut frame.locals, &locals))
-            .or_insert(Frame {
-                locals,
-                uninitialized: vec![],
-                stack: None,
-                held: self.held.clone(),
-                entry: false,
-            })
+            .or_insert_with(|| Frame::new(locals, &self.held))
     }
     /// The frames after `start` that have the local at `slot`, with its index in each.
     fn frames_with(
@@ -1297,6 +1312,7 @@ impl Code {
         let entry = self.position();
         let frame = self.frame(locals);
         frame.held.clear();
+        frame.held_allocations = false;
         frame.stack = Some(Held::Value(Type::Object(common.to_owned().into())));
         let site = self.try_site;
         self.handlers
@@ -1450,7 +1466,7 @@ impl Code {
                     verification_type(&mut table, &ty, pool)?;
                 }
                 count(&mut table, held.len() + usize::from(stack.is_some()))?;
-                for item in held.into_iter().chain(stack) {
+                for item in held.into_iter().rev().chain(stack) {
                     match item {
                         Held::Value(ty) => verification_type(&mut table, &ty, pool)?,
                         Held::Class(class) => {

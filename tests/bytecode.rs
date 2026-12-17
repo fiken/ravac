@@ -2329,3 +2329,30 @@ public class Main {
 }"#.replace("EXPRESSION", &expression);
     assert_eq!(compare_program("nested-branch-frames", &source), b"ok\n");
 }
+
+#[test]
+fn nested_constructor_frames_preserve_allocation_offsets_and_operand_order() {
+    let source = r#"package demo;
+class Main {
+    final String value;
+    Main(long id, String label, double d, Main child) {
+        value = id + label + d + (child == null ? "" : "/" + child.value);
+    }
+    static String test(boolean b, int i) {
+        return new Main(1L, "a", 2.5, b
+            ? new Main(3L, "b", 4.5, i == 0 ? null
+                : new Main(5L, "c", i == 1 ? 6.5 : 7.5, null))
+            : null).value;
+    }
+    public static void main(String[] args) {
+        System.out.println(test(false, 0));
+        System.out.println(test(true, 0));
+        System.out.println(test(true, 1));
+        System.out.println(test(true, 2));
+    }
+}"#;
+    assert_eq!(
+        compare_program("nested-constructor-frames", source),
+        b"1a2.5\n1a2.5/3b4.5\n1a2.5/3b4.5/5c6.5\n1a2.5/3b4.5/5c7.5\n"
+    );
+}
