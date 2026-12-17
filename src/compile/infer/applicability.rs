@@ -5754,16 +5754,19 @@ pub(super) fn argument_target_uncached(
     // A previous branch can already have been converted to the formal.
     // An unchecked reference result does not erase the enclosing call.
     let unchecked_input = solver.unchecked || (index > 0 && ctx.unchecked_argument);
-    // Before applying the return target, check whether a nullary callback
+    // Before applying the return target, check whether a callback
     // requires an unchecked conversion. Resolving an earlier callback can
     // otherwise make the later descriptor proper and hide that conversion.
-    // Parameter types can themselves depend on the target and affect lookup.
+    // An exact reference already identifies its method. Other callbacks
+    // need proper input types because the target may affect overload lookup.
     let unchecked_callback = || varargs && poly(arg) && args.iter().enumerate().any(|(k, value)| {
         if !poly(value) {
             return false;
         }
         let Some(param) = param_for(index + k) else { return false };
-        if !ctx.functional_signature(&param).is_ok_and(|(_, inputs, _)| inputs.is_empty()) {
+        if !matches!(value, Expr::MethodReference(base, name, ..) if ctx.exact_reference(base, name))
+            && !ctx.functional_signature(&param).is_ok_and(|(_, inputs, _)| inputs.iter().all(proper))
+        {
             return false;
         }
         let mut check = solver.clone();

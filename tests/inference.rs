@@ -15242,3 +15242,34 @@ class Main {
 }"#;
     assert_eq!(compare_program("lower-bound-branch-array", source), b"Integer\nInteger\n");
 }
+
+#[test]
+fn unchecked_callback_inputs_respect_target_dependent_overload_lookup() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> empty(Object x) { return null; }
+    static Box direct(Object x) { return new Box<>(1); }
+    static Box raw(Object x) { return direct(x); }
+    static Box<Integer> raw(Integer x) { return new Box<>(x); }
+    static <T> Box<T> exact(Function<T, Box<T>> f, Function<T, Box<T>> g, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    static <T> Box<T> fixed(Function<Object, Box<T>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    public static void main(String[] args) {
+        Box<Integer> a = exact(Main::empty, Main::direct);
+        Box<Integer> b = exact(Main::empty, Main::raw);
+        Box<Integer> c = fixed(Main::raw);
+        Box<Integer> d = fixed(x -> raw(x));
+    }
+}"#;
+    assert_eq!(
+        compare_program("unchecked-callback-inputs", source),
+        b"Object\nInteger\nObject\nObject\n"
+    );
+}
