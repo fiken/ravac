@@ -16,6 +16,32 @@ impl<'e> Solver<'_, '_, 'e> {
             .is_ok_and(|(_, inputs, _)| inputs.iter().all(|p| proper(&self.instantiate(p))))
     }
 
+    // A nested lambda with proper parameter types can contribute its return
+    // constraints before the enclosing invocation fixes its result. Only
+    // lambdas waiting for input inference must see the eager instantiation.
+    pub(super) fn reduce_ready_callbacks(&mut self, ctx: &Context<'_, '_>, first: usize) {
+        let mut pending = std::mem::take(&mut self.deferred);
+        // Earlier arguments belong to the caller. Their positions are used
+        // to associate deferred constraints with the corresponding invocation.
+        let mut nested = pending.split_off(first);
+        nested.retain(|node| {
+            if !implicit_lambda(node.expr) || !self.proper_callback_inputs(ctx, &node.formal) {
+                return true;
+            }
+            let mut trial = self.clone();
+            if node.scopes.with_scope(ctx, node.expr, |ctx| {
+                trial.functional(ctx, node.expr, &node.formal)
+            }).is_none() {
+                return true;
+            }
+            *self = trial;
+            false
+        });
+        pending.append(&mut nested);
+        pending.append(&mut self.deferred);
+        self.deferred = pending;
+    }
+
     pub(super) fn deferred_callback_branch(&self, ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
         functional_branch(arg)
             && ctx.deferred_result(arg)

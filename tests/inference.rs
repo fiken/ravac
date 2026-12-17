@@ -12983,3 +12983,23 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn lifted_conditional_and_lambda_results_preserve_earlier_varargs_constraints() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <T> T choose(T a, T b) { return b; }
+    static <T> T output(Function<String, T> f) { return f.apply("ready"); }
+    static <T> T[] pack(T... args) { return args; }
+    static <T> String show(T... args) {
+        return args.getClass().getComponentType().getName();
+    }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(show(choose(flag ? 1 : "a", output(s -> new Object())), 1));
+        System.out.println(show(pack(output(s -> s.length()), choose(flag ? 1 : "a", output(s -> new Object())))));
+    }
+}"#;
+    assert_eq!(compare_program("lifted-lambda-varargs", source), b"java.lang.Object\njava.lang.Object\n");
+}
