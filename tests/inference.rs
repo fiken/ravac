@@ -15486,3 +15486,22 @@ public class Main {
     }
     assert_eq!(compare_program("nested-covariant", &source), b"25\n24.5\n");
 }
+
+#[test]
+fn nested_calls_mix_deferred_lambdas_and_exact_references() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import static java.util.Objects.requireNonNullElseGet;
+public class Main {
+    static <T> T apply(T x, Function<T,T> f) { return f.apply(x); }
+    static String pick(String s) { return s; }
+    static String pick(Object o) { return "object"; }
+    public static void main(String[] args) {
+        String s = null;
+        System.out.println(pick(apply(CHAIN, String::trim)));
+        System.out.println(pick(apply(apply("ok", x -> x), (String x) -> x + "!")));
+    }
+}"#;
+    let nested = format!("{}s{}", "requireNonNullElseGet(".repeat(20), ", () -> \" ok \")".repeat(20));
+    assert_eq!(compare_program("nested-deferred", &source.replace("CHAIN", &nested)), b"ok\nok!\n");
+}

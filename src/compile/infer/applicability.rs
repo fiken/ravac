@@ -4284,11 +4284,26 @@ fn stuck_argument(arg: &Expr) -> bool {
 
 /// Whether every functional argument of the nested call `arg` waits for its parameter types.
 pub(in crate::compile) fn implicit_stuck_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
-    match arg {
-        Expr::Call(_, _, inner, None, _) => {
-            let mut stuck = inner.iter().filter(|a| stuck_argument(a)).peekable();
-            stuck.peek().is_some() && stuck.all(|a| implicit_stuck_argument(ctx, a))
+    // Keep absence distinct from a pertinent functional argument. Searching
+    // each suffix for a lambda before recursing makes a chain quadratic.
+    fn nested(ctx: &Context<'_, '_>, args: &[Expr]) -> Option<bool> {
+        let mut result = None;
+        for arg in args {
+            let implicit = match arg {
+                Expr::Call(_, _, inner, None, _) => nested(ctx, inner),
+                _ if functional_result(arg) => Some(!pertinent_result(ctx, arg)),
+                _ => None,
+            };
+            match implicit {
+                Some(false) => return Some(false),
+                Some(true) => result = Some(true),
+                None => {}
+            }
         }
+        result
+    }
+    match arg {
+        Expr::Call(_, _, inner, None, _) => nested(ctx, inner) == Some(true),
         _ => !pertinent_result(ctx, arg),
     }
 }
