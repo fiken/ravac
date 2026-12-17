@@ -707,7 +707,14 @@ impl<'e> Solver<'_, '_, 'e> {
             }
         }
         let actual = ctx.evidence(arg)?;
-        self.standalone_argument(ctx, arg, actual, f)?;
+        // A lambda or branch result contributes its own type as a
+        // lower bound. Widening CAP to BaseStream<T, CAP> as for an
+        // invocation argument loses CAP <: BaseStream<T, CAP>.
+        if site == LiftSite::Result && matches!(actual, Type::Capture(_)) {
+            self.compatible(&actual, f).ok()?;
+        } else {
+            self.standalone_argument(ctx, arg, actual, f)?;
+        }
         Some(None)
     }
 

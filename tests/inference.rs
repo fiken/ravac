@@ -13916,3 +13916,27 @@ class Bad {
         assert_eq!(output.status.code(), Some(1));
     }
 }
+
+#[test]
+fn identity_lambda_preserves_a_recursive_stream_capture() {
+    let source = r#"package demo;
+import java.util.function.Function;
+import java.util.stream.*;
+class Main {
+    record Data<T,S extends BaseStream<T,S>>(S value) {}
+    record Builder<T,S extends BaseStream<T,S>>(S value) {
+        <U,R extends BaseStream<U,R>> R stream(Function<S,R> f) { return f.apply(value); }
+    }
+    static <T,S extends BaseStream<T,S>> Builder<T,S> with(Data<T,S> d) {
+        return new Builder<>(d.value());
+    }
+    static <T> void test(Data<T,?> data) {
+        System.out.println(with(data).stream(s -> s) == data.value());
+    }
+    public static void main(String[] args) {
+        test(new Data<>(Stream.of("x")));
+        test(new Data<>(IntStream.of(42)));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-stream-capture", source), b"true\ntrue\n");
+}
