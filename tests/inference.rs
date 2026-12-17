@@ -14346,3 +14346,33 @@ class Main {
         assert!(errors.contains("ambiguous") && errors.contains("select"), "{errors}");
     }
 }
+
+// Guava's MapMakerInternalMapTest.makeMap forwards a generic factory result.
+#[test]
+fn factory_wildcards_use_dependent_declaration_bounds_in_return_context() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class Pair<A,B extends List<A>> {}
+    static <T> Pair<T,?> pair() { return new Pair<T,ArrayList<T>>(); }
+    static <K> Pair<K,? extends List<K>> forward() { return pair(); }
+
+    interface Entry<K,E extends Entry<K,E>> {}
+    static class Segment<K,E extends Entry<K,E>,S extends Segment<K,E,S>> {}
+    static class Table<K,E extends Entry<K,E>,S extends Segment<K,E,S>> {
+        static <K> Table<K,? extends Entry<K,?>,?> create() { return null; }
+    }
+    static <K> Table<K,? extends Entry<K,?>,? extends Segment<K,?,?>> make() {
+        return Table.create();
+    }
+    static class Triple<A,B,C> {}
+    static <T> Triple<T,?,? super T> triple(T value) { return null; }
+    static void keepLowerBound(boolean flag) {
+        Triple<Object,? extends Object,? super Integer> t = flag ? triple("x") : null;
+    }
+    public static void main(String[] args) {
+        System.out.println(forward() != null && make() == null);
+    }
+}"#;
+    assert_eq!(compare_program("dependent-wildcard-factory", source), b"true\n");
+}

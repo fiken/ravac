@@ -473,6 +473,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return self.subtype(r, &b).map_err(|_| ReturnError::Incompatible);
             }
         }
+        // In Pair<A, B extends List<A>>, the result Pair<T, ?> carries
+        // B's declared upper bound. Reduce it against ? extends List<K>
+        // before solving T. Leave the other arguments unchanged.
+        if let (Type::Parameterized(owner, args), Type::Parameterized(name, to)) = (r, t)
+            && owner == name
+            && args.iter().zip(to).any(|(a, b)| matches!((a, b), (Type::Wildcard, Type::Extends(_))))
+        {
+            let origin = site.map(CaptureSite::of).unwrap_or_else(|| CaptureSite::of(r));
+            let captured = types::capture_at(self.classes, r.clone(), origin);
+            let mut projected = args.clone();
+            for ((arg, want), cap) in projected.iter_mut().zip(to).zip(captured.direct_arguments()) {
+                if matches!(&*arg, Type::Wildcard) && matches!(want, Type::Extends(_))
+                    && let Type::Capture(c) = cap
+                {
+                    *arg = Type::Extends(Box::new(c.upper.clone()));
+                }
+            }
+            return self.compatible(&Type::Parameterized(owner.clone(), projected), t)
+                .map_err(|_| ReturnError::Incompatible);
+        }
         self.compatible(r, t).map_err(|_| ReturnError::Incompatible)
     }
 
