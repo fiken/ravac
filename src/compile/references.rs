@@ -3518,9 +3518,21 @@ impl<'a> Context<'a, '_> {
         match specificity::simple_fallthrough(statements) {
             Some(true) => Some(ValueBlock::FallsThrough),
             Some(false) => Some(ValueBlock::Compatible),
-            None => self
-                .lambda_returns(lambda, params, sam, probes::ReturnMode::Shape)
-                .map(|r| r.block),
+            None => {
+                // A shape probe only needs control flow. Nested calls in its scratch
+                // body have their own solvers and cannot use the caller's variables.
+                let inputs;
+                let params = if params.iter().all(infer::proper) {
+                    params
+                } else {
+                    inputs = params.iter().map(|t| {
+                        crate::syntax::map_inference(t, &mut |_| Some(Type::Object("java/lang/Object".into())))
+                    }).collect::<Vec<_>>();
+                    &inputs
+                };
+                self.lambda_returns(lambda, params, sam, probes::ReturnMode::Shape)
+                    .map(|r| r.block)
+            }
         }
     }
 

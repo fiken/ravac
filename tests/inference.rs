@@ -14256,3 +14256,30 @@ class Main {
 }"#;
     assert_eq!(compare_program("repeated-diamond-capture", source), b"pair\nsingle\n1\npair\nsingle\n1\n");
 }
+
+#[test]
+fn diamond_lambda_shape_keeps_outer_inference_variables_out_of_nested_calls() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main<T> {
+    final Function<T,String> callback;
+    Main(Function<T,String> callback) { this.callback = callback; }
+    static void log(Throwable t) { System.out.println("throwable"); }
+    static void log(Object... args) { System.out.println("varargs"); }
+    public static void main(String[] args) {
+        Main<String> strings = new Main<>(x -> {
+            log(x);
+            for (String s : args) System.out.println(s);
+            return x;
+        });
+        Main<Exception> errors = new Main<>(x -> {
+            log(x);
+            for (String s : args) System.out.println(s);
+            return x.getMessage();
+        });
+        System.out.println(strings.callback.apply("value"));
+        System.out.println(errors.callback.apply(new Exception("error")));
+    }
+}"#;
+    assert_eq!(compare_program("diamond-lambda-shape", source), b"varargs\nvalue\nthrowable\nerror\n");
+}
