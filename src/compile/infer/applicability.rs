@@ -4769,6 +4769,26 @@ pub(super) fn argument_target_uncached(
     {
         return Some(bound.clone());
     }
+    // An empty varargs array from a recursive factory can acquire a
+    // fresh component. Apply the wildcard bound before a branch in the
+    // next argument needs the array in its stack map. Waiting for the
+    // common type can leave Object[] on the stack where C[] is required.
+    if !varargs && total == 2 && param_for(0) == param_for(1)
+        && ivar(&f).is_some_and(|i| solver.vars[i].upper.iter().all(is_object))
+        && result_type.direct_arguments() == std::slice::from_ref(&f)
+        && let Some(t) = method.inference_target.as_ref().or(target)
+        && t.declared_name() == result_type.declared_name()
+        && let [Type::Extends(bound)] = t.direct_arguments()
+        && matches!(bound.as_ref(), Type::Array(c, _) if matches!(c.as_ref(), Type::Object(_)) && !is_object(c))
+        && match prefix {
+            [] => dependent_array_input(ctx, arg).and_then(|key| recursive_factory(ctx, key)).is_some(),
+            [Type::Array(element, _)] => matches!(element.as_ref(), Type::Intersection(..)) && element.variable_first(),
+            _ => false,
+        }
+        && shared_array_key(ctx, args.last()?).is_some_and(Expr::branches)
+    {
+        return Some((**bound).clone());
+    }
     // A sibling may supply a narrower array than the upper bound
     // of List<? extends Number[]>. Attribute the factory against the
     // bound only when no other parameter can constrain T by equality.

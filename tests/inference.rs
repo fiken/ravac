@@ -13401,3 +13401,34 @@ class Main {
 }"#;
     assert_eq!(compare_program("forwarded-array-components", source), b"0\n0\n");
 }
+
+#[test]
+fn bounded_array_arguments_agree_with_frames_inside_the_second_argument() {
+    let source = r#"package demo;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <T extends Number & Comparable<T>> T n() { return null; }
+    static <T> T id(T value) { return value; }
+    record Box<T>(Object a,Object b) {}
+    static <T> Box<T> join(T a,T b) { return new Box<>(a,b); }
+    static void test(boolean flag) {
+        Box<? extends Number[]> v = join(arr(n()), id(arr(flag ? 1 : "x")));
+        System.out.println(v.a().getClass() == Number[].class && v.b().getClass() == Number[].class);
+        try {
+            Box<? extends Runnable[]> w = join(arr(n()), arr(flag ? 1 : (Number)2));
+            System.out.println(w);
+        } catch (ClassCastException expected) {
+            System.out.println("cast");
+        }
+        Box<? extends Runnable[]> u = join(arr(1), arr(flag ? 1 : 2));
+        System.out.println(u.a().getClass() == Integer[].class && u.b().getClass() == Integer[].class);
+        Box<? extends Runnable[]> z = join(id(arr(n())), arr(n()));
+        System.out.println(z.a() != null && z.b() != null);
+    }
+    public static void main(String[] args) { test(true); test(false); }
+}"#;
+    assert_eq!(
+        compare_program("array-bound-argument-frames", source),
+        b"true\ncast\ntrue\ntrue\ntrue\ncast\ntrue\ntrue\n"
+    );
+}
