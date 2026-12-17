@@ -567,7 +567,7 @@ impl Context<'_, '_> {
                 Expr::Null
                     if self.classes.concat_mode == ConcatMode::IndyWithConstants
                         && terms.peek().is_some_and(|(next, _)| {
-                            self.type_probe(&mut Pool::default()).expr(next).ok()
+                            self.probe_value_type(next)
                                 == Some(Type::Object(STRING.into()))
                         }) =>
                 {
@@ -581,7 +581,7 @@ impl Context<'_, '_> {
                         if self.classes.concat_mode == ConcatMode::IndyWithConstants
                             && terms.peek().is_some_and(|(next, _)| {
                                 matches!(next, Expr::String(_))
-                                    || self.type_probe(&mut Pool::default()).expr(next).ok()
+                                    || self.probe_value_type(next)
                                         == Some(Type::Object(STRING.into()))
                             }) =>
                     {
@@ -616,7 +616,7 @@ impl Context<'_, '_> {
             let concat = ty == string
                 || matches!(next, Expr::String(_))
                 || ty.reference()
-                    && self.type_probe(&mut Pool::default()).expr(next).ok()
+                    && self.probe_value_type(next)
                         == Some(string.clone());
             if concat {
                 ty = self.concat_read(first, ty)?;
@@ -663,9 +663,9 @@ impl Context<'_, '_> {
             Expr::String(_) => true,
             Expr::Binary(left, BinaryOp::Add, right, _) if self.constant(expr)?.is_none() => {
                 self.concatenates(left)?
-                    || self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string)
+                    || self.probe_value_type(right) == Some(string)
             }
-            _ => self.type_probe(&mut Pool::default()).expr(expr).ok() == Some(string),
+            _ => self.probe_value_type(expr) == Some(string),
         })
     }
 
@@ -706,7 +706,7 @@ impl Context<'_, '_> {
         if !self.speculative()
             && let Expr::Binary(left, BinaryOp::Add, right, inner) = expr
             && self.constant(expr)?.is_none()
-            && self.type_probe(&mut Pool::default()).expr(expr).ok()
+            && self.probe_value_type(expr)
                 == Some(Type::Object(STRING.into()))
         {
             self.flatten_concat(left, site, out)?;
@@ -719,7 +719,7 @@ impl Context<'_, '_> {
     fn first_add_operand(&mut self, left: &Expr, right: &Expr) -> Result<Type> {
         if let Expr::Conditional(c, yes, no, offsets) = left
             && (matches!(right, Expr::String(_))
-                || self.type_probe(&mut Pool::default()).expr(right).ok()
+                || self.probe_value_type(right)
                     == Some(Type::Object(STRING.into())))
         {
             self.conditional_value(c, yes, no, Some(offsets), ConditionalContext::StringOperand)
@@ -1001,7 +1001,7 @@ impl Context<'_, '_> {
         // javac's `StringConcat.collect` flattens the value of a compound concatenation.
         if compound
             && left.reference()
-            && self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string.clone())
+            && self.probe_value_type(right) == Some(string.clone())
         {
             let mut flat = Vec::new();
             self.flatten_concat(right, site, &mut flat)?;

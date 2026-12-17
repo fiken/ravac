@@ -10298,6 +10298,11 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(falls)
     }
 
+    // Keep the temporary Context off the recursive binary operand path.
+    fn probe_operand_type(&self, value: &Expr) -> Result<Type> {
+        self.type_probe(&mut Pool::default()).expr(value)
+    }
+
     fn probe_value_type(&self, value: &Expr) -> Option<Type> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
@@ -10396,7 +10401,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && !rhs.contains_switch()
             && infer::standalone_conditional(self, yes, no)
         {
-            let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
+            let right = self.probe_operand_type(rhs)?;
             let left = prepare_left(self, &left, &right)?;
             let outer = self.code.take();
             let context = ConditionalContext::Coerce(&left);
@@ -10423,7 +10428,7 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Or(..)
             | Expr::Matches(..)
             | Expr::Unary(UnaryOp::Not, ..) => Type::Boolean,
-            _ => match self.type_probe(&mut Pool::default()).expr(rhs) {
+            _ => match self.probe_operand_type(rhs) {
                 Ok(right) => right,
                 Err(error) => {
                     let reported = self.diagnostic_count();

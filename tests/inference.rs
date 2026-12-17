@@ -2960,6 +2960,29 @@ fn long_call_chains_and_deep_expressions_fit_on_the_stack() {
 }
 
 #[test]
+fn nested_numeric_calls_keep_type_probes_off_the_recursive_stack() {
+    // Debug builds use substantially larger stack frames.
+    let depth = if cfg!(debug_assertions) { 512 } else { 6144 };
+    let source = format!(
+        r#"package demo;
+        public class Main {{
+            static double compute(int n) {{ return {}n{}; }}
+            public static void main(String[] args) {{
+                System.out.println(compute(args.length));
+            }}
+        }}"#,
+        "Math.sqrt(1.0 + ".repeat(depth),
+        ")".repeat(depth),
+    );
+    let workspace = Workspace::new("nested-numeric-calls");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    let classes = workspace.0.join("classes");
+    success(ravac().arg("-d").arg(&classes).arg(&file));
+    assert_eq!(execute(&classes).stdout, b"1.618033988749895\n");
+}
+
+#[test]
 fn long_chains_of_nested_generic_calls_propagate_minimal_contexts() {
     // JDK-8046685: each nested call adds only the variables its result reaches.
     let chain = "and(even, ".repeat(48) + "even" + &")".repeat(48);
