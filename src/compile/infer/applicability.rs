@@ -4581,9 +4581,19 @@ fn independent_array_call(ctx: &Context<'_, '_>, arg: &Expr, input_kind: ArrayIn
             matches!(methods.as_slice(), [m] if !matches!(m.result, Type::Array(..))))
 }
 
+// An unconstrained T -> T forwarding call adds no bound of its own.
+// Recognize it for both the current argument and its later siblings.
+fn shared_array_key<'e>(ctx: &Context<'_, '_>, mut arg: &'e Expr) -> Option<&'e Expr> {
+    while let Expr::Call(_, _, args, None, _) = arg
+        && matches!(args.as_slice(), [Expr::Call(..)])
+        && identity_method(ctx, arg)
+    {
+        arg = &args[0];
+    }
+    dependent_array_input(ctx, arg)
+}
+
 // In f(T, int, T) the int is independent of both array arguments.
-// A later poly call (even id(array(...))) may still require a joint
-// solution. Only split off factories that can infer their own component.
 fn shared_array_arguments(
     ctx: &Context<'_, '_>, params: &[Type], param: &Type, index: usize, args: &[Expr],
 ) -> bool {
@@ -4592,7 +4602,7 @@ fn shared_array_arguments(
         && params.iter().all(|p| p == param || proper(p))
         && params[index + 1..].iter().zip(&args[1..]).all(|(p, arg)| {
             p != param || standalone_sibling(arg)
-                || dependent_array_input(ctx, arg).is_some_and(|key| independent_key(ctx, key))
+                || shared_array_key(ctx, arg).is_some_and(|key| independent_key(ctx, key))
         })
 }
 
@@ -4845,7 +4855,7 @@ pub(super) fn argument_target_uncached(
         && (method.inference_target.as_ref().or(target).is_none_or(is_object) || proper(&result_type)
             || (array_pair() || independent && result_type.direct_arguments() == std::slice::from_ref(&f))
                 && outer_target.is_some_and(accepts_arrays)
-                && dependent_array_input(ctx, arg).is_some_and(|input|
+                && shared_array_key(ctx, arg).is_some_and(|input|
                     index == 0 || independent_key(ctx, input))
             // Box<?, A> leaves the first variable free. A lower-bounded
             // wildcard adds a lower bound just like a sibling argument.

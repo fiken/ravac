@@ -13382,3 +13382,22 @@ fn wildcard_and_enclosing_bounds_still_constrain_the_varargs_component() {
         }
     }
 }
+
+#[test]
+fn forwarded_array_factories_keep_each_siblings_runtime_component() {
+    let source = r#"package demo;
+class Main {
+    @SafeVarargs static <K,V extends K> V[] arr(K k,V... values) { return values; }
+    static <T> T id(T x) { return x; }
+    record Trio<T>(Object a,Object b,Object c) {}
+    static <T> Trio<T> triple(T a, int i,T b,T c) { return new Trio<>(a,b,c); }
+    static <T> Trio<T> pair(T a,T b) { return new Trio<>(a,b,null); }
+    public static void main(String[] args) {
+        Trio<?> t = triple(arr(1), 0, arr("a"), id(arr("b")));
+        System.out.println(((Integer[])t.a()).length + ((String[])t.b()).length + ((String[])t.c()).length);
+        Trio<? extends Object[]> u = pair(arr(1), id(id(arr("s"))));
+        System.out.println(((Integer[])u.a()).length + ((String[])u.b()).length);
+    }
+}"#;
+    assert_eq!(compare_program("forwarded-array-components", source), b"0\n0\n");
+}
