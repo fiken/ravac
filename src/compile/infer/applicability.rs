@@ -6569,8 +6569,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
             // Success returns the original constraints. A common class
-            // lower bound needs neither fresh variables nor a solved copy.
-            if attempt.common_lower().is_some() {
+            // lower bound or a chain of nested factories needs no solved copy.
+            if attempt.common_lower().is_some() || attempt.nested_lower_chain(false) {
                 return Some(Ok((attempt, params, expand)));
             }
             // Repeat the same input widening during invocation typing.

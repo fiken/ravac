@@ -657,8 +657,51 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Some((inferred, declared))
     }
 
+    /// For nested factories such as List.of(List.of(s)), each variable
+    /// can have just one lower bound and Object as its only upper bound.
+    /// Require references to later variables in strictly increasing order
+    /// so substitution cannot duplicate a subtree or encounter a cycle.
+    pub(super) fn nested_lower_chain(&self, fixed: bool) -> bool {
+        let n = self.vars.len();
+        if n < 8 || self.incomplete_bounds.is_some() { return false; }
+        let mut last = 0;
+        for (i, v) in self.vars.iter().enumerate() {
+            if v.throws || v.capture.is_some() || v.eq.len() != usize::from(fixed)
+                || v.lower.len() != 1 || v.upper.len() != 1 || !is_object(&v.upper[0])
+            {
+                return false;
+            }
+            match &v.lower[0] {
+                Type::Object(_) => {}
+                Type::Parameterized(_, args) => {
+                    for arg in args {
+                        if matches!(arg, Type::Object(_)) { continue; }
+                        let Some(j) = ivar(arg) else { return false };
+                        if j <= i || j <= last || j >= n { return false; }
+                        last = j;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        last != 0
+    }
+
+    fn nested_lower_solution(&self) -> Option<Vec<Type>> {
+        if !self.nested_lower_chain(false) && !self.nested_lower_chain(true) { return None; }
+        let mut values = vec![None; self.vars.len()];
+        for i in (0..values.len()).rev() {
+            let v = &self.vars[i];
+            let ty = substitute(&v.lower[0], &values);
+            if v.eq.first().is_some_and(|t| t != &ty) { return None; }
+            values[i] = Some(ty);
+        }
+        values.into_iter().collect()
+    }
+
     pub(super) fn solution(&mut self) -> Option<Vec<Type>> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
+        if let Some(values) = self.nested_lower_solution() { return Some(values); }
         if let Some(t) = self.common_lower() {
             return Some(vec![t.clone(); self.vars.len()]);
         }
@@ -722,6 +765,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         target: &Type,
         pending: &mut bool,
     ) -> Option<Vec<Type>> {
+        if let Some(values) = self.nested_lower_solution() { return Some(values); }
         if let Some(t) = self.common_lower() {
             return Some(vec![t.clone(); self.vars.len()]);
         }
@@ -2380,8 +2424,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn apply(t: &Type, values: &[Type]) -> Type {
-        let values: Vec<Option<Type>> = values.iter().cloned().map(Some).collect();
-        substitute(t, &values)
+        crate::syntax::map_inference(t, &mut |index| values.get(index as usize).cloned())
     }
 }
 

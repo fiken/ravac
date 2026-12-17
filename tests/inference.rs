@@ -3,6 +3,25 @@ mod common;
 use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
+fn nested_factory_bounds_retain_key_and_element_types() {
+    let source = r#"package demo;
+import java.util.List;
+import java.util.Map;
+public class Main {
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        var nested = Map.of(0, Map.of(1, Map.of(2, Map.of(3, Map.of(4, "ok")))));
+        var lists = List.of(List.of(List.of(List.of(List.of(List.of(List.of(List.of("ok"))))))));
+        System.out.println(pick(nested.get(0).get(1).get(2).get(3).get(4)));
+        System.out.println(pick(lists.get(0).get(0).get(0).get(0).get(0).get(0).get(0).get(0)));
+    }
+}"#;
+    let output = compare_program("nested-factory-bounds", source);
+    assert_eq!(output, b"string\nstring\n");
+}
+
+#[test]
 fn a_fresh_sibling_keeps_callback_parameter_bounds_through_conditionals() {
     let source = r#"package demo;
 import java.util.function.Function;
