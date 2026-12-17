@@ -332,6 +332,7 @@ impl SystemModules {
         mut options: ModuleOptions,
         raw: bool,
     ) -> Result<Self> {
+        let binary_patch = options.patch_reader.is_some();
         if let Some(name) = options.patch_reader.take()
             && let Some(desc) = system.iter().chain(&located).find(|d| d.name == name)
         {
@@ -449,15 +450,20 @@ impl SystemModules {
         if options.limit.is_some() {
             resolved.retain(|name| limited.contains(name));
         }
-        let reads = options.module.as_ref().map(|(name, requires)| {
-            let added = options
-                .reads
-                .iter()
-                .filter_map(|option| option.split_once('='))
-                .filter(|(module, _)| module == name)
-                .flat_map(|(_, targets)| targets.split(','))
-                .map(str::to_owned);
-            let mut pending: Vec<_> = requires.iter().cloned().chain(added).collect();
+        let added: Vec<_> = options.reads.iter()
+            .filter_map(|option| option.split_once('='))
+            .filter(|(module, _)| Some(*module) == reader)
+            .flat_map(|(_, targets)| targets.split(','))
+            .collect();
+        let unnamed = added.contains(&"ALL-UNNAMED");
+        let reads = options.module.as_ref().map(|(_, requires)| {
+            // In javac's transitive readability walk the unnamed module
+            // leads to every resolved module, without adding new roots.
+            if unnamed {
+                return resolved.clone();
+            }
+            let mut pending = requires.clone();
+            pending.extend(added.iter().map(|name| (*name).to_owned()));
             pending.push("java.base".into());
             let mut reads = HashSet::default();
             while let Some(module) = pending.pop() {
@@ -520,11 +526,18 @@ impl SystemModules {
             .collect();
         // Save the unqualified exports before --add-exports mutates the
         // descriptors for the source module.
-        let mut unnamed_exports: Option<HashSet<String>> = reader.map(|_| {
-            descriptors.values()
-                .filter(|d| resolved.contains(&d.name))
-                .flat_map(|d| d.exports.iter().cloned())
-                .collect()
+        let mut unnamed_owners = BTreeSet::new();
+        let mut unnamed_exports = reader.map(|_| {
+            let mut packages = HashSet::default();
+            for desc in descriptors.values().filter(|d| resolved.contains(&d.name)) {
+                for package in &desc.exports {
+                    packages.insert(package.clone());
+                    if binary_patch && unnamed {
+                        unnamed_owners.insert((package.clone(), desc.name.clone()));
+                    }
+                }
+            }
+            packages
         });
         for export in &options.exports {
             let Some((package, targets)) = export.split_once('=') else {
@@ -556,12 +569,21 @@ impl SystemModules {
                 && resolved.contains(owner)
                 && descriptors.get(owner).is_some_and(|d| d.packages.contains(&package.replace('.', "/")))
             {
-                exports.insert(package.replace('.', "/"));
+                let package = package.replace('.', "/");
+                if binary_patch && unnamed {
+                    unnamed_owners.insert((package.clone(), owner.to_owned()));
+                }
+                exports.insert(package);
             }
             if targets.split(',').any(|t| t == own)
                 && let Some(desc) = descriptors.get_mut(owner)
             {
-                desc.exports.insert(package.replace('.', "/"));
+                let package = package.replace('.', "/");
+                if desc.packages.contains(&package) && desc.exports.insert(package.clone())
+                    && !desc.export_order.contains(&package)
+                {
+                    desc.export_order.push(package);
+                }
             }
         }
         // Sources compiled as part of a patched module see all its packages.
@@ -662,7 +684,7 @@ impl SystemModules {
                 }
             }
         }
-        Ok(Self {
+        let mut graph = Self {
             forward_roots,
             source_path: options.module_source_path,
             reader: reader.map(str::to_owned),
@@ -684,7 +706,27 @@ impl SystemModules {
                 .into_iter()
                 .filter(|(_, module)| !patched.contains(module.as_str()))
                 .collect(),
-        })
+        };
+        // With a binary descriptor there is no source declaration on which
+        // to check split packages introduced by additional read edges.
+        if binary_patch && !added.is_empty() && graph.errors.is_empty()
+            && let Some(name) = reader
+        {
+            // Qualified exports can differ between the reader and the
+            // unnamed module. Test the two sets independently.
+            for ((package, first), (next, second)) in unnamed_owners.iter().zip(unnamed_owners.iter().skip(1)) {
+                if package == next {
+                    let key = "compiler.err.package.clash.from.requires.in.unnamed";
+                    let package = package.replace('/', ".");
+                    graph.errors.push((key, messages::error_line(raw, key, &[&package, first, second])));
+                }
+            }
+            for (package, first, second) in graph.clashes(&[]) {
+                let key = "compiler.err.package.clash.from.requires";
+                graph.errors.push((key, messages::error_line(raw, key, &[&name, &package, &first, &second])));
+            }
+        }
+        Ok(graph)
     }
 
     pub(super) fn exports_internal_annotations_to(&self, module: Option<&str>) -> bool {

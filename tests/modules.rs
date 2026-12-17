@@ -2945,3 +2945,56 @@ fn patch_source_precedes_newer_class_in_original_module() {
     accepted(&w, "system", &["--patch-module", "java.base=patch", "patch/q/U.java"]);
     accepted(&w, "signatures", &["--release", "17", "--patch-module", "java.base=patch", "patch/q/U.java"]);
 }
+
+#[test]
+fn reading_the_unnamed_module_reaches_only_resolved_modules() {
+    let w = Workspace::new("unnamed-transitive-reads");
+    write(&w.0, "src/client/module-info.java", "module client { requires support; }");
+    write(&w.0, "src/support/module-info.java", "module support { requires static java.xml; }");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path", "src", "-d", "mods", "-m", "client,support",
+    ]));
+    write(&w.0, "patch/p/C.java", "package p; import javax.xml.XMLConstants; class C {}");
+    let mut args = vec!["-p", "mods", "--patch-module", "client=patch", "patch/p/C.java"];
+    invisible(&w, &args, "package javax.xml is not visible");
+    args.extend(["--add-reads", "client=ALL-UNNAMED"]);
+    accepted(&w, "resolved", &args);
+    write(&w.0, "patch/p/C.java", "package p; import java.sql.Driver; class C {}");
+    invisible(&w, &args, "package java.sql is not visible");
+    args.extend(["--add-modules", "java.sql"]);
+    accepted(&w, "extra-root", &args);
+}
+
+#[test]
+fn a_binary_patch_rejects_split_packages_from_additional_reads() {
+    let w = Workspace::new("patch-read-clash");
+    write(&w.0, "src/client/module-info.java", "module client { requires support; }");
+    write(&w.0, "src/support/module-info.java", "module support { requires base; }");
+    for name in ["base", "extra"] {
+        write(&w.0, &format!("src/{name}/module-info.java"),
+            &format!("module {name} {{ exports visible; }}"));
+        write(&w.0, &format!("src/{name}/visible/Bean.java"), "package visible; public class Bean {}");
+    }
+    write(&w.0, "src/hidden/module-info.java", "module hidden {}");
+    write(&w.0, "src/hidden/visible/Bean.java", "package visible; public class Bean {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "--module-source-path", "src", "-d", "mods", "-m", "client,support,base,extra,hidden",
+    ]));
+    write(&w.0, "patch/p/C.java", "package p; public class C { visible.Bean b; }");
+    for reads in ["client=ALL-UNNAMED", "client=base,extra"] {
+        invisible(&w, &[
+            "-p", "mods", "--patch-module", "client=patch", "--add-modules", "extra",
+            "--add-reads", reads, "patch/p/C.java",
+        ], "module client reads package visible from both");
+    }
+    for (target, reader) in [
+        ("client", "module client"),
+        ("ALL-UNNAMED", "the unnamed module"),
+    ] {
+        invisible(&w, &[
+            "-p", "mods", "--patch-module", "client=patch", "--add-modules", "hidden",
+            "--add-reads", "client=ALL-UNNAMED", "--add-exports",
+            &format!("hidden/visible={target}"), "patch/p/C.java",
+        ], &format!("{reader} reads package visible from both"));
+    }
+}

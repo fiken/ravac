@@ -980,7 +980,8 @@ fn compile_inputs(
     let mut broken_archive = false;
     let mut unusable = None;
     let check_modules = versions.source >= 9;
-    let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some();
+    let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some()
+        || module_options.patch_reader.is_some() && !module_options.reads.is_empty();
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = |named| {
