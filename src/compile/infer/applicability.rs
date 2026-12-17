@@ -6153,7 +6153,7 @@ fn forwarded_parent_target(
     ctx: &Context<'_, '_>, solver: &Solver<'_, '_, '_>, sig: &MethodType,
     args: &[Expr], first: &Expr, lambda: &Lambda, check: ParentCheck,
 ) -> Option<Type> {
-    if !matches!(args[1], Expr::Call(..))
+    if !matches!(args[1], Expr::Call(..) | Expr::Null)
         || solver.vars.len() <= 3 && !matches!(check, ParentCheck::Free)
     {
         return None;
@@ -6166,7 +6166,20 @@ fn forwarded_parent_target(
         parent_callback_variables(ctx, solver, sig, args)?;
         first
     };
-    if !simple_parent_result(ctx, lambda, result, first, check) { return None; }
+    // A null sibling contributes no lower bound. When the input and
+    // sole non-null result are independent recursive factories, neither
+    // fixes the other to its fresh type. Both can use the Object target.
+    if !simple_parent_result(ctx, lambda, result, first, check) {
+        // An enclosing generic call can still narrow this intermediate result.
+        if ctx.generic_parent { return None; }
+        if !isolated_callback(lambda, result) { return None; }
+        let output = sole_non_null_result(result)?;
+        let input = factory_variable(ctx, first, FactoryPosition::FreeInput)?;
+        let output = factory_variable(ctx, output, FactoryPosition::LinkedResult)?;
+        if !input.vars[0].recursive_upper(0) || !output.vars[0].recursive_upper(0) {
+            return None;
+        }
+    }
     Some(substitute(sig.params.last()?, &vec![Some(object()); solver.vars.len()]))
 }
 

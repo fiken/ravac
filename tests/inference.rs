@@ -12935,3 +12935,32 @@ class Main {
 }"#;
     assert_eq!(compare_program("recursive-callback-overload", source), b"object\nobject\nobject\n");
 }
+
+#[test]
+fn null_sibling_leaves_recursive_callback_factories_independent() {
+    let source = r#"package demo;
+import java.util.ArrayList;
+import java.util.function.Function;
+class Main {
+    interface Self<T> {}
+    static <X extends ArrayList<X>> X list() { return null; }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X extends Self<? super X>> X self() { return null; }
+    static <X extends Comparable<X>, Y extends X> X value() { return null; }
+    static <T, U extends T, V extends U, W> V one(T t, U u, Function<V, U> f) {
+        f.apply(null);
+        return null;
+    }
+    static <T, U extends T, V extends U, W, Z> V two(T t, T other, Function<V, U> f) {
+        f.apply(null);
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    public static void main(String[] args) {
+        System.out.println(pick(one(list(), null, x -> up())));
+        System.out.println(pick(two(self(), null, x -> args.length == 0 ? value() : null)));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-callback-null", source), b"object\nobject\n");
+}
