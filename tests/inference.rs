@@ -12900,3 +12900,38 @@ class Main {
 }"#;
     assert_eq!(compare_program("fixed-callback-over-varargs", source), b"object\n");
 }
+
+#[test]
+fn recursive_callback_inputs_preserve_the_object_overload() {
+    let source = r#"package demo;
+import java.util.ArrayList;
+import java.util.function.Function;
+class Main {
+    interface Self<T> {}
+    static <X> X any() { return null; }
+    static <X> X id(X x) { return x; }
+    static <X extends ArrayList<X>> X list() { return null; }
+    static <X extends Comparable<? super X>> X up() { return null; }
+    static <X extends Self<? super X>> X self() { return null; }
+    static <X extends Comparable<X>, Y extends X> X value() { return null; }
+    @SafeVarargs static <X extends Comparable<X>> X var(X... args) { return null; }
+    static <T, U extends T, V extends U, W> V one(T t, U u, Function<V, U> f) {
+        f.apply(null);
+        return null;
+    }
+    static <T, U extends T, V extends U, W, Z> V two(T t, T other, Function<V, U> f) {
+        f.apply(null);
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Integer x) { return "integer"; }
+    static String array(Object x) { return "object"; }
+    static String array(Object[] x) { return "array"; }
+    public static void main(String[] args) {
+        System.out.println(pick(one(list(), any(), x -> id(up()))));
+        System.out.println(pick(two(self(), any(), x -> args.length == 0 ? id(value()) : null)));
+        System.out.println(array(one(self(), any(), x -> id(var()))));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-callback-overload", source), b"object\nobject\nobject\n");
+}

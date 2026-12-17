@@ -2339,7 +2339,7 @@ pub(super) fn single_variable_factory<'a>(ctx: &Context<'a, '_>, first: &Expr) -
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FactoryPosition { Any, Input, FreeInput, Result, Element, BoxedInput }
+enum FactoryPosition { Any, Input, FreeInput, Result, LinkedResult, Element, BoxedInput }
 
 // For a factory wrapped by an identity call we also need its invocation
 // mode and upper bounds. Check them on the same solver as the result.
@@ -2365,10 +2365,13 @@ fn factory_variable<'a>(
     {
         return None;
     }
-    // For the element of an expanded identity call, a trailing Y extends X
-    // introduces no additional constraint on X in a nullary factory.
+    // A factory returning X may declare Y extends X with no argument constraining Y.
+    // It adds no bound on X when a fixed identity forwards the result
+    // directly or an expanded identity takes it as an element.
     if input.vars.len() != 1 {
-        if position != FactoryPosition::Element || input.vars.len() != 2 { return None; }
+        if input.vars.len() != 2 || !matches!(position, FactoryPosition::Element | FactoryPosition::LinkedResult) {
+            return None;
+        }
         let mut linked = false;
         for bound in input.vars[0].upper.iter() {
             visit(bound, &mut |v| linked |= v == 1);
@@ -2655,6 +2658,7 @@ fn simple_parent_result(
     let mut factory = false;
     let mut identity = false;
     let mut wrapped_factory = false;
+    let direct = matches!(check, ParentCheck::Selection | ParentCheck::Free | ParentCheck::Target);
     isolated_callback(lambda, result) && specificity::all_results(result, &mut |part| {
         if forwarded_parameter(ctx, part, param).is_some() {
             identity |= matches!(part, Expr::Call(..));
@@ -2666,11 +2670,15 @@ fn simple_parent_result(
             && let [arg @ Expr::Call(None, _, inner, None, _)] = args.as_slice()
             && inner.is_empty() && let Some(mode) = forwarding_method(ctx, part, true)
         {
-            // Do not lift a second chain of dependent variables.
+            // With no enclosing wrapper, check the recursive input and
+            // the forwarded result separately during selection and typing.
             identity = true;
             wrapped_factory = true;
             return sole_non_null_result(result).is_some() && match mode {
-                Forwarding::Fixed => factory_variable(ctx, arg, FactoryPosition::Result).is_some(),
+                Forwarding::Fixed => {
+                    let position = if direct { FactoryPosition::LinkedResult } else { FactoryPosition::Result };
+                    factory_variable(ctx, arg, position).is_some()
+                }
                 Forwarding::Varargs => fresh_element(ctx, arg, matches!(check, ParentCheck::Wrapped | ParentCheck::Forwarded)),
             };
         }
@@ -2688,7 +2696,9 @@ fn simple_parent_result(
                 recursive_sibling(ctx, first)
             }
         } else {
-            let position = if wrapped_factory { FactoryPosition::Input } else { FactoryPosition::Any };
+            let position = if !wrapped_factory { FactoryPosition::Any }
+                else if direct { FactoryPosition::FreeInput }
+                else { FactoryPosition::Input };
             factory_variable(ctx, first, position).is_some_and(|s| s.vars[0].recursive_upper(0))
         }
 }
