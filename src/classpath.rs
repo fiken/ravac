@@ -3689,50 +3689,33 @@ impl Layered<HashSet<String>> {
 }
 
 pub fn value_type(desc: &mut &str) -> Option<Type> {
-    if let Some(rest) = desc.strip_prefix('Z') {
-        *desc = rest;
-        return Some(Type::Boolean);
-    }
-    if let Some(rest) = desc.strip_prefix('D') {
-        *desc = rest;
-        return Some(Type::Double);
-    }
-    if let Some(rest) = desc.strip_prefix('F') {
-        *desc = rest;
-        return Some(Type::Float);
-    }
-    if let Some(rest) = desc.strip_prefix('J') {
-        *desc = rest;
-        return Some(Type::Long);
-    }
-    if let Some(rest) = desc.strip_prefix('C') {
-        *desc = rest;
-        return Some(Type::Char);
-    }
-    if let Some(rest) = desc.strip_prefix('B') {
-        *desc = rest;
-        return Some(Type::Byte);
-    }
-    if let Some(rest) = desc.strip_prefix('S') {
-        *desc = rest;
-        return Some(Type::Short);
-    }
-    if let Some(rest) = desc.strip_prefix('I') {
-        *desc = rest;
-        return Some(Type::Int);
-    }
-    if desc.starts_with('[') {
-        let leaf = desc.trim_start_matches('[');
-        let dimensions = desc.len() - leaf.len();
-        if dimensions > 255 {
-            return None;
+    let ty = match *desc.as_bytes().first()? {
+        b'Z' => Type::Boolean,
+        b'D' => Type::Double,
+        b'F' => Type::Float,
+        b'J' => Type::Long,
+        b'C' => Type::Char,
+        b'B' => Type::Byte,
+        b'S' => Type::Short,
+        b'I' => Type::Int,
+        b'[' => {
+            let leaf = desc.trim_start_matches('[');
+            let dimensions = desc.len() - leaf.len();
+            if dimensions > 255 {
+                return None;
+            }
+            *desc = leaf;
+            return Some(value_type(desc)?.array_of(dimensions));
         }
-        *desc = leaf;
-        return Some(value_type(desc)?.array_of(dimensions));
-    }
-    let (name, rest) = desc.strip_prefix('L')?.split_once(';')?;
-    *desc = rest;
-    Some(Type::Object(name.into()))
+        b'L' => {
+            let (name, rest) = desc[1..].split_once(';')?;
+            *desc = rest;
+            return Some(Type::Object(name.into()));
+        }
+        _ => return None,
+    };
+    *desc = &desc[1..];
+    Some(ty)
 }
 
 fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {

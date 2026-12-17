@@ -33,69 +33,70 @@ pub(crate) fn names_variable(signature: &str) -> bool {
 }
 
 fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Option<Type> {
-    if let Some(rest) = s.strip_prefix(['+', '-']) {
-        let extends = s.starts_with('+');
-        *s = rest;
-        return Some(match read_type(s, resolve)? {
-            Type::Wildcard => Type::Wildcard,
-            bound if extends => Type::Extends(Box::new(bound)),
-            bound => Type::Super(Box::new(bound)),
-        });
-    }
-    if let Some(rest) = s.strip_prefix('*') {
-        *s = rest;
-        return Some(Type::Wildcard);
-    }
-    if let Some(rest) = s.strip_prefix('T') {
-        let (name, tail) = rest.split_once(';')?;
-        *s = tail;
-        return resolve(name);
-    }
-    if let Some(rest) = s.strip_prefix('[') {
-        *s = rest;
-        return Some(read_type(s, resolve)?.array_of(1));
-    }
-    if let Some(rest) = s.strip_prefix('L') {
-        *s = rest;
-        let mut owner: Option<Type> = None;
-        loop {
-            let end = s.find(['<', '.', ';'])?;
-            let segment = &s[..end];
-            let name: crate::syntax::ClassRef = match &owner {
-                Some(t) => format!("{}${segment}", t.class_name()?).into(),
-                None => segment.into(),
-            };
-            *s = &s[end..];
-            let mut args = vec![];
-            if let Some(tail) = s.strip_prefix('<') {
-                *s = tail;
-                while !s.starts_with('>') {
-                    args.push(read_type(s, resolve)?);
-                }
-                *s = &s[1..];
-            }
-            let inner = if args.is_empty() {
-                Type::Object(name)
-            } else {
-                Type::Parameterized(name, args)
-            };
-            let value = match owner {
-                Some(outer) => Type::Member(Box::new(outer), Box::new(inner)),
-                None => inner,
-            };
-            if let Some(rest) = s.strip_prefix(';') {
-                *s = rest;
-                return Some(value);
-            }
-            *s = s.strip_prefix('.')?;
-            owner = Some(value);
+    // All signature tags are ASCII. Only consume a byte after recognizing
+    // the tag, so a malformed non-ASCII prefix still reaches value_type.
+    match *s.as_bytes().first()? {
+        sign @ (b'+' | b'-') => {
+            *s = &s[1..];
+            return Some(match read_type(s, resolve)? {
+                Type::Wildcard => Type::Wildcard,
+                bound if sign == b'+' => Type::Extends(Box::new(bound)),
+                bound => Type::Super(Box::new(bound)),
+            });
         }
+        b'*' => {
+            *s = &s[1..];
+            return Some(Type::Wildcard);
+        }
+        b'T' => {
+            let (name, tail) = s[1..].split_once(';')?;
+            *s = tail;
+            return resolve(name);
+        }
+        b'[' => {
+            *s = &s[1..];
+            return Some(read_type(s, resolve)?.array_of(1));
+        }
+        b'V' => {
+            *s = &s[1..];
+            return Some(Type::Void);
+        }
+        b'L' => *s = &s[1..],
+        _ => return crate::classpath::value_type(s),
     }
-    if let Some(tail) = s.strip_prefix('V') {
-        *s = tail;
-        return Some(Type::Void);
+    let mut owner: Option<Type> = None;
+    loop {
+        let end = s.bytes().position(|b| matches!(b, b'<' | b'.' | b';'))?;
+        let segment = &s[..end];
+        let name: crate::syntax::ClassRef = match &owner {
+            Some(t) => format!("{}${segment}", t.class_name()?).into(),
+            None => segment.into(),
+        };
+        *s = &s[end..];
+        let mut args = vec![];
+        if s.as_bytes().first() == Some(&b'<') {
+            *s = &s[1..];
+            while s.as_bytes().first() != Some(&b'>') {
+                args.push(read_type(s, resolve)?);
+            }
+            *s = &s[1..];
+        }
+        let inner = if args.is_empty() {
+            Type::Object(name)
+        } else {
+            Type::Parameterized(name, args)
+        };
+        let value = match owner {
+            Some(outer) => Type::Member(Box::new(outer), Box::new(inner)),
+            None => inner,
+        };
+        if s.as_bytes().first() == Some(&b';') {
+            *s = &s[1..];
+            return Some(value);
+        }
+        *s = s.strip_prefix('.')?;
+        owner = Some(value);
     }
-    crate::classpath::value_type(s)
 }
 
 pub(crate) fn bound<'a>(rest: &mut &'a str) -> Option<&'a str> {
