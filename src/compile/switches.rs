@@ -2784,6 +2784,9 @@ impl Context<'_, '_> {
         context: Option<YieldContext>,
         map: Option<(Option<usize>, bool)>,
     ) -> Result<SwitchOutcome> {
+        // Only a switch expression with a try defers its enum map. Reuse
+        // the caller's scan, which includes all nested switch expressions.
+        let has_try = map.is_none();
         let expression = context.is_some();
         let scope = self.locals.len();
         let result = match &context {
@@ -2793,7 +2796,7 @@ impl Context<'_, '_> {
                 | YieldContext::AnonymousQualifier
                 | YieldContext::Assignment(_)
                 | YieldContext::Argument(_)),
-            ) if !self.probing_types && switch.has_try() => {
+            ) if !self.probing_types && has_try => {
                 // If the probe fails, actual compilation reports the error.
                 let ty = match context {
                     YieldContext::Assignment(ty) | YieldContext::Argument(ty) => Some(ty.clone()),
@@ -2827,7 +2830,7 @@ impl Context<'_, '_> {
         // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
         let condition_try = matches!(context, Some(YieldContext::Condition(_)))
             && !self.probing_types
-            && switch.has_try()
+            && has_try
             && self.code.empty_stack();
         // Lower evaluates a string selector and its temporaries before the switch on them.
         let string_selector = (result.is_some() || condition_try)
@@ -2925,7 +2928,7 @@ impl Context<'_, '_> {
             return Err("invalid switch selector".into());
         }
         // Without a result slot, a `yield` across cleanup stores into the selector's slot.
-        let stack = expression && (result.is_some() || condition_try || !switch.has_try());
+        let stack = expression && (result.is_some() || condition_try || !has_try);
         let direct = if map_on_stack {
             Some(DirectSwitch::EnumMap)
         } else if !erroneous

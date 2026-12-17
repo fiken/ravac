@@ -820,7 +820,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// A switch expression in a binary or conditional expression: javac's `LetExpr` declares
     /// the case bindings before the switch's own temporaries.
     pub(super) fn reserve_switch_root(&mut self, switch: &Switch) {
-        if self.hoist_disabled {
+        if self.hoist_disabled || self.hoist_roots.is_empty() {
             return;
         }
         let mut scan = self.scan();
