@@ -727,10 +727,17 @@ impl<'e> Solver<'_, '_, 'e> {
                 // An unchecked invocation contributes its erased result (JLS 15.12.2.6).
                 // A nested argument alone can set the flag, so verify erasure
                 // before dropping the constraints of the lifted call.
-                if attempt.unchecked && (matches!(result, Type::Parameterized(..))
-                    || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
+                if attempt.unchecked
+                    && (matches!(result, Type::Inference(_) | Type::Parameterized(..))
+                        || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
                     && let Some(actual) = ctx.evidence(arg)
-                    && actual == result.erased()
+                    && match (&result, &actual) {
+                        // A result variable is erased after instantiation.
+                        (Type::Inference(_), Type::Object(name)) => ctx.classes.get(name)
+                            .is_ok_and(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<'))),
+                        (Type::Inference(_), _) => false,
+                        _ => actual == result.erased(),
+                    }
                 {
                     self.standalone_argument(ctx, arg, actual, f)?;
                     return Some(None);

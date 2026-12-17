@@ -3513,10 +3513,12 @@ pub(super) fn arguments_applicable<'e>(
             }
             let mut attempt = solver.clone();
             attempt.unchecked = false;
+            let mut argument_result = None;
             let lifted = poly_argument(ctx, arg).then(|| {
                 let ty = attempt.lifted_input(ctx, arg, formal, site)?;
+                argument_result = ty.as_ref().and_then(ivar);
                 if args.len() == 1 {
-                    nested_result = ty.as_ref().and_then(ivar);
+                    nested_result = argument_result;
                     nested_parameter = solver.vars.len() == 0
                         && matches!(formal.direct_arguments(), [Type::Extends(_)])
                         && matches!(ty.as_ref().map(Type::direct_arguments), Some([Type::Inference(0)]));
@@ -3567,7 +3569,13 @@ pub(super) fn arguments_applicable<'e>(
                 quiet.quiet_raw_bounds = true;
                 quiet.argument(ctx, arg, formal).is_some() && !quiet.unchecked
             };
-            if lifted.is_some() && (!attempt.unchecked || checked_nested()) {
+            // Eager resolution may already have fixed the result to a raw
+            // class. The unchecked conversion is to the enclosing formal,
+            // so do not replace this type with a standalone estimate.
+            let raw = || argument_result.is_some_and(|i| attempt.vars[i].eq.iter().any(|t| {
+                matches!(t, Type::Object(_)) && types::unchecked_conversion(ctx.classes, t, formal).unwrap_or(false)
+            }));
+            if lifted.is_some() && (!attempt.unchecked || raw() || checked_nested()) {
                 solver = attempt;
                 strict_fit()
             } else {

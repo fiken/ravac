@@ -15044,3 +15044,67 @@ class Main {
     assert_eq!(compare_program("unchecked-lambda-array", source),
         b"class java.lang.Object\nclass java.lang.Integer\n");
 }
+
+#[test]
+fn an_unchecked_result_variable_is_erased_after_instantiation() {
+    let source = r#"package demo;
+class Main {
+    record Box<T>(T value) {}
+    static <T> T id(T t) { return t; }
+    static <T> T get(Box<T> a, T t) { return t; }
+    static <A,T> Box<T> other(Box<A> a, Box<T> b) { return b; }
+    static <T> Box<T> empty(T... args) { return null; }
+    static String pick(Box<Integer> x) { return "box"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        Box raw = new Box<>(1);
+        Box<String> s = new Box<>("s");
+        System.out.println(pick(id(get(raw, s))));
+        System.out.println(pick(id(other(raw, args.length == 0 ? empty() : null))));
+        System.out.println(pick(id(get(new Box<>(s), s))));
+    }
+}"#;
+    assert_eq!(compare_program("unchecked-result-variable", source), b"box\nbox\nobject\n");
+}
+
+#[test]
+fn erased_diamond_result_flows_through_a_supplier() {
+    let source = r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static class Base<T> { Base(T x) {} }
+    static class Sub<T> extends Base<T> { Sub(T x) { super(x); } }
+    static <A,T> T value(Base<A> a, T t) { return t; }
+    static <T> T source(Supplier<T> s) { return s.get(); }
+    static String pick(Base<Integer> x) { return "base"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {
+        Base raw = new Sub<>(1);
+        System.out.println(pick(source(() -> value(raw, new Sub<>("s")))));
+        System.out.println(pick(source(() -> value(new Sub<>(1), new Sub<>("s")))));
+    }
+}"#;
+    assert_eq!(compare_program("erased-diamond-supplier", source), b"base\nobject\n");
+}
+
+#[test]
+fn a_raw_forwarded_result_can_share_a_formal_with_a_typed_sibling() {
+    let source = r#"package demo;
+class Main {
+    interface Mark<T> {}
+    static class A<T> implements Mark<T> {}
+    static class B<T> extends A<T> {}
+    static <X,T> T raw(A<X> a, T b) { return b; }
+    static <T> T id(T x) { return x; }
+    static <T> String tie(Mark<T> i, Mark<T> j) { return "typed"; }
+    static String tie(Object i, Object j) { return "object"; }
+    public static void main(String[] args) {
+        B<Integer> n = new B<>();
+        A<String> s = new A<>();
+        A r = n;
+        System.out.println(tie(id(raw(r, args.length == 0 ? s : n)), n));
+        System.out.println(tie(id(raw(n, s)), n));
+    }
+}"#;
+    assert_eq!(compare_program("raw-forwarded-sibling", source), b"typed\nobject\n");
+}
