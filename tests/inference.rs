@@ -14376,3 +14376,57 @@ class Main {
 }"#;
     assert_eq!(compare_program("dependent-wildcard-factory", source), b"true\n");
 }
+
+#[test]
+fn nested_factory_tracks_inferred_types_through_recursive_capture_bounds() {
+    let source = r#"package demo;
+import java.util.Objects;
+class Main {
+    static class Node<V,N extends Node<V,N>> {
+        final V value;
+        Node(V value) { this.value = value; }
+    }
+    static class Leaf<V> extends Node<V,Leaf<V>> {
+        Leaf(V value) { super(value); }
+    }
+    static <V> Node<V,?> create(V value) { return new Leaf<>(value); }
+    static <T> T id(T t) { return t; }
+
+    static <T> String pick(Node<T,? extends Node<T,?>> x, T t) { return "node"; }
+    static String pick(Object x, Object y) { return "object"; }
+    static <T> T or(T x, T y) { return x != null ? x : y; }
+    static Node<Object,?> maybe(boolean b) {
+        return or(b ? create(null) : null, null);
+    }
+
+    public static void main(String[] args) {
+        Node<String,?> first = id(create(null));
+        Node<Number,? extends Node<Number,?>> second = Objects.requireNonNull(create(42));
+        System.out.println(pick(id(create(null)), null));
+        System.out.println(maybe(true).value);
+        System.out.println(first.value);
+        System.out.println(second.value.intValue());
+    }
+}"#;
+    assert_eq!(compare_program("nested-recursive-capture", source), b"node\nnull\nnull\n42\n");
+}
+
+#[test]
+fn nested_factories_cannot_unify_independent_wildcards() {
+    let source = r#"class Main {
+    static class Node<V,N extends Node<V,N,Z>,Z> { Z value; }
+    static <T> Node<T,?,? super T> lower(T t) { return null; }
+    static <T> Node<T,?,?> any(T t) { return null; }
+    static <T,S> Node<T,?,S> copy(Node<T,?,S> x, Node<T,?,S> y) {
+        y.value = x.value;
+        return y;
+    }
+    Node<Object,?,Object> result = copy(lower(null), any(1));
+}"#;
+    let w = Workspace::new("independent-node-captures");
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).arg("Main.java").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

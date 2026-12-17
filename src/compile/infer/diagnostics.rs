@@ -3923,6 +3923,28 @@ pub(in crate::compile) fn captured_call_argument<'e>(
     prefix_errors: &[usize],
     target: Option<&Type>,
 ) -> Option<(Type, Vec<CapturedCall>)> {
+    // Once the outer target fixes V in id(create()), repeat capture conversion
+    // on Node<V, ?>. Substituting only the outer bound of N extends Node<V, N>
+    // leaves the old V inside the nested occurrence of N.
+    fn refresh_capture(
+        solver: &mut Solver<'_, '_, '_>, expr: &Expr, declared: &Type, lifted: &Type,
+    ) {
+        let mut wildcards = declared.direct_arguments().iter().enumerate()
+            .filter(|(_, arg)| wildcard(arg));
+        let Some((index, Type::Wildcard)) = wildcards.next() else { return };
+        if wildcards.next().is_some() { return; }
+        let Some(i) = lifted.direct_arguments().get(index).and_then(ivar) else { return };
+        let Some(old) = &solver.vars[i].capture else { return };
+        if proper(&old.upper) || !old.upper.contains_capture() { return; }
+        let determined = solver.instantiate(declared);
+        if proper(&determined)
+            && let actual = types::capture_conversion(solver.classes, determined, expr)
+            && let Some(Type::Capture(c)) = actual.direct_arguments().get(index)
+        {
+            solver.vars[i].capture = Some(c.clone());
+        }
+    }
+
     let (previous, args) = args.split_at_checked(prefix.len())?;
     let (arg, tail) = args.split_first()?;
     if let Some(captured) = ctx
@@ -4063,7 +4085,16 @@ pub(in crate::compile) fn captured_call_argument<'e>(
             if let Some(values) = attempt
                 .return_compatible(&result, target)
                 .ok()
-                .and_then(|_| attempt.solve())
+                .and_then(|_| {
+                    // Multiple arguments or branch arms may constrain each other through
+                    // a shared type parameter. Keep those captures in the joint solve.
+                    if total == 1 && !branch && ivar(formal).is_some() {
+                        for (expr, declared, lifted) in &calls {
+                            refresh_capture(&mut attempt, expr, declared, lifted);
+                        }
+                    }
+                    attempt.solve()
+                })
             {
                 values
             } else {
