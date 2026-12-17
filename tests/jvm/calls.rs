@@ -1131,3 +1131,28 @@ fn nested_overloads_use_the_enclosing_pattern_bindings() {
     success(crate::common::ravac().current_dir(&w.0).args(["-d", "out", "Main.java"]));
     assert_eq!(execute(&w.0.join("out")).stdout, b"49\n");
 }
+
+#[test]
+fn deferred_switch_preserves_numeric_conditional_type_during_overload_resolution() {
+    compare_program(
+        "deferred-switch-numeric-conditional",
+        r#"package demo;
+import java.util.function.Supplier;
+class Main {
+    static String pick(Object x) { return "Object"; }
+    static String pick(Number x) { return "Number " + x; }
+    static <T> T id(T x) { return x; }
+    static <T> T from(Supplier<T> s) { return s.get(); }
+    static String test(boolean flag) {
+        return pick(id(switch (flag ? 1 : 0) {
+            case 1 -> flag ? 'A' : 2L;
+            default -> from(() -> 1);
+        }));
+    }
+    public static void main(String[] args) {
+        System.out.println(test(true));
+        System.out.println(test(false));
+    }
+}"#,
+    );
+}

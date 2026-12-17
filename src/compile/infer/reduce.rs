@@ -940,7 +940,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     Expr::Conditional(..) | Expr::Switch(_) => {
                         let scopes = BranchScopes::collect(ctx, node.expr)?;
                         let mut results = vec![];
-                        specificity::all_results(node.expr, &mut |part| {
+                        scopes.all_results(ctx, node.expr, &mut |part| {
                             results.push(part);
                             true
                         });

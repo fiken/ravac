@@ -1344,29 +1344,19 @@ pub(in crate::compile) fn non_generic_diamond(ctx: &Context<'_, '_>, arg: &Expr)
 /// a poly result needs a reference formal, a standalone one no boxing. An erroneous result
 /// fits any formal.
 fn strict_results(ctx: &Context<'_, '_>, arg: &Expr, primitive: bool, scopes: &BranchScopes) -> bool {
-    // Classify nested conditionals in their own scope. In particular, a
-    // standalone numeric conditional can unbox its arms internally without
-    // requiring a loose conversion at the invocation.
-    match arg {
-        Expr::Switch(switch) => return specificity::switch_results(switch)
-            .into_iter().all(|r| strict_results(ctx, r, primitive, scopes)),
-        Expr::Conditional(_, a, b, _)
-            if scopes.with_scope(ctx, arg, |ctx| !standalone_conditional(ctx, a, b)) =>
-        {
-            return strict_results(ctx, a, primitive, scopes) && strict_results(ctx, b, primitive, scopes);
-        }
-        Expr::Erroneous(..) => return true,
-        _ => {}
-    }
-    scopes.with_scope(ctx, arg, |ctx| {
-        if poly_argument(ctx, arg) {
-            !primitive
-        } else {
-            ctx.evidence(arg).is_none_or(|t| match t {
-                Type::Null => !primitive,
-                t => t.reference() != primitive,
-            })
-        }
+    scopes.all_results(ctx, arg, &mut |part| {
+        scopes.with_scope(ctx, part, |ctx| {
+            if matches!(part, Expr::Erroneous(..)) {
+                true
+            } else if poly_argument(ctx, part) {
+                !primitive
+            } else {
+                ctx.evidence(part).is_none_or(|t| match t {
+                    Type::Null => !primitive,
+                    t => t.reference() != primitive,
+                })
+            }
+        })
     })
 }
 
@@ -3830,6 +3820,27 @@ impl BranchScopes {
             .conditional_arm(arg, ConditionalContext::BranchScopes(&scopes))
             .ok()?;
         Some(scopes)
+    }
+
+    /// A standalone numeric conditional performs its own conversions. Its
+    /// enclosing invocation sees one result, even inside a deferred switch.
+    /// Classify each conditional with the bindings of its enclosing arm.
+    pub(super) fn all_results<'e>(
+        &self,
+        ctx: &Context<'_, '_>,
+        expr: &'e Expr,
+        test: &mut impl FnMut(&'e Expr) -> bool,
+    ) -> bool {
+        match expr {
+            Expr::Switch(switch) => specificity::switch_results(switch)
+                .into_iter().all(|r| self.all_results(ctx, r, test)),
+            Expr::Conditional(_, a, b, _)
+                if self.with_scope(ctx, expr, |ctx| !standalone_conditional(ctx, a, b)) =>
+            {
+                self.all_results(ctx, a, test) && self.all_results(ctx, b, test)
+            }
+            _ => test(expr),
+        }
     }
 
     pub(super) fn extend(&mut self, other: Self) {
