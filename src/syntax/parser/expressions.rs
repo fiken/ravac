@@ -697,6 +697,7 @@ impl<'a> Parser<'a> {
             self.lambda()?
         } else if self.take("switch") {
             illegal = true;
+            self.switch_expressions += 1;
             Expr::Switch(self.switch(true)?)
         } else if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");
@@ -1792,11 +1793,13 @@ impl<'a> Parser<'a> {
         if min == 0 && self.take("?") {
             let question = self.words[self.pos - 1].0;
             *offset = question;
+            let before_yes = self.switch_expressions;
             let yes_start = self.words[self.pos].0;
             let mut yes_pos = yes_start;
             let yes = self.expression(0, &mut yes_pos, mode.nested())?;
             let yes_grouped = self.last_group == Some((yes_start, self.pos));
             self.accept(":");
+            let before_no = self.switch_expressions;
             let no_start = self.words[self.pos].0;
             let arm_mode = match mode {
                 ExpressionMode::SwitchLabel | ExpressionMode::SwitchConditional => {
@@ -1818,10 +1821,12 @@ impl<'a> Parser<'a> {
                             start: yes_start,
                             value: yes_pos,
                             grouped: yes_grouped,
+                            may_have_switch: before_yes != before_no,
                         },
                         ConditionalArmSite {
                             start: no_start,
                             value: no_pos,
+                            may_have_switch: before_no != self.switch_expressions,
                             grouped: self.last_group == Some((no_start, self.pos)),
                         },
                     ],

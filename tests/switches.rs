@@ -4,6 +4,28 @@ use common::*;
 use std::fs;
 
 #[test]
+fn conditional_arms_keep_the_stack_below_nested_switches() {
+    compare_program(
+        "conditional-switch-stack",
+        r#"package demo;
+        public class Main {
+            static int seen;
+            static int sum(int x, int y) { return x + y; }
+            static int value(int k) {
+                return sum(100, k > 0
+                    ? sum(20, k == 1
+                        ? switch (k) { default -> { try { yield 1; } finally { seen++; } } }
+                        : 2)
+                    : switch (k) { default -> { try { yield 3; } finally { seen += 10; } } });
+            }
+            public static void main(String[] args) {
+                for (int k = 0; k < 3; k++) System.out.println(value(k) + ":" + seen);
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn primitive_switch_constants_patterns_and_preview_match_jdk25() {
     if !success(jdk("javac").arg("-version"))
         .stdout

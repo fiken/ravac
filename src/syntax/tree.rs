@@ -1286,6 +1286,7 @@ pub struct ConditionalSite {
 
 #[derive(Clone, Copy)]
 pub struct ConditionalArmSite {
+    pub may_have_switch: bool,
     pub start: usize,
     pub value: usize,
     pub grouped: bool,

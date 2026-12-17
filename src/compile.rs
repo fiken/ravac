@@ -2831,8 +2831,10 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         // javac generates no code for the arm a constant condition drops.
-        let attach_yes = yes.contains_switch();
-        let attach_no = no.contains_switch();
+        // A nested conditional would otherwise rescan each of its
+        // descendants once per enclosing arm.
+        let attach_yes = offsets.is_none_or(|s| s.arms[0].may_have_switch) && yes.contains_switch();
+        let attach_no = offsets.is_none_or(|s| s.arms[1].may_have_switch) && no.contains_switch();
         let dropped = if attach_yes || attach_no {
             self.lowered_condition(condition)?.map(|value| !value)
         } else {

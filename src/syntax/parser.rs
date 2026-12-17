@@ -120,6 +120,9 @@ pub(super) struct Parser<'a> {
     pub(super) type_memo: Option<TypeMemo>,
     pub(super) pending_docs: &'a [doc_comments::Comment],
     pub(super) unattached_docs: &'a [doc_comments::Comment],
+    /// Counts switch expressions even in speculative parses. A false
+    /// positive only makes the compiler inspect an arm as usual.
+    pub(super) switch_expressions: usize,
     pub(super) last_group: Option<(usize, usize)>,
     /// Start of the current expression statement. javac reads it in `EXPR | TYPE` mode, allowing
     /// type annotations in qualified names (`a.@A B.m()`).

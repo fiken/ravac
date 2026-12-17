@@ -509,6 +509,7 @@ impl<'a> Source<'a> {
             source: self,
             pending_docs: &[],
             unattached_docs: &[],
+            switch_expressions: 0,
             last_group: None,
             statement_start: None,
             warnings: Default::default(),

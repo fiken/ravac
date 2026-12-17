@@ -7136,6 +7136,7 @@ fn polymorphic_argument_types_distinguish_reference_and_numeric_conditionals() {
                     start: 2,
                     value: 2,
                     grouped: false,
+                    may_have_switch: false,
                 }; 2],
             },
         )
