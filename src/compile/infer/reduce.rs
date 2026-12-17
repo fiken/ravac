@@ -575,9 +575,12 @@ impl<'e> Solver<'_, '_, 'e> {
                     && v.eq.is_empty() && v.lower.iter().all(|t| matches!(t, Type::Array(..)))
             });
             // An invariant sibling can also fix the component of T[].
+            // For example, List.of("a", 1) can bind T to an intersection
+            // through a List<T> formal before we lift the array factory.
             attempt.check_array_rank = array_result || matches!(f, Type::Array(t, _)
                 if ivar(t).is_some_and(|i| self.vars[i].eq.iter()
-                    .any(|bound| matches!(bound, Type::Object(_)))));
+                    .any(|bound| matches!(bound, Type::Object(_))
+                        || matches!(bound, Type::Intersection(_)) && proper(bound))));
             if let Some(result) = attempt.lift_call(ctx, arg) {
                 if array_result
                     && let Type::Array(t, _) = &result

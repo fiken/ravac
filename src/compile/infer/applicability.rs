@@ -979,7 +979,7 @@ fn invocation(
     {
         if let Some(Type::Array(c, _)) = target
             && (matches!(c.as_ref(), Type::Object(_))
-                || matches!(c.as_ref(), Type::Parameterized(..) if proper(c)))
+                || matches!(c.as_ref(), Type::Parameterized(..) | Type::Intersection(_) if proper(c)))
             && (solver.assignable(&values[i], c)
                 || types::unchecked_conversion(classes, &values[i], c).unwrap_or(false))
         {

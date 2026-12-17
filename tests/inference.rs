@@ -12716,3 +12716,32 @@ class Main {
         ).as_bytes()
     );
 }
+
+#[test]
+fn invariant_list_fixes_the_intersection_component_of_a_varargs_array() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    static class A {}
+    static <X extends A> X value() { return null; }
+    static <X extends Number> X number() { return null; }
+    @SafeVarargs static <T> T[] array(T... values) { return values; }
+    static <T> T[] copy(List<T> list, T[] values) {
+        values[0] = list.get(0);
+        return values;
+    }
+    public static void main(String[] args) {
+        var mixed = List.of("text", 1);
+        Object first = copy(mixed, array(value()));
+        Object second = copy(mixed, array(number()));
+        for (Object row : new Object[] {first, second}) {
+            System.out.println(row.getClass().getName());
+            System.out.println(((Object[]) row)[0]);
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("factory-array-intersection", source),
+        b"[Ljava.io.Serializable;\ntext\n[Ljava.io.Serializable;\ntext\n"
+    );
+}
