@@ -2916,3 +2916,32 @@ fn source_module_shadows_its_binary_when_loading_implicit_patch_sources() {
         "tests/module-info.java", "tests/q/T.java",
     ]);
 }
+
+#[test]
+fn patch_source_precedes_newer_class_in_original_module() {
+    let w = Workspace::new("source-patch-priority");
+    write(&w.0, "src/module-info.java", "module client { exports p; }");
+    write(&w.0, "src/p/A.java", "package p; public class A { public static final int N = 1; }");
+    write(&w.0, "patch/p/A.java", "package p; public class A { public static final int N = 2; }");
+    write(&w.0, "patch/q/T.java", "package q; class T { static final int N = p.A.N; }");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "compiled", "src/module-info.java", "src/p/A.java",
+    ]));
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(&w.0).args([
+            "-p", "compiled", "--patch-module", "client=patch", "-d", out, "patch/q/T.java",
+        ]));
+        let result = success(jdk("javap").current_dir(&w.0).args(["-constants", "-classpath", out, "q.T"]));
+        let listing = String::from_utf8(result.stdout).unwrap();
+        assert!(listing.contains("N = 2;"), "{listing}");
+    }
+    write(&w.0, "patch/java/util/Random.java", "package java.util; public class Random { public static final int N = 2; }");
+    // A patch for client cannot replace a class from a package exported by java.base.
+    write(&w.0, "patch/q/V.java", "package q; class V { int n = new java.util.Random().nextInt(); }");
+    accepted(&w, "foreign", &[
+        "-p", "compiled", "--patch-module", "client=patch", "patch/q/V.java",
+    ]);
+    write(&w.0, "patch/q/U.java", "package q; class U { int n = java.util.Random.N; }");
+    accepted(&w, "system", &["--patch-module", "java.base=patch", "patch/q/U.java"]);
+    accepted(&w, "signatures", &["--release", "17", "--patch-module", "java.base=patch", "patch/q/U.java"]);
+}

@@ -754,6 +754,19 @@ impl SearchPath {
         let class_file = &jmod_file["classes/".len()..];
         // A binary patch can replace even a runtime image class or ct.sym signature.
         let mut binary = self.patch_entry(package, class_file, &jmod_file, platform)?;
+        // Within a patch, prefer its source to the original module even if the
+        // original binary is newer. A binary in the patch itself still competes
+        // with its source by timestamp below.
+        if binary.is_none()
+            && let Some(graph) = platform.modules.get()
+            && !graph.own_patches.is_empty()
+            && !graph.exports(package)
+            && let Some(i) = self.sources.locate(&mut self.entries, name)?
+            && graph.own_patches.contains(&self.entries[i].path)
+            && self.sources.request(&mut self.entries, name, None)?
+        {
+            return Ok(None);
+        }
         let mut signature = None;
         if binary.is_none() {
             if let Some(signatures) = &mut self.signatures {
