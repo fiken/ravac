@@ -15186,3 +15186,35 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("nested-call-branches", &source), b"IOOOOOOOO");
 }
+
+#[test]
+fn unchecked_supplier_results_do_not_reify_varargs_from_the_return_target() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    record Box<T>(T value) {}
+    static <T> Box<T> empty() { return null; }
+    static Box raw() { return new Box<>(1); }
+    static Box raw(int n) { return new Box<>(n); }
+    static Box from(Object x) { return new Box<>(x); }
+    static Box<Integer> from(Integer x) { return new Box<>(x); }
+    static <T> Box<T> duo(Supplier<Box<T>> a, Supplier<Box<T>> b, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    static <T> Box<T> apply(Function<T, Box<T>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    public static void main(String[] args) {
+        Box<Integer> a = duo(Main::empty, Main::raw, null, null);
+        Box<Integer> b = duo(Main::raw, Main::empty);
+        Box<Integer> c = duo(Main::empty, Main::empty);
+        Box<Integer> d = apply(Main::from);
+    }
+}"#;
+    assert_eq!(
+        compare_program("unchecked-supplier-varargs", source),
+        b"Object\nObject\nInteger\nInteger\n"
+    );
+}

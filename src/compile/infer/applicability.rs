@@ -5754,6 +5754,23 @@ pub(super) fn argument_target_uncached(
     // A previous branch can already have been converted to the formal.
     // An unchecked reference result does not erase the enclosing call.
     let unchecked_input = solver.unchecked || (index > 0 && ctx.unchecked_argument);
+    // Before applying the return target, check whether a nullary callback
+    // requires an unchecked conversion. Resolving an earlier callback can
+    // otherwise make the later descriptor proper and hide that conversion.
+    // Parameter types can themselves depend on the target and affect lookup.
+    let unchecked_callback = || varargs && poly(arg) && args.iter().enumerate().any(|(k, value)| {
+        if !poly(value) {
+            return false;
+        }
+        let Some(param) = param_for(index + k) else { return false };
+        if !ctx.functional_signature(&param).is_ok_and(|(_, inputs, _)| inputs.is_empty()) {
+            return false;
+        }
+        let mut check = solver.clone();
+        check.functional(ctx, value, &param).is_some() && check.unchecked
+    });
+    let unchecked_input = unchecked_input
+        || method.inference_target.as_ref().or(target).is_some() && unchecked_callback();
     if exact_reference {
         let mut attempt = solver.clone();
         if attempt.functional(ctx, arg, &f).is_some() {
