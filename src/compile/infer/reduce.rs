@@ -400,6 +400,61 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // The bound must reproduce every argument of the declaring type.
+    // For N<A,B,X extends N<A,A,X>> the second argument is independent.
+    pub(super) fn exact_self_bound(&self, owner: &str, index: usize) -> bool {
+        let Ok(class) = self.classes.get(owner) else { return false };
+        let declared = class.declaration_type();
+        matches!(declared.direct_arguments().get(index), Some(Type::Variable(_, bound))
+            if bound.resolved().signature() == declared.signature())
+    }
+
+    // For Node<T,N extends Node<T,N>>, the upper bound of a capture
+    // of Node<T,?> is Node<T,CAP>. Substitution stops at CAP, leaving
+    // the old T inside it. A wildcard reader only needs Node<T,?>.
+    // Keep the outer capture and its identity, and expose T to the
+    // joint solve with the other arguments.
+    fn project_recursive_reader(&mut self, result: &Type, target: &Type) {
+        let (Type::Parameterized(owner, args), Type::Parameterized(name, to)) = (result, target)
+            else { return };
+        if owner != name || args.len() < 2 || args.len() != to.len() {
+            return;
+        }
+        for (index, (arg, want)) in args.iter().zip(to).enumerate() {
+            if !matches!(want, Type::Wildcard | Type::Extends(_)) {
+                continue;
+            }
+            let Some(i) = ivar(arg) else { continue };
+            let Some(c) = &self.vars[i].capture else { continue };
+            if c.owner != owner.as_str() || c.index != index || c.wildcard != Type::Wildcard
+                || proper(&c.upper) || !self.exact_self_bound(owner, index)
+            {
+                continue;
+            }
+            // An independent capture cannot be projected with this one.
+            if !args.iter().enumerate().all(|(j, x)| j == index
+                || ivar(x).is_some_and(|v| self.vars[v].capture.is_none()))
+            {
+                continue;
+            }
+            if let Type::Extends(inner) = want {
+                let Type::Parameterized(n, params) = &**inner else { continue };
+                if n != name || params.len() != to.len()
+                    || !params.iter().zip(to).all(|(x, y)| matches!(x, Type::Wildcard) || x == y)
+                {
+                    continue;
+                }
+            }
+            let mut upper = c.upper.clone();
+            if let Type::Parameterized(n, params) = &mut upper
+                && n == owner && let Some(recursive) = params.get_mut(index)
+            {
+                *recursive = Type::Wildcard;
+                self.vars[i].capture = Some(std::rc::Rc::new(CapturedType { upper, ..(**c).clone() }));
+            }
+        }
+    }
+
     pub(super) fn fix_recursive_capture(&mut self, r: &Type, t: &Type) -> Option<()> {
         // For Node<T, N extends Node<T, N>>, a capture of ? extends Leaf<T>
         // must itself be Leaf<T> if Leaf<T> extends Node<T, Leaf<T>>. Otherwise
@@ -416,10 +471,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     && matches!(&**leaf, Type::Parameterized(..))
                     && let Some(j) = ivar(want)
                     && self.vars[j].recursive_upper(j)
-                    && let Ok(class) = self.classes.get(owner)
-                    && let declared = class.declaration_type()
-                    && let Some(Type::Variable(_, bound)) = declared.direct_arguments().get(c.index)
-                    && bound.resolved().signature() == declared.signature()
+                    && self.exact_self_bound(owner, c.index)
                     && self.supertype(leaf, owner).is_some_and(|t| {
                         t.direct_arguments().get(c.index) == Some(leaf)
                     })
@@ -507,6 +559,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return self.subtype(r, &b).map_err(|_| ReturnError::Incompatible);
             }
         }
+        self.project_recursive_reader(r, t);
         // In Pair<A, B extends List<A>>, the result Pair<T, ?> carries
         // B's declared upper bound. Reduce it against ? extends List<K>
         // before solving T. Leave the other arguments unchanged.

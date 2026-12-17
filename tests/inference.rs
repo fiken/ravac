@@ -14496,3 +14496,40 @@ class Main {
         }
     }
 }
+
+#[test]
+fn recursive_wildcard_factory_shares_the_widened_argument_type() {
+    let source = r#"package demo;
+public class Main {
+    static class Node<T,N extends Node<T,N>> {}
+    static class Leaf<T> extends Node<T,Leaf<T>> {}
+    static <T> Node<T,?> make(T value) { return new Leaf<T>(); }
+    static <T> String pick(Node<T,? extends Node<T,?>> n, T value) { return "specific"; }
+    static String pick(Object n, Object value) { return "fallback"; }
+    static <T> String consume(Node<T,?> n, T value) { return "accepted"; }
+    static <T,N extends Node<T,N>> String pair(Node<T,N> a, Node<T,N> b) { return "pair"; }
+    static String pair(Object a, Object b) { return "other"; }
+    static class Triple<T,N extends Triple<T,N,U>,U> {}
+    static <T,U> Triple<T,?,U> make(T t, U u) { return null; }
+    static <T,U> String bound(Triple<T,? extends Triple<T,?,U>,U> x,
+                              Triple<T,? extends Triple<T,?,U>,U> y) { return "bound"; }
+    static String bound(Object a, Object b) { return "other"; }
+    static <T> T id(T v) { return v; }
+    static <T,U> String repeated(Triple<T,? extends Triple<T,?,T>,U> n, T t, U u) { return "same"; }
+    static String repeated(Object x, Object y, Object z) { return "other"; }
+    public static void main(String[] args) {
+        System.out.println(pick(make("abc"), 1));
+        System.out.println(pick(make(null), null));
+        System.out.println(consume(make("abc"), new Object()));
+        Node<String,?> fixed = make("abc");
+        System.out.println(pick(fixed, 1));
+        System.out.println(pair(args.length == 0 ? make(1) : null, null));
+        System.out.println(bound(make(1, null), make(1, null)));
+        System.out.println(repeated(id(make(1, "s")), 1, "s"));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-widened-wildcard", source),
+        b"specific\nspecific\naccepted\nfallback\npair\nbound\nother\n"
+    );
+}
