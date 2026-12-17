@@ -12326,3 +12326,140 @@ class Main {
         b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.lang.Number;\n"
     );
 }
+
+#[test]
+fn nullable_caller_variables_keep_their_type_in_varargs_calls() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Integer> X integer() { return null; }
+    static <X extends Number> X number() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    static <A extends Number> void test(A value, boolean flag) {
+        Object a = array(integer(), flag ? null : value);
+        Object b = array(flag ? value : null, integer());
+        Object c = array(number(), flag ? null : value);
+        Object d = array(integer(), switch (flag ? 1 : 0) {
+            case 1 -> value;
+            default -> null;
+        });
+        System.out.println(a.getClass().getName());
+        System.out.println(b.getClass().getName());
+        System.out.println(c.getClass().getName());
+        System.out.println(d.getClass().getName());
+        ((Object[]) a)[0] = "ok";
+        ((Object[]) d)[0] = "ok";
+    }
+    public static void main(String[] args) { test(1, false); }
+}"#;
+    assert_eq!(
+        compare_program("varargs-branches-caller", source),
+        b"[Ljava.lang.Object;\n[Ljava.lang.Object;\n[Ljava.lang.Number;\n[Ljava.lang.Object;\n"
+    );
+}
+
+#[test]
+fn varargs_inference_respects_locals_shadowing_a_generic_field() {
+    let source = r#"package demo;
+class Main<A> {
+    A value;
+    static <T extends Integer> T integer() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    Object local(int i) {
+        return array(integer(), switch (i) {
+            case 1 -> { Integer value = 1; yield value; }
+            default -> null;
+        });
+    }
+    Object pattern(Object x) {
+        return array(integer(), x instanceof Integer value ? value : null);
+    }
+    public static void main(String[] args) {
+        Main<String> m = new Main<>();
+        System.out.println(m.local(1).getClass().getName());
+        System.out.println(m.pattern(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("varargs-shadow-caller", source),
+        b"[Ljava.lang.Integer;\n[Ljava.lang.Integer;\n"
+    );
+}
+
+#[test]
+fn a_nullable_caller_variable_preserves_the_bounded_varargs_overload() {
+    let source = r#"package demo;
+class Main {
+    static <T extends Integer> T integer() { return null; }
+    @SafeVarargs static <T> T[] array(T... xs) { return xs; }
+    @SafeVarargs static <T extends Number> T[] array(T... xs) { return xs; }
+    static <A extends Number> Object call(A value) {
+        return array(integer(), value == null ? null : value);
+    }
+    public static void main(String[] args) {
+        System.out.println(call(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("varargs-over-caller", source),
+        b"[Ljava.lang.Number;\n"
+    );
+}
+
+#[test]
+fn nullable_varargs_preserve_the_declared_bound_under_a_wider_array_target() {
+    let source = r#"package demo;
+import java.io.Serializable;
+class Main {
+    static <T extends Integer> T integer() { return null; }
+    @SafeVarargs static <T extends Serializable> T[] array(T... xs) { return xs; }
+    static <A extends Number> Object loose(A value) {
+        return array(integer(), value == null ? null : value);
+    }
+    static <A extends Number> Object[] wide(A value) {
+        return array(integer(), value == null ? null : value);
+    }
+    static <A extends Number> Number[] narrow(A value) {
+        return array(integer(), value == null ? null : value);
+    }
+    @SafeVarargs static <T extends Comparable> T[] comparable(T... xs) { return xs; }
+    static <A extends Number & Comparable<Integer>> Serializable[] cross(A value) {
+        return comparable(integer(), value == null ? null : value);
+    }
+    public static void main(String[] args) {
+        Object[] a = (Object[]) loose(1);
+        Object[] b = wide(1);
+        Object[] c = cross(1);
+        a[0] = b[0] = c[0] = "ok";
+        System.out.println(c.getClass().getName());
+        System.out.println(a.getClass().getName());
+        System.out.println(b.getClass().getName());
+        System.out.println(narrow(1).getClass().getName());
+    }
+}"#;
+    assert_eq!(
+        compare_program("nullable-serializable-array", source),
+        b"[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.io.Serializable;\n[Ljava.lang.Number;\n"
+    );
+}
+
+#[test]
+fn intersecting_array_bounds_keep_a_component_that_survives_the_return_cast() {
+    // javac 21 and 25 allocate Alpha[] and fail the cast to Zed[].
+    let source = r#"package demo;
+class Main {
+    interface Alpha {}
+    interface Zed {}
+    static class Base implements Alpha, Zed {}
+    static class Child extends Base {}
+    static <X extends Child> X make() { return null; }
+    @SafeVarargs static <T extends Alpha> T[] array(T... xs) { return xs; }
+    static <X extends Base> Zed[] test(X x) { return array(make(), x); }
+    public static void main(String[] args) {
+        System.out.println(test(new Base()).length);
+    }
+}"#;
+    let w = Workspace::new("intersecting-array-return");
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    success(ravac().current_dir(&w.0).args(["-d", ".", "Main.java"]));
+    assert_eq!(execute(&w.0).stdout, b"2\n");
+}
