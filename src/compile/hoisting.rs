@@ -344,6 +344,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 .map(|(i, (name, ty))| own(i, name, ty))
                 .collect();
         }
+        // Several bindings can share a slot. Index the latest live one
+        // once per frame instead of scanning all aliases per placeholder.
+        let mut assigned = HashMap::<usize, usize>::default();
+        for (&index, &slot) in &self.slot_aliases {
+            if self.assigns_slot(index) {
+                let latest = assigned.entry(slot).or_insert(index);
+                *latest = (*latest).max(index);
+            }
+        }
         let mut out = Vec::with_capacity(self.locals.len());
         let mut slot = 0;
         for (i, (name, ty)) in self.locals.iter().enumerate() {
@@ -351,14 +360,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 continue;
             }
             if name.starts_with(PLACEHOLDER) {
-                let alias = self
-                    .slot_aliases
-                    .iter()
-                    .filter(|&(&i, &s)| s == slot && self.assigns_slot(i))
-                    .map(|(&index, _)| index)
-                    .max();
-                match alias {
-                    Some(index) => out.push(self.locals[index].1.clone()),
+                match assigned.get(&slot) {
+                    Some(&index) => out.push(self.locals[index].1.clone()),
                     None => out.extend((0..ty.width()).map(|_| Type::Wildcard)),
                 }
             } else {
