@@ -15108,3 +15108,31 @@ class Main {
 }"#;
     assert_eq!(compare_program("raw-forwarded-sibling", source), b"typed\nobject\n");
 }
+
+#[test]
+fn imported_overloads_keep_literal_types_separate_in_nested_calls() {
+    let source = r#"package demo;
+import static demo.Picks.pick;
+class Picks {
+    static String pick(int x) { return "I"; }
+    static String pick(long x) { return "J"; }
+    static String pick(float x) { return "F"; }
+    static String pick(double x) { return "D"; }
+    static String pick(char x) { return "C"; }
+    static String pick(boolean x) { return "Z"; }
+    static String pick(String x) { return "S"; }
+    static String pick(Object x) { return "O"; }
+}
+class Main {
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        String[] tags = {
+            id(pick(1)), id(pick(1L)), id(pick(1f)), id(pick(1d)), id(pick('a')),
+            id(pick(true)), id(pick("s")), id(pick(null)), id(pick(new Object())),
+            id(pick(2L)), id(pick(2)), id(pick(false)), id(pick(2d)), id(pick(2f))
+        };
+        System.out.println(String.join("", tags));
+    }
+}"#;
+    assert_eq!(compare_program("imported-overload-literals", source), b"IJFDCZSSOJIZDF\n");
+}

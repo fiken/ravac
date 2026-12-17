@@ -21,11 +21,18 @@ pub struct ClassLookups<'a> {
     /// `class_method_groups` by scope, super host, owner, receiver, name, arity and access.
     groups: HashMap<GroupKey, MethodGroups<'a>>,
     /// `imported_methods` by class address, name and arity.
-    imported: HashMap<(usize, String, Option<usize>), Vec<Candidate<'a>>>,
+    imported: HashMap<(usize, String, Option<usize>), ImportedMethods<'a>>,
     /// `lexical_method_owner` by class address and name.
     pub(super) method_scopes: HashMap<(usize, String), Option<&'a Class>>,
     /// Field searches by scope, caller and name.
     pub(super) fields: HashMap<(usize, usize, String), crate::classpath::FieldSearch<'a>>,
+}
+
+struct ImportedMethods<'a> {
+    methods: Vec<Candidate<'a>>,
+    // A literal's value is irrelevant to invocation conversion. Keep
+    // the mask with the exact list it indexes, not a copy of each method.
+    literal_masks: std::cell::RefCell<HashMap<Type, Vec<bool>>>,
 }
 
 /// For large classes, index the span from the first to the last declaration
@@ -1293,14 +1300,14 @@ impl<'a> Context<'a, '_> {
             return self.imported_methods_uncached(name, arity);
         }
         let key = (std::ptr::from_ref(self.class) as usize, name.to_owned(), arity);
-        if let Some(methods) = self.method_owners.borrow().imported.get(&key) {
-            return Ok(methods.clone());
+        if let Some(entry) = self.method_owners.borrow().imported.get(&key) {
+            return Ok(entry.methods.clone());
         }
         let methods = self.imported_methods_uncached(name, arity)?;
         self.method_owners
             .borrow_mut()
             .imported
-            .insert(key, methods.clone());
+            .insert(key, ImportedMethods { methods: methods.clone(), literal_masks: Default::default() });
         Ok(methods)
     }
 
@@ -1309,9 +1316,19 @@ impl<'a> Context<'a, '_> {
         let arity = Some(args.len());
         let key = (std::ptr::from_ref(self.class) as usize, name.to_owned(), arity);
         if self.lasting
-            && let Some(methods) = self.method_owners.borrow().imported.get(&key)
+            && let Some(entry) = self.method_owners.borrow().imported.get(&key)
         {
-            let keep = self.overload_mask(methods, args);
+            let methods = &entry.methods;
+            let keep = if let [arg] = args
+                && methods.len() > 1
+                && let Some(ty) = Self::literal_type(arg)
+            {
+                entry.literal_masks.borrow_mut().entry(ty)
+                    .or_insert_with(|| self.overload_mask(methods, args))
+                    .clone()
+            } else {
+                self.overload_mask(methods, args)
+            };
             return Ok(methods
                 .iter()
                 .zip(keep)
@@ -2108,6 +2125,20 @@ impl<'a> Context<'a, '_> {
         methods.retain(|_| keep.next().unwrap_or(true));
     }
 
+    fn literal_type(expr: &Expr) -> Option<Type> {
+        Some(match expr {
+            Expr::Int(_) => Type::Int,
+            Expr::Long(_) => Type::Long,
+            Expr::Float(_) => Type::Float,
+            Expr::Double(_) => Type::Double,
+            Expr::Char(_) => Type::Char,
+            Expr::Boolean(_) => Type::Boolean,
+            Expr::String(_) => Type::Object("java/lang/String".into()),
+            Expr::Null => Type::Null,
+            _ => return None,
+        })
+    }
+
     /// Which of `methods` can take the literal arguments among `args`. A literal that no
     /// remaining overload takes leaves them all.
     fn overload_mask(&self, methods: &[Candidate<'a>], args: &[Expr]) -> Vec<bool> {
@@ -2117,17 +2148,7 @@ impl<'a> Context<'a, '_> {
             if alive < 2 {
                 break;
             }
-            let ty = match expr {
-                Expr::Int(_) => Type::Int,
-                Expr::Long(_) => Type::Long,
-                Expr::Float(_) => Type::Float,
-                Expr::Double(_) => Type::Double,
-                Expr::Char(_) => Type::Char,
-                Expr::Boolean(_) => Type::Boolean,
-                Expr::String(_) => Type::Object("java/lang/String".into()),
-                Expr::Null => Type::Null,
-                _ => continue,
-            };
+            let Some(ty) = Self::literal_type(expr) else { continue };
             let possible = |m: &Candidate<'_>| {
                 if m.flags & VARARGS != 0 && i + 1 >= m.params.len()
                     || self.classes.recover_missing
