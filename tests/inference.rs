@@ -12561,3 +12561,27 @@ class Main {
         b"[Ljava.lang.Comparable;\n"
     );
 }
+
+#[test]
+fn fixed_arity_competes_with_varargs_only_for_possible_array_arguments() {
+    let source = r#"package demo;
+class Main {
+    static <T> T[] pick(T a, T b, T c) { return null; }
+    @SafeVarargs static <T> T[] pick(T a, T b, T... xs) { return xs; }
+    static <T extends String> T text() { return null; }
+    static <A extends Number & Comparable<A>> void test(A a) {
+        int n = 1;
+        Object[] array = new Object[0];
+        Object first = pick(text(), a, n);
+        System.out.println(first == null);
+        Object second = pick(text(), a, Integer.valueOf(n));
+        System.out.println(second == null);
+        System.out.println(pick(text(), a, array) == array);
+    }
+    public static void main(String[] args) { test(1); }
+}"#;
+    assert_eq!(
+        compare_program("factory-overload-last-argument", source),
+        b"true\ntrue\ntrue\n"
+    );
+}

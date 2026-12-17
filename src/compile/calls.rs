@@ -4785,8 +4785,13 @@ impl<'a> Context<'a, '_> {
         {
             // Varargs can compete in the fixed phase if the last argument
             // can be passed as an array, including the null literal.
-            let array_possible = !matches!(args.last(), Some(Expr::Int(_) | Expr::Long(_)
-                | Expr::Float(_) | Expr::Double(_) | Expr::Char(_) | Expr::Boolean(_) | Expr::String(_)));
+            let array_possible = methods.iter().any(|m| m.flags & VARARGS != 0 && m.params.len() == args.len())
+                && args.last().is_some_and(|arg| match arg {
+                    Expr::Int(_) | Expr::Long(_) | Expr::Float(_) | Expr::Double(_)
+                    | Expr::Char(_) | Expr::Boolean(_) | Expr::String(_) => false,
+                    _ => self.known_expression_type(arg).ok().flatten()
+                        .is_none_or(|ty| matches!(ty.erased(), Type::Array(..) | Type::Null)),
+                });
             let fixed = methods.iter().filter(|m| m.params.len() == args.len()
                 && (m.flags & VARARGS == 0 || array_possible)).count();
             let variable = methods.iter().filter(|m| m.flags & VARARGS != 0 && m.params.len() <= args.len() + 1).count();
