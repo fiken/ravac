@@ -1239,21 +1239,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if cyclic && (dependent || self.fixed_result && remaining.len() >= 2
                 && remaining.iter().any(|&a| !self.vars[a].lower.is_empty() && self.vars[a].recursive_upper(a)))
                 && let mut set = self.cycle(batch[0], &remaining)
-                && (self.order_recursive_result_bounds(&mut set)
-                    || dependent && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
+                && let Some(check) = self.order_recursive_result_bounds(&mut set).or_else(|| {
+                    (dependent && set.iter().all(|&a| !self.vars[a].eq.iter().chain(&self.vars[a].lower).any(proper))
                         && remaining.iter().any(|&a| self.declared_parent(a).is_some())
-                        && self.dependent_callback_result(&set))
+                        && self.dependent_callback_result(&set)).then_some(CycleCheck::BoundsOnly)
+                })
             {
-                if self.open_upper_chain(&set)
+                if (check == CycleCheck::Merged || self.open_upper_chain(&set))
                     && let Err(Uninferred::Upper(failed @ (_, None))) =
                         self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::Merged)
-                    && self.forwarded_upper_bound(failed.0)
+                    && (check == CycleCheck::Merged || self.forwarded_upper_bound(failed.0))
                 {
                     self.uninferred_bounds(failed);
                     return None;
                 }
-                if let Ok((solver, saved)) =
-                    self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
+                if check == CycleCheck::BoundsOnly
+                    && let Ok((solver, saved)) =
+                        self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
                 {
                     *self = solver;
                     values = saved;
@@ -1618,9 +1620,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // supplier returning null leaves its result variable open. Complete
     // T before the variables that inherit its bound. fresh_variables_checked
     // visits the set backwards, and incorporation has added transitive lowers.
-    fn order_recursive_result_bounds(&self, set: &mut [usize]) -> bool {
+    fn order_recursive_result_bounds(&self, set: &mut [usize]) -> Option<CycleCheck> {
         if !self.fixed_result || set.len() < 2 {
-            return false;
+            return None;
         }
         // In <X,Y extends X> Y factory(X arg), X is a second upper
         // bound of the leaf Y. A retry of this node defaults X to
@@ -1632,41 +1634,44 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let p = &self.vars[parent];
             (set.len() >= 3 && !self.had_deferred && set.contains(&parent)
                 && p.upper.iter().all(is_object) && p.eq.is_empty()
-                && p.lower.iter().filter_map(ivar).eq([leaf])
-                && (set.len() == 3 || !p.lower.iter().any(proper)))
+                && p.lower.iter().filter_map(ivar).eq([leaf]))
                 .then_some((leaf, parent))
         });
         let len = set.len() - usize::from(parent.is_some());
-        let Some(&root) = set.iter().find(|&&a| {
+        let &root = set.iter().find(|&&a| {
             let var = &self.vars[a];
             var.lower.len() + 1 == len && var.recursive_upper(a)
                 && var.upper.len() == var.declared_upper_count
-        }) else { return false };
+        })?;
         // In a linear chain, incorporation leaves exactly one variable
         // with each lower-bound count. Sibling results must stay separate.
         let mut chain = vec![usize::MAX; len];
-        // As in equivalent(), separate source and binary declarations
-        // cannot be treated as one forwarding chain.
+        // When X has a proper lower bound, javac retains the entire
+        // node. Check its upper bounds in discovery order even across
+        // a source/binary boundary. Only an unconstrained forwarding
+        // chain needs matching declarations, as in equivalent().
+        let merged = len > 2 && parent.is_some_and(|(_, p)| self.vars[p].lower.iter().any(proper));
         let mut binary = None;
         for &a in set.iter() {
             if parent.is_some_and(|(_, p)| a == p) { continue; }
             let var = &self.vars[a];
-            if a != root && binary.replace(var.binary).is_some_and(|b| b != var.binary) {
-                return false;
+            if !merged && a != root && binary.replace(var.binary).is_some_and(|b| b != var.binary) {
+                return None;
             }
             if !var.eq.is_empty() || !var.lower.iter().all(|t| ivar(t).is_some())
                 || a != root && !var.upper.iter().take(var.declared_upper_count).all(|t|
                     is_object(t) || parent.is_some_and(|(leaf, p)| a == leaf && ivar(t) == Some(p)))
             {
-                return false;
+                return None;
             }
-            let Some(slot) = chain.get_mut(var.lower.len()) else { return false };
-            if *slot != usize::MAX { return false; }
+            let slot = chain.get_mut(var.lower.len())?;
+            if *slot != usize::MAX { return None; }
             *slot = a;
         }
+        if merged { return Some(CycleCheck::Merged); }
         set[..len].copy_from_slice(&chain);
         if let Some((_, p)) = parent { set[len] = p; }
-        true
+        Some(CycleCheck::BoundsOnly)
     }
 
     // U extends T and another argument X extends F<X> constrains T.

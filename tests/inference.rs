@@ -13157,6 +13157,7 @@ fn recursive_overload_distinguishes_source_and_binary_factories() {
 import java.util.List;
 import java.util.function.Function;
 public class Api {
+    public static <X,Y extends X> Y child(X x) { return null; }
     public static <T> T id(T x) { return x; }
     public static <T> T call(Function<String, T> fn) { return fn.apply("hi"); }
     public static <T> List<T> values() { return null; }
@@ -13173,11 +13174,15 @@ class Main {
         System.out.println(pick(elem(Api.values())));
         System.out.println(pick(Api.id(id(value()))));
         System.out.println(pick(Api.id(Api.call(s -> 1))));
+        System.out.println(pick(id(Api.child(1))));
+        System.out.println(pick(Api.id(Api.child(1))));
+        System.out.println(pick(Api.child(1)));
+        System.out.println(pick(id(Api.child(null))));
     }
 }"#).unwrap();
     for (mode, expected) in [
-        ("source", "number\nnumber\nnumber\n"),
-        ("binary", "object\nobject\nnumber\n"),
+        ("source", "number\nnumber\nnumber\nobject\nobject\nnumber\nnumber\n"),
+        ("binary", "object\nobject\nnumber\nobject\nobject\nnumber\nobject\n"),
     ] {
         for (name, mut compiler) in [("javac", common::jdk("javac")), ("ravac", ravac())] {
             let dir = work.0.join(format!("{name}-{mode}"));
