@@ -2939,3 +2939,51 @@ fn patterns_test_components_of_records_with_erroneous_arguments() {
     );
     assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 3);
 }
+
+#[test]
+fn failed_nullable_record_case_resumes_the_enclosing_switch() {
+    // Early javac 21 loops here. Check the result directly and bound retries.
+    let w = Workspace::new("null-merged-pattern-restart");
+    let source = r#"package demo;
+class Main {
+    static int attempts;
+    static boolean guard() {
+        if (++attempts > 4) throw new AssertionError("repeated guard");
+        return false;
+    }
+    record Pair(Object left, Object right) {
+        public Object right() {
+            if (++attempts > 4) throw new AssertionError("repeated component test");
+            return right;
+        }
+    }
+    record Box(Object value) {}
+    static String test(Object o) {
+        return "case " + switch (o) {
+            case Pair(String a, String b) -> a + b;
+            case Pair(var a, String b) -> b;
+            case Pair p -> "fallback";
+            default -> "other";
+        };
+    }
+    static int nested(Object o) {
+        return 10 + switch (o) {
+            case Box(Pair(String a, String b)) -> 1;
+            case Box(Pair(var a, var b)) when guard() -> 2;
+            case Box(Pair p) -> 3;
+            default -> 4;
+        };
+    }
+    public static void main(String[] args) {
+        System.out.println(test(new Pair(null, null)));
+        attempts = 0;
+        System.out.println(test(new Pair(null, "ok")));
+        attempts = 0;
+        System.out.println(nested(new Box(new Pair(null, null))));
+    }
+}
+"#;
+    std::fs::write(w.0.join("Main.java"), source).unwrap();
+    success(ravac().arg("-d").arg(&w.0).arg(w.0.join("Main.java")));
+    assert_eq!(execute(&w.0).stdout, b"case fallback\ncase ok\n13\n");
+}

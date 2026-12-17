@@ -40,13 +40,20 @@ pub(super) enum MergeNode {
     Merged(Vec<usize>, Vec<MergeNode>),
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct NestedTail {
+    unconditional: bool,
+    /// No default that restarts the enclosing switch.
+    total: bool,
+    /// A guard or later component can reject a null match.
+    retry_null: bool,
+}
+
 pub(super) enum MergeEvent {
     /// Binds the shared record of a top-level merged case.
     Top,
     /// Starts the nested switch at `level`, with each case's label type.
-    /// Level, case labels, whether the last one is unconditional and whether the nested switch
-    /// then has no default that restarts.
-    Open(usize, Vec<Type>, bool, bool),
+    Open(usize, Vec<Type>, NestedTail),
     /// Enters case `number` of the nested switch at `level` and binds its label.
     Case(usize, usize),
     /// Ends the nested switch at `level` with its default case.
@@ -77,6 +84,7 @@ pub(super) struct NestedLevel {
     restart: usize,
     cases: Vec<Vec<SwitchEdge>>,
     defaults: Vec<SwitchEdge>,
+    exhausted: Option<usize>,
     base: usize,
     dispatch: usize,
     outer: usize,
@@ -158,12 +166,13 @@ impl MergePlan {
             MergeNode::Merged(..) => true,
             MergeNode::Single(g) => self.guarded[*g] || self.checks[g].len() > level,
         };
-        out[first(&nodes[0])].before.push(MergeEvent::Open(
-            level,
-            labels,
-            unconditional,
-            unconditional && !guarded,
-        ));
+        let retry_null = unconditional && match tail {
+            MergeNode::Merged(..) => true,
+            MergeNode::Single(g) => self.guarded[*g]
+                || self.checks[g][level..].iter().any(|c| !c.unconditional),
+        };
+        let tail = NestedTail { unconditional, total: unconditional && !guarded, retry_null };
+        out[first(&nodes[0])].before.push(MergeEvent::Open(level, labels, tail));
         for (number, node) in nodes.iter().enumerate() {
             out[first(node)]
                 .before
@@ -517,7 +526,7 @@ impl Context<'_, '_> {
                     self.bind_merged(target, &ty)?;
                     bound = true;
                 }
-                MergeEvent::Open(level, labels, unconditional, total) => {
+                MergeEvent::Open(level, labels, tail) => {
                     let check = &checks[level - 1];
                     let source = if check.source.is_empty() {
                         (
@@ -531,7 +540,7 @@ impl Context<'_, '_> {
                             .ok_or("merged check without its record")?;
                         (parent.key.unwrap(), parent.label.clone())
                     };
-                    let shape = (&labels[..], *unconditional, *total);
+                    let shape = (&labels[..], *tail);
                     self.open_nested(*level, check, source, shape, state)?;
                 }
                 MergeEvent::Case(level, number) => {
@@ -590,7 +599,7 @@ impl Context<'_, '_> {
         level: usize,
         check: &MergeCheck,
         (source_key, source_ty): (usize, Type),
-        (labels, unconditional, total): (&[Type], bool, bool),
+        (labels, NestedTail { unconditional, total, retry_null }): (&[Type], NestedTail),
         state: &mut MergeState,
     ) -> Result<()> {
         let base = self.locals.len();
@@ -639,6 +648,16 @@ impl Context<'_, '_> {
         self.code.store(index, &Type::Int)?;
         let locals = self.frame_locals();
         let restart = self.code.mark(locals);
+        // typeSwitch returns -1 for null regardless of the restart index.
+        // A nullable final arm whose guard failed must reach the default
+        // instead of repeatedly selecting that same arm.
+        let exhausted = if retry_null && ty.reference() {
+            self.code.load(index, &Type::Int)?;
+            self.code.integer(labels.len() as i32, self.pool);
+            Some(self.code.jump(0x9f, -2))
+        } else {
+            None
+        };
         let boxed = |t: &Type| match types::wrapper(t) {
             Some((name, _)) => Type::Object(name.into()),
             None => t.clone(),
@@ -705,6 +724,7 @@ impl Context<'_, '_> {
             restart,
             cases: by_case,
             defaults: null,
+            exhausted,
             base,
             dispatch: self.locals.len(),
             outer,
@@ -738,6 +758,9 @@ impl Context<'_, '_> {
             }
             let locals = self.frame_locals();
             self.code.land_switch(&nested.defaults, locals);
+            if let Some(jump) = nested.exhausted {
+                self.land(jump)?;
+            }
             let (number, (index, restart)) = match state.levels.last_mut() {
                 Some(enclosing) => {
                     enclosing.restarted = true;
