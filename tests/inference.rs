@@ -15263,6 +15263,29 @@ class Main {
 }
 
 #[test]
+fn deferred_unchecked_lambda_keeps_the_target_used_to_infer_its_input() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Box<T>(T value) {}
+    static Box raw(Object x) { return new Box<>(x); }
+    static <T> Box<T> call(Function<T, Box<T>> f, T... rest) {
+        System.out.println(rest.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    public static void main(String[] args) {
+        Box<Integer> a = call(x -> raw(x));
+        Box<String> b = call(x -> raw(x), null, null);
+        Box<Integer> c = call(Main::raw);
+    }
+}"#;
+    assert_eq!(
+        compare_program("unchecked-lambda-input", source),
+        b"Integer\nString\nObject\n"
+    );
+}
+
+#[test]
 fn unchecked_callback_inputs_respect_target_dependent_overload_lookup() {
     let source = r#"package demo;
 import java.util.function.Function;
