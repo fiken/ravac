@@ -3,6 +3,25 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_diamonds_keep_the_innermost_type_for_overload_resolution() {
+    let output = compare_program(
+        "diamond-nested-lower-bounds",
+        r#"package demo;
+        public class Main {
+            record Node<T>(T value) {}
+            static String pick(Object x) { return "object"; }
+            static String pick(Integer x) { return "integer"; }
+            public static void main(String[] args) {
+                var n = new Node<>(new Node<>(new Node<>(new Node<>(new Node<>(
+                        new Node<>(new Node<>(new Node<>(new Node<>(42)))))))));
+                System.out.println(pick(n.value.value.value.value.value.value.value.value.value));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"integer\n");
+}
+
+#[test]
 fn anonymous_diamond_with_unbounded_wildcard_target_infers_the_bound() {
     let output = compare_program(
         "diamond-anonymous-wildcard",

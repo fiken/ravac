@@ -687,7 +687,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         last != 0
     }
 
-    fn nested_lower_solution(&self) -> Option<Vec<Type>> {
+    pub(super) fn nested_lower_solution(&self) -> Option<Vec<Type>> {
         if !self.nested_lower_chain(false) && !self.nested_lower_chain(true) { return None; }
         let mut values = vec![None; self.vars.len()];
         for i in (0..values.len()).rev() {

@@ -698,7 +698,7 @@ impl<'e> Solver<'_, '_, 'e> {
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
         if !self.vars.iter().any(|v| v.upper.iter().any(|u| !proper(u))) {
-            return self.solve();
+            return self.nested_lower_solution().or_else(|| self.solve());
         }
         let mut attempt = self.clone();
         if let Some(values) = attempt.solve() {
