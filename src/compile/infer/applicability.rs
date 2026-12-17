@@ -766,6 +766,21 @@ fn project_factory_array(
     dependent_factory_result(ctx, arg, true)
 }
 
+// A target capture can flow back through id(first(null, null)) or
+// id(fromSupplier(() -> null)). A non-null input to the inner call
+// can impose a different bound even if the inferred types look alike.
+fn capture_factory(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(_, _, args, None, _) = arg else { return false };
+    args.iter().all(|arg| match arg {
+        Expr::Null => true,
+        Expr::Lambda(l) if l.params.is_empty() => {
+            let results = specificity::lambda_results(l);
+            !results.is_empty() && results.iter().all(|e| matches!(e, Expr::Null))
+        }
+        _ => false,
+    }) && poly_argument(ctx, arg)
+}
+
 /// Invocation type inference for a generic method whose arguments all have
 /// standalone types (JLS 18.5.1 and 18.5.2). `target` is the assignment or
 /// invocation context's target type, when there is one.
@@ -852,9 +867,12 @@ fn invocation(
                 attempt.argument_compatible(&upper, p).is_ok()
             } else if matches!(a, Type::Capture(_))
                 && let Some(var) = ivar(p)
-                && solver.sibling_capture(a, var, actual, &params, sources.and_then(|(ctx, args)| {
-                    args.get(i).map(|expr| (ctx, expr))
-                }))
+                && {
+                    let source = sources.and_then(|(ctx, args)| args.get(i).map(|expr| (ctx, expr)));
+                    target == Some(a) && p == &result_type
+                        && source.is_some_and(|(ctx, arg)| capture_factory(ctx, arg))
+                        || solver.sibling_capture(a, var, actual, &params, source)
+                }
             {
                 attempt.compatible(a, p).is_ok()
             } else {

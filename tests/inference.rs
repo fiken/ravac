@@ -13990,9 +13990,40 @@ class Main {
         Object obj = new Source();
         System.out.println(box.pick(s -> s, obj instanceof Source src ? src.get() : null));
         System.out.println(box.pick(s -> s, first(null, null)));
+        System.out.println(box.pick(s -> s, id(first(null, null))));
+        System.out.println(box.pick(s -> s, id(item(() -> null))));
         System.out.println(box.pick(s -> s, item(() -> null)));
         System.out.println(box.pick(s -> s, args.length == 0 ? id(null) : null));
     }
 }"#;
-    assert_eq!(compare_program("recursive-overload", source), b"node\n".repeat(4));
+    assert_eq!(compare_program("recursive-overload", source), b"node\n".repeat(6));
+}
+
+#[test]
+fn nested_calls_with_a_constraining_argument_keep_their_own_bounds() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    interface N<X extends N<X>> {}
+    static class A implements N<A> {}
+    static class W<X extends N<X>> {
+        X value;
+        <R extends N<R>> R pick(Function<X,R> f, R other) {
+            System.out.println("node");
+            return other;
+        }
+        Object pick(Function<X,?> f, Object other) {
+            System.out.println("object");
+            return other;
+        }
+    }
+    static <S,T extends S> T second(S x, T y) { return y; }
+    static <T> T id(T x) { return x; }
+    public static void main(String[] args) {
+        W<?> box = new W<A>();
+        Object a = box.pick(s -> null, id(second(box.value, null)));
+        Object b = box.pick(s -> s, id(id(null)));
+    }
+}"#;
+    assert_eq!(compare_program("nested-capture-input", source), b"object\nnode\n");
 }
