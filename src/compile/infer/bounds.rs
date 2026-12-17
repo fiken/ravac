@@ -551,14 +551,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             self.seed(a, b)?;
         }
-        self.vars[a].eq.push(t.clone());
-        let var = self.vars[a].clone();
         // javac checks the new bound against the proper ones before the bounds it derives
         // for other variables are incorporated.
         let proper_first = proper(&t) && self.proper_first;
         // Capture before projecting the equality type through a recursive lower wildcard.
         let captured = (wildcarded(&t) && proper(&t))
             .then(|| types::capture_at(self.classes, t.clone(), CaptureSite::part(&t, a)));
+        self.vars[a].eq.push(t);
+        let var = self.vars[a].clone();
+        // The snapshot shares its entries with the solver. Borrow the new
+        // equality from it and compare only with the preceding bounds.
+        let previous = var.eq.len() - 1;
+        let t = &var.eq[previous];
         let upper_source = |u: &Type| {
             if let Some(source) = &captured
                 && u.direct_arguments()
@@ -567,49 +571,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 source
             } else {
-                &t
+                t
             }
         };
-        for pass in [true, false].into_iter().filter(|_| proper_first) {
-            let ordered = |bounds: &Bounds| -> Vec<Type> {
-                bounds
-                    .iter()
-                    .filter(|b| proper(b) == pass)
-                    .cloned()
-                    .collect()
-            };
-            for e in ordered(&var.eq) {
-                if e != t {
-                    self.equal(&e, &t)
-                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
-                }
+        let passes: &[Option<bool>] = if proper_first {
+            &[Some(true), Some(false)]
+        } else {
+            &[None]
+        };
+        for &pass in passes {
+            let included = |b: &Type| pass.is_none_or(|p| proper(b) == p);
+            for e in var.eq.iter().take(previous).filter(|b| *b != t && included(b)) {
+                self.equal(e, t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
             }
-            for l in ordered(&var.lower) {
-                self.bound_subtype(a, &l, &t)
+            for l in var.lower.iter().filter(|b| included(b)) {
+                self.bound_subtype(a, l, t)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
-            for u in ordered(&var.upper) {
-                self.bound_subtype(a, upper_source(&u), &u)
-                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
-            }
-        }
-        if !proper_first {
-            for e in &var.eq {
-                if *e != t {
-                    self.equal(e, &t)
-                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
-                }
-            }
-            for l in &var.lower {
-                self.bound_subtype(a, l, &t)
-                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
-            }
-            for u in &var.upper {
+            for u in var.upper.iter().filter(|b| included(b)) {
                 self.bound_subtype(a, upper_source(u), u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
-        if let Some(b) = ivar(&t) {
+        if let Some(b) = ivar(t) {
             self.add_eq(
                 b,
                 inference(a),
