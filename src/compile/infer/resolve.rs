@@ -441,6 +441,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// determines every variable if the remaining constraints can only
     /// relate those variables to each other, that type or Object.
     pub(super) fn common_lower(&self) -> Option<&Type> {
+        self.shared_lower(false)
+    }
+
+    fn shared_lower(&self, allow_fixed: bool) -> Option<&Type> {
         let variable = |b: &Type| ivar(b).is_some_and(|i| i < self.vars.len());
         if self.vars.len() > 1
             && let Some(t) = self.vars[0].lower.iter().find(|t| ivar(t).is_none())
@@ -452,7 +456,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 _ => false,
             }
             && self.vars.iter().all(|v| {
-                v.capture.is_none() && v.eq.is_empty() && v.lower.contains(t)
+                v.capture.is_none() && v.lower.contains(t)
+                    && (v.eq.is_empty() || allow_fixed && v.eq.iter().all(|b| b == t))
                     && v.lower.iter().all(|b| b == t || variable(b))
                     && v.upper.iter().all(|b| b == t || is_object(b) || variable(b))
             })
@@ -846,12 +851,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         resolve_lower_dependencies: bool,
         trace: Option<ResolutionTrace<'_>>,
     ) -> Option<Vec<Type>> {
-        // Every variable has the same class as both lower and upper
-        // bound. Incorporate its only possible value in one batch instead
-        // of repeatedly substituting it down the dependency chain.
+        // Every variable has the same lower bound. A matching equality,
+        // upper bound or link to an earlier fixed variable forces that
+        // class as its only possible value, including in Stream.concat chains.
         if self.vars.len() >= 8 && self.incomplete_bounds.is_none()
-            && let Some(t @ Type::Object(_)) = self.common_lower().cloned()
-            && self.vars.iter().all(|v| !v.throws && v.upper.contains(&t))
+            && let Some(t @ Type::Object(_)) = self.shared_lower(true).cloned()
+            && self.vars.iter().enumerate().all(|(i, v)| {
+                !v.throws && (!v.eq.is_empty() || v.upper.iter().any(|b| {
+                    b == &t || ivar(b).is_some_and(|j| j < i)
+                }))
+            })
         {
             for i in 0..self.vars.len() {
                 self.add_eq(i, t.clone()).ok()?;

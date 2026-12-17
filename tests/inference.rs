@@ -15466,3 +15466,23 @@ public class Main {
 }"#;
     assert_eq!(compare_program("repeated-t-poly", source), b"comparable\n");
 }
+
+#[test]
+fn nested_covariant_calls_keep_fixed_and_widened_element_types() {
+    let mut source = r#"package demo;
+import java.util.stream.Stream;
+public class Main {
+    static Stream<Integer> one() { return Stream.of(1); }
+    public static void main(String[] args) {
+        var ints = INTS;
+        System.out.println(ints.reduce(0, Integer::sum));
+        Stream<Number> mixed = MIXED;
+        System.out.println(mixed.mapToDouble(Number::doubleValue).sum());
+    }
+}"#.to_owned();
+    for (key, leaf) in [("INTS", "one()"), ("MIXED", "Stream.of(0.5)")] {
+        let nested = format!("{}{}{}", "Stream.concat(one(), ".repeat(24), leaf, ")".repeat(24));
+        source = source.replace(key, &nested);
+    }
+    assert_eq!(compare_program("nested-covariant", &source), b"25\n24.5\n");
+}
