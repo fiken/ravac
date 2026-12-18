@@ -28,6 +28,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::rc::Rc;
 
 use elsa::FrozenMap;
@@ -237,9 +238,9 @@ enum EntryKind {
     Jmod,
     /// One module of the runtime image `lib/modules`.
     Image {
-        image: &'static image::Image,
+        image: Arc<image::Image>,
         module: String,
-        packages: HashSet<String>,
+        packages: Arc<HashSet<String>>,
     },
 }
 
@@ -4597,19 +4598,19 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
     let path = home.join("lib/modules");
     if path.is_file() {
         let image = match image::java_home() {
-            Some(shared) if shared.path() == path => shared,
-            _ => &*Box::leak(Box::new(image::Image::open(&path)?)),
+            Some(shared) if shared.path() == path => Arc::clone(shared),
+            _ => Arc::new(image::Image::open(&path)?),
         };
         return Ok(image
             .contents()?
-            .into_iter()
+            .iter()
             .map(|(module, packages)| Entry {
                 path: image.path().to_owned(),
                 module_path_name: None,
                 kind: EntryKind::Image {
-                    image,
-                    module,
-                    packages,
+                    image: Arc::clone(&image),
+                    module: module.clone(),
+                    packages: Arc::clone(packages),
                 },
                 archive: None,
                 directories: HashMap::default(),

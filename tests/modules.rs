@@ -1660,6 +1660,29 @@ public enum ElementType {
     assert!(errors.contains("compiler.misc.inconvertible.types"));
 }
 
+/// A non-default --system image must not keep a file open per source module.
+#[cfg(unix)]
+#[test]
+fn alternate_system_releases_image_between_modules() {
+    let Some(home) = std::env::var_os("JAVA_HOME") else { return };
+    if !Path::new(&home).join("lib/modules").is_file() {
+        return;
+    }
+    let w = Workspace::new("system-image-limit");
+    std::os::unix::fs::symlink(fs::canonicalize(home).unwrap(), w.0.join("system")).unwrap();
+    let mut shell = Command::new("sh");
+    shell.current_dir(&w.0).args(["-c", "ulimit -n 32 && exec \"$@\"", "sh"]);
+    shell.arg(env!("CARGO_BIN_EXE_ravac"))
+        .args(["--system", "system", "--module-source-path", "src", "-d", "out", "-Xlint:none"]);
+    for i in 0..36 {
+        let file = format!("src/mod{i}/module-info.java");
+        write(&w.0, &file, &format!("module mod{i} {{}}"));
+        shell.arg(file);
+    }
+    success(&mut shell);
+    assert_eq!(fs::read_dir(w.0.join("out")).unwrap().count(), 36);
+}
+
 #[test]
 fn openjdk_system_none_can_compile_java_base_from_source() {
     let w = Workspace::new("jdk-system-none");

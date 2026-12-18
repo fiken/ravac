@@ -8,6 +8,7 @@ use super::Result;
 use crate::hash::HashSet;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::sync::{Arc, OnceLock};
 use std::path::{Path, PathBuf};
 
 const MAGIC: u32 = 0xcafe_dada;
@@ -31,6 +32,7 @@ pub(crate) struct Image {
     locations: Vec<u8>,
     strings: Vec<u8>,
     content_start: u64,
+    contents: OnceLock<Result<Contents>>,
 }
 
 #[derive(Default)]
@@ -45,7 +47,7 @@ struct Location {
 }
 
 /// Modules in the image with the packages that contain classes.
-pub(super) type Contents = BTreeMap<String, HashSet<String>>;
+pub(super) type Contents = BTreeMap<String, Arc<HashSet<String>>>;
 
 fn read_at(file: &File, offset: u64, bytes: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -76,12 +78,12 @@ fn hash(name: &[u8], seed: u32) -> u32 {
 }
 
 /// The image of the JDK in `JAVA_HOME`, opened once for the class path and the messages.
-pub(crate) fn java_home() -> Option<&'static Image> {
-    static IMAGE: std::sync::OnceLock<Option<Image>> = std::sync::OnceLock::new();
+pub(crate) fn java_home() -> Option<&'static Arc<Image>> {
+    static IMAGE: OnceLock<Option<Arc<Image>>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
             let home = PathBuf::from(std::env::var_os("JAVA_HOME")?);
-            Image::open(&home.join("lib/modules")).ok()
+            Image::open(&home.join("lib/modules")).ok().map(Arc::new)
         })
         .as_ref()
 }
@@ -153,6 +155,7 @@ impl Image {
             locations,
             strings,
             content_start: index_size as u64,
+            contents: OnceLock::new(),
         })
     }
 
@@ -246,11 +249,16 @@ impl Image {
         Ok(Some(bytes))
     }
 
+    /// Each source module gets a fresh class path over the same immutable index.
+    pub(super) fn contents(&self) -> Result<&Contents> {
+        self.contents.get_or_init(|| self.scan_contents()).as_ref().map_err(Clone::clone)
+    }
+
     /// Lists the modules and their class packages. The image also holds the
     /// `/packages/...` and `/modules/...` directory entries of the jrt file
     /// system; those have no `module-info.class` and are left out.
-    pub(super) fn contents(&self) -> Result<Contents> {
-        let mut contents = Contents::new();
+    fn scan_contents(&self) -> Result<Contents> {
+        let mut contents = BTreeMap::<String, HashSet<String>>::new();
         let mut modules = HashSet::default();
         let mut seen = HashSet::default();
         let mut class = None;
@@ -276,6 +284,6 @@ impl Image {
             }
         }
         contents.retain(|module, _| modules.contains(module));
-        Ok(contents)
+        Ok(contents.into_iter().map(|(name, packages)| (name, Arc::new(packages))).collect())
     }
 }
