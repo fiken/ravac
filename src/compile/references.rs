@@ -55,6 +55,12 @@ pub(super) enum ReceiverUses<'p> {
     Lower(&'p [(usize, String)]),
 }
 
+enum CallReceiver {
+    Static,
+    Instance,
+    Overloaded,
+}
+
 fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Method {
     Method {
         deprecated: false,
@@ -1286,15 +1292,23 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
+    fn lambda_needs_receiver(
+        &self,
+        lambda: &Lambda,
+        target: &Type,
+        argument: bool,
+    ) -> Result<bool> {
         if lambda.names.contains_key("this")
             || self.classes.compiler_level < 24 && lambda.names.contains_key("<local class>")
         {
             return Ok(true);
         }
+        let mut overloaded = false;
         for (method, arity) in &lambda.unqualified_calls {
-            if self.instance_method_in_scope(method, *arity)? {
-                return Ok(true);
+            match self.call_receiver(method, *arity)? {
+                CallReceiver::Instance => return Ok(true),
+                CallReceiver::Overloaded => overloaded = true,
+                CallReceiver::Static => {}
             }
         }
         let mut fields = Vec::new();
@@ -1344,8 +1358,20 @@ impl<'a> Context<'a, '_> {
                 lowered_fields.extend(fields);
             }
         }
-        Ok(!lowered_fields.is_empty()
-            && !local_classes::lambda_lowered_reads(self, lambda, lowered_fields)?.is_empty())
+        if !lowered_fields.is_empty()
+            && !local_classes::lambda_lowered_reads(self, lambda, lowered_fields)?.is_empty()
+        {
+            return Ok(true);
+        }
+        // A static overload may have the same arity as an instance method.
+        // Observe the selected receivers only when nothing else captures this.
+        Ok(overloaded
+            && (self.probing_types
+                || self.before_super
+                || !matches!(self.lambda_receivers, ReceiverUses::None)
+                || self
+                    .observe_lambda_receivers(lambda, target, argument)
+                    .is_none_or(|uses| !uses.is_empty())))
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower
@@ -1362,27 +1388,38 @@ impl<'a> Context<'a, '_> {
             && self.classes.is_lexically_local(class)?)
     }
 
-    /// Whether an unqualified call can resolve to an instance method, requiring the lambda to
-    /// capture `this`.
-    fn instance_method_in_scope(&self, name: &str, arity: usize) -> Result<bool> {
+    fn call_receiver(&self, name: &str, arity: usize) -> Result<CallReceiver> {
         let Some(scope) = self.lexical_method_owner(name)? else {
-            return Ok(false);
+            return Ok(CallReceiver::Static);
         };
         let parents = self.classes.superclasses(&scope.name)?;
         let interfaces = types::interfaces(scope, &parents, self.classes)?;
-        Ok(std::iter::once(scope)
+        let mut instance = false;
+        let mut static_method = false;
+        for owner in std::iter::once(scope)
             .chain(parents.iter().copied())
             .chain(interfaces)
             .chain(self.classes.find("java/lang/Object")?)
-            .any(|owner| {
-                owner.methods.iter().any(|m| {
-                    m.name == name
-                        && m.flags & STATIC == 0
-                        && (m.params.len() == arity
-                            || m.flags & VARARGS != 0 && m.params.len() <= arity + 1)
-                        && hierarchy::method_in_scope(m, owner, scope, &parents)
-                })
-            }))
+        {
+            for m in &owner.methods {
+                if m.name == name
+                    && (m.params.len() == arity
+                        || m.flags & VARARGS != 0 && m.params.len() <= arity + 1)
+                    && hierarchy::method_in_scope(m, owner, scope, &parents)
+                {
+                    instance |= m.flags & STATIC == 0;
+                    static_method |= m.flags & STATIC != 0;
+                    if instance && static_method {
+                        return Ok(CallReceiver::Overloaded);
+                    }
+                }
+            }
+        }
+        Ok(if instance {
+            CallReceiver::Instance
+        } else {
+            CallReceiver::Static
+        })
     }
 
     pub(super) fn poly_void_error(&self, expr: &Expr) -> Option<VoidTargetError> {
@@ -1635,8 +1672,9 @@ impl<'a> Context<'a, '_> {
             }
         }
         let parameter = self.constructor_outer_parameter();
-        let needs_receiver = (self.method.flags & STATIC == 0 || self.before_super || parameter.is_some())
-            && self.lambda_needs_receiver(lambda)?;
+        let needs_receiver =
+            (self.method.flags & STATIC == 0 || self.before_super || parameter.is_some())
+                && self.lambda_needs_receiver(lambda, target, argument)?;
         let needs_outer = self.before_super && needs_receiver;
         let observed = if needs_receiver
             && (needs_outer || parameter.is_some())

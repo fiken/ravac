@@ -498,6 +498,51 @@ class Main extends Base {
 }
 
 #[test]
+fn lambda_captures_follow_the_selected_overload_at_equal_arity() {
+    compare_serialized(
+        "serialized-overload-receiver",
+        r#"package demo;
+import java.io.*;
+import java.util.function.*;
+
+class Base {
+    static String source(String text) { return text; }
+    String source(Supplier<String> text) { return text.get(); }
+}
+
+class Main extends Base {
+    interface Task extends Supplier<String>, Serializable {}
+    Task create() {
+        return () -> ((Supplier<String>) () -> source("static")).get();
+    }
+
+    static class Peer extends Base implements Serializable {
+        String value = "instance";
+        @Override String source(Supplier<String> text) { return value + text.get(); }
+        Task create() {
+            return () -> source(() -> "!");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(new Main().create());
+                out.writeObject(new Peer().create());
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task) in.readObject()).get());
+                System.out.println(((Task) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"static\ninstance!\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",
