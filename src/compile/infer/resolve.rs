@@ -2145,9 +2145,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let result = &self.vars[r];
         if result.declared_upper_count != 1 || result.lower.is_empty() { return false; }
         let mut at = start;
+        let mut dependent = false;
         let mut narrower = false;
         for lower in &result.lower {
             let Some(mut y) = ivar(lower) else { return false };
+            if y == at && target.is_some_and(|t| self.open_recursive_branch(r, y, t)) {
+                at += 1;
+                continue;
+            }
+            dependent = true;
             let input = loop {
                 let output = &self.vars[y];
                 if y < at || !output.direct_dependent_result || !output.lower.is_empty() || !output.eq.is_empty() {
@@ -2165,7 +2171,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             narrower = true;
             if !self.narrow_callback_input(r, input, target) { return false; }
         }
-        at == self.vars.len() && (!narrower || self.clone().solution().is_none())
+        dependent && at == self.vars.len() && (!narrower || self.clone().solution().is_none())
+    }
+
+    // A second branch returning <V extends F<? super V>> V can stay
+    // open alongside low(x). A target that also inherits F may fix
+    // its argument independently, so leave it to ordinary resolution.
+    fn open_recursive_branch(&self, result: usize, y: usize, target: &Type) -> bool {
+        let var = &self.vars[y];
+        if var.declared_upper_count != 1 || !var.lower.is_empty() || !var.eq.is_empty() {
+            return false;
+        }
+        // A parameter such as Class<? super V> can add an independent
+        // upper bound. Only the enclosing result's bounds may be inherited.
+        if var.upper.iter().skip(var.declared_upper_count)
+            .any(|b| ivar(b) != Some(result) && !self.vars[result].upper.contains(b))
+        {
+            return false;
+        }
+        let Some(bound) = var.upper.first() else { return false };
+        let Some(name) = bound.declared_name() else { return false };
+        matches!(bound.direct_arguments(), [Type::Super(v)] if ivar(v) == Some(y))
+            && self.classes.get(name).is_ok_and(|c| c.flags & crate::syntax::INTERFACE != 0)
+            && target.direct_arguments().iter().all(Type::unbounded_wildcard)
+            && self.supertype(target, name).is_none()
     }
 
     fn narrow_callback_input(&self, r: usize, input: &Var, target: Option<&Type>) -> bool {

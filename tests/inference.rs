@@ -16090,6 +16090,7 @@ fn implicit_callback_branches_can_contribute_separate_dependent_results() {
     let source = r#"package demo;
 import java.util.function.Function;
 class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
     static <V,R extends V> R low(V v) { return null; }
     static <T,R extends Comparable<R>> R call(T v, Function<T,R> f) {
         return f.apply(v);
@@ -16101,10 +16102,12 @@ class Main {
     }
     public static void main(String[] args) {
         System.out.println(choose(false));
+        System.out.println(pick(call(null, x -> args.length == 0 ? low(x) : value())));
+        System.out.println(pick(call(null, x -> args.length == 0 ? value() : low(x))));
         System.out.println(pick(call(null, x -> args.length == 0 ? low(x) : low(1))));
     }
 }"#;
-    assert_eq!(compare_program("dependent-callback-branches", source), b"specific\nspecific\n");
+    assert_eq!(compare_program("dependent-callback-branches", source), b"specific\nspecific\nspecific\nspecific\n");
 }
 
 #[test]
@@ -16180,9 +16183,33 @@ class Main {
         System.out.println(pick(call("x", x -> low(1))));
     }
 }"#;
+    let shared = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends java.util.List<R>> R call(T v, Function<Object,R> f) {
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Comparable<String> x) { return "specific"; }
+    static String choose(boolean flag) {
+        return pick(call(null, x -> flag ? low(x) : value()));
+    }
+}"#;
+    let upper = r#"import java.util.List;
+import java.util.function.Function;
+class Main {
+    static <V extends List<? super V>> V value(Class<? super V> c) { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <T,R extends Comparable<R>> R call(T t, Function<? super T,? extends R> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(java.io.Serializable x) {}
+    void test(boolean flag) { pick(call(null, x -> flag ? value(String.class) : low(1))); }
+}"#;
     let workspace = Workspace::new("bounded-callback-result");
     let file = workspace.0.join("Main.java");
-    for source in [wildcard, dependent, class_bound, incompatible] {
+    for source in [wildcard, dependent, class_bound, incompatible, shared, upper] {
         std::fs::write(&file, source).unwrap();
         for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
             for mut compiler in [common::jdk("javac"), ravac()] {
