@@ -24,6 +24,7 @@ pub(crate) use annotations::{AnnotationScope, LocalTarget};
 pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::syntax::{Class, Literal, LocalInitializer, Result, Type};
 
@@ -277,9 +278,68 @@ impl Held {
     }
 }
 
+/// Large generated methods often branch repeatedly with identical locals.
+/// Avoid an extra allocation for the small frames common in ordinary methods.
+#[derive(Clone)]
+enum FrameLocals {
+    Owned(Vec<Type>),
+    Shared(Rc<Vec<Type>>),
+}
+
+impl FrameLocals {
+    fn new(locals: Vec<Type>, frames: &BTreeMap<usize, Frame>) -> Self {
+        if locals.len() < 32 {
+            return Self::Owned(locals);
+        }
+        // Capture equality can ignore the upper bound. Share only concrete
+        // entries whose equality implies the same verification type.
+        if let Some((_, Frame { locals: Self::Shared(prev), .. })) = frames.last_key_value()
+            && prev.len() == locals.len()
+            && locals.iter().zip(prev.iter()).all(|(ty, previous)| {
+                matches!(
+                    ty,
+                    Type::Object(_) | Type::Float | Type::Double | Type::Char | Type::Byte
+                        | Type::Short | Type::Long | Type::Boolean | Type::Int | Type::Void
+                        | Type::Wildcard | Type::Null
+                ) && ty == previous
+            })
+        {
+            return Self::Shared(prev.clone());
+        }
+        Self::Shared(Rc::new(locals))
+    }
+
+    fn take(&mut self) -> Vec<Type> {
+        match std::mem::replace(self, Self::Owned(Vec::new())) {
+            Self::Owned(v) => v,
+            Self::Shared(v) => Rc::unwrap_or_clone(v),
+        }
+    }
+}
+
+impl std::ops::Deref for FrameLocals {
+    type Target = Vec<Type>;
+
+    fn deref(&self) -> &Vec<Type> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for FrameLocals {
+    fn deref_mut(&mut self) -> &mut Vec<Type> {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(v) => Rc::make_mut(v),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Frame {
-    locals: Vec<Type>,
+    locals: FrameLocals,
     uninitialized: Vec<LocalMark>,
     stack: Option<Held>,
     /// Top first so an enclosing expression can add operands at the end.
@@ -311,7 +371,7 @@ fn local_marks(count: usize, marks: &[LocalMark]) -> Vec<Option<&LocalMark>> {
 }
 
 impl Frame {
-    fn new(locals: Vec<Type>, held: &[Held]) -> Self {
+    fn new(locals: FrameLocals, held: &[Held]) -> Self {
         let mut frame = Self {
             locals,
             uninitialized: vec![],
@@ -452,6 +512,21 @@ pub struct Code {
 }
 
 #[test]
+fn shared_frame_locals_are_isolated_when_another_branch_joins() {
+    let mut code = Code::default();
+    let first = code.mark(vec![Type::Int; 64]);
+    code.op(0, 0);
+    let second = code.mark(vec![Type::Int; 64]);
+    assert!(std::ptr::eq(
+        code.frames[&first].locals.as_slice(),
+        code.frames[&second].locals.as_slice(),
+    ));
+    code.mark(vec![Type::Int; 40]);
+    assert_eq!(code.frames[&first].locals.as_slice(), vec![Type::Int; 64]);
+    assert_eq!(code.frames[&second].locals.as_slice(), vec![Type::Int; 40]);
+}
+
+#[test]
 fn append_keeps_the_existing_frame_at_a_shared_boundary() {
     for count in [2, 32, 64] {
         let mut outer = Code::default();
@@ -464,8 +539,8 @@ fn append_keeps_the_existing_frame_at_a_shared_boundary() {
         }
         outer.append_expression(inner).unwrap();
         assert_eq!(outer.frames.len(), count);
-        assert_eq!(outer.frames[&join].locals, [Type::Int]);
-        assert_eq!(outer.frames[&(join + count - 1)].locals, [Type::Long]);
+        assert_eq!(outer.frames[&join].locals.as_slice(), [Type::Int]);
+        assert_eq!(outer.frames[&(join + count - 1)].locals.as_slice(), [Type::Long]);
     }
 }
 
@@ -497,7 +572,7 @@ impl Code {
     }
     pub fn map_frame_locals(&mut self, map: impl Fn(Vec<Type>) -> Vec<Type>) {
         for frame in self.frames.values_mut() {
-            frame.locals = map(std::mem::take(&mut frame.locals));
+            frame.locals = FrameLocals::Owned(map(frame.locals.take()));
         }
     }
     pub fn append_expression(&mut self, mut expression: Code) -> Result<()> {
@@ -1220,7 +1295,7 @@ impl Code {
             locals.pop();
         }
         locals.shrink_to_fit();
-        let frame = Frame::new(locals, &self.held);
+        let frame = Frame::new(FrameLocals::Owned(locals), &self.held);
         self.wide_frames.insert(self.position(), frame);
     }
     pub fn alive(&self) -> bool {
@@ -1299,6 +1374,7 @@ impl Code {
     fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
         let pos = self.position();
         self.read = None;
+        let locals = FrameLocals::new(locals, &self.frames);
         self.frames
             .entry(pos)
             .and_modify(|frame| merge_frame_locals(&mut frame.locals, &locals))
@@ -1550,8 +1626,8 @@ impl Code {
                 let local_count = locals.len() + extra - slotless;
                 encoded.clear();
                 let marks = local_marks(locals.len(), &uninitialized);
-                for (index, ty) in locals.into_iter().enumerate() {
-                    if ty == Type::Void {
+                for (index, ty) in locals.iter().enumerate() {
+                    if *ty == Type::Void {
                         continue;
                     }
                     if index == 0 && offset < self.initialized_this_at {
@@ -1567,7 +1643,7 @@ impl Code {
                         }
                         continue;
                     }
-                    verification_type(&mut encoded, &ty, pool)?;
+                    verification_type(&mut encoded, ty, pool)?;
                 }
                 let stack_count = held.len() + held_repeats + usize::from(stack.is_some());
                 frame_header(
