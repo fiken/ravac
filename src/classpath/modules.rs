@@ -36,20 +36,31 @@ fn patch(option: &str) -> (&str, &str) {
 }
 
 impl ModuleOptions {
-    pub fn add_implicit(&mut self, name: &str) {
-        self.forward_modules.insert(name.to_owned());
+    /// A sibling can be a graph root, a source of implicit types, or both.
+    pub fn select_siblings(&mut self, current: &str, jobs: &[crate::module::source_path::Selection]) {
+        let mut later = false;
+        for job in jobs {
+            if job.name == current {
+                later = true;
+                continue;
+            }
+            // Explicit modules are roots even if only their binary descriptor is current.
+            if !job.implicit {
+                self.roots.push(job.name.clone());
+            }
+            // Earlier modules can still have unrequested sources. A later
+            // explicit source module can be reached through --add-reads.
+            if job.implicit || !later || (job.unit.is_some() && !self.reads.is_empty()) {
+                self.forward_modules.insert(job.name.clone());
+            }
+            if let Some(unit) = &job.unit {
+                self.add_sibling_descriptor(unit);
+            }
+        }
     }
 
-    /// All explicitly selected modules are roots, even those compiled later
-    /// or built without writing an implicit module-info.class.
-    pub fn add_sibling(&mut self, unit: &crate::module::ModuleUnit, later: bool) {
+    fn add_sibling_descriptor(&mut self, unit: &crate::module::ModuleUnit) {
         let (name, requires) = unit.dependences();
-        if !self.forward_modules.contains(&name) {
-            if later && !self.reads.is_empty() {
-                self.forward_modules.insert(name.clone());
-            }
-            self.roots.push(name.clone());
-        }
         let mut desc = Descriptor { name, requires, ..Descriptor::default() };
         for r in &unit.declaration.requires {
             if r.transitive {

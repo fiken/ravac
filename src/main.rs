@@ -852,26 +852,7 @@ fn compile_inputs(
             Ok(mut items) => {
                 if let Some(mut selection) = items.pop() {
                     inputs = std::mem::take(&mut selection.inputs);
-                    let mut later = false;
-                    for job in jobs {
-                        if job.name == selection.name {
-                            later = true;
-                            continue;
-                        }
-                        if job.implicit {
-                            module_options.add_implicit(&job.name);
-                        }
-                        if let Some(unit) = &job.unit {
-                            module_options.add_sibling(unit, later);
-                        } else if !job.implicit {
-                            module_options.roots.push(job.name.clone());
-                        }
-                        // Earlier modules may have more sources than their
-                        // explicit inputs or previously requested types.
-                        if !later && !job.implicit {
-                            module_options.add_implicit(&job.name);
-                        }
-                    }
+                    module_options.select_siblings(&selection.name, jobs);
                     module_options.module_output = Some(dest.clone());
                     dest.push(&selection.name);
                     if let Some(dir) = &mut header_dir {
