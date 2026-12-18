@@ -953,6 +953,7 @@ pub(super) fn check_implementations<'a>(
     };
     let object = classes.find("java/lang/Object")?;
     let receiver = types::instance_type(classes, class)?;
+    let pending = pending_superclasses(class, supers);
     let unimplemented = std::cell::OnceCell::new();
     // An enum can leave inherited abstract methods to the constant bodies.
     let constant_bodies = class.is_enum_declaration()
@@ -1041,7 +1042,7 @@ pub(super) fn check_implementations<'a>(
                 None if default => false,
                 None => {
                     inherited_default(owner, required, interfaces, classes)?
-                        && interface_candidate(class, owner, required, classes)?
+                        && interface_candidate(class, owner, required, pending, classes)?
                 }
             };
             if implemented {
@@ -1052,7 +1053,7 @@ pub(super) fn check_implementations<'a>(
                 .copied()
                 .take_while(|p| declared.is_none_or(|(declaring, _)| declaring.name != p.name));
             if declared.is_none_or(|(c, m)| c.name != class.name && m.flags & ABSTRACT != 0)
-                && inherited_bridge(class, owner, required, before_declaration, classes)?
+                && inherited_bridge(pending, owner, required, before_declaration, classes)?
             {
                 continue;
             }
@@ -1087,12 +1088,13 @@ pub(super) fn check_implementations<'a>(
                     || inherits_package_member(class, owner, supers);
                 if inherited
                     && !bridged
-                    && (pending_bridge(class, declaring, target, required)
-                        // The enclosing parent can also introduce the interface
-                        // while inheriting its implementation from a grandparent.
-                        || parent.hierarchy_sites.is_some() && class.lexically_within(parent)
-                            && owner.flags & INTERFACE != 0 && target.descriptor() != signature
-                            && supers.len() > 1 && !classes.is_subtype(&supers[1].name, &owner.name)?
+                    && (pending_bridge(pending, declaring, target, required)
+                        // An enclosing superclass can introduce the interface
+                        // while inheriting the implementation from outside.
+                        || !pending.is_empty() && owner.flags & INTERFACE != 0
+                            && target.descriptor() != signature
+                            && pending.len() < supers.len()
+                            && !classes.is_subtype(&supers[pending.len()].name, &owner.name)?
                         || !classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
                             classes,
@@ -1189,7 +1191,7 @@ pub(super) fn check_implementations<'a>(
                         })
                     });
                 if erroneous
-                    || interface_candidate(class, owner, required, classes)?
+                    || interface_candidate(class, owner, required, pending, classes)?
                     || declared.is_some_and(|(c, m)| m.flags & ABSTRACT == 0 && overrides(c, m))
                     || implementation.is_some_and(|m| !std::ptr::eq(m, required))
                 {
@@ -1350,6 +1352,7 @@ fn interface_candidate(
     class: &Class,
     owner: &Class,
     required: &Method,
+    pending: &[&Class],
     classes: &Classes<'_>,
 ) -> Result<bool> {
     // `isOverridableIn`: a package-private method only in its package.
@@ -1402,7 +1405,7 @@ fn interface_candidate(
     }
     if let Some(&(c, m)) = candidates.iter().find(|(c, _)| c.flags & INTERFACE == 0) {
         return Ok(m.flags & ABSTRACT == 0
-            && !pending_bridge(class, c, m, required)
+            && !pending_bridge(pending, c, m, required)
             && clashes::adapted_return(classes, &receiver, c, m, owner, required));
     }
     candidates.reverse();
@@ -1451,7 +1454,7 @@ fn inherited_implementation<'a>(
             // superclass will generate for an abstract override.
             if candidate.flags & ABSTRACT == 0
                 || class.flags & ABSTRACT != 0
-                    && pending_bridge(class, parent, candidate, required)
+                    && pending_bridge(pending_superclasses(class, supers), parent, candidate, required)
                     && classes.is_subtype(&parent.name, &owner.name)?
                     && clashes::adapted_return(
                         classes,
@@ -1473,12 +1476,18 @@ fn inherited_implementation<'a>(
     Ok(None)
 }
 
-/// javac's `TransTypes` translates a class nested in its superclass before it adds the
-/// superclass's bridges, so the class bridges an implementation the superclass declares itself.
-fn pending_bridge(class: &Class, declaring: &Class, target: &Method, required: &Method) -> bool {
-    class.parent.as_deref() == Some(declaring.name.as_str())
-        && declaring.hierarchy_sites.is_some()
-        && class.lexically_within(declaring)
+// javac translates nested classes before adding the bridges of their
+// enclosing classes. A superclass outside this chain already supplies
+// its inherited bridges, even if a more distant ancestor is enclosing.
+fn pending_superclasses<'a, 'b>(class: &Class, supers: &'a [&'b Class]) -> &'a [&'b Class] {
+    let n = supers.iter().take_while(|p| {
+        p.hierarchy_sites.is_some() && class.lexically_within(p)
+    }).count();
+    &supers[..n]
+}
+
+fn pending_bridge(pending: &[&Class], declaring: &Class, target: &Method, required: &Method) -> bool {
+    pending.iter().any(|p| p.name == declaring.name)
         && target.descriptor() != required.descriptor()
 }
 
@@ -1498,7 +1507,7 @@ fn has_sibling_bridge(
     if declaring.hierarchy_sites.is_none()
         || owner.flags & INTERFACE == 0
         || target.flags & PUBLIC == 0
-        || pending_bridge(class, declaring, target, required)
+        || pending_bridge(pending_superclasses(class, supers), declaring, target, required)
     {
         return Ok(false);
     }
@@ -1537,7 +1546,7 @@ fn has_sibling_bridge(
 }
 
 fn inherited_bridge<'a>(
-    class: &Class,
+    pending: &[&Class],
     owner: &Class,
     required: &Method,
     supers: impl Iterator<Item = &'a Class>,
@@ -1564,7 +1573,7 @@ fn inherited_bridge<'a>(
                 && m.params.iter().map(|(_, t)| t).eq(&params)
             {
                 return Ok(m.flags & ABSTRACT == 0
-                    && !pending_bridge(class, parent, m, required)
+                    && !pending_bridge(pending, parent, m, required)
                     && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
                     && types::return_substitutable(classes, &m.ret, &ret)?);
             }

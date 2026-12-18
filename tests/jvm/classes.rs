@@ -2917,6 +2917,46 @@ class Main {
 }
 
 #[test]
+fn nested_bridges_follow_untranslated_enclosing_superclasses() {
+    let src = r#"package demo;
+import java.io.*;
+interface I { CharSequence value(); }
+class Base implements Serializable { public String value() { return "ok"; } }
+class Mid extends Base implements I {
+    static class Next extends Mid {
+        static class Child extends Next {}
+    }
+    static class Sibling extends Next {}
+}
+class OverrideBase implements I, Serializable {
+    public String value() { return "direct"; }
+    static class Next extends OverrideBase {
+        static class Child extends Next {}
+    }
+    static class Sibling extends Next {}
+}
+class Main {
+    static void check(I i) {
+        Class<?> c = i.getClass();
+        System.out.println(ObjectStreamClass.lookup(c).getSerialVersionUID());
+        System.out.println(c.getDeclaredMethods().length + ":" + i.value());
+    }
+    public static void main(String[] args) {
+        check(new Mid.Next.Child());
+        check(new Mid.Sibling());
+        check(new OverrideBase.Next.Child());
+        check(new OverrideBase.Sibling());
+    }
+}"#;
+    let output = compare_program("pending-enclosing-bridges", src);
+    let text = String::from_utf8(output).unwrap();
+    assert_eq!(
+        text.lines().skip(1).step_by(2).collect::<Vec<_>>(),
+        ["1:ok", "0:ok", "1:direct", "0:direct"]
+    );
+}
+
+#[test]
 fn anonymous_class_names_follow_argument_and_receiver_attribution_order() {
     let src = r#"package demo;
 class Main {
