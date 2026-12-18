@@ -1088,6 +1088,11 @@ pub(super) fn check_implementations<'a>(
                 if inherited
                     && !bridged
                     && (pending_bridge(class, declaring, target, required)
+                        // The enclosing parent can also introduce the interface
+                        // while inheriting its implementation from a grandparent.
+                        || parent.hierarchy_sites.is_some() && class.lexically_within(parent)
+                            && owner.flags & INTERFACE != 0 && target.descriptor() != signature
+                            && supers.len() > 1 && !classes.is_subtype(&supers[1].name, &owner.name)?
                         || !classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
                             classes,

@@ -2896,3 +2896,22 @@ class Main {
             .ends_with(b"\ntrue\nCloneNotSupportedException\nBase\n")
     );
 }
+
+#[test]
+fn a_nested_subclass_bridges_an_interface_introduced_by_its_parent() {
+    let src = r#"package demo;
+import java.io.*;
+interface I { CharSequence value(); }
+class Base implements Serializable { public String value(){return "ok";} }
+abstract class Mid extends Base implements I {
+    static class Child extends Mid {}
+}
+class Main {
+    public static void main(String[] args) {
+        System.out.println(ObjectStreamClass.lookup(Mid.Child.class).getSerialVersionUID());
+        System.out.println(Mid.Child.class.getDeclaredMethods().length);
+        System.out.println(((I)new Mid.Child()).value());
+    }
+}"#;
+    assert!(compare_program("nested-inherited-interface-bridge", src).ends_with(b"\n1\nok\n"));
+}
