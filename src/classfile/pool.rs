@@ -9,6 +9,8 @@ pub(super) enum Constant {
     Long(i64),
     Reserved,
     Utf8(std::rc::Rc<str>),
+    /// Keep late-numbered accessors separate from user strings and member names.
+    AccessName(std::rc::Rc<str>),
     RawUtf8(Vec<u8>),
     Int(i32),
     Class(u16),
@@ -188,20 +190,19 @@ impl ConstantPool {
         }
     }
 
-    /// Renames Utf8 entries, such as access methods numbered late.
-    pub fn rename_utf8(&mut self, renames: &HashMap<String, String>) {
+    pub fn rename_accessors(&mut self, renames: &HashMap<String, String>) {
         let mut renamed = vec![];
         for (index, item) in self.items.iter_mut().enumerate() {
-            if let Constant::Utf8(text) = item
+            if let Constant::AccessName(text) = item
                 && let Some(name) = renames.get(&**text)
             {
-                self.utf_indices.remove(&**text);
-                *text = name.as_str().into();
-                renamed.push((text.clone(), (index + 1) as u16));
+                self.indices.remove(item);
+                *item = Constant::AccessName(name.as_str().into());
+                renamed.push((item.clone(), (index + 1) as u16));
             }
         }
-        for (text, index) in renamed {
-            self.utf_indices.entry(text).or_insert(index);
+        for (item, index) in renamed {
+            self.indices.entry(item).or_insert(index);
         }
     }
 
@@ -348,12 +349,20 @@ impl ConstantPool {
         name: &str,
         desc: &str,
         kind: fn(u16, u16) -> Constant,
+        accessor: bool,
     ) -> u16 {
         // The member reference precedes the new constants it references.
         self.reserve_first();
         let slot = self.items.len();
         self.items.push(Constant::Reserved);
-        let (class, ty) = self.member(owner, name, desc);
+        let (class, ty) = if accessor {
+            let class = self.class(owner);
+            let name = self.add(Constant::AccessName(name.into()));
+            let descriptor = self.descriptor(desc);
+            (class, self.add(Constant::NameType(name, descriptor)))
+        } else {
+            self.member(owner, name, desc)
+        };
         let entry = kind(class, ty);
         if self.items.len() == slot + 1 {
             self.items.pop();
@@ -368,16 +377,31 @@ impl ConstantPool {
         index
     }
 
+    pub fn access_method(
+        &mut self,
+        owner: &str,
+        name: &str,
+        descriptor: &str,
+        interface: bool,
+    ) -> u16 {
+        let kind = if interface {
+            Constant::InterfaceMethod
+        } else {
+            Constant::Method
+        };
+        self.member_ref(owner, name, descriptor, kind, true)
+    }
+
     pub fn field(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::Field)
+        self.member_ref(owner, name, descriptor, Constant::Field, false)
     }
 
     pub fn method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::Method)
+        self.member_ref(owner, name, descriptor, Constant::Method, false)
     }
 
     pub fn interface_method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::InterfaceMethod)
+        self.member_ref(owner, name, descriptor, Constant::InterfaceMethod, false)
     }
 
     pub(super) fn method_type(&mut self, descriptor: &str) -> u16 {
@@ -592,7 +616,7 @@ impl ConstantPool {
         count(out, self.items.len() + 1)?;
         for item in &self.items {
             match item {
-                Constant::Utf8(s) => {
+                Constant::Utf8(s) | Constant::AccessName(s) => {
                     out.push(1);
                     // ASCII without NUL is already valid. Skip the bytewise check.
                     let encoded = if s.is_ascii() && !s.as_bytes().contains(&0) {

@@ -328,6 +328,64 @@ fn compare_serialized_with_args(name: &str, program: &str, expected: &[u8], args
 }
 
 #[test]
+fn synthetic_accessor_numbers_preserve_default_serial_version_ids() {
+    let program = r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+class Outside {
+    static String access$099() { return "outside"; }
+}
+class Main implements Serializable {
+    private int count = 42;
+    private String text = "ok";
+    Object show() {
+        return new Object() {
+            final int n = count;
+            public String toString() { return text + n; }
+        };
+    }
+    static class Value implements Serializable {
+        private String name = "ab";
+        private int start = 1;
+        private long id = 7;
+        private String label() { return "L"; }
+    }
+    static String nested(Value v) {
+        Supplier<String> first = () -> ((Supplier<String>) () -> v.name.substring(v.start))
+            .get().concat(v.label());
+        Supplier<String> second = v::label;
+        return first.get().concat(new Object() {
+            final long n = v.id;
+            public String toString() { return second.get() + n; }
+        }.toString());
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (ObjectOutputStream out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(new Main());
+                out.writeObject(new Value());
+            }
+        } else {
+            try (ObjectInputStream in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Main) in.readObject()).show());
+                System.out.println(nested((Value) in.readObject()));
+                System.out.println("access$000");
+                System.out.println(Outside.access$099());
+            }
+        }
+    }
+}"#;
+    for release in ["8", "10", "11"] {
+        compare_serialized_with_args(
+            &format!("access-order-{release}"),
+            program,
+            b"ok42\nbLL7\naccess$000\noutside\n",
+            &["--release", release],
+        );
+    }
+}
+
+#[test]
 fn private_instance_handles_deserialize_across_the_target_15_boundary() {
     let program = r#"package demo;
 import java.io.*;

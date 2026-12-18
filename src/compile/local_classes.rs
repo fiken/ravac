@@ -90,6 +90,7 @@ impl<'a> Context<'a, '_> {
     /// Compiles a local or anonymous class and its member classes. Returns the output of an
     /// anonymous class.
     pub(super) fn compile_group(&mut self, host: &Class) -> Result<Option<ClassOutput>> {
+        let _lower = protected::enter_local_group(self.classes);
         let mut anonymous = None;
         if let Some(anon) = &host.anonymous {
             anon.compiled.set(true);

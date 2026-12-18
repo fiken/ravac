@@ -52,7 +52,7 @@ use type_access::TypeAccess;
 mod updates;
 pub(crate) mod wide;
 use crate::annotation::Annotation;
-use crate::classpath::{Classes, FieldSearch};
+use crate::classpath::{Classes, FieldSearch, LowerStep};
 use crate::diagnostics::{
     AssignmentError, BodyDiagnostic, BodyError, ConstructorPlacement, DeclarationError,
     InitializerReference, VoidTargetError,
@@ -5453,6 +5453,11 @@ impl<'a, 'p> Context<'a, 'p> {
             let source = self.class.source.as_ref()?;
             source.call_argument_sites(s.arguments).map(|p| &**p)
         });
+        let _position = (self.pool.emitting && receiver.is_some() && self.classes.target_level < 11)
+            .then(|| {
+                let at = LowerStep::Position(self.classes.access_sequence.get());
+                protected::call_position(self.classes, at)
+            });
         let frames = self.access_frames.len();
         let leak = self.super_leak;
         let result = self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
@@ -6386,6 +6391,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 while self.access_frames.len() > access_frames {
                     self.number_receiver_accesses();
                 }
+                let _position = (self.pool.emitting && receiver.is_some() && self.classes.target_level < 11)
+                    .then(|| protected::call_position(self.classes, LowerStep::Method));
                 self.protected_call_index(method, site.map(|s| s.selector))
             })
         };

@@ -1,4 +1,5 @@
 use super::*;
+use std::cmp::Reverse;
 
 impl<'a> Context<'a, '_> {
     pub(super) fn protected_host(
@@ -293,19 +294,20 @@ impl<'a> Context<'a, '_> {
                 .sequence_paths
                 .borrow()
                 .get(bridges[index].sequence)
-                .is_some_and(|p| *self.classes.lower_path.borrow() < *p);
+                .is_some_and(|p| {
+                    access_path(self.classes, self.classes.access_sequence.get()) < *p
+                });
             if earlier {
                 bridges[index].sequence = next_sequence(self.classes);
             }
         }
         let bridge = &bridges[index].bridge;
-        if host.flags & INTERFACE != 0 {
-            self.pool
-                .interface_method(&host.name, &bridge.name, &bridge.descriptor())
-        } else {
-            self.pool
-                .method(&host.name, &bridge.name, &bridge.descriptor())
-        }
+        self.pool.access_method(
+            &host.name,
+            &bridge.name,
+            &bridge.descriptor(),
+            host.flags & INTERFACE != 0,
+        )
     }
 }
 
@@ -324,7 +326,7 @@ fn access_number(classes: &Classes<'_>, host: &Class, key: String) -> usize {
         accessed.len() - 1
     });
     // The access that `Lower` reaches first.
-    let place = (classes.lower_path.borrow().clone(), next_sequence(classes));
+    let place = access_path(classes, next_sequence(classes));
     let mut positions = classes.access_positions.borrow_mut();
     let positions = positions.entry(top.name.clone()).or_default();
     if number == positions.len() {
@@ -345,27 +347,60 @@ pub(super) fn top_level<'c>(classes: &'c Classes<'_>, class: &'c Class) -> &'c C
     top
 }
 
-/// The `lower_path` of a member of `class`, unless `Lower` reaches it inside a method, as for a
-/// local or anonymous class.
-pub(super) fn lower_member_path(
-    classes: &Classes<'_>,
-    class: &Class,
-    offset: usize,
-) -> Option<Vec<usize>> {
-    let mut path = vec![offset];
+/// The source-order path of a class within its top-level or local class group.
+fn lower_class_path(classes: &Classes<'_>, class: &Class) -> Option<Vec<LowerStep>> {
+    let mut path = vec![];
     let mut current = class;
     loop {
         if current.local.is_some() || current.anonymous.is_some() {
-            return None;
+            path.extend(classes.local_lower_path.borrow().iter().rev().copied());
+            break;
         }
         let Some(outer) = current.enclosing.as_deref() else {
             break;
         };
-        path.push(current.hierarchy_sites.as_ref()?.declaration);
+        path.push(LowerStep::Position(
+            current.hierarchy_sites.as_ref()?.declaration,
+        ));
         current = classes.get(outer).ok()?;
     }
     path.reverse();
     Some(path)
+}
+
+// Local and anonymous classes are emitted while compiling a method.
+// Give their members a common position between surrounding accesses
+// so a field initializer can precede an earlier-emitted getter.
+pub(super) fn enter_local_group<'c>(classes: &'c Classes<'_>) -> LowerScope<'c> {
+    let slot = &classes.local_lower_path;
+    let previous = (classes.target_level < 11)
+        .then(|| slot.replace(access_path(classes, next_sequence(classes))));
+    LowerScope(slot, previous)
+}
+
+// Lower visits the arguments before the receiver. Local classes in
+// the receiver have their own compilation contexts, so the receiver's
+// deferred access frame alone does not order their access methods.
+pub(super) fn call_position<'c>(classes: &'c Classes<'_>, order: LowerStep) -> CallPosition<'c> {
+    let path = &classes.lower_path;
+    path.borrow_mut().push(order);
+    CallPosition(path)
+}
+
+pub(super) struct CallPosition<'c>(&'c std::cell::RefCell<Vec<LowerStep>>);
+
+impl Drop for CallPosition<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().pop();
+    }
+}
+
+fn access_path(classes: &Classes<'_>, sequence: usize) -> Vec<LowerStep> {
+    let path = classes.lower_path.borrow();
+    let mut position = Vec::with_capacity(path.len() + 1);
+    position.extend_from_slice(&path);
+    position.push(LowerStep::Position(sequence));
+    position
 }
 
 /// Sets where `Lower` translates a member of `class` at `offset` until the scope ends.
@@ -373,32 +408,54 @@ pub(super) fn enter_lower_member<'c, 'a>(
     classes: &'c Classes<'a>,
     class: &Class,
     offset: usize,
-) -> LowerScope<'c, 'a> {
+) -> LowerScope<'c> {
     let previous = (classes.target_level < 11)
-        .then(|| lower_member_path(classes, class, offset))
+        .then(|| lower_class_path(classes, class))
         .flatten()
-        .map(|path| classes.lower_path.replace(path));
-    LowerScope(classes, previous)
+        .map(|mut path| {
+            path.push(LowerStep::Position(offset));
+            classes.lower_path.replace(path)
+        });
+    LowerScope(&classes.lower_path, previous)
 }
 
-pub(super) struct LowerScope<'c, 'a>(&'c Classes<'a>, Option<Vec<usize>>);
+pub(super) struct LowerScope<'c>(
+    &'c std::cell::RefCell<Vec<LowerStep>>,
+    Option<Vec<LowerStep>>,
+);
 
-impl Drop for LowerScope<'_, '_> {
+impl Drop for LowerScope<'_> {
     fn drop(&mut self) {
         if let Some(previous) = self.1.take() {
-            self.0.lower_path.replace(previous);
+            self.0.replace(previous);
         }
     }
 }
 
-/// Before javac 24 `LambdaToMethod` runs before `Lower` and appends lambda bodies to their class.
-pub(super) fn enter_lambda<'c, 'a>(classes: &'c Classes<'a>, class: &Class) -> LowerScope<'c, 'a> {
-    let offset = if classes.compiler_level < 24 {
-        usize::MAX
-    } else {
-        return LowerScope(classes, None);
-    };
-    enter_lower_member(classes, class, offset)
+// LambdaToMethod prepends each lambda after visiting its body. A
+// nested lambda therefore follows its parent, with siblings in reverse
+// order. Use the member offset first since constructors can emit field
+// initializers out of source order.
+pub(super) fn enter_lambda<'c>(classes: &'c Classes<'_>, class: &Class) -> LowerScope<'c> {
+    if classes.compiler_level >= 24 || classes.target_level >= 11 {
+        return LowerScope(&classes.lower_path, None);
+    }
+    let previous = lower_class_path(classes, class).map(|mut path| {
+        if let Some(suffix) = classes.lower_path.borrow().strip_prefix(&path[..]) {
+            if let Some(&LowerStep::Position(member)) = suffix.first() {
+                path.push(LowerStep::Lambda(Reverse(member)));
+            } else {
+                path.extend(
+                    suffix
+                        .iter()
+                        .take_while(|s| matches!(s, LowerStep::Lambda(_))),
+                );
+            }
+        }
+        path.push(LowerStep::Lambda(Reverse(next_sequence(classes))));
+        classes.lower_path.replace(path)
+    });
+    LowerScope(&classes.lower_path, previous)
 }
 
 /// Before nestmates javac numbers access methods as `Lower` translates the top-level class, outer
@@ -433,7 +490,7 @@ pub(crate) fn renumber_accesses(class: &Class, classes: &Classes<'_>, pool: &mut
         }
     }
     if !renames.is_empty() {
-        pool.rename_utf8(&renames);
+        pool.rename_accessors(&renames);
     }
     let mut bridges = class.protected_calls.borrow_mut();
     for bridge in bridges.iter_mut() {
@@ -490,9 +547,8 @@ pub(super) fn constructor_bridge(
         .iter()
         .map(|(n, t)| (n.clone(), t.erased()))
         .collect();
-    let mut marker = Type::Object(crate::classfile::synthetic::constructor_tag(
-        owner, classes,
-    )?.into());
+    let mut marker =
+        Type::Object(crate::classfile::synthetic::constructor_tag(owner, classes)?.into());
     while owner.methods.iter().any(|m| {
         m.name == "<init>"
             && m.params.len() == params.len() + 1
@@ -560,11 +616,18 @@ const PLACEHOLDER: usize = 1 << 30;
 
 impl<'a> Context<'a, '_> {
     /// Evaluates a call's receiver, holding back the numbers of its access methods.
-    pub(super) fn receiver_qualifier(&mut self, expr: &Expr, selector: Option<usize>) -> Result<Qualifier<'a, Type>> {
-        let defer = self.pool.emitting;
+    pub(super) fn receiver_qualifier(
+        &mut self,
+        expr: &Expr,
+        selector: Option<usize>,
+    ) -> Result<Qualifier<'a, Type>> {
+        // Pre-nestmate targets renumber all accessors by path.
+        let defer = self.pool.emitting && self.classes.target_level >= 11;
         if defer {
             self.access_frames.push(AccessFrame::default());
         }
+        let _position = (self.pool.emitting && self.classes.target_level < 11)
+            .then(|| call_position(self.classes, LowerStep::Receiver));
         let qualifier = self.materialized_qualifier(expr, CallContext::standalone(expr), selector);
         if defer && let Some(frame) = self.access_frames.last_mut() {
             frame.paused = true;
@@ -611,14 +674,16 @@ impl<'a> Context<'a, '_> {
     /// Holds back the numbers of access methods in a lambda body: javac 21 appends lambda
     /// methods to the class, so `Lower` reaches them last.
     pub(super) fn defer_lambda_accesses(&mut self) {
-        if self.classes.compiler_level < 24 && self.pool.emitting {
+        if self.classes.compiler_level < 24 && self.classes.target_level >= 11 && self.pool.emitting
+        {
             self.access_frames.push(AccessFrame::default());
         }
     }
 
     /// Ends the frame [`Self::defer_lambda_accesses`] pushed above `depth` frames.
     pub(super) fn finish_lambda_accesses(&mut self, depth: usize) {
-        if self.classes.compiler_level < 24 && self.pool.emitting {
+        if self.classes.compiler_level < 24 && self.classes.target_level >= 11 && self.pool.emitting
+        {
             while self.access_frames.len() > depth + 1 {
                 self.number_receiver_accesses();
             }
@@ -668,7 +733,7 @@ fn number_accesses(classes: &Classes<'_>, pool: &mut Pool, entries: Vec<(String,
         }
     }
     if !renames.is_empty() {
-        pool.rename_utf8(&renames);
+        pool.rename_accessors(&renames);
     }
 }
 
@@ -692,7 +757,7 @@ fn next_sequence(classes: &Classes<'_>) -> usize {
     if classes.target_level < 11 {
         let mut paths = classes.sequence_paths.borrow_mut();
         paths.resize(sequence, vec![]);
-        paths.push(classes.lower_path.borrow().clone());
+        paths.push(access_path(classes, sequence));
     }
     sequence
 }
@@ -826,7 +891,8 @@ impl Context<'_, '_> {
                     self.code.op(0x88, -1);
                 }
                 // A shift pops its `int` distance, not a second operand of the left type.
-                self.code.op(*opcode, if shift { -1 } else { -left.width() });
+                self.code
+                    .op(*opcode, if shift { -1 } else { -left.width() });
                 if field == Type::Boolean {
                     // The access method finds the `int` operator, coerced to `boolean` like `byte`.
                     self.code.op(0x91, 0);

@@ -5528,6 +5528,7 @@ impl<'a> Context<'a, '_> {
         let is_static = method.flags & STATIC != 0;
         // javac turns such a reference into a lambda.
         let depth = self.access_frames.len();
+        let lower = protected::enter_lambda(self.classes, self.class);
         self.defer_lambda_accesses();
         let bridge = if let Some(target) = super_target
             && !self.private_access_needed(&method)
@@ -5540,6 +5541,7 @@ impl<'a> Context<'a, '_> {
                 .then(|| self.protected_call_index(&method, Some(offset)))
         };
         self.finish_lambda_accesses(depth);
+        drop(lower);
         let sam_owner = functional.descriptor.owner;
         let serial = if functional.serializable() {
             let mut captured = Vec::new();

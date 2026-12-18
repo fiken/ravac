@@ -1872,6 +1872,17 @@ pub(crate) enum DuplicateMethod {
 /// during error recovery. A colon is invalid in a class path lookup.
 pub(crate) const SHADOWED_SOURCE: &str = ":unnamed";
 
+/// Lexicographic translation order for pre-nestmate access methods.
+/// Calls visit arguments in order, then the receiver, then the method.
+/// Before javac 24, lambda bodies follow ordinary members in reverse order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LowerStep {
+    Position(usize),
+    Receiver,
+    Method,
+    Lambda(std::cmp::Reverse<usize>),
+}
+
 pub struct Classes<'a> {
     pub duplicate_methods: HashMap<(&'a str, usize), DuplicateMethod>,
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
@@ -1902,13 +1913,15 @@ pub struct Classes<'a> {
     pub access_sequence: std::cell::Cell<usize>,
     /// Where javac's `Lower` translates the code being compiled: the source offsets of the
     /// enclosing members from the top-level class down.
-    pub lower_path: RefCell<Vec<usize>>,
+    pub lower_path: RefCell<Vec<LowerStep>>,
+    /// Position of the current local class group within its enclosing member.
+    pub local_lower_path: RefCell<Vec<LowerStep>>,
     /// The `lower_path` and order of each entry of `access_numbers`.
-    pub access_positions: RefCell<HashMap<String, Vec<(Vec<usize>, usize)>>>,
+    pub access_positions: RefCell<HashMap<String, Vec<Vec<LowerStep>>>>,
     /// The number each access method gets in `Lower` order, by top-level class.
     pub access_renumbering: RefCell<HashMap<String, Vec<usize>>>,
     /// The `lower_path` at each `access_sequence`.
-    pub sequence_paths: RefCell<Vec<Vec<usize>>>,
+    pub sequence_paths: RefCell<Vec<Vec<LowerStep>>>,
     /// Private constructors of local classes that javac makes package-private when another
     /// class calls them.
     pub relaxed_constructors: RefCell<crate::hash::HashSet<(String, String)>>,
@@ -2076,6 +2089,7 @@ impl<'a> Classes<'a> {
             access_placeholders: _,
             access_sequence: _,
             lower_path: _,
+            local_lower_path: _,
             access_positions: _,
             access_renumbering: _,
             sequence_paths: _,
@@ -2198,6 +2212,7 @@ impl<'a> Classes<'a> {
             access_placeholders: Default::default(),
             access_sequence: Default::default(),
             lower_path: Default::default(),
+            local_lower_path: Default::default(),
             access_positions: Default::default(),
             access_renumbering: Default::default(),
             sequence_paths: Default::default(),
