@@ -16083,6 +16083,34 @@ class Main {
 }
 
 #[test]
+fn recursive_callback_results_preserve_independent_concrete_inputs() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends Comparable<? super R>> R call(T v, Function<T,? extends R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    static <T,R extends Comparable<? super R>> R fixed(T v, Function<Object,R> f) {
+        return f.apply(v);
+    }
+    static String choose(Object x) { return "object"; }
+    static String choose(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(null, x -> low(1))));
+        System.out.println(pick(call(new Object(), x -> low(1))));
+        System.out.println(choose(fixed(new Object(), x -> low("abc"))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("concrete-callback-result", source),
+        b"specific\nspecific\nnumber\n"
+    );
+}
+
+#[test]
 fn other_arguments_and_class_bounds_constrain_the_dependent_callback_result() {
     let wildcard = r#"import java.util.List;
 import java.util.function.Function;
@@ -16114,9 +16142,22 @@ class Main {
         System.out.println(pick(call(new Object(), x -> args.length == 0 ? null : low(x, null))));
     }
 }"#;
+    let incompatible = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends Comparable<R>> R call(T v, Function<T,? extends R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call("x", x -> low(1))));
+    }
+}"#;
     let workspace = Workspace::new("bounded-callback-result");
     let file = workspace.0.join("Main.java");
-    for source in [wildcard, dependent, class_bound] {
+    for source in [wildcard, dependent, class_bound, incompatible] {
         std::fs::write(&file, source).unwrap();
         for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
             for mut compiler in [common::jdk("javac"), ravac()] {

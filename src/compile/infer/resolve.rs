@@ -2137,6 +2137,38 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // A single low(x) producing Y extends X can leave Y open even
+    // when a concrete argument fixes X. Additional variables from a
+    // sibling or a second result branch need joint resolution.
+    pub(super) fn open_callback_input(&self, r: usize, start: usize, target: Option<&Type>) -> bool {
+        let result = &self.vars[r];
+        if self.vars.len() != start + 2 || result.declared_upper_count != 1 || result.lower.len() != 1 {
+            return false;
+        }
+        let Some(y) = result.lower.first().and_then(ivar) else { return false };
+        let output = &self.vars[y];
+        if y < start || !output.direct_dependent_result || !output.lower.is_empty() || !output.eq.is_empty() {
+            return false;
+        }
+        let Some(x) = self.declared_parent(y) else { return false };
+        let input = &self.vars[x];
+        if x < start || !input.upper.iter().all(is_object) { return false; }
+        if input.lower.iter().any(is_object) { return true; }
+
+        // Keep successful solutions for narrower inputs. An invariant
+        // supertype shared by the input and target may fix incompatible
+        // type arguments, e.g. Comparable<String> and Comparable<Integer>.
+        let Some(bound) = result.upper.first() else { return false };
+        let Some(name) = bound.declared_name() else { return false };
+        let mut inputs = input.lower.iter().filter(|t| proper(t)).peekable();
+        inputs.peek().is_some()
+            && self.classes.get(name).is_ok_and(|class| class.flags & crate::syntax::INTERFACE != 0)
+            && (bound.direct_arguments().iter().any(|t| matches!(t, Type::Super(_)))
+                || inputs.all(|ty| self.supertype(ty, name).is_none())
+                || target.is_some_and(|ty| self.supertype(ty, name).is_none()))
+            && self.clone().solution().is_none()
+    }
+
     // For R extends F<R>, the target class is also an upper bound
     // of the dependent return Y. If ordinary resolution fails, resolve
     // R before Y in declaration order, keeping the lambda input fixed.

@@ -6278,23 +6278,10 @@ pub(super) fn argument_target_uncached(
             matches!(p.direct_arguments(), [Type::Super(a)] if **a == f)
         })
         && ivar(&f).is_some_and(|i| solver.open_lower_with_sibling(i, original_vars));
-    // When low(x) contributes Y extends X, an Object input fixes X
-    // but says nothing about Y. Resolve Y against the recursive result
-    // before taking the least upper bound of X's lower bounds.
-    // Multiple result bounds or lambda branches need joint resolution.
-    let open_callback = if independent_recursive_result && solver.vars.len() == original_vars + 2
-        && let Some(r) = ivar(&result_type)
-        && solver.vars[r].declared_upper_count == 1 && solver.vars[r].lower.len() == 1
-        && let Some(y) = solver.vars[r].lower.first().and_then(ivar)
-        && y >= original_vars && solver.vars[y].direct_dependent_result
-        && solver.vars[y].lower.is_empty() && solver.vars[y].eq.is_empty()
-        && let Some(x) = solver.declared_parent(y)
+    let values = if independent_recursive_result && let Some(r) = ivar(&result_type)
+        && solver.open_callback_input(r, original_vars, target)
     {
-        x >= original_vars && solver.vars[x].upper.iter().all(is_object)
-            && solver.vars[x].lower.iter().any(is_object)
-    } else { false };
-    let values = if open_callback {
-        solver.solve_callback(ivar(&result_type)?)
+        solver.solve_callback(r)
     } else if method.competing_overload && interface_factory_overload(&solver, original_vars)
         || open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
