@@ -1394,8 +1394,9 @@ pub struct Lambda {
     /// Explicit parameters whose type javac attributes as erroneous.
     pub erroneous_parameters: Vec<usize>,
     pub params: Vec<String>,
-    /// Names and their first offsets in the body in source order, with `<new>X` for `new X` and `<call>m` for an
-    /// unqualified call.
+    /// Unqualified calls in the body, with their argument counts for receiver capture.
+    pub unqualified_calls: Box<[(String, usize)]>,
+    /// Names and their first offsets in the body in source order, with `<new>X` for `new X`.
     pub names: indexmap::IndexMap<String, usize>,
     pub body: LambdaBody,
 }

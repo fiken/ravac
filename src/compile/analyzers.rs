@@ -533,6 +533,7 @@ impl<'a> Context<'a, '_> {
                 explicit_types: method.params.iter().map(|(_, t)| t.clone()).collect(),
                 erroneous_parameters: vec![],
                 params: method.params.iter().map(|(n, _)| n.clone()).collect(),
+                unqualified_calls: Box::default(),
                 names: names.into_iter().map(|name| (name, body)).collect(),
                 body: LambdaBody::Block(method.body.to_vec()),
             },

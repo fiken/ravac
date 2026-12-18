@@ -1292,6 +1292,11 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(true);
         }
+        for (method, arity) in &lambda.unqualified_calls {
+            if self.instance_method_in_scope(method, *arity)? {
+                return Ok(true);
+            }
+        }
         let mut fields = Vec::new();
         let mut lowered_fields = Vec::new();
         for name in lambda.names.keys() {
@@ -1310,12 +1315,6 @@ impl<'a> Context<'a, '_> {
                 if let Some(class) = class
                     && self.captures_via_this(class)?
                 {
-                    return Ok(true);
-                }
-                continue;
-            }
-            if let Some(method) = name.strip_prefix("<call>") {
-                if self.instance_method_in_scope(method)? {
                     return Ok(true);
                 }
                 continue;
@@ -1365,7 +1364,7 @@ impl<'a> Context<'a, '_> {
 
     /// Whether an unqualified call can resolve to an instance method, requiring the lambda to
     /// capture `this`.
-    fn instance_method_in_scope(&self, name: &str) -> Result<bool> {
+    fn instance_method_in_scope(&self, name: &str, arity: usize) -> Result<bool> {
         let Some(scope) = self.lexical_method_owner(name)? else {
             return Ok(false);
         };
@@ -1379,6 +1378,8 @@ impl<'a> Context<'a, '_> {
                 owner.methods.iter().any(|m| {
                     m.name == name
                         && m.flags & STATIC == 0
+                        && (m.params.len() == arity
+                            || m.flags & VARARGS != 0 && m.params.len() <= arity + 1)
                         && hierarchy::method_in_scope(m, owner, scope, &parents)
                 })
             }))

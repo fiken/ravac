@@ -113,6 +113,12 @@ pub(super) fn fit<T>(list: &mut Vec<T>) {
     }
 }
 
+#[derive(Default)]
+pub(super) struct LambdaNames {
+    names: indexmap::IndexMap<String, usize>,
+    calls: indexmap::IndexSet<(String, usize)>,
+}
+
 pub(super) struct Parser<'a> {
     pub(super) source: &'a Source<'a>,
     /// Resolved simple type names by phase, depth and innermost lexical owner, once headers are
@@ -219,7 +225,7 @@ pub(super) struct Parser<'a> {
     pub(super) initializer_depth: usize,
     pub(super) annotation_literal_errors: Option<Vec<usize>>,
     pub(super) type_variables: HashMap<String, TypeVariable>,
-    pub(super) lambda_names: Vec<indexmap::IndexMap<String, usize>>,
+    pub(super) lambda_names: Vec<LambdaNames>,
     pub(super) local_initializers: Vec<(String, bool)>,
     pub(super) catch_writes: Vec<(String, bool)>,
     pub(super) lookup: &'a Lookup<'a>,

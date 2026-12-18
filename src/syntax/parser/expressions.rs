@@ -519,7 +519,7 @@ impl<'a> Parser<'a> {
         if !erroneous_parameters.is_empty() {
             explicit_types.clear();
         }
-        let names = self.lambda_names.pop().unwrap();
+        let LambdaNames { names, calls } = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Box::new(Lambda {
             offset,
             statement_error,
@@ -531,6 +531,7 @@ impl<'a> Parser<'a> {
             explicit_types,
             erroneous_parameters,
             params,
+            unqualified_calls: calls.into_iter().collect(),
             names,
             body,
         })))
@@ -548,16 +549,16 @@ impl<'a> Parser<'a> {
         if self.imports.contains_local(name) {
             self.variable_use("this");
         }
-        for names in &mut self.lambda_names {
-            names
+        for scope in &mut self.lambda_names {
+            scope.names
                 .entry(format!("<new>{name}"))
                 .or_insert(self.words[self.pos.saturating_sub(1)].0);
         }
     }
     pub(super) fn variable_use(&mut self, name: &str) {
         self.note_initializer_name(name);
-        for names in &mut self.lambda_names {
-            names
+        for scope in &mut self.lambda_names {
+            scope.names
                 .entry(name.into())
                 .or_insert(self.words[self.pos.saturating_sub(1)].0);
         }
@@ -1225,11 +1226,6 @@ impl<'a> Parser<'a> {
             let name = self.name()?;
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
-                for names in &mut self.lambda_names {
-                    names
-                        .entry(format!("<call>{name}"))
-                        .or_insert(self.words[self.pos.saturating_sub(1)].0);
-                }
                 let selector = self.words[self.pos - 1].0;
                 let args = self.args(*offset);
                 // javac reports the restricted identifier after the arguments.
@@ -1244,6 +1240,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let args = args?;
+                for scope in &mut self.lambda_names {
+                    scope.calls.insert((name.clone(), args.values.len()));
+                }
                 let site = CallSite {
                     selector,
                     end: args.end,
@@ -1429,8 +1428,8 @@ impl<'a> Parser<'a> {
                         type_use.target = TypeTarget::New;
                     }
                 }
-                for names in &mut self.lambda_names {
-                    names
+                for scope in &mut self.lambda_names {
+                    scope.names
                         .entry(format!("<qnew>{member}"))
                         .or_insert(self.words[self.pos.saturating_sub(1)].0);
                 }

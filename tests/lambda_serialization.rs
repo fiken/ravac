@@ -451,6 +451,53 @@ class Main<T extends String> implements Serializable {
 }
 
 #[test]
+fn unqualified_static_overloads_do_not_capture_an_unrelated_receiver() {
+    compare_serialized(
+        "serialized-overload-arity",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+class Base {
+    static int sum(int a, int b) { return a + b; }
+}
+
+class Main extends Base {
+    interface Task extends Supplier<Integer>, Serializable {}
+    int sum(int value) { return value; }
+
+    Task create(int n) {
+        return () -> sum(n, 2);
+    }
+
+    static class Peer implements Serializable {
+        int base = 3;
+        int sum(int x, int... rest) { return base + x + rest.length; }
+        static int sum(int a, int b) { return a + b; }
+        Task create() {
+            return () -> sum(4, 5) + sum(1, 2, 3);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(new Main().create(5));
+                out.writeObject(new Peer().create());
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task) in.readObject()).get());
+                System.out.println(((Task) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"7\n15\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",
