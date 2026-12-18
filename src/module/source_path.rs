@@ -252,6 +252,7 @@ impl ModuleSourcePath {
         &self,
         inputs: Vec<PathBuf>,
         texts: &HashMap<PathBuf, Translated>,
+        patches: &HashMap<PathBuf, String>,
         release: u8,
         raw: bool,
     ) -> Result<std::result::Result<Vec<Selection>, Report>> {
@@ -288,10 +289,24 @@ impl ModuleSourcePath {
             if header.is_none() && !descriptor {
                 return Ok(Unit::Skip);
             }
-            let owner = self.owner(path);
+            let mut owner = self.owner(path);
+            let patch = if patches.is_empty() {
+                None
+            } else {
+                canonical(path).ancestors().find_map(|dir| patches.get(dir))
+            };
+            if let Some(patch) = patch {
+                if let Some(name) = &owner && name != patch {
+                    let message = diag!(raw, "compiler.err.file.patched.and.msp", patch, name);
+                    return Ok(Unit::Error(super::located(path, text, source.start(), &message, raw)));
+                }
+                if owner.is_none() && self.contains_module(patch) {
+                    owner = Some(patch.clone());
+                }
+            }
             let issue = if descriptor && (header.is_none() || source.ordinary_module_source()) {
                 Some("expected.module")
-            } else if descriptor
+            } else if descriptor && patch.is_none()
                 && !owner.as_deref().into_iter().flat_map(|n| self.roots(n))
                     .any(|root| canonical(&root.join(SOURCE)) == canonical(path))
             {

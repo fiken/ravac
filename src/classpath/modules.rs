@@ -100,6 +100,21 @@ impl ModuleOptions {
         matches.next().is_none().then(|| name.to_owned())
     }
 
+    /// For explicit files on a module source path, javac walks up to the
+    /// nearest patch root. Later mappings replace earlier ones for that root.
+    pub fn patch_owners(&self) -> HashMap<std::path::PathBuf, String> {
+        let mut owners = HashMap::default();
+        for option in &self.patches {
+            let (name, paths) = patch(option);
+            for path in std::env::split_paths(paths) {
+                if let Ok(root) = path.canonicalize() {
+                    owners.insert(root, name.to_owned());
+                }
+            }
+        }
+        owners
+    }
+
     pub fn patches_for(&self, module: &str) -> Vec<std::path::PathBuf> {
         self.patches.iter()
             .map(|option| patch(option))

@@ -716,6 +716,7 @@ fn compile_inputs(
         let mut selected = layout.select(
             std::mem::take(&mut inputs),
             &source_texts,
+            &module_options.patch_owners(),
             versions.source,
             draw_diagnostics,
         )?;

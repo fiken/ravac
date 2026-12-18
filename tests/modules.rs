@@ -3305,3 +3305,50 @@ fn a_patch_jar_source_is_not_in_a_module_source_directory() {
         assert!(stderr.contains("A.java:1:1: compiler.err.not.in.module.on.module.source.path"), "{stderr}");
     }
 }
+
+#[test]
+fn explicit_patch_inputs_belong_to_their_module_on_the_module_source_path() {
+    let w = Workspace::new("explicit-module-patch");
+    write(&w.0, "src/m/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/n/module-info.java", "module n {}");
+    write(&w.0, "src/m/p/Main.java",
+        "package p; public class Main { public static void main(String[] a) { System.out.print(A.X); } }");
+    write(&w.0, "src/m/p/A.java", "package p; public class A { public static final int X = 1; }");
+    write(&w.0, "patch/p/A.java", "package p; public class A { public static final int X = 2; }");
+    accepted(&w, "explicit-patch", &[
+        "--module-source-path", "src", "--patch-module", "m=patch", "src/m/p/Main.java", "patch/p/A.java",
+    ]);
+    let run = success(jdk("java").current_dir(&w.0)
+        .args(["-p", "explicit-patch-ravac", "-m", "m/p.Main"]));
+    assert_eq!(run.stdout, b"2");
+    rejected(&w, "conflicting-patch", &[
+        "--module-source-path", "src", "--patch-module", "n=src/m/p", "src/m/p/A.java",
+    ]);
+}
+
+#[test]
+fn explicit_patch_inputs_use_the_nearest_matching_root() {
+    let w = Workspace::new("nested-patch-roots");
+    write(&w.0, "src/m/module-info.java", "module m {}");
+    write(&w.0, "src/n/module-info.java", "module n {}");
+    write(&w.0, "patch/p/A.java", "package p; public class A {}");
+    for (name, first, last) in [
+        ("inner-first", "n=patch/p", "m=patch"),
+        ("inner-last", "m=patch", "n=patch/p"),
+        ("same", "m=patch", "n=patch"),
+    ] {
+        accepted(&w, name, &[
+            "--module-source-path", "src", "--patch-module", first, "--patch-module", last, "patch/p/A.java",
+        ]);
+        assert!(w.0.join(format!("{name}-ravac/n/p/A.class")).is_file());
+    }
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args([
+            "-XDrawDiagnostics", "--module-source-path", "src", "--patch-module", "n=src/m",
+            "-d", "out", "src/m/module-info.java",
+        ]).output().unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("compiler.err.file.patched.and.msp: n, m"), "{stderr}");
+    }
+}
