@@ -3042,6 +3042,34 @@ public class Main {{
 }
 
 #[test]
+fn nested_suppliers_preserve_the_result_after_reusing_lifted_bounds() {
+    let source = format!(
+        r#"package demo;
+        import java.util.function.Supplier;
+        public class Main {{
+            static <T> T get(Supplier<T> source) {{ return source.get(); }}
+            public static void main(String[] args) {{
+                System.out.println({}"abc"{}.length());
+            }}
+        }}"#,
+        "get(() -> ".repeat(160),
+        ")".repeat(160),
+    );
+    let workspace = Workspace::new("nested-supplier-bounds");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    // javac can exhaust its default stack while attributing these lambdas.
+    let mut reference = common::jdk("javac");
+    reference.arg("-J-Xss8m");
+    for (mut compiler, name) in [(reference, "reference"), (ravac(), "ours")] {
+        let out = workspace.0.join(name);
+        std::fs::create_dir(&out).unwrap();
+        success(compiler.args(["--release", "21", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"3\n");
+    }
+}
+
+#[test]
 fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
     let nested = |inner: &str| format!("{}{inner}{}", "compute(".repeat(17), ")".repeat(17));
     let source = format!(

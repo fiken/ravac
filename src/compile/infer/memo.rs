@@ -236,10 +236,23 @@ impl<'e> Solver<'_, '_, 'e> {
             return None;
         };
         if let Some(record) = self.record_lift(held, &start, &result, method, &thrown) {
-            probes
-                .borrow_mut()
-                .lifts
-                .insert(key, std::rc::Rc::new(record));
+            let mut probes = probes.borrow_mut();
+            // Replaying a large lift at a different index copies its variables.
+            // Keeping all the resulting suffixes makes nested suppliers quadratic
+            // in space. Keep a short window for repeated probes, except when
+            // deferred callbacks still need the record across many reductions.
+            let limited = self.remapped_end > record.indices.start && record.deferred.is_empty();
+            if probes.lifts.insert(key, std::rc::Rc::new(record)).is_some() {
+                probes.remapped_lifts.retain(|k| *k != key);
+            }
+            if limited {
+                if probes.remapped_lifts.len() == 8
+                    && let Some(old) = probes.remapped_lifts.pop_front()
+                {
+                    probes.lifts.remove(&old);
+                }
+                probes.remapped_lifts.push_back(key);
+            }
         }
         Some((result, method, thrown))
     }
@@ -378,6 +391,9 @@ impl<'e> Solver<'_, '_, 'e> {
                     }),
                 }.into());
             }
+        }
+        if moved && own.len() >= 128 {
+            self.remapped_end = self.vars.len();
         }
         for d in &record.deferred {
             self.deferred.push(Deferred {

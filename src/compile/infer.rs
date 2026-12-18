@@ -188,6 +188,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     check_array_rank: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
+    /// End of the last large replay that renumbered its variables.
+    remapped_end: usize,
     /// The nested calls lifted into this bound set, with the methods they invoke.
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
     /// Reducing a type argument containment, where javac allows no unchecked conversion.
@@ -247,6 +249,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             overload_phase: false,
             check_array_rank: false,
             jls: false,
+            remapped_end: 0,
             lifted_calls: None,
             containment: false,
             origins: None,
