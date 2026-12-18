@@ -1504,6 +1504,12 @@ impl<'e> Solver<'_, '_, 'e> {
             None if receiver.is_none() && method.flags & STATIC == 0 => {
                 Some(types::instance_type(ctx.classes, method.owner).ok()?)
             }
+            // A lifted invocation needs the same receiver capture as a standalone
+            // call. Otherwise substituting ? extends B for T in ? super T
+            // gives the nested lambda a wildcard instead of its capture.
+            Some(ty) if let Some(base) = receiver => {
+                Some(types::capture_receiver(self.classes, ty, base))
+            }
             other => other,
         };
         // For adjacent <T> T id(T) calls the outer variable only

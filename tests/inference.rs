@@ -16620,3 +16620,31 @@ class Main {
         b"wide\nserializable\nwide\nserializable\n"
     );
 }
+
+#[test]
+fn lifted_map_captures_its_receiver_before_inferring_the_lambda_input() {
+    let source = r#"package demo;
+import java.util.List;
+import java.util.stream.Stream;
+class Main {
+    static <B> Stream<List<B>> wrap(Stream<? extends B> other) {
+        return Stream.of(1).flatMap(a -> other.map(b -> List.of(b))).distinct();
+    }
+    public static void main(String[] args) {
+        System.out.println(wrap(Stream.of("hello")).toList());
+    }
+}"#;
+    assert_eq!(compare_program("lifted-map-capture", source), b"[[hello]]\n");
+}
+
+#[test]
+fn lifted_map_does_not_widen_a_captured_result_to_object() {
+    let source = r#"import java.util.stream.Stream;
+class Bad {
+    static <B> Stream<Object> wrap(Stream<? extends B> other) {
+        return Stream.of(1).flatMap(a -> other.map(b -> b)).distinct();
+    }
+}"#;
+    let errors = compare_diagnostics("lifted-map-invariant", &[("Bad.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.type.captureof"), "{errors}");
+}
