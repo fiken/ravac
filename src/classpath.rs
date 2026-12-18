@@ -548,6 +548,22 @@ struct SearchPath {
     index: Option<ArchiveIndex>,
 }
 
+/// Patch candidates for one class. A staged binary was already selected
+/// during this compilation and is never displaced by implicit sources.
+#[derive(Default)]
+struct PatchLookup<'a> {
+    binary: Option<usize>,
+    staged: bool,
+    foreign_roots: Option<&'a [PathBuf]>,
+}
+
+/// Binary chosen by the class and module search paths. The ct.sym
+/// archive returns the signature itself instead of a class path entry.
+enum ClassLocation {
+    Entry(usize),
+    Signature(Vec<u8>),
+}
+
 type ClassBytes<'a> = std::result::Result<&'a [u8], Unreadable>;
 
 /// What decides whether a module or the class path provides a package that both hold.
@@ -714,30 +730,100 @@ impl SearchPath {
         Ok(None)
     }
 
-    fn patch_entry(
+    fn patch_lookup<'a>(
         &mut self,
         package: &str,
         class_file: &str,
         jmod_file: &str,
-        platform: Platform,
-    ) -> Result<(Option<usize>, bool)> {
-        let Some(graph) = platform.modules.get() else { return Ok((None, false)) };
-        for patch in &graph.binary_patches {
-            if !patch.packages.contains(package) {
-                continue;
-            }
+        platform: Platform<'a>,
+    ) -> Result<PatchLookup<'a>> {
+        let Some(graph) = platform.modules.get() else { return Ok(PatchLookup::default()) };
+        let patches = graph.binary_patches.iter().filter(|p| p.packages.contains(package));
+        let foreign_roots = patches.clone()
+            .find(|patch| !patch.roots.iter().any(|p| graph.own_patches.contains(p)))
+            .map(|patch| patch.roots.as_slice());
+        for patch in patches {
             // The destination can also be a patch root. Its position on the
             // class path must not change the order specified by --patch-module.
             for path in patch.staged.iter().chain(&patch.output).chain(&patch.roots) {
                 for i in platform.system_count..self.binary_count {
                     let entry = &mut self.entries[i];
                     if entry.path == *path && entry.contains_class(class_file, jmod_file)? {
-                        return Ok((Some(i), patch.staged.contains(path)));
+                        return Ok(PatchLookup {
+                            binary: Some(i),
+                            staged: patch.staged.contains(path),
+                            foreign_roots,
+                        });
                     }
                 }
             }
         }
-        Ok((None, false))
+        Ok(PatchLookup { foreign_roots, ..Default::default() })
+    }
+
+    /// Resolve patches, platform signatures and ordinary binaries in that
+    /// order. Return None for a missing class or a source queued for completion.
+    fn class_location(
+        &mut self,
+        name: &str,
+        class_file: &str,
+        jmod_file: &str,
+        platform: Platform,
+    ) -> Result<Option<ClassLocation>> {
+        let package = ArchiveIndex::package(name);
+        // A patch can replace even a runtime image class or ct.sym
+        // signature. Within a patch, sources compete with binaries.
+        let patch = self.patch_lookup(package, class_file, jmod_file, platform)?;
+        let mut binary = patch.binary;
+        if let Some(graph) = platform.modules.get() && !patch.staged {
+            let own_source = binary.is_none() && !graph.patching_source
+                && !graph.own_patches.is_empty() && !graph.exports(package);
+            if (patch.foreign_roots.is_some() || own_source)
+                && let Some(i) = self.sources.locate(&mut self.entries, name)?
+                && (patch.foreign_roots.is_some_and(|roots| roots.contains(&self.entries[i].path))
+                    || graph.own_patches.contains(&self.entries[i].path))
+                && self.sources.request(&mut self.entries, name, binary, source_path::Lookup::Patch)?
+            {
+                return Ok(None);
+            }
+        }
+        // An unrelated source cannot displace a binary patch, even
+        // with -Xprefer:source.
+        if let Some(i) = binary && patch.foreign_roots.is_some() {
+            return Ok(Some(ClassLocation::Entry(i)));
+        }
+        let mut signature = None;
+        if binary.is_none() {
+            if let Some(signatures) = &mut self.signatures {
+                signature = signatures.read(name)?;
+            }
+            if signature.is_none() {
+                binary = self.class_entry(name, class_file, jmod_file, platform.modules.get())?;
+            }
+            if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
+                if !package.is_empty() && self.module_package(package, platform)? {
+                    return Ok(None);
+                }
+            } else if self.class_path_package(package, platform)? {
+                match self.class_path_entry(platform.class_path, class_file, jmod_file)? {
+                    Some(i) => (signature, binary) = (None, Some(i)),
+                    None => drop(platform.hidden.write().insert(name.to_owned())),
+                }
+            }
+        }
+        if let Some(bytes) = signature {
+            return Ok(Some(ClassLocation::Signature(bytes)));
+        }
+        if binary.is_none_or(|i| i >= platform.system_count) {
+            let lookup = match platform.modules.get() {
+                Some(graph) if graph.patching_source => source_path::Lookup::PatchedModule(&graph.own_patches),
+                _ => source_path::Lookup::Ordinary,
+            };
+            if self.sources.request(&mut self.entries, name, binary, lookup)? {
+                return Ok(None);
+            }
+        }
+        Ok(binary.map(ClassLocation::Entry))
     }
 
     /// With `decoded`, `read` receives only the first bytes if `Entry::decoded` already holds the
@@ -749,71 +835,20 @@ impl SearchPath {
         decoded: bool,
         read: impl FnOnce(ClassBytes, Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
-        let package = ArchiveIndex::package(name);
         let jmod_file = format!("classes/{name}.class");
         let class_file = &jmod_file["classes/".len()..];
         if !self.sources.patches.is_empty() && let Some(bytes) = self.sources.patches.get(name) {
             return read(Ok(bytes), None, false).map(Some);
         }
-        // A binary patch can replace even a runtime image class or ct.sym signature.
-        let (mut binary, staged) = self.patch_entry(package, class_file, &jmod_file, platform)?;
-        // Within a patch, prefer its source to the original module even if the
-        // original binary is newer. A binary in the patch itself still competes
-        // with its source by timestamp below.
-        let foreign_patch = platform.modules.get().and_then(|graph| {
-            graph.binary_patches.iter().find_map(|patch| {
-                (patch.packages.contains(package) && !patch.roots.iter().any(|p| graph.own_patches.contains(p)))
-                    .then_some(&patch.roots)
-            })
-        });
-        if let Some(graph) = platform.modules.get()
-            && !staged
-            && (foreign_patch.is_some() || binary.is_none() && !graph.patching_source
-                && !graph.own_patches.is_empty() && !graph.exports(package))
-            && let Some(i) = self.sources.locate(&mut self.entries, name)?
-            && (foreign_patch.is_some_and(|paths| paths.contains(&self.entries[i].path))
-                || graph.own_patches.contains(&self.entries[i].path))
-            && self.sources.request(&mut self.entries, name, binary, source_path::Lookup::Patch)?
-        {
-            return Ok(None);
-        }
-        // A binary patch cannot be displaced by an unrelated source
-        // on the class path, even with -Xprefer:source.
-        let patch_binary = binary.is_some() && foreign_patch.is_some();
-        let mut signature = None;
-        if binary.is_none() {
-            if let Some(signatures) = &mut self.signatures {
-                signature = signatures.read(name)?;
+        let i = match self.class_location(name, class_file, &jmod_file, platform)? {
+            None => return Ok(None),
+            Some(ClassLocation::Signature(bytes)) => {
+                return read(Ok(&bytes), None, true)
+                    .map(Some)
+                    .map_err(|e| format!("ct.sym ({name}): {e}"));
             }
-            if signature.is_none() {
-                binary = self.class_entry(name, class_file, &jmod_file, platform.modules.get())?;
-            }
-            if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
-                if !package.is_empty() && self.module_package(package, platform)? {
-                    return Ok(None);
-                }
-            } else if self.class_path_package(package, platform)? {
-                match self.class_path_entry(platform.class_path, class_file, &jmod_file)? {
-                    Some(i) => (signature, binary) = (None, Some(i)),
-                    None => drop(platform.hidden.write().insert(name.to_owned())),
-                }
-            }
-        }
-        if let Some(bytes) = signature {
-            return read(Ok(&bytes), None, true)
-                .map(Some)
-                .map_err(|e| format!("ct.sym ({name}): {e}"));
-        }
-        if !patch_binary && binary.is_none_or(|i| i >= platform.system_count) {
-            let lookup = match platform.modules.get() {
-                Some(graph) if graph.patching_source => source_path::Lookup::PatchedModule(&graph.own_patches),
-                _ => source_path::Lookup::Ordinary,
-            };
-            if self.sources.request(&mut self.entries, name, binary, lookup)? {
-                return Ok(None);
-            }
-        }
-        let Some(i) = binary else { return Ok(None) };
+            Some(ClassLocation::Entry(i)) => i,
+        };
         let entry = &mut self.entries[i];
         let header = entry.decoded.get_mut().get(name).map(|d| d.header.to_vec());
         let bytes = match header.filter(|_| decoded) {
