@@ -16039,6 +16039,9 @@ class Main {
     static <T,R extends Comparable<R>> R call(T v, Function<? super T,R> f) {
         return f.apply(v);
     }
+    static <T,R extends Number & Comparable<R>> R bounded(T v, Function<? super T,R> f) {
+        return f.apply(v);
+    }
     static String pick(Object x) { return "object"; }
     static String pick(CharSequence x) { return "specific"; }
     static String choose(Object x) { return "object"; }
@@ -16051,10 +16054,15 @@ class Main {
         System.out.println(choose(call(value(), x -> low(x))));
         System.out.println(number(call(null, x -> value())));
         System.out.println(number(call(1, x -> value())));
+        System.out.println(number(bounded(null, x -> value())));
+        System.out.println(number(bounded("x", x -> low(x))));
         System.out.println(pick(call(value(), x -> low(x))));
     }
 }"#;
-    assert_eq!(compare_program("recursive-result-lambda", source), b"specific\nspecific\ninteger\nnumber\nnumber\nspecific\n");
+    assert_eq!(
+        compare_program("recursive-result-lambda", source),
+        b"specific\nspecific\ninteger\nnumber\nnumber\nnumber\nnumber\nspecific\n",
+    );
 }
 
 #[test]

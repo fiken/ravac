@@ -2143,7 +2143,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // Check each result branch separately and account for every variable.
     pub(super) fn open_callback_input(&self, r: usize, start: usize, target: Option<&Type>) -> bool {
         let result = &self.vars[r];
-        if result.declared_upper_count != 1 || result.lower.is_empty() { return false; }
+        if result.lower.is_empty() { return false; }
+        // For R extends Number & Comparable<R> with target Number,
+        // the first bound is already supplied by the target. The last
+        // declared bound plays the same role as in R extends F<R>.
+        match result.declared_upper_count {
+            1 => {}
+            2 if target.is_some_and(|t| result.upper.first() == Some(t)) => {}
+            _ => return false,
+        }
         let mut at = start;
         // In call(value(), x -> low(x)), the lifted input may have
         // its own recursive bound. Skip it once the lambda input is
@@ -2209,7 +2217,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // An invariant supertype shared by the input and target may fix
         // incompatible type arguments, e.g. Comparable<String> and
         // Comparable<Integer>.
-        let Some(bound) = result.upper.first() else { return false };
+        let Some(bound) = result.upper.iter().take(result.declared_upper_count).last() else { return false };
         let Some(name) = bound.declared_name() else { return false };
         let mut inputs = input.lower.iter().filter(|t| proper(t)).peekable();
         inputs.peek().is_some()
@@ -2227,7 +2235,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if let Some(values) = self.solve_all(true) {
             return Some(values);
         }
-        let bound = retry.vars[result].upper.first()?;
+        let var = &retry.vars[result];
+        let bound = var.upper.iter().take(var.declared_upper_count).last()?;
         if self.classes.get(bound.declared_name()?).ok()?.flags & crate::syntax::INTERFACE == 0 {
             return None;
         }
