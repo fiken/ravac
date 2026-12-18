@@ -596,3 +596,39 @@ class Main {
         b"Object\nObject\nString\nString\nList\nList\nObject\n"
     );
 }
+
+#[test]
+fn mapper_seed_and_lambda_result_can_have_different_erasures() {
+    assert_eq!(
+        compare_program(
+            "mapper-seed-and-interface",
+            r#"package demo;
+import java.util.*;
+import java.util.function.Function;
+class Main {
+    static <X, Y extends X> Y low(X x) { return null; }
+    static String pick(List<?> x) { return "List"; }
+    static String pick(Object x) { return "Object"; }
+    static String group(SequencedCollection<?> x) { return "Sequenced"; }
+    static String group(Collection<?> x) { return "Collection"; }
+    static String group(Object x) { return "Object"; }
+    static <R> List<R> map(R seed, Function<List<String>, R> f) {
+        return Collections.singletonList(f.apply(List.of("x")));
+    }
+    public static void main(String[] args) {
+        boolean flag = args.length > 0;
+        HashSet<Integer> set = new HashSet<>();
+        List<Integer> list = List.of(1);
+        System.out.println(pick(map(new ArrayList<String>(), x -> flag ? low(set) : x).get(0)));
+        System.out.println(pick(map(new ArrayList<String>(), x -> flag ? low(list) : x).get(0)));
+        Deque<Integer> queue = new ArrayDeque<>();
+        HashSet<String> text = new HashSet<>();
+        System.out.println(group(map(queue, x -> flag ? low(text) : list).get(0)));
+        Queue<Integer> other = queue;
+        System.out.println(group(map(other, x -> flag ? low(text) : list).get(0)));
+    }
+}"#,
+        ),
+        b"List\nObject\nSequenced\nObject\n"
+    );
+}

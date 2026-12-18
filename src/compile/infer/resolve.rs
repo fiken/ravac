@@ -2239,38 +2239,57 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // lower bounds (e.g. Integer and String), javac reopens the whole
     // node. Only retry the direct fork Y <: X, Y <: R with no lower
     // bound on Y and no other proper upper bounds than Object.
-    pub(super) fn callback_result_fork(&self) -> bool {
+    pub(super) fn callback_result_fork(&self) -> Option<usize> {
         if self.vars.len() != 3 || self.vars.iter().any(|v| {
             v.throws || v.capture.is_some() || !v.eq.is_empty()
                 || v.upper.iter().any(|t| !is_object(t) && ivar(t).is_none())
         }) {
-            return false;
+            return None;
         }
-        // Distinct interfaces can form a fresh intersection. Also,
-        // multiple lower bounds can have an interface as their lub.
-        // Only compare classes when both bounds have a single erasure.
-        let erasure = |i: usize| {
-            let mut bounds = self.vars[i].lower.iter().filter(|t| proper(t)).map(|t| {
-                if let Type::Capture(c) = t { c.upper.declared_name() } else { t.declared_name() }
-            });
-            let first = bounds.next()??;
-            bounds.all(|name| name == Some(first)).then_some(first)
-        };
-        let Some(left) = erasure(0) else { return false };
-        [(1, 2), (2, 1)].into_iter().any(|(x, y)| {
+        let (x, _) = [(1, 2), (2, 1)].into_iter().find(|&(x, y)| {
             let child = &self.vars[y];
             child.lower.is_empty()
                 && child.upper.iter().any(|t| ivar(t) == Some(x))
                 && child.upper.iter().any(|t| ivar(t) == Some(0))
-                && erasure(x).is_some_and(|right| {
-                    left == right || [left, right].into_iter().all(|name| {
-                        self.classes.get(name).is_ok_and(|c| c.flags & crate::syntax::INTERFACE == 0)
-                    })
-                })
-        })
+        })?;
+        let names = |i: usize| {
+            self.vars[i].lower.iter().filter(|t| proper(t)).map(|t| {
+                if let Type::Capture(c) = t { c.upper.declared_name() } else { t.declared_name() }
+            })
+        };
+        let mut inputs = names(x);
+        let right = inputs.next()??;
+        if !inputs.all(|t| t == Some(right)) { return None; }
+
+        let mut results = names(0);
+        let left = results.next()??;
+        // Multiple lower bounds on R can have an interface as their
+        // lub. Check that case only if ordinary resolution fails.
+        (results.any(|t| t != Some(left)) || left == right
+            || [left, right].into_iter().all(|name| {
+                self.classes.get(name).is_ok_and(|c| c.flags & crate::syntax::INTERFACE == 0)
+            })).then_some(x)
     }
 
-    pub(super) fn solve_callback_fork(&mut self) -> Option<Vec<Type>> {
+    // In map(new ArrayList<String>(), x -> flag ? low(set) : x),
+    // where x is List<String>, javac can retain List<String> as R:
+    // the upper bounds of Y can form an intersection with the
+    // unrelated set type. Resolve the lower dependencies first.
+    fn callback_intersection(&self, x: usize) -> bool {
+        // Use the lub even when it isn't a lower bound itself,
+        // e.g. List and Deque share SequencedCollection on Java 21.
+        let Some(result) = self.candidate(0, &[None, None, None]) else { return false };
+        let Some(left) = result.declared_name() else { return false };
+        let Some(right) = self.vars[x].lower.iter().find(|t| proper(t))
+            .and_then(Type::declared_name) else { return false };
+        !self.classes.is_subtype(left, right).unwrap_or(false)
+            && !self.classes.is_subtype(right, left).unwrap_or(false)
+            && [left, right].into_iter().any(|name| {
+                self.classes.get(name).is_ok_and(|c| c.flags & crate::syntax::INTERFACE != 0)
+            })
+    }
+
+    pub(super) fn solve_callback_fork(&mut self, x: usize) -> Option<Vec<Type>> {
         let retry = self.clone();
         if let Some(values) = self.solution() {
             // A receiver like Box<? extends List<?>> can leave Y
@@ -2283,6 +2302,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 return Some(values);
             }
+        }
+        if retry.callback_intersection(x) {
+            *self = retry;
+            return self.solve_all(true);
         }
         self.retry_callback(retry, 0)
     }
