@@ -1005,14 +1005,28 @@ impl<'e> Solver<'_, '_, 'e> {
         if inputs.len() == 1 {
             return 0;
         }
+        // Use inputs.len() for a shared output: it blocks every candidate,
+        // including its producers. Stop at the first dependency on another node.
+        let mut producer = vec![None; self.vars.len()];
+        for (j, out) in outputs.iter().enumerate() {
+            for &b in out {
+                if let Some(slot) = producer.get_mut(b) {
+                    *slot = Some(if slot.is_some_and(|old| old != j) { inputs.len() } else { j });
+                }
+            }
+        }
         // Mark with the node index so each walk starts with a fresh set.
         let mut seen = vec![inputs.len(); self.vars.len()];
         let mut pending = Vec::new();
-        for (i, variables) in inputs.iter().enumerate() {
+        'candidate: for (i, variables) in inputs.iter().enumerate() {
             pending.extend_from_slice(variables);
             while let Some(a) = pending.pop() {
                 if seen[a] == i {
                     continue;
+                }
+                if producer[a].is_some_and(|j| j != i) {
+                    pending.clear();
+                    continue 'candidate;
                 }
                 seen[a] = i;
                 let var = &self.vars[a];
@@ -1024,11 +1038,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     });
                 }
             }
-            if !outputs.iter().enumerate().any(|(j, out)| {
-                j != i && out.iter().any(|&b| seen.get(b) == Some(&i))
-            }) {
-                return i;
-            }
+            return i;
         }
         0
     }
