@@ -1098,7 +1098,7 @@ pub(super) fn check_implementations<'a>(
                             required,
                         ))
                     && !has_sibling_bridge(
-                        class, declaring, target, owner, required, interfaces, classes,
+                        class, (declaring, target), owner, required, supers, interfaces, classes,
                     )?
                 {
                     bridge(class, declaring, target, required, classes, pool)?;
@@ -1471,16 +1471,18 @@ fn pending_bridge(class: &Class, declaring: &Class, target: &Method, required: &
 }
 
 // A source superclass has no synthetic methods in its declaration yet.
-// Its own override can already supply this descriptor via another interface.
+// It can bridge its own or an inherited implementation via another
+// interface. Enclosing superclasses may still be awaiting translation.
 fn has_sibling_bridge(
     class: &Class,
-    declaring: &Class,
-    target: &Method,
+    implementation: (&Class, &Method),
     owner: &Class,
     required: &Method,
+    supers: &[&Class],
     interfaces: &[&Class],
     classes: &Classes<'_>,
 ) -> Result<bool> {
+    let (declaring, target) = implementation;
     if declaring.hierarchy_sites.is_none()
         || owner.flags & INTERFACE == 0
         || target.flags & PUBLIC == 0
@@ -1488,6 +1490,14 @@ fn has_sibling_bridge(
     {
         return Ok(false);
     }
+    // A binary intermediate may predate the implementation. In that
+    // case rely only on bridges supplied by the declaring class itself.
+    let mut intermediate = supers.iter().copied().take_while(|p| p.name != declaring.name);
+    let parent = if intermediate.clone().all(|p| p.hierarchy_sites.is_some()) {
+        intermediate.find(|p| !class.lexically_within(p)).unwrap_or(declaring)
+    } else {
+        declaring
+    };
     let descriptor = required.descriptor();
     for &interface in interfaces {
         if interface.name == owner.name {
@@ -1497,10 +1507,10 @@ fn has_sibling_bridge(
             if method.flags & (PRIVATE | STATIC | 0x0040) == 0
                 && method.name == required.name
                 && method.descriptor() == descriptor
-                && classes.is_subtype(&declaring.name, &interface.name)?
+                && classes.is_subtype(&parent.name, &interface.name)?
                 && clashes::adapted_return(
                     classes,
-                    &types::instance_type(classes, declaring)?,
+                    &types::instance_type(classes, parent)?,
                     declaring,
                     target,
                     interface,

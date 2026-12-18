@@ -2819,3 +2819,57 @@ public class Api {{
         assert_eq!(execute(&out).stdout, b"base1:child9\n");
     }
 }
+
+#[test]
+fn reuse_the_intermediate_superclass_bridge_for_an_inherited_method() {
+    let src = r#"package demo;
+import java.io.*;
+interface I { CharSequence value(); }
+interface J { CharSequence value(); }
+class Base implements Serializable { public String value(){return "ok";} }
+abstract class Mid extends Base implements I {}
+class Child extends Mid implements J {}
+class Main {
+ public static void main(String[]args) {
+   System.out.println(ObjectStreamClass.lookup(Child.class).getSerialVersionUID());
+   System.out.println(Child.class.getDeclaredMethods().length);
+   System.out.println(((J)new Child()).value());
+ }
+}"#;
+    assert!(compare_program("intermediate-superclass-bridge", src).ends_with(b"\n0\nok\n"));
+}
+
+#[test]
+fn a_binary_intermediate_class_may_predate_the_inherited_implementation() {
+    let w = Workspace::new("binary-intermediate-bridge");
+    let old = w.0.join("Mid.java");
+    let source = w.0.join("Main.java");
+    fs::write(&old, r#"package demo;
+interface Left { CharSequence value(); }
+class Base {}
+abstract class Mid extends Base implements Left {}
+"#).unwrap();
+    for (parent, contract) in [("Mid", ""), ("Next", ""), ("Next", "implements Left")] {
+        fs::write(&source, format!(r#"package demo;
+class Base {contract} {{ public String value() {{ return "ok"; }} }}
+interface Right {{ CharSequence value(); }}
+abstract class Next extends Mid {{}}
+class Main extends {parent} implements Right {{
+    public static void main(String[] args) {{
+        System.out.println(((Right) new Main()).value());
+        if (Left.class.isAssignableFrom(Base.class)) {{
+            System.out.println(Main.class.getDeclaredMethods().length);
+        }}
+    }}
+}}
+"#)).unwrap();
+        for (name, mut compiler) in [("reference", jdk("javac")), ("ours", crate::common::ravac())] {
+            let out = w.0.join(format!("{name}-{parent}-{}", contract.len()));
+            fs::create_dir(&out).unwrap();
+            success(jdk("javac").arg("-d").arg(&out).arg(&old));
+            success(compiler.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&source));
+            let expected = if contract.is_empty() { "ok\n" } else { "ok\n1\n" };
+            assert_eq!(execute(&out).stdout, expected.as_bytes());
+        }
+    }
+}
