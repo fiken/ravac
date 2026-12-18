@@ -2150,7 +2150,7 @@ fn write_fields(
         u2(body, pool.descriptor(&field.ty.descriptor()));
         let (n, mut data) = annotations::encode(
             &field.annotations,
-            annotations::Site::Field(&field.ty),
+            annotations::Site::Field(field),
             pool,
             AnnotationScope::new(class, field.flags),
             classes,

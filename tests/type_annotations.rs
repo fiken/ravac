@@ -2,6 +2,36 @@ mod common;
 
 use common::{Workspace, compare_diagnostics, compare_program, jdk, ravac, success};
 
+#[test]
+fn enum_constants_keep_type_use_annotations_on_the_declaration() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target({ElementType.FIELD, ElementType.TYPE_USE})
+@Retention(RetentionPolicy.RUNTIME)
+@interface Both {}
+@Target(ElementType.TYPE_USE)
+@Retention(RetentionPolicy.RUNTIME)
+@interface Use {}
+enum E {
+    @Both @Use A, @Both @Use B {};
+    @Both @Use static E other;
+}
+class Main {
+    public static void main(String[] args) throws Exception {
+        for (String name : new String[]{"A", "B", "other"}) {
+            var f = E.class.getDeclaredField(name);
+            var type = f.getAnnotatedType();
+            System.out.println(f.isAnnotationPresent(Both.class) + " " + type.isAnnotationPresent(Both.class)
+                + " " + f.isAnnotationPresent(Use.class) + " " + type.isAnnotationPresent(Use.class));
+        }
+    }
+}"#;
+    assert_eq!(
+        compare_program("enum-constant-annotations", source),
+        b"true false true false\ntrue false true false\ntrue true false true\n",
+    );
+}
+
 const ANONYMOUS: &str = r#"package demo;
 import java.lang.annotation.*;
 import java.lang.reflect.AnnotatedType;

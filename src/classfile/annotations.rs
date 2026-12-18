@@ -57,7 +57,7 @@ pub(super) enum Site<'a> {
     Catch(u16),
     Local(Option<&'a Type>, [u16; 3], LocalTarget),
     Component(&'a Type),
-    Field(&'a Type),
+    Field(&'a Field),
     Method(&'a Method),
     /// Index, type and whether to write declaration annotations. javac omits them for lambda
     /// parameters.
@@ -356,7 +356,7 @@ fn collect(
                 ty.unwrap_or(&Type::Void),
                 local_location(range, target),
             ),
-            Site::Field(t) => ("FIELD", t, vec![0x13]),
+            Site::Field(f) => ("FIELD", &f.ty, vec![0x13]),
             Site::Method(m) => (
                 if m.name == "<init>" {
                     "CONSTRUCTOR"
@@ -370,7 +370,12 @@ fn collect(
         };
         let on_type = targets.is_some_and(|set| set.contains("TYPE_USE"))
             && (*ty != Type::Void || declaration == "CONSTRUCTOR");
-        let on_declaration = targets.is_none_or(|set| set.contains(declaration));
+        // An enum constant has no written field type. javac places even
+        // TYPE_USE-only annotations on the constant declaration.
+        let constant = matches!(site, Site::Field(f) if f.flags & crate::syntax::ENUM != 0);
+        let on_declaration = targets.is_none_or(|set| set.contains(declaration))
+            || constant && on_type;
+        let on_type = on_type && !constant;
         let declaration_attribute = match site {
             Site::Local(..) | Site::Parameter(_, _, false) => None,
             Site::Parameter(..) => group
