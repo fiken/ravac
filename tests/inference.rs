@@ -16648,3 +16648,23 @@ class Bad {
     let errors = compare_diagnostics("lifted-map-invariant", &[("Bad.java", source)], &[]);
     assert!(errors.contains("compiler.misc.type.captureof"), "{errors}");
 }
+
+#[test]
+fn a_lower_bounded_collection_does_not_narrow_an_empty_varargs_factory() {
+    let source = r#"package demo;
+import java.util.Collection;
+import java.util.List;
+class Main {
+    static <T> void sink(Class<? super T> type, Collection<? super T> items) {}
+    @SafeVarargs static <V> List<V> list(V... values) {
+        System.out.println(values.getClass().getComponentType().getSimpleName());
+        return null;
+    }
+    public static void main(String[] args) {
+        sink(String.class, list(null, null));
+        sink(String.class, list("x", null));
+        sink(String.class, list());
+    }
+}"#;
+    assert_eq!(compare_program("super-varargs-factory", source), b"Object\nString\nObject\n");
+}

@@ -6275,6 +6275,22 @@ pub(super) fn argument_target_uncached(
             solver = attempt;
         }
     }
+    // In consume(Collection<? super T>), a nested factory returning List<V>
+    // contributes T <: V. With no input lower bounds, javac resolves V
+    // against its own upper bounds before choosing T. Fixing T first would
+    // narrow the reified component of an empty or all-null varargs array.
+    if let [Type::Super(t)] = f.direct_arguments()
+        && let Some(t) = ivar(t)
+        && let Some(result) = &lifted
+        && let [component] = result.direct_arguments()
+        && let Some(v) = ivar(component)
+        && (lifted_start..lifted_end).contains(&v)
+        && solver.vars[v].lower.first().and_then(ivar) == Some(t)
+        && solver.vars[v].lower.len() == 1
+        && solver.vars[t].lower.is_empty() && solver.vars[t].eq.is_empty()
+    {
+        solver.vars[v].factory_component = true;
+    }
     // Resolve a lifted, unbounded lower variable against the target
     // before fixing the enclosing input at its first lower bound. A
     // nullary callback has no input constraints of its own. Only a
