@@ -230,11 +230,36 @@ const HOST_SOURCES: [(&str, &str); 4] = [
     ),
 ];
 
+// Select the API of the JVM running the host, independently of --release.
+fn host_api(java: &Path) -> &'static str {
+    let bin = if java.is_absolute() || java.components().count() > 1 {
+        Some(java.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(java))
+                .find(|path| path.is_file())
+        })
+    };
+    let version = bin
+        .and_then(|bin| fs::canonicalize(bin).ok())
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(crate::classpath::platform_version);
+    if version == Some(11) {
+        include_str!("processing/jdk11/HostApi.java")
+    } else {
+        include_str!("processing/HostApi.java")
+    }
+}
+
 /// The compiled extension host. Compiling it starts a JVM of its own, so its classes are
 /// cached per JDK and host source; without a known JDK it is compiled into `scratch`.
 fn host_classes(java: &Path, scratch: &Scratch) -> Result<PathBuf> {
-    let Some(cached) = host_cache(java) else {
-        compile_host(java, &scratch.0)?;
+    let api = host_api(java);
+    let Some(cached) = host_cache(java, api) else {
+        compile_host(java, &scratch.0, api)?;
         return Ok(scratch.0.clone());
     };
     if cached.join("complete").is_file() {
@@ -244,25 +269,25 @@ fn host_classes(java: &Path, scratch: &Scratch) -> Result<PathBuf> {
     let _ = fs::remove_dir_all(&partial);
     let built = fs::create_dir_all(&partial)
         .map_err(|e| e.to_string())
-        .and_then(|()| compile_host(java, &partial))
+        .and_then(|()| compile_host(java, &partial, api))
         .and_then(|()| fs::write(partial.join("complete"), "").map_err(|e| e.to_string()));
     if built.is_err() {
         let _ = fs::remove_dir_all(&partial);
-        compile_host(java, &scratch.0)?;
+        compile_host(java, &scratch.0, api)?;
         return Ok(scratch.0.clone());
     }
     // Another compiler may have installed the same classes first.
     if fs::rename(&partial, &cached).is_err() {
         let _ = fs::remove_dir_all(&partial);
         if !cached.join("complete").is_file() {
-            compile_host(java, &scratch.0)?;
+            compile_host(java, &scratch.0, api)?;
             return Ok(scratch.0.clone());
         }
     }
     Ok(cached)
 }
 
-fn host_cache(java: &Path) -> Option<PathBuf> {
+fn host_cache(java: &Path, api: &str) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
     let java = fs::canonicalize(java).ok()?;
     let home = java.parent()?.parent()?;
@@ -274,6 +299,7 @@ fn host_cache(java: &Path) -> Option<PathBuf> {
     modules.len().hash(&mut hasher);
     modules.modified().ok()?.hash(&mut hasher);
     HOST_SOURCES.hash(&mut hasher);
+    api.hash(&mut hasher);
     let root = std::env::var_os("XDG_CACHE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
@@ -283,9 +309,9 @@ fn host_cache(java: &Path) -> Option<PathBuf> {
     Some(dir.join(format!("{:016x}", hasher.finish())))
 }
 
-fn compile_host(java: &Path, dir: &Path) -> Result<()> {
+fn compile_host(java: &Path, dir: &Path, api: &str) -> Result<()> {
     let mut sources = vec![];
-    for (name, source) in HOST_SOURCES {
+    for (name, source) in HOST_SOURCES.into_iter().chain([("HostApi.java", api)]) {
         let path = dir.join(name);
         fs::write(&path, source).map_err(|e| e.to_string())?;
         sources.push(path);

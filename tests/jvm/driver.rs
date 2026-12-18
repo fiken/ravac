@@ -1371,6 +1371,53 @@ public class Generate extends AbstractProcessor {
 }
 
 #[test]
+fn annotation_processing_with_release_11_on_the_host_jdk() {
+    let w = Workspace::new("process-release11");
+    fs::write(
+        w.0.join("Generator.java"),
+        r#"import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+@SupportedAnnotationTypes("*")
+public class Generator extends AbstractProcessor {
+    private boolean written;
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (!written) {
+            written = true;
+            try (var out = processingEnv.getFiler().createSourceFile("Base").openWriter()) {
+                out.write("@Deprecated class Base { static int value() { return 42; } }");
+            } catch (java.io.IOException e) { throw new RuntimeException(e); }
+        }
+        return true;
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("Main.java"),
+        "class Main extends Base { public static void main(String[] a) { System.out.println(value()); } }",
+    )
+    .unwrap();
+    success(jdk("javac").current_dir(&w.0).args([
+        "--release", "11", "-proc:none", "-d", "proc", "Generator.java",
+    ]));
+    let compile = |mut compiler: Command, out: &str| {
+        success(compiler.current_dir(&w.0).args([
+            "--release", "11", "-XDrawDiagnostics", "-Xlint:deprecation",
+            "-processorpath", "proc", "-processor", "Generator",
+            "-s", out, "-d", out, "Main.java",
+        ]))
+    };
+    let expected = compile(jdk("javac"), "reference");
+    let actual = compile(crate::common::ravac(), "out");
+    assert_eq!(actual.stderr, expected.stderr);
+    let run = success(jdk("java").current_dir(&w.0).args(["-Xverify:all", "-cp", "out", "Main"]));
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+}
+
+#[test]
 fn processors_observe_compiler_source_and_preview_options() {
     let w = Workspace::new("processor-source-version");
     fs::write(

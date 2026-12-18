@@ -1,6 +1,5 @@
 package com.sun.tools.javac.comp;
 
-import com.sun.tools.javac.code.Flags;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.util.Context;
 import com.sun.tools.javac.util.JCDiagnostic.DiagnosticPosition;
@@ -13,8 +12,17 @@ import java.util.function.Supplier;
 import javax.tools.JavaFileObject;
 
 // Preserve declaration type uses before the next processing round replaces their symbols.
-public final class RoundCheck extends Check {
-    public record Use(Path source, int position, Symbol symbol) {
+public final class RoundCheck extends HostApi {
+    public static final class Use {
+        final Path source;
+        final int position;
+        final Symbol symbol;
+        Use(Path source, int position, Symbol symbol) {
+            this.source = source;
+            this.position = position;
+            this.symbol = symbol;
+        }
+
         public void write(Writer output) throws IOException {
             output.append(source.toString()).append('\0').append(Integer.toString(position)).append('\0')
                     .append(symbol.isDeprecatedForRemoval() ? 'r' : 'd')
@@ -35,13 +43,12 @@ public final class RoundCheck extends Check {
         context.put(checkKey, (Context.Factory<Check>) c -> new RoundCheck(c, uses));
     }
 
-    @Override void checkDeprecated(Supplier<DiagnosticPosition> position, Symbol from, Symbol symbol) {
-        super.checkDeprecated(position, from, symbol);
+    @Override void noteDeprecated(Supplier<DiagnosticPosition> position, Symbol from, Symbol symbol) {
         if (!(symbol instanceof Symbol.ClassSymbol) || !symbol.isDeprecated()
                 || (!symbol.isDeprecatedForRemoval() && from.isDeprecated())
                 || symbol.outermostClass() == from.outermostClass()
                 || from instanceof Symbol.MethodSymbol
-                        && (from.flags() & (Flags.GENERATEDCONSTR | Flags.GENERATED_MEMBER)) != 0) return;
+                        && (from.flags() & GENERATED) != 0) return;
         JavaFileObject source = log.currentSourceFile();
         if (source == null || !"file".equals(source.toUri().getScheme())) return;
         int offset = position.get().getPreferredPosition();

@@ -47,11 +47,11 @@ class ProcessorHost {
         }
 
         static JavaFileObject original(JavaFileObject file) {
-            return file instanceof Output output ? output.fileObject : file;
+            return file instanceof Output ? ((Output)file).fileObject : file;
         }
 
         static FileObject original(FileObject file) {
-            return file instanceof Output output ? output.fileObject : file;
+            return file instanceof Output ? ((Output)file).fileObject : file;
         }
     }
 
@@ -255,8 +255,14 @@ class ProcessorHost {
     }
 
     // The outer host owns the description until native code generation has finished.
-    record ProcessorPlatform(PlatformDescription delegate, List<PluginInfo<Processor>> processors)
-            implements PlatformDescription {
+    static final class ProcessorPlatform implements PlatformDescription {
+        final PlatformDescription delegate;
+        final List<PluginInfo<Processor>> processors;
+        ProcessorPlatform(PlatformDescription delegate, List<PluginInfo<Processor>> processors) {
+            this.delegate = delegate;
+            this.processors = processors;
+        }
+
         public String getSourceVersion() { return delegate.getSourceVersion(); }
         public String getTargetVersion() { return delegate.getTargetVersion(); }
         public JavaFileManager getFileManager() { return delegate.getFileManager(); }

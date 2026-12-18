@@ -3,6 +3,7 @@ package ravac.host;
 import com.sun.source.util.TaskEvent;
 import com.sun.tools.javac.api.MultiTaskListener;
 import com.sun.tools.javac.code.Symbol;
+import com.sun.tools.javac.comp.HostApi;
 import com.sun.tools.javac.tree.JCTree.JCCompilationUnit;
 import com.sun.tools.javac.tree.TreeInfo;
 import com.sun.tools.javac.util.Context;
@@ -20,7 +21,16 @@ final class ListenerModel extends MultiTaskListener {
     private Set<ProcessorHost.Output> inputs;
     private final List<Message> messages = new ArrayList<>();
 
-    private record Message(JCDiagnostic diagnostic, TaskEvent event, boolean starting) { }
+    private static final class Message {
+        final JCDiagnostic diagnostic;
+        final TaskEvent event;
+        final boolean starting;
+        Message(JCDiagnostic diagnostic, TaskEvent event, boolean starting) {
+            this.diagnostic = diagnostic;
+            this.event = event;
+            this.starting = starting;
+        }
+    }
 
     private ListenerModel(Context context) { super(context); }
 
@@ -53,7 +63,7 @@ final class ListenerModel extends MultiTaskListener {
 
     boolean input(ProcessorHost.Output file) { return inputs == null || inputs.contains(file); }
 
-    static final class ModelLog extends Log {
+    static final class ModelLog extends HostApi.ProcessorLog {
         private final Context context;
         private ListenerModel model;
         private int previousErrors, previousWarnings, previousSuppressedErrors, previousSuppressedWarnings;

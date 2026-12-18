@@ -103,16 +103,17 @@ final class PlatformHost {
     private static void addLocations(StandardJavaFileManager files, List<String> options) throws IOException {
         for (var location : StandardLocation.values()) {
             if (!files.hasLocation(location) || location == StandardLocation.SYSTEM_MODULES) continue;
-            String flag = switch (location) {
-                case CLASS_PATH -> "--class-path";
-                case CLASS_OUTPUT -> "-d";
-                case SOURCE_PATH -> "--source-path";
-                case SOURCE_OUTPUT -> "-s";
-                case ANNOTATION_PROCESSOR_PATH -> "--processor-path";
-                case ANNOTATION_PROCESSOR_MODULE_PATH -> "--processor-module-path";
-                case MODULE_PATH -> "--module-path";
-                case PLATFORM_CLASS_PATH -> null;
-                default -> throw new IllegalArgumentException("ravac: unsupported platform location " + location);
+            String flag;
+            switch (location) {
+                case CLASS_PATH: flag = "--class-path"; break;
+                case CLASS_OUTPUT: flag = "-d"; break;
+                case SOURCE_PATH: flag = "--source-path"; break;
+                case SOURCE_OUTPUT: flag = "-s"; break;
+                case ANNOTATION_PROCESSOR_PATH: flag = "--processor-path"; break;
+                case ANNOTATION_PROCESSOR_MODULE_PATH: flag = "--processor-module-path"; break;
+                case MODULE_PATH: flag = "--module-path"; break;
+                case PLATFORM_CLASS_PATH: flag = null; break;
+                default: throw new IllegalArgumentException("ravac: unsupported platform location " + location);
             };
             var paths = new ArrayList<String>();
             if (location == StandardLocation.MODULE_PATH || location == StandardLocation.ANNOTATION_PROCESSOR_MODULE_PATH) {
