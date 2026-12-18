@@ -16041,12 +16041,16 @@ class Main {
     }
     static String pick(Object x) { return "object"; }
     static String pick(CharSequence x) { return "specific"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(Integer x) { return "integer"; }
     public static void main(String[] args) {
         System.out.println(pick(call(1, x -> low(x))));
         System.out.println(pick(call(value(), x -> value())));
+        System.out.println(choose(call(value(), x -> low(x))));
+        System.out.println(pick(call(value(), x -> low(x))));
     }
 }"#;
-    assert_eq!(compare_program("recursive-result-lambda", source), b"specific\nspecific\n");
+    assert_eq!(compare_program("recursive-result-lambda", source), b"specific\nspecific\ninteger\nspecific\n");
 }
 
 #[test]

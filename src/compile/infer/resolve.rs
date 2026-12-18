@@ -2145,6 +2145,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let result = &self.vars[r];
         if result.declared_upper_count != 1 || result.lower.is_empty() { return false; }
         let mut at = start;
+        // In call(value(), x -> low(x)), the lifted input may have
+        // its own recursive bound. Skip it once the lambda input is
+        // fixed, provided it does not also constrain the result.
+        while at < self.vars.len() && self.vars[at].eq.iter().any(proper)
+            && self.vars[at].upper.iter().filter_map(ivar).any(|i| i < start && i != r)
+            && !self.vars[at].upper.contains(&inference(r))
+        {
+            at += 1;
+        }
         let mut dependent = false;
         let mut narrower = false;
         for lower in &result.lower {
