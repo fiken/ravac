@@ -318,6 +318,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     pub(super) fn slot_at(&self, index: usize) -> usize {
+        if self.slot_aliases.is_empty() && self.virtual_locals.is_empty() {
+            return self.locals[..index].iter().map(|(_, ty)| ty.width() as usize).sum();
+        }
         if let Some(slot) = self.alias_slot(index) {
             return slot;
         }
