@@ -25,6 +25,32 @@ fn switch_yields_constrain_element_types_in_lambdas() {
 }
 
 #[test]
+fn conditional_classifies_switch_yields_before_introducing_the_pattern() {
+    let source = r#"package demo;
+class Main {
+    record Row<T>(T x) {}
+    static Integer fixed(Object x) { return (Integer)x; }
+    public static void main(String[] args) {
+        Object o = 102;
+        double d = 1;
+        Object a = o instanceof Integer x ? switch (1) {case 0 -> 0; default -> x;} : d;
+        Object b = o instanceof Integer x ? switch (1) {case 0 -> x; default -> 2;} : d;
+        Object c = o instanceof Integer x ? switch (1) {default -> new Row<Integer>(x).x();} : d;
+        Object e = o instanceof Integer x ? switch (1) {default -> fixed(x);} : d;
+        Object f = o instanceof Integer x ? switch (1) {
+            case 0 -> { var k = 1; yield k; }
+            default -> switch (1) { case 0 -> 2; default -> x; };
+        } : d;
+        System.out.println(a + " " + b + " " + c + " " + e + " " + f);
+    }
+}"#;
+    assert_eq!(
+        compare_program("switch-pattern-operand", source),
+        b"102.0 2 102.0 102 102.0\n"
+    );
+}
+
+#[test]
 fn standalone_switch_infers_and_converts_each_result() {
     compare_program(
         "standalone-switch",

@@ -7,6 +7,9 @@ use std::borrow::Cow;
 #[derive(Clone)]
 pub(super) enum YieldContext {
     BranchScopes(infer::BranchScopes),
+    /// A switch whose standalone probe failed before a surrounding
+    /// conditional introduced its pattern variables.
+    ConditionalOperand,
     Standalone,
     PendingArgument,
     /// An argument typed without its target.
@@ -136,6 +139,72 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
     }
     types::common_reference_type(classes, &boxed)
         .ok_or_else(|| "cannot determine switch result type".into())
+}
+
+// In javac's condType an error compares equal to the first result. If
+// that doesn't give a common type, boxing still allows e.g. int, null,
+// Integer and an unresolved name to agree on Integer.
+fn recovered_switch_result(exits: &[YieldExit]) -> Option<Type> {
+    let first = &exits.first()?.ty;
+    if !exits.iter().any(|e| e.ty.is_error()) {
+        return None;
+    }
+    if first.is_error() || exits.iter().all(|e| e.ty.is_error() || &e.ty == first) {
+        return Some(first.clone());
+    }
+    let mut boxed = exits.iter()
+        .filter(|e| e.ty != Type::Null)
+        .map(|e| types::wrapper(&e.ty).map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into())));
+    let head = boxed.next()?;
+    Some(if boxed.all(|t| t.is_error() || t == head) {
+        head
+    } else {
+        Type::Error(None)
+    })
+}
+
+impl Context<'_, '_> {
+    pub(super) fn speculative_switch_type(&self, switch: &Switch) -> Option<Type> {
+        self.type_probe(&mut Pool::default())
+            .switch_value(switch, YieldContext::ConditionalOperand)
+            .ok()
+    }
+
+    // Keep each yield in its own scope. A cast supplies its own type
+    // even if the operand fails, as does an array with an unknown index.
+    // A call with an erroneous argument, however, has an erroneous type.
+    fn speculative_yield_type(&self, expr: &Expr) -> Option<Type> {
+        if let Expr::Switch(switch) = expr {
+            return self.speculative_switch_type(switch);
+        }
+        if let Some(ty) = self.probe_value_type(expr) {
+            return Some(ty);
+        }
+        match expr {
+            Expr::ReferenceCast(ty, ..) | Expr::New(ty, _, false, _) => Some(ty.clone()),
+            Expr::Index(base, ..) => {
+                let Type::Array(element, _) = self.probe_value_type(base)? else { return None };
+                Some(*element)
+            }
+            Expr::Conditional(_, yes, no, _) => {
+                let Some(left) = self.probe_value_type(yes) else { return Some(Type::Error(None)) };
+                let Some(right) = self.probe_value_type(no) else { return Some(left) };
+                self.conditional_type(&left, yes, &right, no, ConditionalContext::Standalone).ok()
+            }
+            Expr::Call(receiver, name, args, ..) if args.iter().all(|a| {
+                matches!(a, Expr::ReferenceCast(..)) || self.probe_value_type(a).is_some()
+            }) => {
+                let Some(methods) = self.argument_methods(receiver.as_deref(), name, args).ok()? else {
+                    return Some(Type::Error(None));
+                };
+                let ty = &methods.first()?.result;
+                methods.iter().all(|m| m.result == *ty).then(|| ty.clone())
+            }
+            // A lambda may instead cause inference to choose Object.
+            _ if expr.any_operand(&infer::poly) => None,
+            _ => Some(Type::Error(None)),
+        }
+    }
 }
 
 /// A switch on an int value computed from the selector on the stack, as javac's `Gen` sees it
@@ -1549,6 +1618,11 @@ impl Context<'_, '_> {
             _ => None,
         };
         let ty = match entry.context.clone() {
+            YieldContext::ConditionalOperand => {
+                let ty = self.speculative_yield_type(expr).ok_or("unresolved switch result")?;
+                self.code.default_value(&ty);
+                ty
+            }
             YieldContext::BranchScopes(scopes) => {
                 self.conditional_arm(expr, ConditionalContext::BranchScopes(&scopes))?
             }
@@ -3563,7 +3637,13 @@ impl Context<'_, '_> {
                 self.code.default_value(&result);
                 return Ok(SwitchOutcome::Value(result));
             }
-            let result = switch_result(self.classes, &target.exits)?;
+            let result = if matches!(target.context, YieldContext::ConditionalOperand)
+                && let Some(ty) = recovered_switch_result(&target.exits)
+            {
+                ty
+            } else {
+                switch_result(self.classes, &target.exits)?
+            };
             // javac's `endScopes` for the selector and index temporaries reads the position.
             let switch_temps =
                 indy || ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();

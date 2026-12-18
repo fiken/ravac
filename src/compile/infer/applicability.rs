@@ -4111,7 +4111,8 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
         }
         // `isBooleanOrNumeric` attributes a switch without a target.
         let ty = match e {
-            Expr::Switch(_) => ctx.probe_value_type(e),
+            Expr::Switch(switch) => ctx.probe_value_type(e)
+                .or_else(|| ctx.speculative_switch_type(switch)),
             _ => ctx.evidence(e),
         };
         ty.is_some_and(|t| {
