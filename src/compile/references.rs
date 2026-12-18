@@ -25,6 +25,8 @@ enum SyntheticBody {
 }
 
 struct AdapterShape<'a> {
+    /// Variables in lambda parameter order, including those read through this.
+    constructor_captures: Vec<&'a Capture>,
     expand: bool,
     bridge: Option<u16>,
     serial: Option<String>,
@@ -1422,6 +1424,50 @@ impl<'a> Context<'a, '_> {
             && self.classes.is_lexically_local(class)?)
     }
 
+    // Before Lower, javac 21 also captures free variables of the constructed
+    // class that will ultimately be read via the enclosing instance.
+    fn constructor_lambda_captures(&self, class: &'a Class) -> Result<Vec<&'a Capture>> {
+        let mut captures: Vec<_> = class.local_captures().collect();
+        let Some(local) = &class.local else {
+            return Ok(captures);
+        };
+        if self.classes.compiler_level >= 24
+            || class.outer_instance() != Some(&self.class.name)
+            || self.class.local_captures().next().is_none()
+        {
+            return Ok(captures);
+        }
+        // Resolve shadowing where the class was declared. A constant from that
+        // method hides the enclosing variable without needing a capture field.
+        let mut visible = HashMap::default();
+        for c in self.class.local_captures() {
+            visible.insert(
+                c.local.as_str(),
+                local_classes::declaring_class(&c.variable),
+            );
+        }
+        for constant in local.constants.get().into_iter().flatten() {
+            visible.remove(constant.name.as_str());
+        }
+        for c in &captures {
+            visible.insert(
+                c.local.as_str(),
+                local_classes::declaring_class(&c.variable),
+            );
+        }
+        let (_, free) = local_classes::free_variables(self.classes, class, &visible, vec![])?;
+        let mut enclosing = self
+            .class
+            .local_captures()
+            .filter(|c| free.contains_key(&c.variable))
+            .peekable();
+        if enclosing.peek().is_some() {
+            captures.extend(enclosing);
+            captures.sort_by_key(|c| free.get_index_of(&c.variable).unwrap_or(usize::MAX));
+        }
+        Ok(captures)
+    }
+
     fn call_receiver(&self, name: &str, arity: usize) -> Result<CallReceiver> {
         let Some(scope) = self.lexical_method_owner(name)? else {
             return Ok(CallReceiver::Static);
@@ -1788,7 +1834,7 @@ impl<'a> Context<'a, '_> {
                 if let Some(class) = self.classes.find(binary)?
                     && !self.captures_via_this(class)?
                 {
-                    captures.extend(class.local_captures());
+                    captures.extend(self.constructor_lambda_captures(class)?);
                 }
             } else if let Some(member) = name.strip_prefix("<qnew>") {
                 // A member class that copies its local class's captured variables.
@@ -4302,6 +4348,7 @@ impl<'a> Context<'a, '_> {
         shape: AdapterShape<'a>,
     ) -> Result<LambdaMember> {
         let AdapterShape {
+            constructor_captures,
             expand,
             bridge,
             serial,
@@ -4371,14 +4418,10 @@ impl<'a> Context<'a, '_> {
             inner.coerce(&inputs[0], &Type::Object(owner.clone().into()))?;
         }
         let start = usize::from((instance || outer) && !from_this);
-        let hidden = if constructor && !via_this {
-            target.owner.local_captures().count()
-        } else {
-            0
-        };
-        let args = &inputs[start + hidden..];
+        let first = start + constructor_captures.len();
+        let args = &inputs[first..];
         let mut slot = base
-            + inputs[..start + hidden]
+            + inputs[..first]
                 .iter()
                 .map(|t| t.width() as usize)
                 .sum::<usize>();
@@ -4432,9 +4475,19 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .map(|t| t.width() as usize)
                 .sum::<usize>();
-        for ty in &inputs[start..start + hidden] {
-            inner.code.load(capture_slot, ty)?;
-            capture_slot += ty.width() as usize;
+        // The constructor only takes the variables stored in its own fields.
+        if !constructor_captures.is_empty() {
+            let mut slots = HashMap::default();
+            for (c, ty) in constructor_captures.iter().zip(&inputs[start..first]) {
+                slots.insert(&c.variable, (capture_slot, ty));
+                capture_slot += ty.width() as usize;
+            }
+            for field in target.owner.local_captures() {
+                let (slot, ty) = slots
+                    .get(&field.variable)
+                    .ok_or("missing constructor capture")?;
+                inner.code.load(*slot, ty)?;
+            }
         }
         if via_this {
             for c in target.owner.local_captures() {
@@ -5456,8 +5509,13 @@ impl<'a> Context<'a, '_> {
         }
         let local_constructor =
             name == "<init>" && !(outer_from_this && self.captures_via_this(receiver)?);
+        let constructor_captures = if local_constructor {
+            self.constructor_lambda_captures(receiver)?
+        } else {
+            Vec::new()
+        };
         if local_constructor {
-            for c in receiver.local_captures() {
+            for c in &constructor_captures {
                 self.load_captured(c)?;
                 captures.push(c.field.ty.clone());
             }
@@ -5489,7 +5547,7 @@ impl<'a> Context<'a, '_> {
                 captured.push(("rec$".to_owned(), ty.clone()));
             }
             if local_constructor {
-                for c in receiver.local_captures() {
+                for c in &constructor_captures {
                     // Lower substitutes the enclosing class's capture field before
                     // LambdaToMethod names the synthetic method on javac 24+.
                     let capture = if self.classes.compiler_level >= 24
@@ -5618,6 +5676,7 @@ impl<'a> Context<'a, '_> {
                 )
             };
             let shape = AdapterShape {
+                constructor_captures,
                 expand,
                 bridge,
                 serial,

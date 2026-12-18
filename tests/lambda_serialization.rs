@@ -1115,3 +1115,58 @@ public class Main {
 }"#.replace("EXPR", &expr);
     assert_eq!(compare_program("lambda-deep-negations", &source), b"9\n");
 }
+
+#[test]
+fn serialized_constructors_capture_variables_read_through_the_enclosing_instance() {
+    compare_serialized(
+        "serialized-constructor-enclosing-capture",
+        r#"package demo;
+import java.io.*;
+import java.util.function.*;
+
+public class Main {
+    interface F extends Function<Integer,Object>, Serializable {}
+    static F create(String text, int kind) {
+        class Holder implements Serializable {
+            private static final long serialVersionUID = 1L;
+            F get(int offset, int kind) {
+                class Value {
+                    final String result;
+                    Value(int n) { result = text + (offset + n); }
+                    public String toString() { return result; }
+                }
+                if (kind == 0) return Value::new;
+                return n -> new Value(n);
+            }
+            F shadow() {
+                final String text = "constant";
+                class Item {
+                    final String result;
+                    Item(int n) { result = text + n; }
+                    public String toString() { return result; }
+                }
+                return Item::new;
+            }
+        }
+        return kind == 2 ? new Holder().shadow() : new Holder().get(5, kind);
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(create("ref", 0));
+                out.writeObject(create("fn", 1));
+                out.writeObject(create("outer", 2));
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((F) in.readObject()).apply(3));
+                System.out.println(((F) in.readObject()).apply(4));
+                System.out.println(((F) in.readObject()).apply(5));
+            }
+        }
+    }
+}
+"#,
+        b"ref8\nfn9\nconstant5\n",
+    );
+}
