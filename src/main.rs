@@ -644,6 +644,10 @@ fn compile_inputs(
         opened = Some((paths.clone(), class_path));
     }
     let found = || opened.as_ref().is_some_and(|(_, class_path)| class_path.has_processor());
+    // Keep only the command-line sources for the single-module location
+    // check. Module discovery removes descriptors and processing adds files.
+    let explicit_sources = (source_path_pos.is_some() && versions.source >= 9 && patch_job.is_none())
+        .then(|| inputs.clone());
     let mut generated_classes = None;
     if !single_module && patch_job.is_none()
         && (class_names_error.is_none() && processing.enabled() || discover && found())
@@ -943,6 +947,23 @@ fn compile_inputs(
         }
         None => None,
     };
+    if let Some((name, _)) = &module_options.module
+        && let Some(files) = &explicit_sources
+        && !multi_module_layout
+    {
+        // The source path has all patches prepended for lookup. Only
+        // patches of this module are locations for its explicit sources.
+        let mut roots = module_options.patches_for(name);
+        roots.extend(source_roots.iter().flatten().skip(patches.len()).cloned());
+        let output = processing.source_output.or_else(|| explicit_dest.then_some(dest.as_path()));
+        roots.extend(output.map(Path::to_owned));
+        let report = module::source_path::check_locations(files, &roots, load_module, draw_diagnostics)?;
+        if !report.errors.is_empty() {
+            let status = report.print(&mut lint);
+            print_counts!();
+            return Ok(lint.expected.finish(status));
+        }
+    }
     if !patches.is_empty() && module_options.module.is_none() && versions.source >= 9 && !multi_module_layout {
         module_options.patch_reader = if let Some(job) = &patch_job {
             module_options.patches.iter().find_map(|option| {
@@ -1015,7 +1036,7 @@ fn compile_inputs(
     let mut unusable = None;
     let check_modules = versions.source >= 9;
     let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some()
-        || module_options.patch_reader.is_some() && !module_options.reads.is_empty();
+        || module_options.patch_reader.is_some();
     let preference = if has_output && module_options.module.is_some() {
         classpath::SourcePreference::ModuleOutput { path: dest.clone(), prefer_source }
     } else if prefer_source {

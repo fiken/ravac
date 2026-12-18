@@ -3352,3 +3352,23 @@ fn explicit_patch_inputs_use_the_nearest_matching_root() {
         assert!(stderr.contains("compiler.err.file.patched.and.msp: n, m"), "{stderr}");
     }
 }
+
+#[test]
+fn single_module_sources_must_be_in_an_input_or_generated_source_location() {
+    let w = Workspace::new("module-source-location");
+    write(&w.0, "src/module-info.java", "module m {}");
+    write(&w.0, "other/q/B.java", "package q; public class B {}");
+    rejected(&w, "outside", &["-sourcepath", "src", "other/q/B.java"]);
+    accepted(&w, "inside", &["-sourcepath", "src", "--patch-module", "m=other", "other/q/B.java"]);
+    accepted(&w, "generated", &["-sourcepath", "src", "-s", "other", "other/q/B.java"]);
+    rejected(&w, "unrelated", &[
+        "-sourcepath", "src", "--patch-module", "n=other", "other/q/B.java",
+    ]);
+}
+
+#[test]
+fn compiling_a_patch_requires_its_target_module() {
+    let w = Workspace::new("patch-missing-module");
+    write(&w.0, "patch/p/A.java", "package p; public class A {}");
+    rejected(&w, "missing", &["--patch-module", "missing=patch", "patch/p/A.java"]);
+}

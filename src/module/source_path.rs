@@ -16,6 +16,27 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
+/// A named module with an explicit source path cannot take unrelated
+/// inputs from outside its source, patch and generated-source locations.
+pub fn check_locations(
+    files: &[PathBuf],
+    roots: &[PathBuf],
+    load: impl Fn(&Path) -> Result<Translated>,
+    raw: bool,
+) -> Result<Report> {
+    let roots: Vec<_> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
+    let mut report = Report::default();
+    for path in files {
+        let file = canonical(path);
+        if !roots.iter().any(|root| file.starts_with(root)) {
+            let text = load(path)?;
+            let message = diag!(raw, "compiler.err.file.sb.on.source.or.patch.path.for.module");
+            report.errors.push(super::located(path, &text, 0, &message, raw));
+        }
+    }
+    Ok(report)
+}
+
 impl ModuleSourcePath {
     pub fn add(&mut self, value: &str) -> Result<()> {
         if value.is_empty() {

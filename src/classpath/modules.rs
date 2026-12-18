@@ -357,16 +357,16 @@ impl SystemModules {
         raw: bool,
     ) -> Result<Self> {
         let binary_patch = options.patch_reader.is_some();
-        if let Some(name) = options.patch_reader.take()
-            && let Some(desc) = system.iter().chain(&located).find(|d| d.name == name)
-        {
-            if desc.automatic {
-                options.roots.push(name);
-            } else {
+        if let Some(name) = options.patch_reader.take() {
+            let target = system.iter().chain(&located).find(|d| d.name == name);
+            if let Some(desc) = target.filter(|d| !d.automatic) {
                 // Read both the patched module's own classes and its dependencies.
                 let mut reads = desc.requires.clone();
                 reads.push(name.clone());
                 options.module = Some((name, reads));
+            } else {
+                // Resolve automatic modules as roots and diagnose missing targets.
+                options.roots.push(name);
             }
         }
         let reader = options.module.as_ref().map(|(name, _)| name.as_str());
