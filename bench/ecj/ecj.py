@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import hashlib
 import json
 import os
@@ -84,9 +85,24 @@ def expects_run(case):
     return "Conform" in (case["kind"] or "") and case.get("expected") is not None
 
 
+@cache
+def jdk_identity(home):
+    """The compiler, disassembler and test VM can change within a JDK release."""
+    identity = [str(home.resolve())]
+    for file in (home / "release", home / "lib/modules", home / "lib/ct.sym"):
+        if file.is_file():
+            with file.open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                identity.append((file.name, digest.hexdigest()))
+    return identity
+
+
 def key(case):
     jdk, flags, _, vm = plan(case)
-    blob = json.dumps([jdk, flags, vm, case["files"], expects_run(case), "-constants"], ensure_ascii=True)
+    blob = json.dumps([jdk, jdk_identity(JDKS[jdk]), JAVA_OPTS, flags, vm, case["files"],
+                       expects_run(case), "-constants"], ensure_ascii=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 

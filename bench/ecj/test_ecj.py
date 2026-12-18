@@ -15,6 +15,21 @@ class Comparison(unittest.TestCase):
                          [("A.fail", "code"), ("A.missing", "not run")])
         self.assertEqual(len(ecj.lost_tests(before, {}, re.compile("").search)), len(before))
 
+    def test_reference_cache_distinguishes_builds_of_the_same_jdk(self):
+        case = dict(kind="runConformTest", expected="21", files=["X.java", ""],
+                    suite="F_21", hints=[], options=[])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ecj.JDKS, {21: Path(tmp)}):
+            home = Path(tmp)
+            (home / "lib").mkdir()
+            image = home / "lib/modules"
+            image.write_bytes(b"first")
+            original = ecj.key(case)
+            self.assertEqual(original, ecj.key(case))
+            # The next CLI invocation starts with a fresh identity cache.
+            image.write_bytes(b"other")
+            ecj.jdk_identity.cache_clear()
+            self.assertNotEqual(original, ecj.key(case))
+
     def test_null_record_retries_use_fixed_javac_with_java_21_target(self):
         case = dict(kind="runConformTest", expected="42", files=["X.java", ""],
                     suite="F_21", hints=[], options=[])
