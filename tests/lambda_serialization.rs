@@ -301,6 +301,10 @@ public class Main {
 }
 
 fn compare_serialized(name: &str, program: &str, expected: &[u8]) {
+    compare_serialized_with_args(name, program, expected, &[]);
+}
+
+fn compare_serialized_with_args(name: &str, program: &str, expected: &[u8], args: &[&str]) {
     use common::{Workspace, jdk, ravac, success};
     use std::fs;
 
@@ -310,7 +314,7 @@ fn compare_serialized(name: &str, program: &str, expected: &[u8]) {
     for (name, mut compiler) in [("reference", jdk("javac")), ("ours", ravac())] {
         let out = w.0.join(name);
         fs::create_dir(&out).unwrap();
-        success(compiler.arg("-d").arg(out).arg(&source));
+        success(compiler.args(args).arg("-d").arg(out).arg(&source));
     }
     let run = |name: &str| {
         let mut cmd = jdk("java");
@@ -320,6 +324,39 @@ fn compare_serialized(name: &str, program: &str, expected: &[u8]) {
     for (writer, reader) in [("reference", "ours"), ("ours", "reference")] {
         success(run(writer).arg("write"));
         assert_eq!(success(&mut run(reader)).stdout, expected);
+    }
+}
+
+#[test]
+fn private_instance_handles_deserialize_across_the_target_15_boundary() {
+    let program = r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+class Main implements Serializable {
+    private static final long serialVersionUID = 1L;
+    interface S extends Supplier<String>, Serializable {}
+    private String read() { return "ok"; }
+    S expression() { return () -> read(); }
+    S reference() { return this::read; }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            Main instance = new Main();
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(instance.reference());
+                out.writeObject(instance.expression());
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((S) in.readObject()).get());
+                System.out.println(((S) in.readObject()).get());
+            }
+        }
+    }
+}"#;
+    for release in ["11", "14", "15"] {
+        compare_serialized_with_args(
+            &format!("private-handle-{release}"), program, b"ok\nok\n", &["--release", release],
+        );
     }
 }
 

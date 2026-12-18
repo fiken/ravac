@@ -2377,7 +2377,6 @@ impl<'a> Context<'a, '_> {
                 name.truncate(end);
             }
         }
-        let interface = self.class.flags & INTERFACE != 0;
         let body = early_body.unwrap_or_else(|| {
             self.prepare_synthetic(
                 LambdaOrigin::Expression,
@@ -2414,15 +2413,7 @@ impl<'a> Context<'a, '_> {
                     }
                 });
         }
-        let kind = if is_static {
-            6
-        } else if self.classes.target_level < 11 {
-            7
-        } else if interface {
-            9
-        } else {
-            5
-        };
+        let kind = if is_static { 6 } else { self.instance_handle_kind(self.class, PRIVATE) };
         self.functional_factory(
             &functional,
             sam,
@@ -2432,6 +2423,19 @@ impl<'a> Context<'a, '_> {
             false,
             lambda.offset,
         )
+    }
+
+    // javac uses REF_invokeSpecial for private instance handles through
+    // target 14, including lambda bodies and reference adapters. This
+    // affects SerializedLambda identity even on targets with nestmates.
+    fn instance_handle_kind(&self, owner: &Class, flags: u16) -> u8 {
+        if flags & PRIVATE != 0 && self.classes.target_level < 15 {
+            7
+        } else if owner.flags & INTERFACE != 0 {
+            9
+        } else {
+            5
+        }
     }
 
     /// `invokedynamic` for the (alt)metafactory and the corresponding case in
@@ -5688,14 +5692,10 @@ impl<'a> Context<'a, '_> {
                 polymorphic: polymorphic.then(|| descriptor(actual, &method.result)),
             };
             let member = self.reference_adapter(key, &method, &inputs, &result, sam, shape)?;
-            let kind = if !from_this {
-                6
-            } else if self.classes.target_level < 11 {
-                7
-            } else if self.class.flags & INTERFACE != 0 {
-                9
+            let kind = if from_this {
+                self.instance_handle_kind(self.class, PRIVATE)
             } else {
-                5
+                6
             };
             (kind, member)
         } else if let Some(index) = bridge {
@@ -5728,12 +5728,8 @@ impl<'a> Context<'a, '_> {
                 8
             } else if is_static {
                 6
-            } else if self.classes.target_level < 11 && method.flags & PRIVATE != 0 {
-                7
-            } else if interface {
-                9
             } else {
-                5
+                self.instance_handle_kind(owner, method.flags)
             };
             let descriptor = if interface {
                 method.descriptor()
