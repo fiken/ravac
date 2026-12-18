@@ -585,8 +585,7 @@ impl<'a> Source<'a> {
             has_assertion: false,
             type_memo: None,
             generated: vec![],
-            anonymous_order: None,
-            anonymous_ordinals: None,
+            anonymous_order: AnonymousOrder::Inactive,
             enclosing_method: None,
             scope_name: None,
             initializer_lambda: None,
@@ -698,6 +697,7 @@ impl<'a> Source<'a> {
         let mut parser = self.parser(lookup, index_local);
         parser.type_memo = Some(super::parser::TypeMemo::take());
         parser.qualified_parents = Some(qualified_parents);
+        parser.anonymous_order = AnonymousOrder::Pending;
         parser.locate_bounds = locate_bounds;
         parser.checks.coverage_sites = checks.coverage_sites.take();
         parser.checks.header_reads = checks.header_reads.take();

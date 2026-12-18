@@ -8,6 +8,15 @@ mod statements;
 mod types;
 
 
+pub(super) enum AnonymousOrder {
+    /// A partial parse, e.g. an annotation on an array index. Never start
+    /// another compilation-unit parse from one of these.
+    Inactive,
+    Pending,
+    Collect(Vec<(String, usize)>),
+    Ready(HashMap<usize, usize>),
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum RestrictedNames {
     /// At the type tree, `[` for an array type.
@@ -196,8 +205,7 @@ pub(super) struct Parser<'a> {
     pub(super) classes_entered: usize,
     pub(super) has_assertion: bool,
     pub(super) generated: Vec<Class>,
-    pub(super) anonymous_order: Option<Vec<(String, usize)>>,
-    pub(super) anonymous_ordinals: Option<HashMap<usize, usize>>,
+    pub(super) anonymous_order: AnonymousOrder,
     pub(super) enclosing_method: Option<(String, String)>,
     pub(super) initializer_lambda: Option<InitializerContext>,
     pub(super) record_constructor: Option<RecordConstructor>,

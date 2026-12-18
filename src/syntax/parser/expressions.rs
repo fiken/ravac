@@ -99,7 +99,7 @@ impl<'a> Parser<'a> {
                 let start = self.words[self.pos].0;
                 let before = self.anonymous_count();
                 let arg = self.expr_at(0, &mut last)?;
-                if let Some(order) = &mut self.anonymous_order
+                if let AnonymousOrder::Collect(order) = &mut self.anonymous_order
                     && order.len() > before
                 {
                     // ArgumentAttr enters standalone arguments first, then
@@ -162,7 +162,10 @@ impl<'a> Parser<'a> {
     }
 
     fn anonymous_count(&self) -> usize {
-        self.anonymous_order.as_ref().map_or(0, Vec::len)
+        match &self.anonymous_order {
+            AnonymousOrder::Collect(order) => order.len(),
+            _ => 0,
+        }
     }
 
     // Binary names must be final when entering each body. Discover nested
@@ -179,11 +182,13 @@ impl<'a> Parser<'a> {
             .is_some()
         {
             let mut probe = self.source.parser(self.lookup, &|_, _| Ok(()));
-            probe.anonymous_order = Some(vec![]);
+            probe.anonymous_order = AnonymousOrder::Collect(vec![]);
             probe.qualified_parents = self.qualified_parents;
-            if probe.compilation_unit(None).is_ok() {
+            if probe.compilation_unit(None).is_ok()
+                && let AnonymousOrder::Collect(order) = probe.anonymous_order
+            {
                 let mut counts = HashMap::<String, usize>::default();
-                for (host, pos) in probe.anonymous_order.unwrap() {
+                for (host, pos) in order {
                     let ordinal = counts.entry(host).or_default();
                     *ordinal += 1;
                     ordinals.insert(pos, *ordinal);
