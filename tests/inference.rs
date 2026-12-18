@@ -16030,6 +16030,26 @@ class Main {
 }
 
 #[test]
+fn recursive_results_stay_open_until_the_implicit_lambda_has_a_target() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <V extends Comparable<? super V>> V value() { return null; }
+    static <T,R extends Comparable<R>> R call(T v, Function<? super T,R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(1, x -> low(x))));
+        System.out.println(pick(call(value(), x -> value())));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-result-lambda", source), b"specific\nspecific\n");
+}
+
+#[test]
 fn recursive_callback_results_preserve_generic_interface_overloads() {
     let source = r#"package demo;
 import java.util.function.BiFunction;

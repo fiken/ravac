@@ -5891,9 +5891,22 @@ pub(super) fn argument_target_uncached(
             linked
         })
     });
+    // In <T,R extends F<R>> R call(T, T -> R), applicability
+    // cannot resolve R before the target and deferred lambda both
+    // constrain it. A bounded input or another sibling can impose
+    // additional constraints and still needs joint resolution.
+    let independent_recursive_result = if implicit_lambda(arg) && !varargs
+        && index == 1 && total == 2 && original_vars == 2
+        && let Some(t) = ivar(&params[0])
+        && let Some(r) = ivar(&result_type)
+    {
+        t != r && solver.vars[t].upper.iter().all(is_object)
+            && solver.vars[r].recursive_upper(r) && !solver.dependent_declarations()
+    } else { false };
     let open_result = || matches!(arg, Expr::Lambda(l)
         if specificity::lambda_results(l).iter().any(|e| forwards(ctx, &l.params, e)));
     if standalone || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
+        || independent_recursive_result
         || matches!(target, Some(Type::Array(..))) && implicit_lambda(arg)
             && ivar(&result_type).is_some_and(|r| {
                 solver.vars[r].upper.iter().take(solver.vars[r].declared_upper_count).any(|bound| {
