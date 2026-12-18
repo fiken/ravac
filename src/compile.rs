@@ -3843,8 +3843,10 @@ impl<'a, 'p> Context<'a, 'p> {
     fn lexical_binary_owner<'b>(
         &self, scope: &'b Class, declaring: &'b Class, flags: u16,
     ) -> Result<&'b Class> {
-        if flags & (STATIC | PROTECTED) == STATIC
-            && scope.name != self.class.name && scope.name != declaring.name
+        if flags & STATIC != 0 && scope.name != self.class.name && scope.name != declaring.name
+            // Cross-package protected access needs a bridge in the subclass.
+            && (flags & PROTECTED == 0 || self.class.name.rsplit_once('/').map(|p| p.0)
+                == declaring.name.rsplit_once('/').map(|p| p.0))
             && self.type_accessible(declaring)?
         {
             return Ok(declaring);

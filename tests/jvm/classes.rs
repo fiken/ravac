@@ -2775,6 +2775,11 @@ fn a_nested_subclass_bridges_a_concrete_grandparent_method() {
 
 #[test]
 fn inherited_static_names_in_nested_classes_survive_library_updates() {
+    check_nested_static_names("lib", "public");
+    check_nested_static_names("demo", "protected");
+}
+
+fn check_nested_static_names(package: &str, access: &str) {
     let w = Workspace::new("nested-static-owner");
     let lib = w.0.join("Api.java");
     let client = w.0.join("Main.java");
@@ -2786,7 +2791,7 @@ class Main extends lib.Api.Child {
         }
     }
     public static void main(String[] args) { System.out.println(Inner.read()); }
-}"#).unwrap();
+}"#.replace("lib.Api", &format!("{package}.Api"))).unwrap();
     for (label, mut compiler) in [
         ("reference", jdk("javac")),
         ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
@@ -2797,11 +2802,11 @@ class Main extends lib.Api.Child {
             let members = if version == 1 { "" } else {
                 r#"public static int value = 9; public static String name() { return "child"; }"#
             };
-            fs::write(&lib, format!(r#"package lib;
+            fs::write(&lib, format!(r#"package {package};
 public class Api {{
     public static class Base {{
-        public static int value = 1;
-        public static String name() {{ return "base"; }}
+        {access} static int value = 1;
+        {access} static String name() {{ return "base"; }}
     }}
     public static class Child extends Base {{ {members} }}
 }}"#)).unwrap();
