@@ -1850,7 +1850,14 @@ impl<'b> FieldSearch<'b> {
     }
 }
 
+struct LocalMember {
+    name: String,
+    flags: u16,
+    inner_depth: usize,
+}
+
 pub struct LocalParents {
+    inner_depth: usize,
     pub declaration: Type,
     pub types: Vec<Type>,
 }
@@ -1960,7 +1967,7 @@ pub struct Classes<'a> {
     /// Packages of `headers`, with and without their subpackages, for `headers.len()` entries.
     source_packages: RefCell<(usize, SourcePackages)>,
     header_order: HashMap<String, [usize; 3]>,
-    local_members: FxFrozenMap<String, Box<(String, u16)>>,
+    local_members: FxFrozenMap<String, Box<LocalMember>>,
     has_local_members: Cell<bool>,
     missing_member_types: Layered<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
@@ -2327,20 +2334,30 @@ impl<'a> Classes<'a> {
     }
 
     pub fn local_member_flags(&self, name: &str) -> Option<u16> {
-        self.local_members.get(name).map(|m| m.1)
+        self.local_members.get(name).map(|m| m.flags)
     }
 
     pub fn index_local_parents(&self, class: &Class, members: Vec<Declaration>) -> Result<()> {
+        // Before attribution, local types have no entry in the class
+        // table. Preserve the enclosing instance depth for annotation
+        // paths, including any member types declared inside the local.
+        let inner_depth = class.hierarchy_sites.as_ref().map_or(0, |s| s.inner_depth);
         for m in members {
             self.has_local_members.set(true);
-            self.local_members
-                .insert(m.name.clone(), Box::new((m.name, m.flags)));
+            let depth = if m.flags & crate::syntax::STATIC != 0 {
+                0
+            } else {
+                1 + m.owner.as_deref().and_then(|n| self.local_members.get(n))
+                    .map_or(inner_depth, |owner| owner.inner_depth)
+            };
+            let member = LocalMember { name: m.name, flags: m.flags, inner_depth: depth };
+            self.local_members.insert(member.name.clone(), Box::new(member));
         }
         let declaration = class.declaration_type();
         let types = crate::types::direct_parents(self, class, &declaration)?;
         self.local_parents.insert(
             class.name.clone(),
-            Box::new(LocalParents { declaration, types }),
+            Box::new(LocalParents { inner_depth, declaration, types }),
         );
         Ok(())
     }
@@ -2353,6 +2370,12 @@ impl<'a> Classes<'a> {
     }
 
     pub fn inner_type_depth(&self, name: &str) -> Result<usize> {
+        if let Some(local) = self.local_parents.get(name) {
+            return Ok(local.inner_depth);
+        }
+        if let Some(member) = self.local_members.get(name) {
+            return Ok(member.inner_depth);
+        }
         let mut next = self.find(name)?;
         let mut depth = 0;
         while let Some(owner) = next.and_then(Class::outer_instance) {
@@ -2599,7 +2622,7 @@ impl<'a> Classes<'a> {
         {
             *local = true;
             parents = vec![];
-            Some((m.0.as_str(), m.1))
+            Some((m.name.as_str(), m.flags))
         } else if let Some(parents_of) = self.local_parents.get(owner) {
             *local = true;
             parents = parents_of

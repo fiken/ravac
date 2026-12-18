@@ -32,6 +32,34 @@ class Main {
     );
 }
 
+#[test]
+fn local_types_include_the_enclosing_instance_in_annotation_paths() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE)
+@Retention(RetentionPolicy.RUNTIME)
+@interface A {}
+class Main {
+    void run() throws Exception {
+        class Local {
+            class Member { @A Member field; }
+            @A Local field;
+            @A Local method(@A Local other) { return other; }
+        }
+        class Other { @A Local field; }
+        var t = Local.class;
+        var m = t.getDeclaredMethod("method", t);
+        System.out.println(t.getDeclaredField("field").getAnnotatedType().isAnnotationPresent(A.class));
+        System.out.println(Other.class.getDeclaredField("field").getAnnotatedType().isAnnotationPresent(A.class));
+        System.out.println(Local.Member.class.getDeclaredField("field").getAnnotatedType().isAnnotationPresent(A.class));
+        System.out.println(m.getAnnotatedReturnType().isAnnotationPresent(A.class));
+        System.out.println(m.getAnnotatedParameterTypes()[0].isAnnotationPresent(A.class));
+    }
+    public static void main(String[] args) throws Exception { new Main().run(); }
+}"#;
+    assert_eq!(compare_program("local-self-annotations", source), b"true\ntrue\ntrue\ntrue\ntrue\n");
+}
+
 const ANONYMOUS: &str = r#"package demo;
 import java.lang.annotation.*;
 import java.lang.reflect.AnnotatedType;

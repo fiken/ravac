@@ -90,15 +90,6 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if class.local.is_some() || class.anonymous.is_some() {
-            let members = Source::scan_types(
-                &self.words[self.pos + 1..],
-                self.release,
-                Some((class.name.clone(), class.flags & INTERFACE != 0)),
-                |_| {},
-            );
-            (self.index_local)(&class, members)?;
-        }
         let inner = if class.local.is_some() || class.anonymous.is_some() {
             class.flags & (ENUM | INTERFACE) == 0
                 && class.components.is_none()
@@ -129,6 +120,15 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+        }
+        if class.local.is_some() || class.anonymous.is_some() {
+            let members = Source::scan_types(
+                &self.words[self.pos + 1..],
+                self.release,
+                Some((class.name.clone(), class.flags & INTERFACE != 0)),
+                |_| {},
+            );
+            (self.index_local)(&class, members)?;
         }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
