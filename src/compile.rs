@@ -2385,6 +2385,27 @@ impl<'a, 'p> Context<'a, 'p> {
         false
     }
 
+    /// Lower may remove all reads of an instance field before LambdaToMethod.
+    /// Check the source receiver when attributing those paths in the static method.
+    fn omitted_lambda_receiver(&self, owner: &Class) -> Result<bool> {
+        if self.classes.compiler_level < 24
+            || self.lambda_site.is_none()
+            || self.before_super && self.class.name == owner.name
+            || self.method.flags & STATIC == 0
+            || self.lexical_method.flags & STATIC != 0
+        {
+            return Ok(false);
+        }
+        let mut scope = self.class;
+        while scope.name != owner.name {
+            let Some(outer) = scope.outer_instance() else {
+                return Ok(false);
+            };
+            scope = self.classes.get(outer)?;
+        }
+        Ok(true)
+    }
+
     fn load_this(&mut self) -> Result<Type> {
         self.observe_constructor_receiver(self.class, None);
         self.load_this_slot()
@@ -3959,12 +3980,8 @@ impl<'a, 'p> Context<'a, 'p> {
                             offset.ok_or_else(|| error.plain_message(self.classes))?,
                             error,
                         );
-                    } else if !(constant
-                        && self.classes.compiler_level >= 24
-                        && self.lambda_site.is_some()
-                        && self.lexical_method.flags & STATIC == 0)
-                    {
-                        // A javac 25 lambda reads a constant without its receiver.
+                    } else if !self.omitted_lambda_receiver(scoped.receiver)? {
+                        // Even a dead branch must not cross a static boundary.
                         self.non_static_variable(name, offset)?;
                     }
                     if !constant {

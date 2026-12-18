@@ -1293,7 +1293,7 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         let mut fields = Vec::new();
-        let mut constants = Vec::new();
+        let mut lowered_fields = Vec::new();
         for name in lambda.names.keys() {
             if let Some(class) = name.strip_prefix("<new>") {
                 let class = match self.classes.find(class)? {
@@ -1331,19 +1331,22 @@ impl<'a> Context<'a, '_> {
                 } else if f.receiver.name == self.class.name {
                     // Lower substitutes simple constant names reached through an enclosing
                     // instance. A field on this receiver still counts, even when inherited.
-                    constants.push(name.as_str());
+                    lowered_fields.push(name.as_str());
                 }
             }
         }
-        if !fields.is_empty()
-            && !local_classes::lambda_reads(self.classes, self.class, lambda, fields.into_iter())?
-                .names
-                .is_empty()
-        {
-            return Ok(true);
+        if !fields.is_empty() {
+            let reads =
+                local_classes::lambda_reads(self.classes, self.class, lambda, fields.iter().copied())?;
+            if !reads.names.is_empty() {
+                if self.classes.compiler_level < 24 || !reads.may_prune {
+                    return Ok(true);
+                }
+                lowered_fields.extend(fields);
+            }
         }
-        Ok(!constants.is_empty()
-            && !local_classes::lambda_lowered_reads(self, lambda, constants)?.is_empty())
+        Ok(!lowered_fields.is_empty()
+            && !local_classes::lambda_lowered_reads(self, lambda, lowered_fields)?.is_empty())
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower

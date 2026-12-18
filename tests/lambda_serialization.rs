@@ -622,3 +622,49 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn fields_read_only_in_discarded_branches_do_not_capture_this() {
+    compare_program(
+        "lambda-discarded-receiver",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+public class Main {
+    interface S extends Supplier<String>, Serializable {}
+    String text = "field";
+    final String constant = "outer";
+
+    class Inner {
+        S fn;
+        Inner() { this(() -> constant); }
+        Inner(S fn) { this.fn = fn; }
+    }
+
+    void run(String value) throws IOException {
+        S[] tests = {
+            () -> false ? text : value,
+            () -> { if (false) System.out.println(text); return value; },
+            () -> Boolean.toString(true || text.isEmpty()),
+            () -> true ? value : ((S) (() -> text)).get(),
+            new Inner().fn
+        };
+        for (S fn : tests) {
+            System.out.println(fn.get());
+            try (var out = new ObjectOutputStream(new ByteArrayOutputStream())) {
+                out.writeObject(fn);
+                System.out.println("ok");
+            } catch (NotSerializableException e) {
+                System.out.println(e.getMessage());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        new Main().run("local");
+    }
+}
+"#,
+    );
+}

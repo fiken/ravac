@@ -1328,3 +1328,23 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn lambda_constant_fields_cannot_cross_a_static_boundary() {
+    let errors = compare_diagnostics(
+        "lambda-constant-static-boundary",
+        &[(
+            "T.java",
+            r#"class T {
+    final String text = "x";
+    String field = "y";
+    static class Nested {
+        java.util.function.Supplier<String> constant() { return () -> text; }
+        java.util.function.Supplier<String> discarded() { return () -> false ? field : ""; }
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.non-static.cant.be.ref").count(), 2);
+}
