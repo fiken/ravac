@@ -497,3 +497,30 @@ class Main {
         b"102.0 102.0 102 102\n"
     );
 }
+
+#[test]
+fn overload_probes_keep_recursive_bounds_in_standalone_mapper_results() {
+    assert_eq!(
+        compare_program(
+            "recursive-mapper-receiver",
+            r#"package demo;
+import java.util.*;
+class Main {
+    static <X extends Comparable<? super X>> X empty() { return null; }
+    static String pick(Object x) { return "Object"; }
+    static String pick(CharSequence x) { return "CharSequence"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        CharSequence s = "a";
+        System.out.println(pick(flag ? Optional.of(s).map(x -> flag ? empty() : x).orElse(null) : null));
+        System.out.println(pick(switch (args.length) {
+            case 0 -> List.of(s).stream().map(x -> flag ? x : empty()).toList().get(0);
+            default -> null;
+        }));
+        System.out.println(pick(flag ? Optional.of(s).map(x -> x).orElse(null) : null));
+    }
+}"#,
+        ),
+        b"Object\nObject\nCharSequence\n"
+    );
+}

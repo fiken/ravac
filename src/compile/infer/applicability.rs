@@ -5883,7 +5883,15 @@ pub(super) fn argument_target_uncached(
                             || params.get(i) == Some(&result_type) && direct_results(true))
                 }))
         || independent_callback()
-        || top_level && unconstrained && ctx.pool.emitting;
+        // A mapper on a known element type can lift a fresh recursive
+        // variable into its container result. A standalone receiver
+        // must keep that bound during overload probes as in emission.
+        || top_level && unconstrained && (ctx.pool.emitting
+            || total == 1 && !varargs && implicit_lambda(arg)
+                && solver.vars.len() == 1 && solver.vars[0].upper.iter().all(is_object)
+                && matches!(result_type.direct_arguments(), [r] if ivar(r) == Some(0))
+                && ctx.functional_signature(&f).is_ok_and(|(_, inputs, output)|
+                    inputs.iter().all(proper) && ivar(&output) == Some(0)));
     let original_vars = solver.vars.len();
     let input_from_result = || ctx.functional_signature(&f).is_ok_and(|(_, inputs, _)| {
         inputs.iter().any(|p| {

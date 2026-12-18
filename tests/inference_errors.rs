@@ -5874,3 +5874,61 @@ fn varargs_branch_conflicts_use_the_pattern_binding_instead_of_a_field() {
     let notes = compare_diagnostics("valid-varargs-branch", &[("Pattern.java", &valid)], &[]);
     assert!(!notes.contains("compiler.err."), "{notes}");
 }
+
+#[test]
+fn mapper_with_a_sibling_argument_must_still_check_the_shared_result() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Mapper<A> {
+    static <T> T id(T t) { return t; }
+    static <X extends List<X>> X list() { return null; }
+    static void pick(Object a) {}
+    static void pick(CharSequence a) {}
+    <R> List<R> map(R a, Function<A, R> f) { return null; }
+    static void test(boolean flag) {
+        CharSequence a = "x";
+        Mapper<CharSequence> b = new Mapper<>();
+        pick(flag ? b.map(id(a), x -> flag ? list() : x).get(0) : null);
+    }
+}"#;
+    let workspace = common::Workspace::new("mapper-shared-result");
+    std::fs::write(workspace.0.join("Mapper.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "Mapper.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("CharSequence"), "{diagnostic}");
+    }
+}
+
+#[test]
+fn recursive_bound_on_the_mapper_still_constrains_its_lambda() {
+    let source = r#"import java.util.List;
+import java.util.function.Function;
+class Mapper<A> {
+    static <X extends List<X>> X list() { return null; }
+    static void pick(Object a) {}
+    static void pick(String a) {}
+    <R extends Comparable<? super R>> List<R> map(Function<A, R> f) { return null; }
+    static void test(boolean flag) {
+        Mapper<String> b = new Mapper<>();
+        pick(flag ? b.map(x -> flag ? list() : x).get(0) : null);
+    }
+}"#;
+    let workspace = common::Workspace::new("mapper-bounded-result");
+    std::fs::write(workspace.0.join("Mapper.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "Mapper.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("compiler.err.prob.found.req"), "{diagnostic}");
+    }
+}
