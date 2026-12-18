@@ -6357,8 +6357,14 @@ impl<'a> Context<'a, '_> {
             && match arg {
                 Expr::Conditional(..) | Expr::Switch(_) => self.has_nested_callback(arg),
                 Expr::Call(_, _, inner, None, _) => inner.iter().any(|a| {
-                    matches!(a, Expr::Lambda(l) if l.params.is_empty()
-                        && specificity::lambda_results(l).into_iter().any(infer::has_implicit_call_result))
+                    // In plain mode a failed implicit lambda can surface as
+                    // a conversion error before its bounds are reported.
+                    let Expr::Lambda(l) = a else { return false };
+                    if l.params.is_empty() {
+                        specificity::lambda_results(l).into_iter().any(infer::has_implicit_call_result)
+                    } else {
+                        self.diagnostics.is_none() && l.explicit_types.is_empty()
+                    }
                 }),
                 _ => false,
             }

@@ -13229,6 +13229,27 @@ class Bad {
 }
 
 #[test]
+fn recursive_input_cannot_hide_a_callback_failure_in_plain_mode() {
+    let source = r#"import java.util.function.Function;
+class Bad {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T,U extends T,V extends U> V one(T t, Function<U,V> f) { return null; }
+    static void pick(Runnable x) {}
+    static void pick(Object x) {}
+    void test() { pick(one(value(), x -> new Object())); }
+}"#;
+    let workspace = Workspace::new("recursive-callback-diagnostics");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.args(flags).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn forwarded_lambda_results_keep_the_recursive_overload_applicable() {
     let source = r#"package demo;
 import java.util.function.Function;
