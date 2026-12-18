@@ -1980,6 +1980,21 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
+        if access == MethodAccess::Reference {
+            // javac starts an ambiguity with the second declaration first
+            // when merging abstract methods, then visits later peers in order.
+            // This choice is observable in SerializedLambda's implementation
+            // class even when the declarations have identical descriptors.
+            for (index, peers) in &mut group.peers {
+                let first = &mut group.methods[*index];
+                if let Some(second) = peers.first_mut()
+                    && first.owner.flags & second.owner.flags & INTERFACE != 0
+                    && !self.classes.is_subtype(&first.owner.name, &second.owner.name)?
+                {
+                    std::mem::swap(first, second);
+                }
+            }
+        }
         Ok(group)
     }
     /// JLS 4.8: an inner member class of a raw type is raw too.

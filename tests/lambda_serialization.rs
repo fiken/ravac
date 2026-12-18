@@ -299,3 +299,56 @@ public class Main {
     );
     assert_eq!(output, b"hello\ntrue\ntrue\n");
 }
+
+#[test]
+fn inherited_method_references_deserialize_across_compilers() {
+    use common::{Workspace, jdk, ravac, success};
+    use std::fs;
+
+    let w = Workspace::new("serialized-interface-owner");
+    let source = w.0.join("Main.java");
+    fs::write(&source, r#"package demo;
+import java.io.*;
+import java.util.function.*;
+
+class Main {
+    interface A { String read(); }
+    interface B { String read(); }
+    interface C extends A, B {}
+    interface F extends Function<C, String>, Serializable {}
+    interface S extends Supplier<String>, Serializable {}
+    static class Value implements C, Serializable {
+        private static final long serialVersionUID = 1L;
+        public String read() { return "ok"; }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            C value = new Value();
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject((F) C::read);
+                out.writeObject((S) value::read);
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((F) in.readObject()).apply(new Value()));
+                System.out.println(((S) in.readObject()).get());
+            }
+        }
+    }
+}"#).unwrap();
+    for (name, mut compiler) in [("reference", jdk("javac")), ("ours", ravac())] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(out).arg(&source));
+    }
+    let run = |name: &str| {
+        let mut cmd = jdk("java");
+        cmd.current_dir(&w.0).args(["-Xverify:all", "-cp", name, "demo.Main"]);
+        cmd
+    };
+    for (writer, reader) in [("reference", "ours"), ("ours", "reference")] {
+        success(run(writer).arg("write"));
+        assert_eq!(success(&mut run(reader)).stdout, b"ok\nok\n");
+    }
+}
