@@ -589,3 +589,36 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn serialized_capture_order_follows_first_surviving_read() {
+    compare_program(
+        "lambda-capture-order-after-lowering",
+        r#"package demo;
+import java.io.Serializable;
+import java.lang.invoke.SerializedLambda;
+import java.util.function.Supplier;
+
+public class Main {
+    interface S extends Supplier<String>, Serializable {}
+
+    static S make(String first, String second) {
+        return () -> {
+            if (false) return first;
+            return second + first;
+        };
+    }
+
+    public static void main(String[] args) throws Exception {
+        S fn = make("first", "second");
+        var method = fn.getClass().getDeclaredMethod("writeReplace");
+        method.setAccessible(true);
+        var lambda = (SerializedLambda) method.invoke(fn);
+        System.out.println(lambda.getCapturedArg(0));
+        System.out.println(lambda.getCapturedArg(1));
+        System.out.println(fn.get());
+    }
+}
+"#,
+    );
+}

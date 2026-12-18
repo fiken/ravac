@@ -1795,6 +1795,16 @@ impl<'a> Context<'a, '_> {
             } else {
                 None
             };
+        // An earlier use in a discarded branch no longer determines the capture
+        // order. Leave implicit receivers and class captures at their creation sites.
+        if let Some(names) = &lowered
+            && names.len() > 1
+            && outer.iter().all(|(name, _, source)| {
+                source.is_ok() && !created.contains(name) && !name.contains('@')
+            })
+        {
+            outer.sort_by_key(|(name, ..)| names.get_index_of(name));
+        }
         let mut pruned = vec![];
         for (name, ty, source) in outer {
             if !created.contains(&name)

@@ -574,7 +574,7 @@ pub(super) fn lambda_lowered_reads<'a>(
     context: &Context<'a, '_>,
     lambda: &Lambda,
     names: Vec<&str>,
-) -> Result<HashSet<String>> {
+) -> Result<indexmap::IndexSet<String>> {
     let names = names.into_iter().map(|n| (n, "")).collect();
     let mut free = FreeNames::new(context.classes, context.class, &names);
     free.in_lambda = true;
