@@ -16668,3 +16668,29 @@ class Main {
 }"#;
     assert_eq!(compare_program("super-varargs-factory", source), b"Object\nString\nObject\n");
 }
+
+#[test]
+fn overload_selection_captures_the_wildcard_result_of_a_nested_lookup() {
+    let source = r#"package demo;
+import java.lang.reflect.Type;
+import java.util.Arrays;
+import java.util.List;
+class Main {
+    static <V> V first(Iterable<V> xs) { return xs.iterator().next(); }
+    static <T> String pick(Class<T> c) { return "class"; }
+    static String pick(Type t) { return "type"; }
+    interface A<X> {}
+    interface Child<X> extends A<List<X>> {}
+    static <T> String nested(A<List<T>> a) { return "nested"; }
+    static String nested(Object o) { return "object"; }
+    public static void main(String[] args) {
+        Class<?>[] types = {String.class};
+        List<Class<?>> list = Arrays.asList(types);
+        System.out.println(pick(first(list)));
+        System.out.println(pick(first(Arrays.asList(types))));
+        List<Child<?>> children = java.util.Collections.singletonList(null);
+        System.out.println(nested(first(children)));
+    }
+}"#;
+    assert_eq!(compare_program("capture-lookup-overload", source), b"class\nclass\nnested\n");
+}

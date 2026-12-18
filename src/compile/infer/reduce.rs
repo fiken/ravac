@@ -8,6 +8,7 @@ type NodeSignature = (Vec<Type>, Type);
 pub(super) enum LiftSite {
     BranchSibling,
     Argument,
+    MethodApplicability,
     Result,
     ArgumentTarget,
 }
@@ -495,7 +496,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn return_compatible_at(
-        &mut self, r: &Type, t: &Type, site: Option<&Expr>,
+        &mut self, r: &Type, t: &Type, site: Option<(&Expr, LiftSite)>,
     ) -> std::result::Result<(), ReturnError> {
         if let Some(a) = ivar(r) {
             let var = &self.vars[a];
@@ -533,21 +534,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .any(|b| types::wrapper_primitive(b).is_some());
             }
             if eager {
-                // In new Box<>(first(xs)), List<Root<?>> fixes the return
-                // variable of first(List<T>) by equality. Keep Root<?> for
-                // that equality, but let the lifted constructor see its
-                // capture before projecting to a parameter such as Node<U>.
-                let capture_site = site.filter(|_| {
+                // Keep the equality for first(List<T>) as T = Class<?>.
+                // When checking overload applicability, capture its result
+                // before reducing it against a target such as Class<U>.
+                let capture_site = site.filter(|(_, kind)| {
                     matches!(t, Type::Parameterized(..))
-                        && t.direct_arguments().iter().any(|arg|
-                            ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
-                        && var.eq.iter().any(|ty| wildcarded(ty) && proper(ty))
+                        && (*kind == LiftSite::MethodApplicability && !proper(t)
+                            || t.direct_arguments().iter().any(|arg|
+                                ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
+                                && var.eq.iter().any(|ty| wildcarded(ty) && proper(ty)))
                 });
                 let values = self.clone().solve().ok_or(ReturnError::Incompatible)?;
                 self.add_eq(a, values[a].clone())
                     .map_err(|_| ReturnError::Incompatible)?;
                 let captured;
-                let result = if let Some(expr) = capture_site && wildcarded(&values[a]) {
+                let result = if let Some((expr, _)) = capture_site && wildcarded(&values[a]) {
                     captured = types::capture_conversion(self.classes, values[a].clone(), expr);
                     &captured
                 } else {
@@ -570,7 +571,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             && owner == name
             && args.iter().zip(to).any(|(a, b)| matches!((a, b), (Type::Wildcard, Type::Extends(_))))
         {
-            let origin = site.map(CaptureSite::of).unwrap_or_else(|| CaptureSite::of(r));
+            let origin = site.map(|(expr, _)| CaptureSite::of(expr)).unwrap_or_else(|| CaptureSite::of(r));
             let captured = types::capture_at(self.classes, r.clone(), origin);
             let mut projected = args.clone();
             for ((arg, want), cap) in projected.iter_mut().zip(to).zip(captured.direct_arguments()) {
@@ -780,10 +781,10 @@ impl<'e> Solver<'_, '_, 'e> {
                     attempt.prepare_callback_result(ctx, &result, self.deferred.len());
                 }
                 *self = attempt;
-                if site == LiftSite::Argument {
+                if matches!(site, LiftSite::Argument | LiftSite::MethodApplicability) {
                     self.fix_recursive_capture(&result, f)?;
                 }
-                self.return_compatible_at(&result, f, Some(arg)).ok()?;
+                self.return_compatible_at(&result, f, Some((arg, site))).ok()?;
                 return Some(Some(result));
             }
         }

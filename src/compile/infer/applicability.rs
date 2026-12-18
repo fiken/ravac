@@ -3573,6 +3573,8 @@ pub(super) fn arguments_applicable<'e>(
     // parameter. Keep the siblings unfixed during overload selection.
     let site = if args.iter().any(|a| matches!(a, Expr::Switch(_) | Expr::Conditional(..))) {
         LiftSite::BranchSibling
+    } else if resolve {
+        LiftSite::MethodApplicability
     } else {
         LiftSite::Argument
     };
