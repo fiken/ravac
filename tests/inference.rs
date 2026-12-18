@@ -15841,3 +15841,28 @@ class Main {
     let output = compare_program("substituted-wildcard-parent", source);
     assert_eq!(output, b"object\nobject\nobject\nlist\nstrings\nobject\n");
 }
+
+#[test]
+fn collector_result_must_satisfy_wildcard_targets_on_the_same_type_and_its_parents() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+class Main {
+    static String pick(Object x) { return "object"; }
+    static String pick(Collection<? super String> x) { return "strings"; }
+    static String read(Object x) { return "object"; }
+    static String read(Iterable<? extends Number> x) { return "numbers"; }
+    static <T,C extends List<? extends T>> C free() { return null; }
+    static String take(Object x) { return "object"; }
+    static String take(List<? extends Number> x) { return "list"; }
+    public static void main(String[] args) {
+        System.out.println(pick(Stream.of(1).collect(Collectors.toCollection(HashSet::new))));
+        System.out.println(pick(Stream.of(1).collect(Collectors.toCollection(() -> new HashSet<>()))));
+        System.out.println(read(Stream.of("x").collect(Collectors.toCollection(ArrayList::new))));
+        System.out.println(read(Stream.of(1).collect(Collectors.toCollection(ArrayList::new))));
+        System.out.println(take(free()));
+    }
+}"#;
+    let output = compare_program("wildcard-collector-target", source);
+    assert_eq!(output, b"object\nstrings\nobject\nnumbers\nlist\n");
+}

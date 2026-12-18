@@ -908,10 +908,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         let all = (0..self.vars.len()).collect();
-        self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?
-            .into_iter()
+        let values = self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?;
+        if self.vars.iter().any(|v| self.conflicting_wildcard_target(v, &values)) {
+            return None;
+        }
+        values.into_iter()
             .map(|value| value.filter(|t| !self.conflicting_wildcard_intersection(t)))
             .collect()
+    }
+
+    // With no lower bound on C extends Collection<T>, resolution may
+    // choose Collection<Integer> even for a Collection<? super String>
+    // target. The glb can drop the target or retain just the raw type.
+    // Check the substituted declaration against the original target.
+    fn conflicting_wildcard_target(&self, var: &Var, values: &[Option<Type>]) -> bool {
+        if var.declared_upper_count != 1 || var.upper.len() < 2 || !var.lower.is_empty() {
+            return false;
+        }
+        let declared = &var.upper[0];
+        let Type::Parameterized(name, _) = declared else { return false; };
+        !proper(declared) && !wildcarded(declared) && var.upper.iter().skip(1).any(|target| {
+            wildcarded(target) && proper(target)
+                && matches!(target, Type::Parameterized(parent, _)
+                    if self.classes.is_subtype(name, parent).unwrap_or(false))
+                && !self.assignable(&substitute(declared, values), target)
+        })
     }
 
     // Substitution can expose a conflict that wildcard_upper_conflict
