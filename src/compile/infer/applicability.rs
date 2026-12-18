@@ -2843,6 +2843,23 @@ fn dependent_callback_result(ctx: &Context<'_, '_>, expr: &Expr, lambda: &Lambda
         && solver.vars[a].upper.iter().all(is_object)
 }
 
+// In V <: U <: T, a callback taking U or V and returning one of
+// its parameters (or null) adds no independent lower bound to U.
+// Check uses inside a block with the selected parameter types.
+fn forwards_to_parent(
+    ctx: &Context<'_, '_>, lambda: &Lambda, inputs: &[Type], output: &Type,
+    parent: usize, result: &Type,
+) -> bool {
+    if ivar(output) != Some(parent) || !inputs.iter().all(|p| p == output || p == result) {
+        return false;
+    }
+    match &lambda.body {
+        LambdaBody::Value(_) => forwarded_callback(ctx, lambda, &lambda.params),
+        LambdaBody::Block(_) => matches!(specificity::lambda_results(lambda).as_slice(), [part]
+            if matches!(part, Expr::Null) || matches!(part, Expr::Name(n, _) if lambda.params.contains(n))),
+    }
+}
+
 fn forwarded_callback(ctx: &Context<'_, '_>, lambda: &Lambda, params: &[String]) -> bool {
     let LambdaBody::Value(body) = &lambda.body else { return false };
     specificity::all_results(&body.expr, &mut |arm| {
@@ -3044,7 +3061,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         let unbounded = solver.vars[t].upper.iter().all(is_object);
         if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
             && unbounded && plain_interface_target(ctx, name)
-            && (output == *first || forwarded_callback(ctx, lambda, &lambda.params))
+            && (output == *first || forwarded_callback(ctx, lambda, &lambda.params)
+                || matches!(lambda.body, LambdaBody::Block(_))
+                    && forwards_to_parent(ctx, lambda, &inputs, &output, mid, &sig.result))
         {
             // A result flowing into T can widen the common input without
             // narrowing V. Forwarding an input or null adds no new bound.
@@ -7240,9 +7259,10 @@ fn linked_target(
             && let Some(u) = solver.declared_parent(v) && v < u
             && let Some(t) = solver.declared_parent(u)
             && ivar(first) == Some(t) && solver.vars[t].upper.iter().all(is_object)
-            && (output == *first || output == sig.result && inputs.contains(first)
-                && forwarded_callback(ctx, lambda, &lambda.params))
-            && inputs.iter().all(|p| p == first || ivar(p) == Some(u))
+            && (forwards_to_parent(ctx, lambda, &inputs, &output, u, &sig.result)
+                || inputs.iter().all(|p| p == first || ivar(p) == Some(u))
+                    && (output == *first || output == sig.result && inputs.contains(first)
+                        && forwarded_callback(ctx, lambda, &lambda.params)))
         {
             let mut values = vec![Some(object()); 3];
             values[v] = Some(target.clone());

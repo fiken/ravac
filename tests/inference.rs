@@ -16278,3 +16278,27 @@ class Main {
         b"sequence\n"
     );
 }
+
+#[test]
+fn forwarding_a_subtype_keeps_the_other_callback_parameter_wide() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<V,U,U> f) {
+        f.apply(null, null);
+        return null;
+    }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    static void show(Object o) { System.out.println("wide"); }
+    static void show(Comparable<?> c) { System.out.println("comparable"); }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> { show(y); return x; })));
+    }
+}"#;
+    assert_eq!(
+        compare_program("forwarded-callback-parent", source),
+        b"wide\nsequence\n"
+    );
+}
