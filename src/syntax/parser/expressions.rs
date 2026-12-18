@@ -546,13 +546,13 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn note_constructor(&mut self, name: &str) {
-        // A local record is implicitly static. Only construction of an inner
-        // class can require the enclosing instance here.
+        // A class declared outside the lambda already has enclosing-instance
+        // information when lambda_receiver checks the construction.
         if self
             .imports
             .local_types
             .iter()
-            .any(|local| local.binary == name && !local.is_static)
+            .any(|local| local.binary == name && local.inner_in_lambda)
         {
             self.variable_use("this");
         }

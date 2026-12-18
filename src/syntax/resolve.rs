@@ -131,7 +131,9 @@ pub struct Imports {
 
 #[derive(Clone)]
 pub(super) struct LocalType {
-    pub(super) is_static: bool,
+    /// An inner class declared in a lambda whose enclosing instance will
+    /// only be known once the lambda body is compiled.
+    pub(super) inner_in_lambda: bool,
     pub(super) simple: String,
     pub(super) binary: String,
     pub(super) owner_depth: usize,

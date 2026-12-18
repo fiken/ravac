@@ -621,6 +621,43 @@ class Main {
 }
 
 #[test]
+fn lambdas_constructing_sibling_classes_in_static_methods_do_not_capture_this() {
+    compare_serialized(
+        "serialized-local-sibling",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+public class Main {
+    interface Task extends Supplier<Object>, Serializable {}
+
+    static Task create(String word) {
+        class Value {
+            public String toString() { return word; }
+        }
+        class Holder {
+            Task make() { return () -> new Value(); }
+        }
+        return new Holder().make();
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(create("ok"));
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"ok\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",
