@@ -408,6 +408,49 @@ class Main<T> {
 }
 
 #[test]
+fn supplier_narrows_a_bounded_diamond_before_serialization() {
+    compare_serialized(
+        "serialized-supplier-diamond",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+class Main<T extends String> implements Serializable {
+    interface Source<V> extends Supplier<V>, Serializable {}
+    interface Listener<V> {}
+    static class Channel<V extends CharSequence> implements Listener<V> {
+        Channel(int id) {}
+    }
+
+    T value;
+    T read() { return value; }
+    static <V> void complete(Listener<V> listener, Source<V> source) {
+        try (var out = new ObjectOutputStream(new FileOutputStream("test.bin"))) {
+            out.writeObject(source);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+    void run() {
+        complete(new Channel<>(42), () -> read());
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            var main = new Main<String>();
+            main.value = "hello";
+            main.run();
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("test.bin"))) {
+                System.out.println(((Source<?>) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"hello\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",

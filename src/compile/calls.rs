@@ -4076,6 +4076,12 @@ impl<'a> Context<'a, '_> {
                 && m.generic()
                 // Other diamonds check their own bounds when typed, with their siblings.
                 && (!arg.uses_diamond()
+                    // A supplier can narrow a bounded diamond before its upper
+                    // bound becomes a standalone argument type. Keep recursive
+                    // bounds and dependent lambda inputs on their usual path.
+                    || index == 0
+                        && matches!(args, [_, Expr::Lambda(l)] if l.params.is_empty())
+                        && self.diamond_allocation(arg).is_some_and(|a| a.independent_bound())
                     || args.iter().filter(|a| a.uses_diamond()).all(|a| {
                         self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
                     }))

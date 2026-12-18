@@ -950,6 +950,19 @@ pub(in crate::compile) struct DiamondAllocation<'c, 'a> {
 }
 
 impl DiamondAllocation<'_, '_> {
+    /// A single class variable whose bounds do not depend on other variables
+    /// or on the variable itself.
+    pub(in crate::compile) fn independent_bound(&self) -> bool {
+        self.owner
+            .signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+            .is_some_and(|(vars, _)| {
+                matches!(vars.as_slice(), [(_, bounds)]
+                    if bounds.iter().all(|b| !crate::signature::names_variable(b)))
+            })
+    }
+
     /// No constructor arguments and no class type parameter bounds to check.
     pub(in crate::compile) fn unconstrained(&self) -> bool {
         self.inputs.values.is_empty()
