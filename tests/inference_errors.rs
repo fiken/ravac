@@ -5932,3 +5932,20 @@ class Mapper<A> {
         assert!(diagnostic.contains("compiler.err.prob.found.req"), "{diagnostic}");
     }
 }
+
+#[test]
+fn array_bounds_are_resolved_before_the_target_only_if_their_join_is_parameterized() {
+    let source = r#"import java.util.*;
+class Main {
+    static <T> T first(T a, T b) { return a; }
+    static void m(Integer[] i, Float[] f, List<Integer>[] a, List<String>[] b, ArrayList<Integer>[] c, LinkedList<String>[] d) {
+        String s = first(i, f);
+        String t = first(a, b);
+        String u = first(c, d);
+        Comparable<Integer>[] v = first(i, f);
+    }
+}"#;
+    let errors = compare_diagnostics("array-bounds-target", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.incompatible.bounds").count(), 3, "{errors}");
+    assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 1, "{errors}");
+}

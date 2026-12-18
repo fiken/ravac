@@ -550,6 +550,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 while let Some(x) = lower.next() {
                     for y in lower.clone() {
                         let (mut x, mut y) = (x, y);
+                        let array = matches!((x, y), (Type::Array(..), Type::Array(..)));
                         while let (Type::Array(a, _), Type::Array(b, _)) = (x, y) {
                             (x, y) = (a, b);
                         }
@@ -561,7 +562,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                 && matches!(q, Type::Parameterized(..) | Type::Member(..))
                                 && p != q
                             {
-                                eager = true;
+                                // javac looks for the supertypes in the `lub` of the bounds, and
+                                // an array of an intersection is not parameterized.
+                                eager |= !array || !matches!(
+                                    types::common_reference_type(self.classes, &[x.clone(), y.clone()]),
+                                    Some(Type::Intersection(_)),
+                                );
                             }
                         }
                     }
@@ -592,7 +598,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                 ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
                                 && var.eq.iter().any(|ty| wildcarded(ty) && proper(ty)))
                 });
-                let values = self.clone().solve().ok_or(ReturnError::Incompatible)?;
+                let Some(values) = self.clone().solve() else {
+                    // The variables of sibling arguments need not have a solution yet.
+                    let mut attempt = self.clone();
+                    attempt.resolve_some(&[a], false).ok_or(ReturnError::Incompatible)?;
+                    let value = attempt.vars[a].eq.iter().find(|t| proper(t)).cloned();
+                    let value = value.ok_or(ReturnError::Incompatible)?;
+                    return self.add_eq(a, value.clone())
+                        .and_then(|()| self.compatible(&value, t))
+                        .map_err(|_| ReturnError::Incompatible);
+                };
                 self.add_eq(a, values[a].clone())
                     .map_err(|_| ReturnError::Incompatible)?;
                 let captured;

@@ -2562,3 +2562,45 @@ fn creations_from_different_type_variables_join_to_their_class() {
         &["m"],
     );
 }
+
+#[test]
+fn branches_and_repeated_arguments_give_their_bounds_in_order() {
+    compare_methods(
+        "enclosing-type-branch-order",
+        &common::enclosing_types(r#"
+    static <T> T third(T a, T b, T c) { return c; }
+    static <T> T either(Supplier<T> s, T a, T b) { return b; }
+    static void branches(boolean t, int n, List<Out<Integer>.Plain> x, List<Out<?>.Plain> w) {
+        System.out.println(last(t ? x : w, x).size());
+        System.out.println(third(t ? x : w, w, x).size());
+        System.out.println(Arrays.asList(switch (n) { case 0 -> x; default -> w; }, x).get(0).size());
+    }
+    static void arrays(boolean t, Out<Integer>.Plain[] x, Out<?>.Plain[] w) {
+        System.out.println(last(t ? x : w, x)[0].p);
+        System.out.println(third(t ? null : x, x, w)[0].p);
+        System.out.println(either(() -> x, t ? w : x, x)[0].p);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<Integer>.Plain plain = new Out<>(1).new Plain();
+        branches(true, 0, List.of(plain), List.of(plain));
+        arrays(true, new Out.Plain[] { plain }, new Out.Plain[] { plain });
+    }"#),
+        &["branches", "arrays"],
+    );
+}
+
+#[test]
+fn nested_calls_without_bounds_do_not_reject_unrelated_enclosing_types() {
+    compare_methods(
+        "enclosing-type-open-sibling",
+        &common::enclosing_types(r#"
+    static <T> T mapped(Function<String, T> f, T t) { return t; }
+    static void m(boolean t, Out<?>.Plain w) {
+        System.out.println(mapped(y -> w, t ? id(null) : w) == w);
+        System.out.println(run(() -> { if (t) return t ? id(w) : w; return last(w, w); }) == w);
+    }
+    public static void main(String[] args) { m(false, new Out<>(1).new Plain()); }"#),
+        &["m"],
+    );
+}

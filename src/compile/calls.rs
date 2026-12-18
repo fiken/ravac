@@ -316,8 +316,11 @@ pub(super) struct Candidate<'a> {
     pub(super) inference_target: Option<Type>,
     /// Whether an argument of the call with `inference_target` is a conditional or switch.
     pub(super) branch_arguments: bool,
-    /// Whether a typed argument stands for an inference variable of a nested call.
-    pub(super) nested_result: bool,
+    /// The types of typed arguments that stand for inference variables of nested calls, and their
+    /// type arguments.
+    pub(super) nested_results: Vec<Type>,
+    /// The types of the branches of typed arguments, by argument (see `infer::branch_types`).
+    pub(super) branch_types: Vec<(usize, Vec<Type>)>,
     /// Object selected over a single, fixed class parameter for a poly branch.
     class_fallback: bool,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
@@ -1889,7 +1892,8 @@ impl<'a> Context<'a, '_> {
                         competing_overload: false,
                         inference_target: None,
                         branch_arguments: false,
-                        nested_result: false,
+                        nested_results: vec![],
+                        branch_types: vec![],
                         class_fallback: false,
                         target_error: None,
                         forced_target_error: false,
@@ -3313,7 +3317,11 @@ impl<'a> Context<'a, '_> {
             }
             errors.record(self, index, arg, &ty, first_error);
             if infer::nested_result(self, original.unwrap_or(arg), &ty) {
-                methods.iter_mut().for_each(|m| m.nested_result = true);
+                methods.iter_mut().for_each(|m| {
+                    m.nested_results.extend(std::iter::once(&ty).chain(ty.direct_arguments()).cloned());
+                });
+            } else if let Some(types) = infer::branch_types(self, original.unwrap_or(arg), &ty) {
+                methods.iter_mut().for_each(|m| m.branch_types.push((actual.len(), types.clone())));
             }
             actual.push(
                 if (capture

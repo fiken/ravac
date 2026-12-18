@@ -2804,3 +2804,33 @@ fn variables_keep_the_type_variable_that_encloses_their_class() {
         &[],
     );
 }
+
+#[test]
+fn nested_branches_with_different_enclosing_types_do_not_take_exponential_time() {
+    let nested = (0..16).fold("t ? p : q".to_owned(), |inner, i| {
+        format!("id(last(t ? p : q, mapped(t ? p : q, x{i} -> {inner})))")
+    });
+    let workspace = common::Workspace::new("enclosing-type-nested-branches");
+    std::fs::write(workspace.0.join("Main.java"), common::enclosing_types(&format!(r#"
+    static <A, B> B mapped(A a, Function<A, B> f) {{ return f.apply(a); }}
+    static Object m(boolean t, Out<String>.Plain p, Out<Integer>.Plain q) {{
+        return {nested};
+    }}"#))).unwrap();
+    // javac rejects the call, so only the time matters here.
+    let mut child = common::ravac()
+        .current_dir(&workspace.0)
+        .args(["-d", "out", "Main.java"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 60 {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("nested branches took too long");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

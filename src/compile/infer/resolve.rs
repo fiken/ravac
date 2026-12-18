@@ -410,7 +410,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// need not be a supertype of the others.
     fn enclosed_lub(&self, a: usize, lower: &[Type], top: Option<&Type>) -> Option<Type> {
         let var = &self.vars[a];
-        let position = |t: &Type| var.positions.iter().find(|(b, _)| b == t).map(|(_, i)| *i);
+        let position = |t: &Type| {
+            let i = var.positions.iter().position(|(b, _)| b == t)?;
+            Some((var.positions[i].1, i))
+        };
         let mut newest: Vec<Type> = lower.to_vec();
         newest.sort_by_cached_key(position);
         newest.reverse();
@@ -420,8 +423,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let accepts = |lub: &Type| lower.iter().all(|t| takes(lub, t));
         // javac rejects the call if the `lub` does not take the bounds of a nested call, so an
         // accepted one has the enclosing type that does.
-        let propagated = var.lower.iter().any(|t| ivar(t).is_some() || self.nested_results.contains(t));
-        if !propagated && lower.iter().all(|t| position(t).is_some()) || lub.as_ref().is_some_and(accepts) {
+        let propagated = var.lower.iter().any(|t| {
+            self.nested_results.contains(t)
+                || ivar(t).is_some_and(|i| self.vars[i].eq.iter().chain(&self.vars[i].lower).any(proper))
+        });
+        let taken = lub.as_ref().is_some_and(accepts);
+        // If a nested call gave no bounds, javac instantiates the variables from the upper bounds.
+        if !taken && !propagated && var.lower.len() > lower.len() && var.upper.iter().all(proper) {
+            return types::glb(self.classes, var.upper.to_vec()).non_error();
+        }
+        if taken || !propagated && lower.iter().all(|t| position(t).is_some()) {
             return lub;
         }
         if let Some(top) = top {

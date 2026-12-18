@@ -886,6 +886,13 @@ fn invocation(
         actual.get(hidden..)?
     };
     let varargs = method.flags & VARARGS != 0;
+    let branches: Vec<_> = sources.map_or_else(Vec::new, |(ctx, args)| {
+        std::iter::zip(args, actual).map(|(arg, ty)| branch_types(ctx, arg, ty)).collect()
+    });
+    let inputs = |i: usize, actual: &Type| match branches.get(i) {
+        Some(Some(types)) => types.clone(),
+        _ => vec![actual.clone()],
+    };
     // Applicability by strict/loose invocation, then by variable arity.
     let mut applicable = None;
     if actual.len() == params.len() {
@@ -951,7 +958,7 @@ fn invocation(
             {
                 attempt.compatible(a, p).is_ok()
             } else {
-                attempt.argument_compatible(a, p).is_ok()
+                inputs(i, a).iter().all(|a| attempt.argument_compatible(a, p).is_ok())
             }
         }) {
             applicable = Some((attempt, false));
@@ -966,7 +973,7 @@ fn invocation(
         let formals = fixed.iter().chain(std::iter::repeat(&**component));
         let ok = actual.iter().zip(formals).enumerate().all(|(i, (a, p))| {
             attempt.position = Some(i as u32);
-            attempt.argument_compatible(a, p).is_ok()
+            inputs(i, a).iter().all(|a| attempt.argument_compatible(a, p).is_ok())
         });
         if ok {
             applicable = Some((attempt, true));
@@ -1502,6 +1509,28 @@ pub(in crate::compile) enum Phase {
 /// join the enclosing inference.
 pub(in crate::compile) fn nested_result(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> bool {
     ty.mentions_member() && !specificity::all_results(arg, &mut |e| !poly_argument(ctx, e))
+}
+
+/// The types of the branches of `arg` in order, which javac checks against the formal one by one,
+/// if its type `ty` mentions an inner class.
+pub(in crate::compile) fn branch_types(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> Option<Vec<Type>> {
+    if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) || !ty.mentions_member() {
+        return None;
+    }
+    let mut types = vec![];
+    let known = specificity::all_results(arg, &mut |e| {
+        if poly_argument(ctx, e) {
+            return false;
+        }
+        match ctx.evidence(e) {
+            Some(Type::Null) => {}
+            Some(ty) => types.push(types::capture_conversion(ctx.classes, ty, e)),
+            None => return false,
+        }
+        true
+    });
+    // The argument is checked against its only branch again, uncaptured.
+    (known && !types.is_empty() && (types.len() > 1 || !types[0].contains_capture())).then_some(types)
 }
 
 /// Whether `arg` is a poly expression in an invocation context (JLS 15.2).
@@ -6028,8 +6057,9 @@ pub(super) fn argument_target_uncached(
             && ctx.functional_signature(&f).is_ok_and(|(_, _, output)| output == *param)
     };
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
+    solver.nested_results = method.nested_results.clone();
     for (j, actual) in prefix.iter().enumerate() {
-        solver.position = (!method.nested_result).then_some(j as u32);
+        solver.position = Some(j as u32);
         let param = param_for(j)?;
         // Siblings can constrain a fresh result through a shared formal.
         // A dependent variable must retain its link to the original bound.
@@ -6048,6 +6078,10 @@ pub(super) fn argument_target_uncached(
         {
             let lifted = solver.lift(actual, true)?;
             solver.argument_compatible(&lifted, &param).ok()?;
+        } else if let Some((_, types)) = method.branch_types.iter().find(|(i, _)| *i == j + hidden) {
+            for ty in types {
+                solver.argument_compatible(ty, &param).ok()?;
+            }
         } else {
             solver.argument_compatible(actual, &param).ok()?;
         }

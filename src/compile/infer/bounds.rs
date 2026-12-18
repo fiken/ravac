@@ -787,7 +787,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// Whether `add_upper` or `add_lower` would find the bound already there.
     #[inline(always)]
-    pub(super) fn known(&self, a: usize, kind: Bound, t: &Type) -> bool {
+    pub(super) fn known(&mut self, a: usize, kind: Bound, t: &Type) -> bool {
+        if kind == Bound::Lower {
+            self.record_position(a, t);
+        }
         (!self.infer_captures || self.vars[a].capture.is_none())
             && (ivar(t) == Some(a)
                 || match kind {
@@ -884,17 +887,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Ok(())
     }
 
+    /// Records the argument that gives `a` the lower bound `t`. javac keeps the first of equal
+    /// bounds, but not all arguments are reduced in order here.
+    fn record_position(&mut self, a: usize, t: &Type) {
+        let Some(position) = self.position else { return };
+        if *t == Type::Null || !t.mentions_member() || !proper(t) {
+            return;
+        }
+        let known = self.vars[a].positions.iter().position(|(b, _)| b == t);
+        if let Some(i) = known {
+            if self.vars[a].positions[i].1 <= position {
+                return;
+            }
+            self.vars[a].positions.remove(i);
+        }
+        self.vars[a].positions.push((t.clone(), position));
+    }
+
     pub(super) fn add_lower(&mut self, a: usize, t: Type) -> Outcome {
         if let Some(outcome) = self.capture_bound(a, Bound::Lower, &t) {
             return outcome;
         }
+        self.record_position(a, &t);
         if t == Type::Null || ivar(&t) == Some(a) || self.vars[a].lower.contains(&t) {
             return Ok(());
-        }
-        if let Some(position) = self.position
-            && proper(&t) && t.mentions_member()
-        {
-            self.vars[a].positions.push((t.clone(), position));
         }
         self.vars[a].lower.push(t.clone());
         // javac incorporates each variable's bounds in turn: a variable lifted after `a`
