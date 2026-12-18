@@ -481,7 +481,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.literal(value, self.pool);
                 return Ok(ty);
             }
-            self.code.load(slot, &ty)?;
+            self.load_lambda_local(name, slot, &ty)?;
             if self.erroneous_local(name) {
                 self.failed_value_site = expr.member_offset();
                 return Ok(Type::Error(None));

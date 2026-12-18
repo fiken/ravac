@@ -543,34 +543,51 @@ pub(super) fn free_variables<'a>(
 /// Captured variables, with the type of one that another class captured first.
 type FreeVariables = indexmap::IndexMap<String, Option<Type>>;
 
+#[derive(Default)]
+pub(super) struct LambdaReads {
+    pub names: HashSet<String>,
+    pub may_prune: bool,
+}
+
 /// The enclosing variables among `names` that a lambda in `class` reads, not ones of its own.
 pub(super) fn lambda_reads<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
     lambda: &Lambda,
     names: impl Iterator<Item = &'a str>,
-) -> Result<HashSet<String>> {
+) -> Result<LambdaReads> {
     let names = names.map(|n| (n, "")).collect();
     let mut free = FreeNames::new(classes, class, &names);
     free.in_lambda = true;
     free.lambda(lambda)?;
-    Ok(free.used.into_keys().collect())
+    // Class constructors can read variables indirectly, even if a member only
+    // mentions them in a discarded branch. Preserve their constructor arguments.
+    Ok(LambdaReads {
+        names: free.used.into_keys().collect(),
+        may_prune: free.has_condition && !free.has_class,
+    })
 }
 
-/// Whether a simple name still reads a constant field on the current receiver
-/// after Lower. Ordinary fields also need a receiver to attribute discarded code.
-pub(super) fn lambda_reads_constant_field<'a>(
+/// Names read after Lower removes constant branches. LambdaToMethod captures only
+/// these, while attribution still needs the names read in discarded branches.
+pub(super) fn lambda_lowered_reads<'a>(
     context: &Context<'a, '_>,
     lambda: &Lambda,
-    fields: Vec<&str>,
-) -> Result<bool> {
-    let names = fields.into_iter().map(|n| (n, "")).collect();
+    names: Vec<&str>,
+) -> Result<HashSet<String>> {
+    let names = names.into_iter().map(|n| (n, "")).collect();
     let mut free = FreeNames::new(context.classes, context.class, &names);
     free.in_lambda = true;
-    let constant = |e: &Expr| context.constant_without_lint(e).ok().flatten();
+    let constant = |e: &Expr| {
+        if matches!(e, Expr::Field(..)) && lambda.names.contains_key("<local class>") {
+            // A class declared within the lambda can hide a type in the enclosing scope.
+            return None;
+        }
+        context.constant_without_lint(e).ok().flatten()
+    };
     free.field_constant = Some(&constant);
     free.lambda(lambda)?;
-    Ok(!free.used.is_empty())
+    Ok(free.used.into_keys().collect())
 }
 
 /// The names that a lambda in `class` declares, also in the classes in its body.
@@ -623,6 +640,8 @@ struct FreeNames<'a, 'v> {
     used: FreeVariables,
     reached: indexmap::IndexSet<String>,
     in_lambda: bool,
+    has_class: bool,
+    has_condition: bool,
     field_constant: Option<&'v dyn Fn(&Expr) -> Option<crate::constant::Constant>>,
 }
 
@@ -642,6 +661,8 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             used: Default::default(),
             reached: Default::default(),
             in_lambda: false,
+            has_class: false,
+            has_condition: false,
             field_constant: None,
         }
     }
@@ -657,6 +678,16 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             {
                 return Ok(value.clone());
             }
+            if matches!(e, Expr::Field(..)) {
+                // A local can shadow the first component of a type-qualified field.
+                let Some((Some(qualifier), _)) = crate::constant::member(e) else {
+                    return Ok(None);
+                };
+                let root = qualifier.split('/').next().unwrap_or_default();
+                if self.hidden.iter().any(|(name, _)| name == root) {
+                    return Ok(None);
+                }
+            }
             Ok(if self.scopes.is_empty() {
                 field(e)
             } else {
@@ -665,7 +696,8 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         })
     }
 
-    fn condition(&self, expr: &Expr, fold_null: bool) -> Option<bool> {
+    fn condition(&mut self, expr: &Expr, fold_null: bool) -> Option<bool> {
+        self.has_condition = true;
         self.field_constant?;
         // Lower translates the children first. A conditional or a short circuit
         // can select a constant operand even when the original type is not constant.
@@ -761,6 +793,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         inner.is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
     }
     fn class(&mut self, c: &'a Class) -> Result<()> {
+        self.has_class = true;
         let scope = self.hidden.len();
         self.reached.insert(c.name.clone());
         if let Some(parent) = &c.parent {
@@ -978,13 +1011,13 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         let mut bindings = vec![];
         expr.collect_bindings(outcome, true, &mut bindings);
         for local in bindings {
-            if self.visible.contains_key(local.name.as_str()) {
+            if self.field_constant.is_some() || self.visible.contains_key(local.name.as_str()) {
                 self.hidden.push((local.name.clone(), None));
             }
         }
     }
     fn binds(&self, expr: &Expr, outcome: bool) -> bool {
-        expr.any_binding(outcome, &|bound| self.visible.contains_key(bound))
+        expr.any_binding(outcome, &|bound| self.field_constant.is_some() || self.visible.contains_key(bound))
     }
     /// Scans a loop. Returns the condition whose bindings when false follow the loop, as in
     /// javac's `handleLoopConditionBindings`.

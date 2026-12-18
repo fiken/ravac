@@ -501,3 +501,91 @@ public class Main extends Parent {
 "#,
     );
 }
+
+#[test]
+fn locals_read_only_in_discarded_branches_do_not_prevent_serialization() {
+    compare_program(
+        "lambda-discarded-captures",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+public class Main {
+    interface S extends Supplier<String>, Serializable {}
+
+    static void run(Object unused, String value, boolean choose) throws Exception {
+        S[] tests = {
+            () -> false ? unused.toString() : value,
+            () -> { if (false) return unused.toString(); return value; },
+            () -> { assert true : unused; return value; },
+            () -> Boolean.toString(true || unused == null),
+            () -> true ? value : ((S) (() -> unused.toString())).get(),
+            () -> choose ? value : unused.toString()
+        };
+        for (S fn : tests) {
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new ObjectOutputStream(bytes)) {
+                out.writeObject(fn);
+            } catch (NotSerializableException e) {
+                System.out.println(e.getMessage());
+                continue;
+            }
+            try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                System.out.println(((S) in.readObject()).get());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        run(new Object(), "kept", true);
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn shadowed_constants_do_not_prune_live_lambda_captures() {
+    compare_program(
+        "lambda-shadowed-constant",
+        r#"package demo;
+import java.util.function.Supplier;
+
+public class Main {
+    static final String flag = "a";
+    static class T { static final boolean enabled = true; }
+    static class Settings { boolean enabled; }
+
+    static Supplier<String> nested(String value) {
+        return () -> {
+            final boolean flag = true;
+            return new Object() {
+                boolean flag = false;
+                String read() { return flag ? "field" : value; }
+            }.read();
+        };
+    }
+
+    static Supplier<String> pattern(Object a, String value) {
+        return () -> {
+            if (!(a instanceof String flag)) return "none";
+            return flag == "a" ? "field" : value;
+        };
+    }
+
+    static Supplier<String> qualifier(Settings settings, String value) {
+        return () -> {
+            Settings T = settings;
+            return T.enabled ? "field" : value;
+        };
+    }
+
+    public static void main(String[] args) {
+        System.out.println(nested("correct").get());
+        System.out.println(pattern("b", "correct").get());
+        System.out.println(qualifier(new Settings(), "correct").get());
+    }
+}
+"#,
+    );
+}

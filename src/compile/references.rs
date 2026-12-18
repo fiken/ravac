@@ -1267,6 +1267,25 @@ impl<'a> Context<'a, '_> {
         Some(uses)
     }
 
+    fn declare_virtual_capture(&mut self, name: &str, ty: &Type) -> Result<()> {
+        let max_locals = self.code.max_locals;
+        self.declare(name, ty)?;
+        self.code.max_locals = max_locals;
+        self.virtual_locals.insert(name.to_owned(), self.locals.len() - 1);
+        Ok(())
+    }
+
+    pub(super) fn load_lambda_local(&mut self, name: &str, slot: usize, ty: &Type) -> Result<()> {
+        if self.virtual_locals.contains_key(name) && self.lambda_inputs.contains_key(name) {
+            // The discarded operand may still have to type-check or contribute a frame
+            // on an unreachable edge. There is no parameter slot to read on this path.
+            self.code.default_value(ty);
+            Ok(())
+        } else {
+            self.code.load(slot, ty)
+        }
+    }
+
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
         if lambda.names.contains_key("this")
             || self.classes.compiler_level < 24 && lambda.names.contains_key("<local class>")
@@ -1318,12 +1337,13 @@ impl<'a> Context<'a, '_> {
         }
         if !fields.is_empty()
             && !local_classes::lambda_reads(self.classes, self.class, lambda, fields.into_iter())?
+                .names
                 .is_empty()
         {
             return Ok(true);
         }
         Ok(!constants.is_empty()
-            && local_classes::lambda_reads_constant_field(self, lambda, constants)?)
+            && !local_classes::lambda_lowered_reads(self, lambda, constants)?.is_empty())
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower
@@ -1767,12 +1787,31 @@ impl<'a> Context<'a, '_> {
                 local_classes::lambda_reads(self.classes, self.class, lambda, names)?
             }
         };
+        // Class captures enter at the creation site, independent of simple name reads.
+        let lowered =
+            if self.classes.compiler_level >= 24 && reads.may_prune && !reads.names.is_empty() {
+                let names = reads.names.iter().map(String::as_str).collect();
+                Some(local_classes::lambda_lowered_reads(self, lambda, names)?)
+            } else {
+                None
+            };
+        let mut pruned = vec![];
         for (name, ty, source) in outer {
-            if !created.contains(&name) && !reads.contains(local_classes::variable_name(&name)) {
+            if !created.contains(&name)
+                && !reads.names.contains(local_classes::variable_name(&name))
+            {
+                continue;
+            }
+            if source.is_ok()
+                && !created.contains(&name)
+                && !name.contains('@')
+                && lowered.as_ref().is_some_and(|names| !names.contains(&name))
+            {
+                pruned.push((name, ty));
                 continue;
             }
             match source {
-                Ok(slot) => self.code.load(slot, &ty)?,
+                Ok(slot) => self.load_lambda_local(&name, slot, &ty)?,
                 Err(capture) => {
                     self.load_captured(capture)?;
                     field_captures.insert(name.clone(), capture);
@@ -1904,11 +1943,13 @@ impl<'a> Context<'a, '_> {
             }
         }
         let captured = method.params[..captured_locals].iter().map(|(name, _)| name).enumerate();
-        let first_constant = method.params.len();
-        let constant_names = constants.iter().map(|(name, ..)| name).enumerate();
+        let first_virtual = method.params.len();
+        let virtual_names = pruned.iter().map(|(name, _)| name)
+            .chain(constants.iter().map(|(name, ..)| name))
+            .enumerate();
         let mut captured_variables = HashMap::default();
         let mut captured_names = HashMap::default();
-        for (i, name) in captured.chain(constant_names.map(|(i, name)| (first_constant + i, name))) {
+        for (i, name) in captured.chain(virtual_names.map(|(i, name)| (first_virtual + i, name))) {
             let index = i + usize::from(!is_static);
             let plain = local_classes::variable_name(name);
             if shared.get(plain) == Some(name) {
@@ -1922,6 +1963,7 @@ impl<'a> Context<'a, '_> {
         }
         let captured_keys: Vec<_> = method.params[..capture_count]
             .iter()
+            .chain(&pruned)
             .map(|(name, _)| {
                 let key = self.local_key(name).into_owned();
                 (name, key, self.final_parameter(name))
@@ -2018,13 +2060,11 @@ impl<'a> Context<'a, '_> {
                 inner.final_locals.insert(name.clone(), (0, kind));
             }
         }
+        for (name, ty) in &pruned {
+            inner.declare_virtual_capture(name, ty)?;
+        }
         for (name, ty, value, unassigned) in constants {
-            let max_locals = inner.code.max_locals;
-            inner.declare(&name, &ty)?;
-            inner.code.max_locals = max_locals;
-            inner
-                .virtual_locals
-                .insert(name.clone(), inner.locals.len() - 1);
+            inner.declare_virtual_capture(&name, &ty)?;
             // A case label can bypass a constant initializer. The lambda
             // still needs the same definite assignment check as a normal read.
             if unassigned {
