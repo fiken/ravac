@@ -6569,8 +6569,10 @@ impl<'a> Context<'a, '_> {
         let branch = match args {
             [Expr::Conditional(..) | Expr::Switch(_)] => methods.iter().all(|m| !m.generic()),
             [Expr::Call(_, _, inner, None, _)] if matches!(inner.last(), Some(Expr::Lambda(_))) => {
+                // A single varargs parameter competes as an array in
+                // the fixed-arity phases, before any expansion.
                 methods.len() == 2
-                    && methods.iter().all(|m| !m.generic() && m.flags & VARARGS == 0)
+                    && methods.iter().all(|m| !m.generic() && (m.flags & VARARGS == 0 || m.params.len() == 1))
                     && methods.iter().any(|m| matches!(m.params.as_slice(), [p] if infer::is_object(p)))
             }
             [call @ Expr::Call(..)] => infer::identity_overloads(self, methods, call),

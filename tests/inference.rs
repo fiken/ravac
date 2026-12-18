@@ -16084,3 +16084,24 @@ class Main {
         b"string\narray\n"
     );
 }
+
+#[test]
+fn recursive_callback_checks_the_array_form_of_a_varargs_overload() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X> X any() { return null; }
+    static <T, V extends U, U extends T> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String... a) { return "array"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(pick(call(any(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-callback-varargs", source),
+        b"object\narray\n"
+    );
+}
