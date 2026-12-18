@@ -17,9 +17,8 @@ use std::{
 const NOT_UNICODE: &str = "option value is not valid Unicode";
 
 /// javac options that ravac does not implement.
-const UNSUPPORTED: [&str; 20] = [
-    "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
-    "-Xbootclasspath/a:", "-Xbootclasspath:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
+const UNSUPPORTED: [&str; 17] = [
+    "-Xbootclasspath/p:", "-Xbootclasspath/a:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
     "-Djava.endorsed.dirs=", "-profile", "--full-version", "-fullversion",
     "--default-module-for-created-files", "-moreinfo", "-prompt", "-warnunchecked",
     "-XXuserPathsFirst", "--debug", "--add-opens",
@@ -500,6 +499,15 @@ impl<'a> Options<'a> {
                 package_info_always = mode == "always";
             } else if arg == "-parameters" {
                 emit_parameters = true;
+            } else if arg == "-bootclasspath" || arg == "--boot-class-path" {
+                module_options.boot_path = env::split_paths(value!("--boot-class-path")).collect();
+                module_options.boot_path_pos.get_or_insert(start);
+            } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--boot-class-path=")) {
+                module_options.boot_path = env::split_paths(path).collect();
+                module_options.boot_path_pos.get_or_insert(start);
+            } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("-Xbootclasspath:")) {
+                module_options.boot_path = env::split_paths(path).collect();
+                module_options.xboot_path_pos.get_or_insert(start);
             } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
                 paths = env::split_paths(value!("--class-path")).collect();
                 class_path_pos.get_or_insert(start);

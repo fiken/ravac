@@ -70,7 +70,7 @@ pub fn compile(
     // Wait for Enter to index source packages before diagnosing its absence.
     if binary.no_system
         && binary.system_modules()?.module("java.base").is_none()
-        && (binary.system_modules()?.reader() != Some("java.base")
+        && (binary.target_level >= 9 && binary.system_modules()?.reader() != Some("java.base")
             || !(libraries.has_source_package("java/lang")
                 || inputs.iter().zip(&headers.sources).any(|(path, source)| {
                     path.ends_with("package-info.java")

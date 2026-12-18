@@ -95,13 +95,15 @@ impl<'a> VersionOptions<'a> {
     }
 
     /// Reports the options `--release` excludes, like javac's `handleReleaseOptions`.
-    pub fn release_conflicts(&self, system: bool, upgrade: bool) -> bool {
+    pub fn release_conflicts(&self, system: bool, modules: &ModuleOptions) -> bool {
         let mut conflict = false;
         for (option, present) in [
+            ("--boot-class-path", modules.boot_path_pos.is_some()),
+            ("-Xbootclasspath:", modules.xboot_path_pos.is_some()),
             ("--source", self.source.is_some()),
             ("--target", self.target.is_some()),
             ("--system", system),
-            ("--upgrade-module-path", upgrade),
+            ("--upgrade-module-path", !modules.upgrade_path.is_empty()),
         ] {
             if present {
                 let key = "compiler.err.release.bootclasspath.conflict";
@@ -184,7 +186,7 @@ impl<'a> VersionOptions<'a> {
             && !self.unapplied_release
             && !from_provider
             && source < self.latest
-            && (source <= 8 || !system)
+            && if source <= 8 { !modules.explicit_boot_path() } else { !system }
         {
             let key = if source <= 8 {
                 "source.no.bootclasspath"
@@ -226,6 +228,17 @@ impl<'a> VersionOptions<'a> {
                 ("--add-reads", !modules.reads.is_empty()),
             ] {
                 if present {
+                    let key = "compiler.err.option.not.allowed.with.target";
+                    messages.push(messages::error_line(raw, key, &[&option, &name(target)]));
+                    errors = true;
+                }
+            }
+        } else {
+            for (option, pos) in [
+                ("--boot-class-path", modules.boot_path_pos),
+                ("-Xbootclasspath:", modules.xboot_path_pos),
+            ] {
+                if pos.is_some() {
                     let key = "compiler.err.option.not.allowed.with.target";
                     messages.push(messages::error_line(raw, key, &[&option, &name(target)]));
                     errors = true;

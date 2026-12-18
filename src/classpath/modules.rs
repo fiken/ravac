@@ -22,6 +22,10 @@ pub(crate) struct ModuleOptions {
     pub staged: std::rc::Rc<super::StagedModules>,
     pub module_output: Option<std::path::PathBuf>,
     pub module_path: Vec<std::path::PathBuf>,
+    /// Explicit pre-module platform for target 8, including an empty path.
+    pub boot_path: Vec<std::path::PathBuf>,
+    pub boot_path_pos: Option<usize>,
+    pub xboot_path_pos: Option<usize>,
     pub upgrade_path: Vec<std::path::PathBuf>,
     /// The named module the sources belong to, with the modules it requires.
     pub module: Option<(String, Vec<String>)>,
@@ -36,6 +40,10 @@ fn patch(option: &str) -> (&str, &str) {
 }
 
 impl ModuleOptions {
+    pub fn explicit_boot_path(&self) -> bool {
+        self.boot_path_pos.is_some() || self.xboot_path_pos.is_some()
+    }
+
     /// A sibling can be a graph root, a source of implicit types, or both.
     pub fn select_siblings(&mut self, current: &str, jobs: &[crate::module::source_path::Selection]) {
         let mut later = false;

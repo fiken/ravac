@@ -280,7 +280,7 @@ fn compile_inputs(
     versions.unapplied_release = fault && !release_options.is_empty();
     if let Some((range, value)) = release_options.last().filter(|_| !fault) {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
-        let mut invalid = versions.release_conflicts(explicit_system, !module_options.upgrade_path.is_empty());
+        let mut invalid = versions.release_conflicts(explicit_system, &module_options);
         let supported = versions.set("--release", name).is_ok();
         if !supported && !processing::provider_path_available(vm) {
             let key = "compiler.err.unsupported.release.version";
@@ -338,7 +338,7 @@ fn compile_inputs(
                       module_path: &[PathBuf],
                       target: u8,
                       lint: &lint::Lint| {
-        let mut found: [(Option<usize>, Vec<String>); 3] = Default::default();
+        let mut found: [(Option<usize>, Vec<String>); 4] = Default::default();
         // The paths are checked again where they are used.
         let check = |paths: &[PathBuf], probe: &dyn classpath::PathProbe, lines: &mut _| {
             let (mut paths, raw, expected) = (paths.to_vec(), draw_diagnostics, &lint.expected);
@@ -367,6 +367,10 @@ fn compile_inputs(
                 }
             }
             found[2].0 = module_path_pos;
+        }
+        if warn && module_options.explicit_boot_path() {
+            check(&module_options.boot_path, &classpath::Disk, &mut found[3].1);
+            found[3].0 = module_options.boot_path_pos.or(module_options.xboot_path_pos);
         }
         found.sort_by_key(|(position, _)| *position);
         let lines: Vec<_> = found.into_iter().flat_map(|(_, lines)| lines).collect();
@@ -918,6 +922,7 @@ fn compile_inputs(
         let (warn, expected) = (warn && !option, &lint.expected);
         classpath::check_search_path(paths, warn, draw_diagnostics, expected, lines, probe)
     };
+    check(&mut module_options.boot_path, true, &classpath::Disk, &mut Vec::new());
     check(&mut module_options.upgrade_path, true, &classpath::Disk, &mut Vec::new());
     let module_path = &mut module_options.module_path;
     check(module_path, true, &classpath::Disk, &mut Vec::new());

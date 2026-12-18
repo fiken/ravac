@@ -1241,3 +1241,67 @@ fn xstdout_redirects_compiler_output_like_javac() {
     };
     assert_eq!(run(common::ravac()), run(jdk("javac")));
 }
+
+#[test]
+fn boot_class_path_replaces_the_platform_for_target_eight() {
+    let w = Workspace::new("boot-class-path");
+    fs::write(
+        w.0.join("Object.java"),
+        "package java.lang; public class Object { public int custom() { return 9; } }",
+    ).unwrap();
+    success(jdk("javac").current_dir(&w.0).args([
+        "--release", "8", "-Xlint:-options", "-d", "platform", "Object.java",
+    ]));
+    fs::write(w.0.join("Use.java"), "class Use { int f() { return custom(); } }").unwrap();
+    fs::write(w.0.join("Missing.java"), "class Missing { java.time.Instant time; }").unwrap();
+    for (line, code) in [
+        ("-bootclasspath platform Use.java", 2),
+        ("--release 8 --boot-class-path platform Use.java", 2),
+        ("-source 8 -target 8 -bootclasspath platform Use.java", 0),
+        ("-source 8 -target 8 --boot-class-path=platform Missing.java", 1),
+        ("-source 8 -target 8 -Xbootclasspath:platform Use.java", 0),
+        ("-source 8 -target 8 -bootclasspath platform -bootclasspath empty Use.java", 1),
+    ] {
+        let run = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .arg("-XDrawDiagnostics")
+                .args(line.split(' '))
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        let expected = run(jdk("javac"));
+        assert_eq!(expected.0, Some(code), "{line}: {expected:?}");
+        assert_eq!(run(common::ravac()), expected, "{line}");
+    }
+}
+
+#[test]
+fn boot_class_path_distinguishes_the_runtime_image_from_jmods() {
+    let Some(home) = std::env::var_os("JAVA_HOME") else { return };
+    let home = std::path::PathBuf::from(home);
+    let w = Workspace::new("boot-platform-archives");
+    fs::write(w.0.join("Use.java"), "class Use { String s; }").unwrap();
+    for (path, code) in [("lib/modules", 0), ("jmods/java.base.jmod", 1)] {
+        let path = home.join(path);
+        if !path.is_file() {
+            continue;
+        }
+        // The test JDK can expose the real platform through symlinked directories.
+        let path = path.canonicalize().unwrap();
+        let run = |mut cmd: Command| {
+            let out = cmd
+                .current_dir(&w.0)
+                .args(["-XDrawDiagnostics", "-source", "8", "-target", "8", "-bootclasspath"])
+                .arg(&path)
+                .arg("Use.java")
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        let expected = run(jdk("javac"));
+        assert_eq!(expected.0, Some(code), "{path:?}: {expected:?}");
+        assert_eq!(run(common::ravac()), expected, "{path:?}");
+    }
+}

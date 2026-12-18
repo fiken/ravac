@@ -614,6 +614,7 @@ struct Platform<'a> {
     /// The sources are in the unnamed module of a modular compilation.
     unnamed: bool,
     legacy_roots: bool,
+    legacy_boot: bool,
     hidden: &'a Layered<HashSet<String>>,
 }
 
@@ -852,7 +853,9 @@ impl SearchPath {
         if let Some(bytes) = signature {
             return Ok(Some(ClassLocation::Signature(bytes)));
         }
-        if binary.is_none_or(|i| i >= platform.system_count) {
+        // Unlike modules, an explicit boot class path competes with
+        // newer source files, even when the class is a platform class.
+        if platform.legacy_boot || binary.is_none_or(|i| i >= platform.system_count) {
             let lookup = match platform.modules.get() {
                 Some(graph) if graph.patching_source => source_path::Lookup::PatchedModule(&graph.own_patches),
                 _ => source_path::Lookup::Ordinary,
@@ -1063,6 +1066,7 @@ impl Libraries {
             unnamed: self.source_level >= 9
                 && self.modules.get().is_none_or(|m| m.reader().is_none()),
             legacy_roots: matches!(self.target_level, 9 | 10),
+            legacy_boot: self.target_level == 8 && self.no_system,
             hidden: &self.class_path_hidden,
         }
     }
@@ -1083,7 +1087,13 @@ impl Libraries {
     ) -> Result<Self> {
         let (home, versions) = platform;
         options.legacy_roots = matches!(versions.target, 9 | 10);
-        let platform_version = home.map(releases::version).transpose();
+        let legacy_boot = options.explicit_boot_path();
+        let boot = legacy_boot.then(|| std::mem::take(&mut options.boot_path));
+        let platform_version = if legacy_boot {
+            Ok(Some(8))
+        } else {
+            home.map(releases::version).transpose()
+        };
         // Without explicit levels on a JDK newer than ravac supports, read the
         // newest supported release from ct.sym, as `--release` would.
         let release = versions.release.or_else(|| {
@@ -1100,14 +1110,19 @@ impl Libraries {
         let siblings = std::mem::take(&mut options.siblings);
         let replaced = |name: &str| own == Some(name) || siblings.iter().any(|d| d.name == name);
         let own_base = replaced("java.base");
-        let (mut system, signatures, descriptors) = match (home, release) {
-            (Some(home), Some(r)) if platform_version? != Some(r) => {
+        let (mut system, signatures, descriptors) = match (home, release, boot) {
+            (_, _, Some(paths)) => {
+                // These are platform entries, but none has a module descriptor.
+                let entries = boot_entries(home, paths)?;
+                (entries, None, Some(Vec::new()))
+            }
+            (Some(home), Some(r), None) if platform_version? != Some(r) => {
                 let (symbols, descriptors) = Signatures::open(home, r, replaced)?;
                 (vec![], Some(symbols), Some(descriptors))
             }
-            (Some(home), _) => (platform_entries(home)?, None, None),
-            (None, Some(_)) => return Err("--release requires JAVA_HOME".into()),
-            (None, None) => (vec![], None, None),
+            (Some(home), _, None) => (platform_entries(home)?, None, None),
+            (None, Some(_), None) => return Err("--release requires JAVA_HOME".into()),
+            (None, None, None) => (vec![], None, None),
         };
         if own.is_some() || !siblings.is_empty() {
             system.retain(|entry| entry.module_name().is_none_or(|name| !replaced(name)));
@@ -1273,7 +1288,7 @@ impl Libraries {
             debug: output.1,
             concat_mode: output.2,
             fail_complete: None,
-            no_system: home.is_none() || own_base || upgraded.contains("java.base"),
+            no_system: legacy_boot || home.is_none() || own_base || upgraded.contains("java.base"),
             compiler_level: versions.latest,
             source_level: versions.source,
             target_level: versions.target,
@@ -4664,6 +4679,29 @@ pub(crate) fn compiled_module(
             Err(CompiledModuleError::Diagnostic(message))
         }
     }
+}
+
+/// On the legacy boot path, only the running JDK's own image is
+/// special. Other archives, including JMODs, are searched from the root.
+fn boot_entries(home: Option<&Path>, paths: Vec<PathBuf>) -> Result<Vec<Entry>> {
+    let mut entries = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path.ends_with("lib/modules")
+            && let Some(lib) = home.and_then(|p| p.join("lib").canonicalize().ok())
+            && lib.join("modules").as_os_str() == path.as_os_str()
+            && let Some(home) = lib.parent()
+            && path.is_file()
+        {
+            entries.extend(platform_entries(home)?);
+            continue;
+        }
+        let mut entry = Entry::new(path, 0);
+        if matches!(entry.kind, EntryKind::Jmod) {
+            entry.kind = EntryKind::Jar(0);
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 /// The system modules of the JDK at `home`: one entry per module of the
