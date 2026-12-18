@@ -16062,3 +16062,25 @@ class Main {
         b"object\nsequence\n"
     );
 }
+
+#[test]
+fn binary_callback_does_not_fix_the_common_input_to_the_factory_bound() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number> X value() { return null; }
+    static <V extends U, T, U extends T> V call(T t, BiFunction<U,V,V> f) { return f.apply(null, null); }
+    static String pick(Object o) { return "object"; }
+    static String pick(String x) { return "string"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(Object[] x) { return "array"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(choose(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("binary-callback-common-input", source),
+        b"string\narray\n"
+    );
+}

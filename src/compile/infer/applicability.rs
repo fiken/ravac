@@ -3850,13 +3850,22 @@ pub(super) fn arguments_applicable<'e>(
                             && solver.depends(i).iter().any(|&j| j == r || j == t)
                     })
                     && !ctx.has_nested_callback(call)
-            } else if matches!(inner.as_slice(), [_, callback] if implicit_lambda(callback)) {
-                solver.declared_parent(y).is_some()
             } else {
+                // The implicit binary callback adds no bounds during
+                // applicability. A proper upper bound on the factory
+                // result need not fix the common input T.
+                let binary = if let [_, callback @ Expr::Lambda(l)] = inner.as_slice()
+                    && implicit_lambda(callback)
+                {
+                    if solver.declared_parent(y).is_some() { return true; }
+                    l.params.len() == 2
+                } else {
+                    false
+                };
                 let declared = || lifted.upper.iter().take(lifted.declared_upper_count);
                 !solver.vars[t].lower.iter().chain(&solver.vars[t].eq).any(proper)
                     && declared().all(proper) && declared().any(|b| !is_object(b))
-                    && !ctx.has_nested_callback(call)
+                    && (binary || !ctx.has_nested_callback(call))
             }
         })
     {
