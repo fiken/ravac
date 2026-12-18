@@ -213,6 +213,12 @@ pub(crate) fn common_type(
             .map(|t| as_super(classes, t, &owner.name).ok().flatten())
             .map(|t| t.map(|t| collapse_wildcards(&t)))
             .collect::<Option<Vec<_>>>()?;
+        if projections.iter().any(|t| t.raw_in_variable().is_some())
+            && projections.iter().any(|t| *t != projections[0])
+        {
+            minimal.push(Type::Object(owner.name.clone().into()));
+            continue;
+        }
         if inputs
             .iter()
             .all(|t| lub_subtype(classes, t, &projections[0]))

@@ -2746,3 +2746,61 @@ fn conditionals_join_the_captured_types_of_their_arms() {
         &[],
     );
 }
+
+#[test]
+fn lambdas_return_calls_with_arrays_of_different_inner_types() {
+    common::compare_program(
+        "lambda-inner-array-call",
+        &common::enclosing_types(r#"
+    static void m(Out<Integer>.Plain[] x, Out<String>.Plain[] y) {
+        Object first = Optional.of(1).map(i -> last(x, y)).get();
+        Object second = run(() -> { return last(x, y); });
+        System.out.println(first == second);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) { m(null, new Out.Plain[0]); }"#),
+    );
+}
+
+#[test]
+fn callback_bounds_decide_the_enclosing_type_in_argument_order() {
+    common::compare_diagnostics(
+        "callback-enclosing-type-order",
+        &[("Main.java", &common::enclosing_types(r#"
+    static <T> T supplied(Supplier<T> s, T t) { return t; }
+    static void m(Out<Integer>.Plain[] x, Out<?>.Plain[] w) {
+        Object o = supplied(() -> x, w)[0];
+        Object p = supplied(() -> w, x)[0];
+    }"#))],
+        &[],
+    );
+}
+
+#[test]
+fn variables_keep_the_type_variable_that_encloses_their_class() {
+    common::compare_program(
+        "variable-enclosing-type-locals",
+        &common::enclosing_types(r#"
+    static <V extends Out<?>> void m(V v) {
+        for (Out<?>.Plain p : List.of(v.new Plain(), v.new Plain())) System.out.println(p.p);
+        var x = v.new In<>(1);
+        var y = v.new In<>(2);
+        System.out.println(List.of(x, y).get(0).a.intValue());
+    }
+    public static void main(String[] args) { m(new Out<>(1)); }"#),
+    );
+    common::compare_diagnostics(
+        "variable-enclosing-type-same-name",
+        &[("Main.java", &common::enclosing_types(r#"
+    static class Box<V extends Out<?>> {
+        V v;
+        <V extends Out<?>> void m(V w) {
+            Object a = List.of(v.new In<>(1), w.new In<>(2)).get(0).a;
+        }
+    }
+    static <V extends Out<?>> void m(V v) {
+        for (String s : List.of(v.new Plain().p)) { }
+    }"#))],
+        &[],
+    );
+}

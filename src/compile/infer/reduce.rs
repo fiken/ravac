@@ -21,7 +21,12 @@ pub(super) struct Deferred<'e> {
     pub(super) formal: std::rc::Rc<Type>,
     pub(super) variables: std::ops::Range<usize>,
     pub(super) varargs: bool,
+    /// The index of the argument in its call, if known.
+    pub(super) position: Option<u32>,
 }
+
+/// javac reduces a stuck callback after the other arguments.
+const STUCK: u32 = u32::MAX;
 
 fn generic_class(class: &crate::syntax::Class) -> bool {
     class.signature.as_deref().is_some_and(|s| s.starts_with('<'))
@@ -49,7 +54,12 @@ impl<'e> Deferred<'e> {
             formal: formal.clone().into(),
             variables: 0..0,
             varargs: false,
+            position: None,
         }
+    }
+
+    pub(super) fn at(self, index: usize) -> Self {
+        Self { position: Some(index as u32), ..self }
     }
 }
 
@@ -115,7 +125,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.unchecked = true;
             return Ok(());
         }
+        if self.raw_in_variable(s, t) {
+            self.unchecked = true;
+            return Ok(());
+        }
         self.subtype(s, t)
+    }
+
+    /// Whether `s` is raw because a type variable encloses it, and the variable's bound gives
+    /// `t` no type arguments.
+    pub(super) fn raw_in_variable(&self, s: &Type, t: &Type) -> bool {
+        if let (Type::Member(variable, _), Type::Member(outer, _)) = (s, t)
+            && s.raw_in_variable().is_some()
+            && let Some(name) = outer.class_name()
+            && let Ok(Some(bound)) = types::as_super(self.classes, variable, &name)
+        {
+            return types::has_wildcard(bound.direct_arguments());
+        }
+        false
     }
 
     /// ‹S <: T› (JLS 18.2.3).
@@ -522,6 +549,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let mut lower = var.lower.iter().filter(|t| proper(t));
                 while let Some(x) = lower.next() {
                     for y in lower.clone() {
+                        let (mut x, mut y) = (x, y);
+                        while let (Type::Array(a, _), Type::Array(b, _)) = (x, y) {
+                            (x, y) = (a, b);
+                        }
                         let inner = |c: &crate::syntax::Class| generic_class(c) || c.outer_instance().is_some();
                         for name in self.supertypes_where(x, inner) {
                             if let (Some(p), Some(q)) =
@@ -933,7 +964,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
         self.had_deferred = true;
-        self.deferred.push(Deferred::outer(expr, formal));
+        self.deferred.push(Deferred { position: self.position, ..Deferred::outer(expr, formal) });
     }
 
     pub(super) fn scoped_operand(
@@ -985,9 +1016,12 @@ impl<'e> Solver<'_, '_, 'e> {
         if params.len() != args.len() {
             return None;
         }
-        for (arg, param) in args.iter().zip(params) {
+        let outer = self.position;
+        for (i, (arg, param)) in args.iter().zip(params).enumerate() {
+            self.position = Some(i as u32);
             self.operand(ctx, arg, param)?;
         }
+        self.position = outer;
         Some(())
     }
 
@@ -1120,8 +1154,12 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.resolve_some(inputs, false)?;
                 }
             }
-            signatures.remove(pick);
+            let signature = signatures.remove(pick);
             let node = nodes.remove(pick);
+            let waits = implicit_lambda(node.expr)
+                || matches!(node.expr, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name));
+            let stuck = waits && signature.is_some_and(|(inputs, _)| !inputs.iter().all(proper));
+            self.position = if stuck { Some(STUCK) } else { node.position };
             let scopes = match node.scopes {
                 BranchScopes::Arms(_) => &node.scopes,
                 BranchScopes::Outer => scopes,
@@ -1335,8 +1373,10 @@ impl<'e> Solver<'_, '_, 'e> {
         varargs: bool,
         mut on_result: impl FnMut(Type, &Type, bool),
     ) -> Option<()> {
-        let mut lift = |solver: &mut Self, arg, param: &Type, expanded| {
+        let outer = self.position;
+        let mut lift = |solver: &mut Self, index: usize, arg, param: &Type, expanded| {
             let first = solver.deferred.len();
+            solver.position = Some(index as u32);
             if poly(arg) {
                 solver.operand(ctx, arg, param)?;
             } else if let Some(actual) = solver.lifted_argument(ctx, arg, param)? {
@@ -1348,6 +1388,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     pending.varargs = expanded;
                 }
             }
+            solver.position = outer;
             Some(())
         };
         let (prefix, array) = if varargs {
@@ -1357,8 +1398,8 @@ impl<'e> Solver<'_, '_, 'e> {
             (params, None)
         };
         let tail = args.get(prefix.len()..)?;
-        for (arg, param) in args.iter().zip(prefix) {
-            lift(self, arg, param, false)?;
+        for (i, (arg, param)) in args.iter().zip(prefix).enumerate() {
+            lift(self, i, arg, param, false)?;
         }
         let Some(array) = array else {
             return tail.is_empty().then_some(());
@@ -1370,13 +1411,14 @@ impl<'e> Solver<'_, '_, 'e> {
             && !poly(last)
         {
             let mut fixed = self.clone();
-            if lift(&mut fixed, last, array, false).is_some() {
+            if lift(&mut fixed, prefix.len(), last, array, false).is_some() {
                 *self = fixed;
                 return Some(());
             }
         }
         tail.iter()
-            .try_for_each(|arg| lift(self, arg, element, true))
+            .enumerate()
+            .try_for_each(|(i, arg)| lift(self, prefix.len() + i, arg, element, true))
     }
 
     /// Adds the inference variables and argument constraints of a nested generic

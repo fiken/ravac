@@ -758,6 +758,17 @@ impl Type {
         matches!(self, Self::Parameterized(..) | Self::Member(..)) || self.type_variable()
     }
 
+    /// The class of a type without type arguments that a type variable encloses. Raw to javac.
+    pub(crate) fn raw_in_variable(&self) -> Option<&ClassRef> {
+        match self {
+            Self::Member(outer, inner) if outer.type_variable() || outer.raw_in_variable().is_some() => match &**inner {
+                Self::Object(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether a type variable encloses a class named in the type, or with `generic` a class
     /// with type arguments. Source code has no such type.
     pub(crate) fn enclosed_by_variable(&self, generic: bool) -> bool {
@@ -874,6 +885,16 @@ impl Type {
 
     pub(crate) fn has_hidden_owner(&self) -> bool {
         self.contains_variable(&|v| matches!(v, Self::Variable(_, b) if b.hidden_owner().is_some()))
+    }
+
+    pub(crate) fn mentions_member(&self) -> bool {
+        match self {
+            Self::Member(..) => true,
+            Self::Capture(c) => c.upper.mentions_member(),
+            Self::Array(t, _) | Self::Super(t) | Self::Extends(t) => t.mentions_member(),
+            Self::Intersection(ts) | Self::Parameterized(_, ts) => ts.iter().any(Self::mentions_member),
+            _ => false,
+        }
     }
 
     pub(crate) fn contains_capture(&self) -> bool {

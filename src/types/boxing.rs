@@ -52,10 +52,9 @@ pub(crate) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
         (Type::Array(a, _), Type::Array(b, _)) => unchecked_conversion(classes, a, b),
         (_, Type::Member(_, inner)) if !to.reifiable() => {
             let name = inner.class_name().ok_or("expected member class")?;
-            Ok(matches!(
-                as_super(classes, from, &name)?,
-                Some(Type::Object(_))
-            ))
+            Ok(as_super(classes, from, &name)?.is_some_and(|t| {
+                matches!(t, Type::Object(_)) || t.raw_in_variable().is_some() && !lub_subtype(classes, &t, to)
+            }))
         }
         (_, Type::Parameterized(name, args)) if args.iter().any(|t| *t != Type::Wildcard) => Ok(
             matches!(as_super(classes, from, name)?, Some(Type::Object(_))),

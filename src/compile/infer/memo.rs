@@ -37,6 +37,7 @@ struct DeferredRecord {
     formal: std::rc::Rc<Type>,
     variables: std::ops::Range<usize>,
     varargs: bool,
+    position: Option<u32>,
 }
 
 pub(super) fn cached_argument_target(
@@ -58,7 +59,7 @@ pub(super) fn cached_argument_target(
         ctx.pool.emitting,
         ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
-        method.competing_overload,
+        (method.competing_overload, method.nested_result),
         method.owner.name.as_str(),
         method.name.as_str(),
         method.binary_signature.as_deref().unwrap_or(""),
@@ -334,6 +335,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     formal: d.formal.clone(),
                     variables: d.variables.clone(),
                     varargs: d.varargs,
+                    position: d.position,
                 })
                 .collect(),
             captured: captured[start.captured..].to_vec(),
@@ -385,6 +387,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     upper: var.upper.remap(renumber, map),
                     declared_upper_count: var.declared_upper_count,
                     lower: var.lower.remap(renumber, map),
+                    positions: var.positions.clone(),
                     throws: var.throws,
                     capture: var.capture.as_ref().map(|c| {
                         let mut shifted = (**c).clone();
@@ -411,6 +414,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     shift(d.variables.start)..shift(d.variables.end)
                 },
                 varargs: d.varargs,
+                position: d.position,
             });
         }
         if let Some(calls) = &mut self.captured_calls {

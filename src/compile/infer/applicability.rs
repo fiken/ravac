@@ -891,6 +891,7 @@ fn invocation(
     if actual.len() == params.len() {
         let mut attempt = solver.clone();
         if actual.iter().zip(&params).enumerate().all(|(i, (a, p))| {
+            attempt.position = Some(i as u32);
             // The typed argument of low(x) may be a fresh Y whose upper
             // bound is already an array. Use its component for T[] only
             // when no other argument still depends on a fresh variable.
@@ -962,26 +963,26 @@ fn invocation(
         let Type::Array(component, _) = last else {
             return None;
         };
-        let ok = actual[..fixed.len()]
-            .iter()
-            .zip(fixed)
-            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
-            && actual[fixed.len()..]
-                .iter()
-                .all(|a| attempt.argument_compatible(a, component).is_ok());
+        let formals = fixed.iter().chain(std::iter::repeat(&**component));
+        let ok = actual.iter().zip(formals).enumerate().all(|(i, (a, p))| {
+            attempt.position = Some(i as u32);
+            attempt.argument_compatible(a, p).is_ok()
+        });
         if ok {
             applicable = Some((attempt, true));
         }
     }
     let declarations = solver;
     let (mut solver, expanded) = applicable?;
+    solver.position = None;
     if let Some((ctx, args)) = sources
         && args.len() > 1
-        && actual.iter().any(|t| matches!(array_leaf(t), Type::Member(..)))
+        && actual.iter().any(Type::mentions_member)
     {
         solver.nested_results = std::iter::zip(args, actual)
-            .filter(|(arg, _)| ctx.method_variable_result(arg))
-            .map(|(_, ty)| ty.clone())
+            .filter(|(arg, ty)| nested_result(ctx, arg, ty))
+            .flat_map(|(_, ty)| std::iter::once(ty).chain(ty.direct_arguments()))
+            .cloned()
             .collect();
     }
     let unchecked = solver.unchecked;
@@ -1495,6 +1496,12 @@ pub(in crate::compile) enum Phase {
     Strict,
     Loose,
     Varargs,
+}
+
+/// Whether the type of `arg`, which mentions an inner class, comes from inference variables that
+/// join the enclosing inference.
+pub(in crate::compile) fn nested_result(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> bool {
+    ty.mentions_member() && !specificity::all_results(arg, &mut |e| !poly_argument(ctx, e))
 }
 
 /// Whether `arg` is a poly expression in an invocation context (JLS 15.2).
@@ -5997,6 +6004,7 @@ pub(super) fn argument_target_uncached(
     };
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     for (j, actual) in prefix.iter().enumerate() {
+        solver.position = (!method.nested_result).then_some(j as u32);
         let param = param_for(j)?;
         // Siblings can constrain a fresh result through a shared formal.
         // A dependent variable must retain its link to the original bound.
@@ -6019,8 +6027,6 @@ pub(super) fn argument_target_uncached(
             solver.argument_compatible(actual, &param).ok()?;
         }
     }
-    let lower_count = |solver: &Solver<'_, '_, '_>| ivar(&f).map_or(0, |i| solver.vars[i].lower.len());
-    let before = lower_count(&solver);
     // Arguments that are pertinent to applicability first, then the target type,
     // then the remaining (functional) arguments.
     for (k, later) in args.iter().enumerate().skip(1) {
@@ -6029,6 +6035,7 @@ pub(super) fn argument_target_uncached(
         } else {
             !poly(later)
         };
+        solver.position = Some((index + k) as u32);
         let param = param_for(index + k)?;
         if explicit_lambda(later) && ivar(&param).is_none() {
             // Explicit parameter types are known before any implicit lambda is typed (JLS 18.2.1).
@@ -6047,7 +6054,7 @@ pub(super) fn argument_target_uncached(
             }
         }
     }
-    let after = lower_count(&solver);
+    solver.position = Some(index as u32);
     let lifted_start = solver.vars.len();
     let mut lifted = None;
     if !poly(arg) && !branch_lambda && !bare_branch {
@@ -6058,15 +6065,6 @@ pub(super) fn argument_target_uncached(
         }
     }
     let lifted_end = solver.vars.len();
-    // The enclosing type of a `lub` depends on the order of the arguments.
-    if before < after
-        && let Some(i) = ivar(&f)
-        && solver.vars[i].lower.iter().any(|t| matches!(array_leaf(t), Type::Member(..)))
-    {
-        let mut lower: Vec<_> = solver.vars[i].lower.iter().cloned().collect();
-        lower[before..].rotate_left(after - before);
-        solver.vars[i].lower = lower.into();
-    }
     // An exact method reference is pertinent to applicability: it is reduced before the
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
@@ -6124,11 +6122,11 @@ pub(super) fn argument_target_uncached(
     let grouped = branch_lambda && !bare_branch
         && args[1..].iter().any(|e| poly(e) || has_branch_lambda(e));
     if poly(arg) || grouped {
-        nodes.push(Deferred::outer(arg, &f));
+        nodes.push(Deferred::outer(arg, &f).at(index));
     }
     for (k, later) in args.iter().enumerate().skip(1) {
         if poly(later) || grouped && has_branch_lambda(later) {
-            nodes.push(Deferred::outer(later, &param_for(index + k)?));
+            nodes.push(Deferred::outer(later, &param_for(index + k)?).at(index + k));
         }
     }
     // For a nested call with U extends T, fixing T at its first lower

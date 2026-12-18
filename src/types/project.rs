@@ -28,7 +28,10 @@ fn mentions_projected(ty: &Type) -> bool {
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().any(mentions_projected)
         }
-        Type::Member(outer, inner) => mentions_projected(outer) || mentions_projected(inner),
+        // javac keeps a type variable that encloses the class.
+        Type::Member(outer, inner) => {
+            !outer.type_variable() && mentions_projected(outer) || mentions_projected(inner)
+        }
         _ => projected(ty),
     }
 }
@@ -56,6 +59,9 @@ impl TypeProjection<'_, '_> {
             }
             Type::Member(outer, inner) => {
                 let inner = self.map(inner, upwards)?;
+                if outer.type_variable() {
+                    return Some(Type::Member(outer.clone(), inner.into()));
+                }
                 // javac keeps the class when the projection of its enclosing type is undefined.
                 Some(match self.map(outer, upwards) {
                     Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {

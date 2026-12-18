@@ -2512,3 +2512,53 @@ fn anonymous_creations_cast_a_type_variable_qualifier() {
         &["m"],
     );
 }
+
+#[test]
+fn enclosing_types_follow_the_order_of_the_arguments() {
+    compare_methods(
+        "enclosing-type-argument-order",
+        &common::enclosing_types(r#"
+    static <T> T supplied(Supplier<T> s, T t) { return t; }
+    static <T> T mapped(Function<String, T> f, T t) { return t; }
+    static <T> T third(T a, T b, T c) { return c; }
+    static <T> T element(List<? extends T> a, T b) { return b; }
+    static void callbacks(Out<Integer>.Plain[] x, Out<?>.Plain[] w) {
+        System.out.println(supplied(() -> x, w)[0].p);
+        System.out.println(mapped(y -> x, w)[0].p);
+    }
+    static void nested(Out<Integer>.Plain[] x, Out<?>.Plain[] w, List<Out<Integer>.Plain> lx, List<? extends Out<?>.Plain> lw) {
+        System.out.println(third(id(x), x, w)[0].p);
+        System.out.println(Arrays.asList(x, w, id(x)).get(1)[0].p);
+        System.out.println(last(id(lw), lx).get(0).p);
+        System.out.println(element(List.of(lw), lx).get(0).p);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<Integer>.Plain plain = new Out<>(1).new Plain();
+        Out<Integer>.Plain[] x = new Out.Plain[] { plain };
+        callbacks(x, x);
+        nested(x, x, List.of(plain), List.of(plain));
+    }"#),
+        &["callbacks", "nested"],
+    );
+}
+
+#[test]
+fn creations_from_different_type_variables_join_to_their_class() {
+    compare_methods(
+        "variable-enclosing-type-join",
+        &common::enclosing_types(r#"
+    static <O> O open(Out<O>.Plain p) { return p.p; }
+    static <V extends Out<?>, W extends Out<?>> void m(V v, W w, List<? extends Out<?>> l) {
+        System.out.println(last(v.new Plain(), w.new Plain()).hashCode() != 0);
+        System.out.println(List.of(l.get(0).new Plain(), l.get(0).new Plain()).get(0).p);
+        var in = l.get(0).new In<>(1);
+        System.out.println(last(in, in).a.intValue());
+        System.out.println(open(v.new Plain()));
+    }
+    public static void main(String[] args) {
+        m(new Out<>(1), new Out<>("s"), List.of(new Out<>(2)));
+    }"#),
+        &["m"],
+    );
+}

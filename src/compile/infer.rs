@@ -203,6 +203,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     containment: bool,
     /// Types of typed arguments that stand for an inference variable of a nested call.
     nested_results: Vec<Type>,
+    /// The argument being reduced, which orders the lower bounds it gives.
+    position: Option<u32>,
     /// The methods whose type parameters the variables stand for, when a diagnostic names them.
     origins: Option<Vec<(std::ops::Range<usize>, Declaration<'c>)>>,
 }
@@ -261,6 +263,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             jls: false,
             remapped_end: 0,
             nested_results: vec![],
+            position: None,
             lifted_calls: None,
             containment: false,
             origins: None,

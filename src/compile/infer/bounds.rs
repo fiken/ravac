@@ -18,6 +18,8 @@ pub(super) struct Var {
     pub(super) upper: Bounds,
     pub(super) declared_upper_count: usize,
     pub(super) lower: Bounds,
+    /// The argument that gave each lower bound with an inner class type.
+    pub(super) positions: Vec<(Type, u32)>,
     pub(super) throws: bool,
     /// The capture variable this variable stands for (JLS 18.5.2.1).
     pub(super) capture: Option<std::rc::Rc<CapturedType>>,
@@ -634,6 +636,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.unchecked |= warn;
                 self.unchecked_bounds |= warn;
                 Ok(())
+            } else if self.raw_in_variable(from, to) {
+                self.unchecked = true;
+                self.unchecked_bounds = true;
+                Ok(())
             } else {
                 Err(())
             }
@@ -884,6 +890,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         if t == Type::Null || ivar(&t) == Some(a) || self.vars[a].lower.contains(&t) {
             return Ok(());
+        }
+        if let Some(position) = self.position
+            && proper(&t) && t.mentions_member()
+        {
+            self.vars[a].positions.push((t.clone(), position));
         }
         self.vars[a].lower.push(t.clone());
         // javac incorporates each variable's bounds in turn: a variable lifted after `a`

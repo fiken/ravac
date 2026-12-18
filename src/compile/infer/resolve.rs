@@ -27,6 +27,17 @@ impl SingleDependency {
     }
 }
 
+/// Appends what `v` reaches in javac's depth-first order.
+fn discover(v: usize, edges: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>) {
+    seen[v] = true;
+    order.push(v);
+    for &n in &edges[v] {
+        if !seen[n] {
+            discover(n, edges, seen, order);
+        }
+    }
+}
+
 impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn depends(&self, a: usize) -> Vec<usize> {
         let mut out = vec![];
@@ -357,11 +368,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
-            // A `lub` with the enclosing type of another bound need not be the widest bound.
-            if let Some(top) = lower
-                .iter()
-                .find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)))
-                && !matches!(infer::array_leaf(top), Type::Member(..))
+            let top = lower.iter().find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)));
+            if lower.len() > 1 && lower.iter().any(Type::mentions_member) {
+                return self.enclosed_lub(a, &lower, top);
+            }
+            if let Some(top) = top
                 // javac's `lub` of different types orders the bounds of an intersection.
                 && (!matches!(top, Type::Intersection(_))
                     || lower.iter().all(|o| self.assignable(top, o)))
@@ -374,13 +385,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if bounds.all(|t| t == first) {
                 return Some(first);
             }
-            // javac prepends each new bound, and propagates those of a nested call's variable
-            // after it has added those of all arguments.
-            let (propagated, own): (Vec<_>, Vec<_>) = lower.into_iter().rev().partition(|t| {
-                self.nested_results.contains(t)
-                    || var.lower.iter().filter_map(ivar).any(|i| self.vars[i].lower.contains(t))
-            });
-            let newest_first: Vec<_> = propagated.into_iter().chain(own).collect();
+            let newest_first: Vec<_> = lower.into_iter().rev().collect();
             return types::common_reference_type(self.classes, &newest_first);
         }
         let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();
@@ -399,6 +404,38 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Some(Type::Variable(var.name.clone().into(), upper));
         }
         types::glb(self.classes, upper).non_error()
+    }
+
+    /// The `lub` of types with inner classes. It takes the enclosing type of the newest bound, and
+    /// need not be a supertype of the others.
+    fn enclosed_lub(&self, a: usize, lower: &[Type], top: Option<&Type>) -> Option<Type> {
+        let var = &self.vars[a];
+        let position = |t: &Type| var.positions.iter().find(|(b, _)| b == t).map(|(_, i)| *i);
+        let mut newest: Vec<Type> = lower.to_vec();
+        newest.sort_by_cached_key(position);
+        newest.reverse();
+        let lub = types::common_reference_type(self.classes, &newest);
+        let takes = |lub: &Type, t: &Type| types::lub_subtype(self.classes, t, lub)
+            || types::unchecked_conversion(self.classes, t, lub).unwrap_or(false);
+        let accepts = |lub: &Type| lower.iter().all(|t| takes(lub, t));
+        // javac rejects the call if the `lub` does not take the bounds of a nested call, so an
+        // accepted one has the enclosing type that does.
+        let propagated = var.lower.iter().any(|t| ivar(t).is_some() || self.nested_results.contains(t));
+        if !propagated && lower.iter().all(|t| position(t).is_some()) || lub.as_ref().is_some_and(accepts) {
+            return lub;
+        }
+        if let Some(top) = top {
+            return Some(top.clone());
+        }
+        let first = newest.iter().position(|t| newest.iter().all(|other| {
+            types::common_reference_type(self.classes, &[t.clone(), other.clone()])
+                .is_some_and(|pair| takes(&pair, other))
+        }));
+        if let Some(first) = first {
+            newest.rotate_left(first);
+            return types::common_reference_type(self.classes, &newest);
+        }
+        lub
     }
 
     /// After resolving callback inputs, many variables can already be
@@ -2581,47 +2618,69 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn node_order(&self, set: &[usize]) -> Vec<usize> {
         let mut sorted = set.to_vec();
         sorted.sort_unstable();
+        let edges = self.node_edges(&sorted);
+        let mut seen = vec![false; self.vars.len()];
         let mut order = Vec::with_capacity(sorted.len());
         for &v in &sorted {
-            if !order.contains(&v) {
-                self.discover(v, &sorted, &mut order);
+            if !seen[v] {
+                discover(v, &edges, &mut seen, &mut order);
             }
         }
         order
     }
 
-    fn discover(&self, v: usize, set: &[usize], order: &mut Vec<usize>) {
-        order.push(v);
-        for &n in set {
-            if !order.contains(&n) && self.node_edge(v, n) {
-                self.discover(n, set, order);
+    /// `node_edge` for all variables of `set`: those each one depends on, in the order of `set`.
+    fn node_edges(&self, set: &[usize]) -> Vec<Vec<usize>> {
+        let mut position = vec![None; self.vars.len()];
+        for (i, &v) in set.iter().enumerate() {
+            position[v].get_or_insert(i);
+        }
+        let mut edges = vec![vec![]; self.vars.len()];
+        for &v in set {
+            let var = &self.vars[v];
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |n| edges[v].push(n));
+                if let Some(sources) = ivar(t).and_then(|n| edges.get_mut(n)) {
+                    sources.push(v);
+                }
             }
         }
+        for list in &mut edges {
+            list.retain(|&n| matches!(position.get(n), Some(Some(_))));
+            list.sort_unstable_by_key(|&n| position[n]);
+            list.dedup();
+        }
+        edges
     }
 
     /// The variables of `set` in the same node of javac's dependency graph as `a`.
     fn merged_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
+        let edges = if set.contains(&a) {
+            self.node_edges(set)
+        } else {
+            self.node_edges(&[set, &[a]].concat())
+        };
+        let mut seen = vec![false; self.vars.len()];
         let mut node = vec![];
-        self.discover(a, set, &mut node);
-        let mut dependent = vec![a];
-        let mut i = 0;
-        while let Some(&n) = dependent.get(i) {
-            for &v in &node {
-                if !dependent.contains(&v) && self.node_edge(v, n) {
-                    dependent.push(v);
-                }
+        discover(a, &edges, &mut seen, &mut node);
+        let mut sources = vec![vec![]; self.vars.len()];
+        for &v in &node {
+            for &n in &edges[v] {
+                sources[n].push(v);
             }
-            i += 1;
         }
-        node.retain(|b| dependent.contains(b));
+        let mut dependent = vec![false; self.vars.len()];
+        discover(a, &sources, &mut dependent, &mut vec![]);
+        node.retain(|&b| dependent[b]);
         node
     }
 
     /// A node of javac's dependency graph that depends on no other, reached from `a`.
     fn leaf_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
+        let edges = self.node_edges(set);
         let reach = |v: usize| {
             let mut order = vec![];
-            self.discover(v, set, &mut order);
+            discover(v, &edges, &mut vec![false; self.vars.len()], &mut order);
             order
         };
         let mut node = reach(a);

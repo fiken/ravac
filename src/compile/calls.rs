@@ -316,6 +316,8 @@ pub(super) struct Candidate<'a> {
     pub(super) inference_target: Option<Type>,
     /// Whether an argument of the call with `inference_target` is a conditional or switch.
     pub(super) branch_arguments: bool,
+    /// Whether a typed argument stands for an inference variable of a nested call.
+    pub(super) nested_result: bool,
     /// Object selected over a single, fixed class parameter for a poly branch.
     class_fallback: bool,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
@@ -1887,6 +1889,7 @@ impl<'a> Context<'a, '_> {
                         competing_overload: false,
                         inference_target: None,
                         branch_arguments: false,
+                        nested_result: false,
                         class_fallback: false,
                         target_error: None,
                         forced_target_error: false,
@@ -3309,6 +3312,9 @@ impl<'a> Context<'a, '_> {
                 argument_diagnostics.push(index);
             }
             errors.record(self, index, arg, &ty, first_error);
+            if infer::nested_result(self, original.unwrap_or(arg), &ty) {
+                methods.iter_mut().for_each(|m| m.nested_result = true);
+            }
             actual.push(
                 if (capture
                     || methods

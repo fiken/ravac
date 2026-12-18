@@ -34,6 +34,12 @@ pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Exp
 }
 
 pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
+    // The type after a failed diamond lacks the class's own arguments.
+    if let Some(name) = receiver.raw_in_variable()
+        && matches!(classes.class_parameters(name), Ok(ClassParameters::Enclosing))
+    {
+        return Type::Object(name.clone());
+    }
     let mut base = &mut receiver;
     loop {
         match base {
