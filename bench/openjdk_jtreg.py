@@ -1,6 +1,7 @@
 """Run OpenJDK's javac tests with ravac as jtreg's external compiler."""
 import argparse
 from collections import Counter
+import gzip
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 CDS_SAMPLE = """import java.util.*; import java.util.function.*;
@@ -117,6 +119,19 @@ def default_java_flags(home):
     return " ".join(["-XX:TieredStopAtLevel=1", f"-XX:SharedArchiveFile={cds_archive(home)}", *logs])
 
 
+def archive_work(output):
+    """Pack only the jtreg work tree created by this invocation."""
+    directory = output / "work"
+    archive = output / "work.tar.gz"
+    with tarfile.open(archive, "x:gz", compresslevel=1) as tar:
+        tar.add(directory, arcname="work")
+    # Check the compressed stream and its checksum before removing any files.
+    with gzip.open(archive) as stream:
+        while stream.read(1024 * 1024):
+            pass
+    shutil.rmtree(directory)
+
+
 def run(args):
     home = Path(os.environ["JAVA_HOME"]).resolve()
     suite = args.checkout.resolve() / "test/langtools/tools/javac"
@@ -176,6 +191,8 @@ def run(args):
         (work / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         (work / "passed.txt").write_text("".join(name + "\n" for name in passed))
         code = check_baseline(args, home, results, code)
+        if args.archive_jtreg_work:
+            archive_work(work)
     return code
 
 
@@ -186,6 +203,8 @@ if __name__ == "__main__":
     parser.add_argument("--jtreg", type=Path, help="jtreg.jar")
     parser.add_argument("--ravac", type=Path, default=Path(__file__).resolve().parents[1] / "target/release/ravac")
     parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--archive-jtreg-work", action="store_true",
+                        help="replace this run's work directory with work.tar.gz after reporting results")
     parser.add_argument("--run-ignored", action="store_true", help="also run tests marked @ignore")
     parser.add_argument("--tests", nargs="+", help="paths under tools/javac")
     parser.add_argument("--memo", type=Path, default=Path("~/.cache/ravac/jtreg-memo"),

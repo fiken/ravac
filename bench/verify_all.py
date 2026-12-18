@@ -19,8 +19,9 @@ LOST = r"lost against .*: (\d+)"
 
 def jtreg(jdk):
     def command(args, out):
+        archive = ["--archive-jtreg-work"] if args.archive_jtreg_work else []
         return [sys.executable, HERE / "openjdk_jtreg.py", args.assets / f"openjdk-{jdk}", out / f"jtreg{jdk}",
-                "--jtreg", args.assets / JTREG[jdk] / "jtreg/lib/jtreg.jar", "--jobs", str(args.jobs)]
+                "--jtreg", args.assets / JTREG[jdk] / "jtreg/lib/jtreg.jar", "--jobs", str(args.jobs), *archive]
     return command
 
 
@@ -68,6 +69,8 @@ def main():
                         help="directory with openjdk-21, openjdk-25, jtreg-7.3.1 and jtreg-7.5.1")
     parser.add_argument("--output", type=Path, default=ROOT / "work/verify-all" / time.strftime("%Y%m%d-%H%M%S"),
                         help="fresh directory for logs and results")
+    parser.add_argument("--archive-jtreg-work", action="store_true",
+                        help="compress each new jtreg work directory after reporting results")
     parser.add_argument("--jobs", type=int, default=8, help="concurrent jtreg tests")
     args = parser.parse_args()
     args.assets = args.assets.resolve()

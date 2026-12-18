@@ -103,6 +103,13 @@ For JDK 25, use the tag `jdk-25-ga`, JDK 25 and jtreg 7.5.1, and add `make/langt
 - Test JVM runs are replayed from `~/.cache/ravac/jtreg-memo` when ravac's output is unchanged. Use `--no-memo` for results you want to publish.
 - Tests that call the compiler API inside the JVM use the JDK's compiler, not ravac.
 
+For repeated runs, pass `--archive-jtreg-work` to `openjdk_jtreg.py` or
+`verify_all.py`. After writing the results, the runner compresses the new
+jtreg `work/` directory to `work.tar.gz` and verifies the gzip checksum before
+removing that directory. Reports, call logs and summaries stay in place.
+Run `tar -xzf work.tar.gz` in the results directory to restore individual test
+logs for the links in the HTML report. The option has no effect on `--recheck`.
+
 To compare compile times per test, run the suite again with `--no-memo` and a script that calls the JDK's javac as `--ravac`. Then:
 
 ```sh
