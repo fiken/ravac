@@ -180,7 +180,7 @@ struct PatchJob<'a> {
 fn compile_inputs(
     arguments: &[std::ffi::OsString],
     vm: &[std::ffi::OsString],
-    batch: Option<module::source_path::Batch<'_>>,
+    batch: Option<module::batch::Job<'_>>,
     patch_job: Option<PatchJob<'_>>,
 ) -> Result<ExitCode> {
     let options::Options {
@@ -598,18 +598,16 @@ fn compile_inputs(
         messages::error_line(draw_diagnostics, class_names, &[&names.join(",")])
     });
     // Prints the counts on a return before the sources are entered.
-    macro_rules! print_counts {
-        () => {{
-            if let Some(error) = &class_names_error {
-                if lint.error_count < lint.error_limit.0 {
-                    diagnosticln!("{error}");
-                }
-                lint.expected.report(Some(class_names));
-                lint.error_count += 1;
+    let print_counts = |lint: &mut lint::Lint| {
+        if let Some(error) = &class_names_error {
+            if lint.error_count < lint.error_limit.0 {
+                diagnosticln!("{error}");
             }
-            lint.print_counts();
-        }};
-    }
+            lint.expected.report(Some(class_names));
+            lint.error_count += 1;
+        }
+        lint.print_counts();
+    };
     let encoding = match encoding {
         Some(encoding) => encoding,
         // javac looks the encoding up for each source.
@@ -621,7 +619,7 @@ fn compile_inputs(
             diagnosticln!("{}", lint.unpositioned(&error, draw_diagnostics));
             lint.expected.report(Some("compiler.err.warnings.and.werror"));
             lint.error_count = 1;
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         None => {
@@ -634,7 +632,7 @@ fn compile_inputs(
             }
             lint.expected.report(Some(key));
             lint.error_count = sources.len();
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
     };
@@ -715,7 +713,7 @@ fn compile_inputs(
             lint.expected
                 .report(Some("compiler.err.illegal.char.for.encoding"));
             lint.error_count = malformed;
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         let headers = session::BatchHeaders::new(&inputs, header_dir.is_some());
@@ -744,112 +742,17 @@ fn compile_inputs(
                 if header_dir.is_none() {
                     source_texts.clear();
                 }
-                let output = processing::Scratch::new()?;
-                let stages = classpath::StagedModules::new(&output.0);
-                let published = |item: &module::source_path::Selection| item.output(&output.0);
-                let mut failure = None;
-                let mut messages = module::source_path::BatchDiagnostics::default();
-                let capture = header_dir.is_some() || emit_implicit;
-                let mut queue = module::source_path::Queue::new(&jobs, emit_implicit);
-                let mut descriptors_only = false;
-                while let Some((index, signatures_only)) = queue.next(&jobs) {
-                    let item = &jobs[index];
-                    let mut inputs = item.inputs.clone();
-                    if descriptors_only {
-                        if signatures_only { continue; }
-                        inputs.retain(|path| path.ends_with("module-info.java"));
-                    }
-                    if inputs.is_empty() {
-                        continue;
-                    }
-                    // A newly discovered type can reopen a module already
-                    // generated. Keep only its final headers and diagnostics.
-                    if queue.generating_implicit && !signatures_only {
-                        headers.discard_module(&published(item));
-                    }
-                    let requests = std::cell::RefCell::new(Vec::new());
-                    let generation_started = std::cell::Cell::new(false);
-                    stages.invalidate(&item.name);
-                    let batch = module::source_path::Batch {
-                        staged: &stages,
-                        generation_started: &generation_started,
-                        inputs,
-                        jobs: &jobs,
-                        signatures_only,
-                        requested: &requests,
-                        output: &output.0,
-                        headers: &headers,
-                        generated: generated_classes.as_deref(),
-                    };
-                    let run = || compile_inputs(arguments, vm, Some(batch), None);
-                    let (status, lines) = if capture || signatures_only {
-                        let (result, lines) = console::capture(run);
-                        (result?, lines)
-                    } else {
-                        (run()?, Vec::new())
-                    };
-                    let counts = headers.counts.take();
-                    let more = requests.into_inner();
-                    if !more.is_empty() {
-                        queue.retry((index, signatures_only), &mut jobs, more);
-                        continue;
-                    }
-                    if !signatures_only || status != ExitCode::SUCCESS {
-                        messages.record((!signatures_only).then_some(index), lines, counts);
-                    }
-                    if status != ExitCode::SUCCESS {
-                        // An Enter error prevents all output. A later error
-                        // leaves the descriptors and preceding classes.
-                        if queue.generating_implicit && signatures_only {
-                            // A type first used by a method body can fail
-                            // after the caller's class has been generated.
-                            descriptors_only = true;
-                        } else if !generation_started.get() {
-                            messages.print(&mut lint);
-                            lint.print_counts();
-                            return Ok(status);
-                        }
-                        // A reopened explicit module already completed its
-                        // original inputs before the new source was found.
-                        let first = if queue.generating_implicit && !item.implicit {
-                            usize::MAX
-                        } else {
-                            item.first_class
-                        };
-                        failure = Some(failure.map_or(first, |f: usize| f.min(first)));
-                    }
-                }
-                let mut omitted = crate::hash::HashSet::default();
-                if let Some(first) = failure {
-                    for item in jobs.iter().filter(|job| job.first_class > first) {
-                        headers.discard_module(&published(item));
-                    }
-                }
-                if let Some(message) = headers.check(&source_texts, draw_diagnostics, &mut omitted) {
-                    let report = module::Report::failure(message);
-                    let _ = report.print(&mut lint);
-                    failure = Some(failure.unwrap_or(usize::MAX));
-                }
-                if capture {
-                    messages.print(&mut lint);
-                    print_counts!();
-                }
-                for item in &jobs {
-                    if item.implicit && !emit_implicit { continue; }
-                    let from = published(item);
-                    let to = dest.join(&item.name);
-                    if failure.is_some_and(|first| item.first_class > first) {
-                        let descriptor = Path::new("module-info.class");
-                        module::source_path::publish(&from.join(descriptor), &to.join(descriptor), &omitted)?;
-                        continue;
-                    }
-                    module::source_path::publish(&from, &to, &omitted)?;
-                    if let Some(dir) = &header_dir {
-                        let headers = output.0.join("headers").join(&item.name);
-                        module::source_path::publish(&headers, &dir.join(&item.name), &omitted)?;
-                    }
-                }
-                return Ok(if failure.is_some() { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+                let batch = module::batch::Batch {
+                    jobs,
+                    headers,
+                    dest: &dest,
+                    header_dir: header_dir.as_deref(),
+                    generated: generated_classes.as_deref(),
+                    emit_implicit,
+                    source_texts: &source_texts,
+                    draw_diagnostics,
+                };
+                return batch.run(&mut lint, print_counts, |job| compile_inputs(arguments, vm, Some(job), None));
             }
             Ok(mut items) => {
                 if let Some(mut selection) = items.pop() {
@@ -871,7 +774,7 @@ fn compile_inputs(
             }
             Err(report) => {
                 let status = report.print(&mut lint);
-                print_counts!();
+                print_counts(&mut lint);
                 return Ok(lint.expected.finish(status));
             }
         }
@@ -904,7 +807,7 @@ fn compile_inputs(
                     None => module::Report::failure(error),
                 };
                 let status = report.print(&mut lint);
-                print_counts!();
+                print_counts(&mut lint);
                 return Ok(lint.expected.finish(status));
             }
         };
@@ -912,7 +815,7 @@ fn compile_inputs(
             let report = selection.check(unit.as_ref(), draw_diagnostics);
             if !report.errors.is_empty() {
                 let status = report.print(&mut lint);
-                print_counts!();
+                print_counts(&mut lint);
                 return Ok(lint.expected.finish(status));
             }
         }
@@ -941,7 +844,7 @@ fn compile_inputs(
                 Err(classpath::CompiledModuleError::Diagnostic(message)) => {
                     lint.expected.report(Some("compiler.err.cant.access"));
                     let status = module::Report::failure(message).print(&mut lint);
-                    print_counts!();
+                    print_counts(&mut lint);
                     return Ok(lint.expected.finish(status));
                 }
             }
@@ -961,7 +864,7 @@ fn compile_inputs(
         let report = module::source_path::check_locations(files, &roots, load_module, draw_diagnostics)?;
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(status));
         }
     }
@@ -985,7 +888,7 @@ fn compile_inputs(
             lint.expected.report(Some(key));
             let report = module::Report::failure(messages::error_line(draw_diagnostics, key, &[]));
             let status = report.print(&mut lint);
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(status));
         }
         let reads_unnamed = module_options
@@ -1103,7 +1006,7 @@ fn compile_inputs(
                 lint.error_count += 1;
             }
         }
-        print_counts!();
+        print_counts(&mut lint);
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
     console::flush();
@@ -1167,7 +1070,7 @@ fn compile_inputs(
         }
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(status));
         }
         graph = report;
@@ -1200,7 +1103,7 @@ fn compile_inputs(
         if let Some(report) = &libraries.module_failure {
             let _ = report.print(&mut lint);
         }
-        print_counts!();
+        print_counts(&mut lint);
         lint.expected
             .report(Some("compiler.err.warnings.and.werror"));
         return Ok(lint.expected.finish(ExitCode::FAILURE));
@@ -1301,7 +1204,7 @@ fn compile_inputs(
             lint.error_count = malformed;
             lint.expected
                 .report(Some("compiler.err.illegal.char.for.encoding"));
-            print_counts!();
+            print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         lint.expected = expected.fresh();
@@ -1458,7 +1361,7 @@ fn compile_inputs(
                         let display = if draw_diagnostics { member } else { Path::new(&file) };
                         let line = module::located(display, &text, 0, &message, draw_diagnostics);
                         let status = module::Report::failure(line).print(&mut lint);
-                        print_counts!();
+                        print_counts(&mut lint);
                         return Ok(lint.expected.finish(status));
                     }
                     // A forward reference to a sibling supplies types only.

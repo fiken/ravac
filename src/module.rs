@@ -12,6 +12,7 @@ use crate::syntax::{self, ABSTRACT, ENUM, PUBLIC, STATIC};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+pub(crate) mod batch;
 pub(crate) mod source_path;
 
 const SOURCE: &str = "module-info.java";
