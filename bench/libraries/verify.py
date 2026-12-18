@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -13,10 +14,22 @@ import xml.etree.ElementTree as ET
 
 from common import RESULTS, ROOT, WORK, argfile, java_home, load_record, manifest, module_dir, record_path
 
-def compile_with(compiler, record, out, key=None):
+
+def javac_key(jdk, record):
+    """capture.py writes the quoted options followed by the source paths."""
+    text = argfile(record).read_text()
+    args = shlex.split(text)
+    sources = args[len(record["options"]):]
+    if len(sources) != record["sources"] or args[:len(record["options"])] != record["options"]:
+        return None  # Hand-edited argument file. Rebuild instead of guessing its inputs.
+    contents = [hashlib.sha256(Path(record["cwd"], name).read_bytes()).hexdigest() for name in sources]
+    return digest(jdk, record, text, contents)
+
+
+def compile_with(compiler, record, out, key=None, *, force=False):
     """Compiles into out; with a key, reuses out when an earlier compilation had the same key."""
     stamp = out / ".key"
-    if key and stamp.is_file() and stamp.read_text() == key:
+    if not force and key and stamp.is_file() and stamp.read_text() == key:
         return
     shutil.rmtree(out, ignore_errors=True)
     result = subprocess.run([compiler, "-d", str(out), f"@{record['argfile']}"], cwd=record["cwd"],
@@ -153,7 +166,7 @@ def main():
     parser.add_argument("--ravac", type=Path, default=ROOT / "target/release/ravac")
     parser.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--full", action="store_true",
-                        help="verify and test even when ravac's class files match an earlier verified run")
+                        help="recompile with javac and repeat JVM verification and library tests")
     args = parser.parse_args()
     defaults, projects = manifest()
     javac = str(java_home() / "bin/javac")
@@ -167,7 +180,7 @@ def main():
             base = record_path(name, module).parent
             ravac_out, javac_out = base / "ravac-classes", base / "javac-classes"
             compile_with(str(args.ravac.resolve()), record, ravac_out)
-            compile_with(javac, record, javac_out, digest(jdk, record, argfile(record).read_text()))
+            compile_with(javac, record, javac_out, javac_key(jdk, record), force=args.full)
             report["modules"][module] = {"compare": compare(ravac_out, javac_out)}
             records.append(record)
             outs.append(ravac_out)
