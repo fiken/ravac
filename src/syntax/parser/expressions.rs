@@ -929,7 +929,10 @@ impl<'a> Parser<'a> {
                     )
                 }
             } else {
-                let inside = self.expression(0, offset, mode.nested())?;
+                let mut inside = self.expression(0, offset, mode.nested())?;
+                if let Expr::Conditional(_, _, _, site) = &mut inside {
+                    site.grouped = true;
+                }
                 if !self.take(")") {
                     let error = self.expected(&[")"]);
                     if !self.recover_syntax_error() {
@@ -1900,6 +1903,7 @@ impl<'a> Parser<'a> {
                 Box::new(yes),
                 Box::new(no),
                 ConditionalSite {
+                    grouped: false,
                     start,
                     question,
                     arms: [

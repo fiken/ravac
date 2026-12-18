@@ -3158,9 +3158,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.within_code(code, |s| s.checkcast(&erased))?;
             }
         }
-        // javac's Gen generates each arm for the consumer's type, which may widen the conditional's.
+        // Gen normally widens each arm to the consumer's type. Parentheses
+        // make it generate the conditional at its own precision first, so
+        // a long or int must round to float before widening to double.
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
+            && !(ty == Type::Float && *pt == Type::Double && offsets.is_some_and(|s| s.grouped))
         {
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;

@@ -7287,6 +7287,7 @@ fn polymorphic_argument_types_distinguish_reference_and_numeric_conditionals() {
             Box::new(yes),
             Box::new(no),
             ConditionalSite {
+                grouped: false,
                 start: 0,
                 question: 1,
                 arms: [ConditionalArmSite {

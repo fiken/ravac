@@ -479,6 +479,30 @@ fn hex_literals_round_once_to_their_declared_precision() {
 }
 
 #[test]
+fn grouped_numeric_conditional_rounds_before_widening() {
+    let source = r#"package demo;
+class Main {
+    static long value(double d) { return (long) d; }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        long l = 999999999999L;
+        int n = 16777217;
+        float f = 3.5f;
+        double a = (flag ? l : f);
+        double b = flag ? l : f;
+        System.out.println((long) a + " " + (long) b);
+        System.out.println(value((flag ? n : f)) + " " + value(flag ? n : f));
+        System.out.println(value((flag ? n : id(f))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("grouped-conditional-rounding", source),
+        b"999999995904 999999999999\n16777216 16777217\n16777217\n"
+    );
+}
+
+#[test]
 fn floating_point_promotions_and_nan_branches_match_javac() {
     let src = r#"package demo; public class Main {
         static double mixed(int n, float f) { return .5 + n * f + 1e-1D; }

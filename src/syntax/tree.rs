@@ -1279,6 +1279,7 @@ pub struct ResourceSite {
 
 #[derive(Clone, Copy)]
 pub struct ConditionalSite {
+    pub grouped: bool,
     pub start: usize,
     pub question: usize,
     pub arms: [ConditionalArmSite; 2],
