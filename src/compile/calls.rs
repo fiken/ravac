@@ -2226,7 +2226,7 @@ impl<'a> Context<'a, '_> {
             }
             None => match self.lexical_method_owner(name)? {
                 Some(owner) => {
-                    let ty = types::instance_type(self.classes, owner)?;
+                    let ty = self.lexical_instance_type(owner)?;
                     self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
                 }
                 None => return self.pruned_imported_methods(name, args).map(Some),

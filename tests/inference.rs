@@ -16694,3 +16694,24 @@ class Main {
 }"#;
     assert_eq!(compare_program("capture-lookup-overload", source), b"class\nclass\nnested\n");
 }
+
+#[test]
+fn implicit_receiver_keeps_the_lexical_variable_in_a_recursive_lower_bound() {
+    let source = r#"package demo;
+import java.time.LocalDate;
+import java.time.temporal.TemporalAccessor;
+class Main<T extends TemporalAccessor & Comparable<? super T>> {
+    final T reference;
+    Main(T reference) { this.reference = reference; }
+    T current() { return reference; }
+    boolean after(T value) {
+        int result = value.compareTo(current());
+        return result > 0;
+    }
+    public static void main(String[] args) {
+        var today = LocalDate.of(2025, 1, 1);
+        System.out.println(new Main<>(today).after(today.plusDays(1)));
+    }
+}"#;
+    assert_eq!(compare_program("lexical-compare-result", source), b"true\n");
+}
