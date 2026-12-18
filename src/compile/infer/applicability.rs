@@ -3737,6 +3737,25 @@ pub(super) fn arguments_applicable<'e>(
             }
         }
     }
+    // In pick(call(low(x), lambda)) the target only constrains V
+    // in V <: U <: T. A lifted Y <: X can flow to T without fixing
+    // it to the type of x. Check the full bounds with a wider T before
+    // discarding the overload, independent of declaration order.
+    if reduced && resolve && own == 0
+        && let [Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.as_slice(), [Expr::Call(..), callback] if implicit_lambda(callback))
+        && let Some(r) = nested_result
+        && let Some(mid) = solver.declared_parent(r)
+        && let Some(t) = solver.declared_parent(mid)
+        && matches!(params, [target] if target.reference() && !is_object(target))
+        && solver.vars[t].lower.iter().filter_map(ivar).any(|y| {
+            y != mid && y != r && solver.declared_parent(y).is_some()
+                && solver.vars[y].lower.is_empty() && solver.vars[y].eq.is_empty()
+        })
+    {
+        return Some(solver.clone().solution().is_some()
+            || solver.add_eq(t, object()).is_ok() && solver.solution().is_some());
+    }
     // When V is declared before both U and T, the proper target for V
     // may still widen T. Keep that order for a linked callback before
     // rejecting the more specific overload on the first argument alone.
@@ -6908,6 +6927,20 @@ pub(in crate::compile) fn linked_callback_target(
     args: &[Expr],
     target: &Type,
 ) -> Option<std::result::Result<Type, ForwardConflict>> {
+    // In call(low(x), f), the standalone type of low(x) can make
+    // every input of f look like the target of call. Infer the two
+    // invocations together before committing to that narrower type.
+    if let [first @ Expr::Call(..), callback] = args
+        && method.flags & VARARGS == 0
+        && implicit_lambda(callback)
+        && dependent_factory_result(ctx, first, false)
+        && !ctx.has_nested_callback(first)
+        && let Expr::Lambda(lambda) = callback
+        && !specificity::lambda_results(lambda).iter().any(|r| ctx.has_nested_callback(r))
+        && let Some(formal) = joint_argument_target(ctx, method, receiver, args, target, 1, false)
+    {
+        return Some(Ok(formal));
+    }
     linked_target(ctx, method, receiver, args, target, false)
 }
 

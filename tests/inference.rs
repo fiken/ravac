@@ -7731,17 +7731,23 @@ class Main {
         System.out.println(f.apply(null, null));
         return null;
     }
+    static <V extends U,U extends T,T> V outer(T t, BiFunction<V,T,T> f) { return null; }
+    static <T,U extends T,V extends U> V middle(T t, BiFunction<V,T,U> f) { return null; }
     static String pick(Object x) { return "object"; }
     static String pick(String x) { return "string"; }
     public static void main(String[] args) {
         boolean flag = args.length != 0;
         System.out.println(pick(call(low(1), (x,y) -> flag ? x : id(1))));
         System.out.println(pick(call(id(1), (x,y) -> flag ? x : id(1))));
+        System.out.println(pick(call(low(""), (x,y) -> flag ? x : id(1))));
+        System.out.println(pick(outer(low(1), (x,y) -> x.toString())));
+        System.out.println(pick(middle(low(1), (x,y) -> y)));
+        System.out.println(pick(middle(null, (x,y) -> y)));
         String fixed = call(low(1), (x,y) -> flag ? x : id(1));
     }
 }"#,
     );
-    assert_eq!(output, b"1\nstring\n1\nobject\n1\n");
+    assert_eq!(output, b"1\nstring\n1\nobject\n1\nstring\nstring\nstring\nstring\n1\n");
 }
 
 #[test]

@@ -1945,6 +1945,16 @@ impl<'e> Solver<'_, '_, 'e> {
         if set.iter().all(|&a| self.vars[a].eq.iter().any(proper)) {
             return Some(());
         }
+        // When the descriptor takes V and T with V extends U extends T,
+        // U still participates in the cycle. Resolve U before V just as
+        // for (V, U), so V's target does not also become U's lower bound.
+        if let [v, t] = *wanted
+            && let Some(u) = self.declared_parent(v)
+            && self.declared_parent(u) == Some(t)
+            && let Some(i) = set.iter().position(|&a| a == u)
+        {
+            set[..=i].rotate_right(1);
+        }
         // For a callback from V to U with V extends U extends T, a
         // concrete class supplies a lower bound for T. Resolve U before V so
         // the caller's target for V does not also narrow the callback
