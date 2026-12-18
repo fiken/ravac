@@ -4253,6 +4253,18 @@ impl BranchScopes {
         }
     }
 
+    /// Gives the callbacks deferred while lifting `expr` the scope of `expr`.
+    pub(super) fn adopt(&self, expr: &Expr, deferred: &mut [Deferred<'_>]) {
+        if matches!(self, Self::Arms(_)) {
+            self.inherit(expr, deferred);
+            for arg in deferred {
+                if matches!(arg.scopes, Self::Outer) {
+                    arg.scopes = self.clone();
+                }
+            }
+        }
+    }
+
     pub(in crate::compile) fn with_scope<T>(
         &self,
         ctx: &Context<'_, '_>,
