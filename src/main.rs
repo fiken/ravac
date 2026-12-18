@@ -86,8 +86,7 @@ impl KnownSources {
 }
 
 fn parallel_reads(count: usize) -> bool {
-    let workers = thread::available_parallelism().map_or(1, |n| n.get());
-    count >= 64 && count.div_ceil(workers).max(32) < count
+    count >= 64 && parallel::available() > 1
 }
 
 fn map_source_files<T: Send>(
@@ -99,7 +98,7 @@ fn map_source_files<T: Send>(
         return collect(0, count);
     }
     // Threads take small batches from a shared counter so faster cores take more work.
-    let workers = thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = parallel::available();
     let chunk = (count / (workers * 8)).clamp(8, 64);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || {

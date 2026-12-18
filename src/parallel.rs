@@ -74,6 +74,13 @@ impl<T> std::ops::Deref for Inherited<T> {
     }
 }
 
+/// Use the same CPU budget for all stages of a compilation. On Linux
+/// querying it may walk the cgroup hierarchy and read several files.
+pub fn available() -> usize {
+    static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *WORKERS.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
+}
+
 /// Forking is uneconomical below this source file count.
 const MIN_FILES: usize = 32;
 /// Small builds use one child per this many files.
@@ -90,10 +97,7 @@ pub fn jobs(files: usize) -> usize {
     match crate::options::env().jobs {
         Some(n) if n > 0 => n.min(64),
         _ if files < MIN_FILES => 1,
-        _ => std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(MAX_AUTO_JOBS)
-            .min(files / FILES_PER_JOB),
+        _ => available().min(MAX_AUTO_JOBS).min(files / FILES_PER_JOB),
     }
 }
 

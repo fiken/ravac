@@ -378,10 +378,7 @@ pub fn write_keyed(
             }
         }
     };
-    let writers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_WRITERS)
-        .min(files.len() / PARALLEL_FILES);
+    let writers = crate::parallel::available().min(MAX_WRITERS).min(files.len() / PARALLEL_FILES);
     if writers < 2 {
         return work().map_or(Ok(()), Err);
     }

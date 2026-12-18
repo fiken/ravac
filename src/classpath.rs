@@ -439,9 +439,7 @@ const OPENERS: usize = 6;
 
 /// Distributes jobs among threads, heaviest first.
 fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(limit);
+    let workers = crate::parallel::available().min(limit);
     jobs.sort_by_key(|job| std::cmp::Reverse(weight(job)));
     let mut buckets: Vec<(usize, Vec<T>)> =
         (0..workers.min(jobs.len())).map(|_| (0, vec![])).collect();
@@ -1363,7 +1361,7 @@ impl Libraries {
                 None => Loaded::Bytes(bytes),
             }
         };
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = crate::parallel::available();
         // Additional threads opening files in the same directory tree queue in the kernel.
         let finders = if directories > 0 {
             workers.min(6)
