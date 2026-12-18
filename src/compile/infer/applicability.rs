@@ -3025,7 +3025,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
-    // For V <: U <: T, an implicit callback taking U and V contributes
+    // For V <: U <: T, an implicit binary callback contributes
     // no bounds during applicability. Check the recursive input against
     // the candidate's upper bound before attributing the lambda.
     // Declaring V before U still permits an intersection with an
@@ -3042,16 +3042,6 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && inputs.len() == 2
     {
         let unbounded = solver.vars[t].upper.iter().all(is_object);
-        // With (U, U) -> U, forwarding an input adds no bound on V.
-        // Resolve U with the recursive factory before checking a
-        // narrower overload target for V.
-        if mid < r && unbounded && ivar(&output) == Some(mid)
-            && inputs.iter().all(|p| p == &output)
-            && recursive_factory(ctx, &args[0]).is_some()
-            && forwarded_callback(ctx, lambda, &lambda.params)
-        {
-            return true;
-        }
         if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
             && unbounded && plain_interface_target(ctx, name) && forwarded_callback(ctx, lambda, &lambda.params)
         {
@@ -3066,6 +3056,17 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             }),
             _ => false,
         };
+        // Forwarding U to U adds no bound on V. If V is resolved
+        // first against a class or array, a callback may also forward
+        // V to U. Check the recursive bounds before choosing the overload.
+        if unbounded && ivar(&output) == Some(mid)
+            && (mid < r && inputs.iter().all(|p| p == &output)
+                || r < mid && class_target && inputs.iter().all(|p| p == &output || p == &sig.result))
+            && recursive_factory(ctx, &args[0]).is_some()
+            && forwarded_callback(ctx, lambda, &lambda.params)
+        {
+            return true;
+        }
         if (mid < r || class_target) && inputs.iter().any(|p| ivar(p) == Some(mid))
             && let Some(i) = inputs.iter().position(|p| p == &sig.result)
         {

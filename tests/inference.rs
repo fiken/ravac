@@ -16216,3 +16216,25 @@ class Main {
         b"object\nobject\n"
     );
 }
+
+#[test]
+fn reversed_callback_chain_checks_class_and_array_targets_before_selection() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<V,U,U> f) { f.apply(null, null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Object[] x) { return "array"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> y)));
+        System.out.println(pick(call(value(), (x,y) -> x)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("reversed-callback-class-array", source),
+        b"object\nobject\n"
+    );
+}
