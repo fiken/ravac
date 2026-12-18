@@ -7031,12 +7031,15 @@ pub(in crate::compile) fn linked_callback_target(
     // In call(low(x), f), the standalone type of low(x) can make
     // every input of f look like the target of call. Infer the two
     // invocations together before committing to that narrower type.
-    if let [first @ Expr::Call(..), callback] = args
+    // A factory with a proper upper bound can likewise narrow both
+    // inputs of a binary callback before its return target is known.
+    if let [first @ Expr::Call(..), callback @ Expr::Lambda(lambda)] = args
         && method.flags & VARARGS == 0
         && implicit_lambda(callback)
-        && dependent_factory_result(ctx, first, false)
+        && (dependent_factory_result(ctx, first, false)
+            || lambda.params.len() == 2
+                && single_variable_factory(ctx, first).is_some_and(|f| f.vars[0].upper.iter().all(proper)))
         && !ctx.has_nested_callback(first)
-        && let Expr::Lambda(lambda) = callback
         && !specificity::lambda_results(lambda).iter().any(|r| ctx.has_nested_callback(r))
         && let Some(formal) = joint_argument_target(ctx, method, receiver, args, target, 1, false)
     {

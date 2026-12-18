@@ -16015,3 +16015,28 @@ class Main {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn binary_callback_uses_the_invocation_target_with_a_bounded_factory() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T, U extends T, V extends U> V call(T t, BiFunction<U,V,V> f) {
+        return f.apply(null, null);
+    }
+    static String pick(Object o) { return "object"; }
+    static String pick(CharSequence s) { return "sequence " + s; }
+    public static void main(String[] args) {
+        boolean flag = args.length > 0;
+        System.out.println(pick(call(value(), (x,y) -> flag ? null : id("s"))));
+        java.io.Serializable item = call(value(), (x,y) -> id("text"));
+        System.out.println(item);
+    }
+}"#;
+    assert_eq!(
+        compare_program("binary-callback-bounded-factory", source),
+        b"sequence s\ntext\n"
+    );
+}
