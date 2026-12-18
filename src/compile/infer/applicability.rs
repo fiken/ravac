@@ -3043,9 +3043,11 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     {
         let unbounded = solver.vars[t].upper.iter().all(is_object);
         if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
-            && unbounded && plain_interface_target(ctx, name) && forwarded_callback(ctx, lambda, &lambda.params)
+            && unbounded && plain_interface_target(ctx, name)
+            && (output == *first || forwarded_callback(ctx, lambda, &lambda.params))
         {
-            // A forwarded result or null adds no independent bound.
+            // A result flowing into T can widen the common input without
+            // narrowing V. Forwarding an input or null adds no new bound.
             // Leave the interface intersection to invocation typing.
             return false;
         }
@@ -7222,13 +7224,13 @@ fn linked_target(
         return None;
     }
     // When V precedes U, an interface can constrain V without
-    // constraining T. Keep the common input wide for a callback that
-    // forwards a parameter, instead of fixing T to the fresh factory X.
+    // constraining T. Keep the common input wide when the callback
+    // returns T, or forwards a parameter to V. Fixing T to the fresh
+    // factory X can incorrectly reject even a nested callback.
     if !numeric && !ctx.generic_overload && method.flags & VARARGS == 0
         && args.len() == 2 && lambda.params.len() == 2 && lambda.explicit_types.is_empty()
         && let Type::Object(name) = target
         && plain_interface_target(ctx, name) && recursive_factory(ctx, first_arg).is_some()
-        && forwarded_callback(ctx, lambda, &lambda.params)
     {
         let mut solver = Solver::new(ctx.classes);
         let sig = solver.method_type(method.owner, receiver, method)?;
@@ -7238,8 +7240,9 @@ fn linked_target(
             && let Some(u) = solver.declared_parent(v) && v < u
             && let Some(t) = solver.declared_parent(u)
             && ivar(first) == Some(t) && solver.vars[t].upper.iter().all(is_object)
-            && (output == *first || output == sig.result)
-            && inputs.contains(first) && inputs.iter().all(|p| p == first || ivar(p) == Some(u))
+            && (output == *first || output == sig.result && inputs.contains(first)
+                && forwarded_callback(ctx, lambda, &lambda.params))
+            && inputs.iter().all(|p| p == first || ivar(p) == Some(u))
         {
             let mut values = vec![Some(object()); 3];
             values[v] = Some(target.clone());

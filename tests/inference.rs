@@ -16238,3 +16238,43 @@ class Main {
         b"object\nobject\n"
     );
 }
+
+#[test]
+fn independent_callback_results_can_widen_the_common_input() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<T,U,T> f) { return null; }
+    static <X> X id(X x) { return x; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> new Object())));
+        System.out.println(choose(call(value(), (x,y) -> id(1))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("independent-callback-result", source),
+        b"sequence\nsequence\n"
+    );
+}
+
+#[test]
+fn nested_callback_results_do_not_fix_the_common_input_to_the_factory_type() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X> & Runnable> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<T,T,T> f) { return null; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> call(value(), (a,b) -> b))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("nested-callback-common-input", source),
+        b"sequence\n"
+    );
+}
