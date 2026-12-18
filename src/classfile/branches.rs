@@ -281,6 +281,7 @@ impl BlankLocals {
         reachable: &[bool],
         offsets: &[usize],
         frames: &mut std::collections::BTreeMap<usize, super::Frame>,
+        metadata: bool,
     ) -> LocalRanges {
         let mut result = HashMap::default();
         if self.scopes.is_empty() {
@@ -297,7 +298,6 @@ impl BlankLocals {
                 .filter(|&&(pc, s)| s == slot && reachable[pc])
                 .map(|&(pc, _)| pc)
                 .collect();
-            let spans: &mut Vec<(usize, usize)> = result.entry((start, end, slot)).or_default();
             // A local is visible only where every incoming path has assigned it.
             let in_scope = &flow.ops[flow.index[start]..flow.index[end]];
             let roots = in_scope.iter().map(|op| op.pc).filter(|&pc| {
@@ -317,6 +317,12 @@ impl BlankLocals {
                     }
                 }
             }
+            // Frame marks are needed even without a local variable table or
+            // type annotations. Only those attributes use the live ranges.
+            if !metadata {
+                continue;
+            }
+            let spans: &mut Vec<(usize, usize)> = result.entry((start, end, slot)).or_default();
             for op in in_scope {
                 let (from, to) = (offsets[op.pc], offsets[op.end]);
                 if from == to || unassigned[op.pc - start] {
@@ -737,9 +743,9 @@ impl Code {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
         }
-        let ranges = self
-            .blanks
-            .ranges(&flow, &reachable, &offsets, &mut self.frames);
+        let metadata = self.debug.has_local_ranges()
+            || self.type_annotations.iter().any(|batch| !batch.is_empty());
+        let ranges = self.blanks.ranges(&flow, &reachable, &offsets, &mut self.frames, metadata);
         let mut handler_indices = vec![];
         let mut next_handler = 0u16;
         self.handlers.retain_mut(|h| {

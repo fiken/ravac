@@ -216,6 +216,10 @@ impl Code {
 }
 
 impl DebugTables {
+    pub(super) fn has_local_ranges(&self) -> bool {
+        !self.locals.is_empty()
+    }
+
     pub(super) fn has_line_after(&self, pc: usize) -> bool {
         self.lines.iter().any(|&(at, _)| at > pc)
     }
