@@ -13064,6 +13064,23 @@ class Main {
 }
 
 #[test]
+fn bounded_factory_does_not_fix_the_supertype_of_a_dependent_result() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Number> X number() { return null; }
+    static <V extends U,T,U extends T> V one(T t) { return null; }
+    static <T,U extends T,V extends U> V pair(T t, T other) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        System.out.println(pick(one(number())));
+        System.out.println(pick(pair(number(), 1)));
+    }
+}"#;
+    assert_eq!(compare_program("bounded-factory-overload", source), b"string\nobject\n");
+}
+
+#[test]
 fn recursive_input_constrains_an_overload_even_without_a_lambda() {
     let source = r#"package demo;
 import java.util.function.Function;

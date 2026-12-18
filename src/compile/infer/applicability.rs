@@ -3759,20 +3759,30 @@ pub(super) fn arguments_applicable<'e>(
             }
         }
     }
-    // In pick(call(low(x), lambda)) the target only constrains V
-    // in V <: U <: T. A lifted Y <: X can flow to T without fixing
-    // it to the type of x. Check the full bounds with a wider T before
+    // In pick(call(factory(), ...)) the target only constrains V
+    // in V <: U <: T. A lifted Y can flow to T without fixing T to
+    // its upper bound. Check all bounds with a wider T before
     // discarding the overload, independent of declaration order.
     if reduced && resolve && own == 0
-        && let [Expr::Call(_, _, inner, None, _)] = args
-        && matches!(inner.as_slice(), [Expr::Call(..), callback] if implicit_lambda(callback))
+        && let [call @ Expr::Call(_, _, inner, None, _)] = args
+        && matches!(inner.first(), Some(Expr::Call(..)))
         && let Some(r) = nested_result
         && let Some(mid) = solver.declared_parent(r)
         && let Some(t) = solver.declared_parent(mid)
         && matches!(params, [target] if target.reference() && !is_object(target))
         && solver.vars[t].lower.iter().filter_map(ivar).any(|y| {
-            y != mid && y != r && solver.declared_parent(y).is_some()
-                && solver.vars[y].lower.is_empty() && solver.vars[y].eq.is_empty()
+            let lifted = &solver.vars[y];
+            if y == mid || y == r || !lifted.lower.is_empty() || !lifted.eq.is_empty() {
+                return false;
+            }
+            if matches!(inner.as_slice(), [_, callback] if implicit_lambda(callback)) {
+                solver.declared_parent(y).is_some()
+            } else {
+                let declared = || lifted.upper.iter().take(lifted.declared_upper_count);
+                !solver.vars[t].lower.iter().chain(&solver.vars[t].eq).any(proper)
+                    && declared().all(proper) && declared().any(|b| !is_object(b))
+                    && !ctx.has_nested_callback(call)
+            }
         })
     {
         return Some(solver.clone().solution().is_some()
