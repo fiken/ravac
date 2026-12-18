@@ -2772,3 +2772,45 @@ fn a_nested_subclass_bridges_a_concrete_grandparent_method() {
     "#;
     assert!(compare_program("grandparent-bridge", src).ends_with(b"true\nbase\n"));
 }
+
+#[test]
+fn inherited_static_names_in_nested_classes_survive_library_updates() {
+    let w = Workspace::new("nested-static-owner");
+    let lib = w.0.join("Api.java");
+    let client = w.0.join("Main.java");
+    fs::write(&client, r#"package demo;
+class Main extends lib.Api.Child {
+    static class Inner {
+        static String read() {
+            return name() + value++ + ":" + Main.name() + Main.value;
+        }
+    }
+    public static void main(String[] args) { System.out.println(Inner.read()); }
+}"#).unwrap();
+    for (label, mut compiler) in [
+        ("reference", jdk("javac")),
+        ("ours", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+    ] {
+        let out = w.0.join(label);
+        fs::create_dir(&out).unwrap();
+        for version in [1, 2] {
+            let members = if version == 1 { "" } else {
+                r#"public static int value = 9; public static String name() { return "child"; }"#
+            };
+            fs::write(&lib, format!(r#"package lib;
+public class Api {{
+    public static class Base {{
+        public static int value = 1;
+        public static String name() {{ return "base"; }}
+    }}
+    public static class Child extends Base {{ {members} }}
+}}"#)).unwrap();
+            success(jdk("javac").arg("-d").arg(&out).arg(&lib));
+            if version == 1 {
+                success(compiler.arg("-cp").arg(&out).arg("-d").arg(&out).arg(&client));
+                assert_eq!(execute(&out).stdout, b"base1:base2\n");
+            }
+        }
+        assert_eq!(execute(&out).stdout, b"base1:child9\n");
+    }
+}

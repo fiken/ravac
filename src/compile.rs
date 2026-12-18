@@ -3836,6 +3836,22 @@ impl<'a, 'p> Context<'a, 'p> {
             kind: BodyError::NotEnclosingClass(class.name.clone()),
         })
     }
+    // For a simple static name found in an enclosing class, javac
+    // references the declaration directly. A later version of an
+    // intermediate superclass may hide the member. Keep the accessible
+    // qualifier when the declaring class cannot be referenced directly.
+    fn lexical_binary_owner<'b>(
+        &self, scope: &'b Class, declaring: &'b Class, flags: u16,
+    ) -> Result<&'b Class> {
+        if flags & (STATIC | PROTECTED) == STATIC
+            && scope.name != self.class.name && scope.name != declaring.name
+            && self.type_accessible(declaring)?
+        {
+            return Ok(declaring);
+        }
+        Ok(scope)
+    }
+
     fn selected_field(
         &mut self,
         receiver: Option<&Expr>,
@@ -3893,8 +3909,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(Member::CapturedConstant(value, field));
             }
             let checkpoint = self.pool.checkpoint();
+            let qualifier = self.lexical_binary_owner(scoped.receiver, owner, field.flags)?;
             let (reference, address_type) =
-                self.field_reference(owner, scoped.receiver, field, offset)?;
+                self.field_reference(owner, qualifier, field, offset)?;
             self.drop_constant_reference(reference, field, usage, checkpoint, Some(owner));
             let mut capture = scoped.capture;
             if field.flags & STATIC == 0 {
@@ -6307,7 +6324,11 @@ impl<'a, 'p> Context<'a, 'p> {
         call.stack_arguments(std::mem::take(&mut saved.code), below);
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last.into()))?;
         self.truncate_locals(scope);
-        let binary_owner = method.binary_owner();
+        let binary_owner = if receiver.is_none() && !method.imported {
+            self.lexical_binary_owner(method.binary_owner(), method.owner, method.flags)?
+        } else {
+            method.binary_owner()
+        };
         let interface = binary_owner.flags & INTERFACE != 0;
         let bridge = if let Some(target) = super_target
             && target.bridged(self.class)
