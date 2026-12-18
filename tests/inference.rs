@@ -16040,3 +16040,25 @@ class Main {
         b"sequence s\ntext\n"
     );
 }
+
+#[test]
+fn reversed_callback_chain_distinguishes_class_and_interface_targets() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(choose(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("reversed-callback-class-target", source),
+        b"object\nsequence\n"
+    );
+}

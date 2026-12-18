@@ -3020,8 +3020,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // For V <: U <: T, an implicit (U, V) -> V callback contributes
     // no bounds during applicability. Check the recursive input against
     // the candidate's upper bound before attributing the lambda.
-    // javac does this when U precedes V in the declaration, even if
-    // U refers forward to T. Declaring V first can change the overload.
+    // Declaring V before U still permits an intersection with an
+    // interface target, but a class or array target constrains V early.
     if matches!(mode, ChainSite::Ordinary | ChainSite::Argument(_))
         && solver.vars.len() == 3 && lambda.params.len() == 2 && lambda.explicit_types.is_empty()
         && let [Expr::Call(_, _, a, None, _), _] = args.as_slice()
@@ -3031,7 +3031,13 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let Some(t) = solver.declared_parent(mid)
         && ivar(first) == Some(t)
         && let Ok((_, inputs, output)) = ctx.functional_signature(callback)
-        && mid < r
+        && (mid < r || match mode {
+            ChainSite::Argument(Type::Array(..)) => true,
+            ChainSite::Argument(ty) => ty.declared_name().is_some_and(|name| {
+                ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
+            }),
+            _ => false,
+        })
         && output == sig.result && inputs.len() == 2
         && inputs.iter().any(|p| ivar(p) == Some(mid))
         && let Some(i) = inputs.iter().position(|p| p == &output)
