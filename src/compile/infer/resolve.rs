@@ -2154,7 +2154,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             at += 1;
         }
-        let mut dependent = false;
         let mut narrower = false;
         for lower in &result.lower {
             let Some(mut y) = ivar(lower) else { return false };
@@ -2162,7 +2161,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 at += 1;
                 continue;
             }
-            dependent = true;
             let input = loop {
                 let output = &self.vars[y];
                 if y < at || !output.direct_dependent_result || !output.lower.is_empty() || !output.eq.is_empty() {
@@ -2180,7 +2178,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             narrower = true;
             if !self.narrow_callback_input(r, input, target) { return false; }
         }
-        dependent && at == self.vars.len() && (!narrower || self.clone().solution().is_none())
+        at == self.vars.len() && (!narrower || self.clone().solution().is_none())
     }
 
     // A second branch returning <V extends F<? super V>> V can stay
