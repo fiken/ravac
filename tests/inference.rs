@@ -16086,6 +16086,28 @@ class Main {
 }
 
 #[test]
+fn implicit_callback_branches_can_contribute_separate_dependent_results() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends Comparable<R>> R call(T v, Function<T,R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    static String choose(boolean flag) {
+        return pick(call(null, x -> { if (flag) return low(x); return low(x); }));
+    }
+    public static void main(String[] args) {
+        System.out.println(choose(false));
+        System.out.println(pick(call(null, x -> args.length == 0 ? low(x) : low(1))));
+    }
+}"#;
+    assert_eq!(compare_program("dependent-callback-branches", source), b"specific\nspecific\n");
+}
+
+#[test]
 fn recursive_callback_results_preserve_independent_concrete_inputs() {
     let source = r#"package demo;
 import java.util.function.Function;
