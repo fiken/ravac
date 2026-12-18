@@ -448,3 +448,56 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn constant_field_captures_follow_lowered_control_flow() {
+    compare_program(
+        "lambda-constant-receiver",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+class Parent { final String inherited = "base"; }
+public class Main extends Parent {
+    interface S extends Supplier<String>, Serializable {}
+    final String text = "here";
+    static final boolean NEVER = false;
+    final boolean always = true;
+
+    class Inner { S fromOuter() { return () -> text; } }
+
+    void run(String arg) throws IOException {
+        S[] tests = {
+            () -> text,
+            () -> inherited + arg,
+            new Inner().fromOuter(),
+            () -> false ? text : arg,
+            () -> { final boolean flag = false; return flag ? text : arg; },
+            () -> { if (Main.NEVER) return inherited; return arg; },
+            () -> { assert always : text; return arg; },
+            () -> { assert ("x" != null) && always : text; return arg; },
+            () -> Boolean.toString((always ? true : arg.isEmpty()) || always),
+            () -> { assert !always; return arg; },
+            () -> Boolean.toString(always && arg.isEmpty()),
+            () -> Boolean.toString(!always || arg.isEmpty()),
+            () -> { if (text == "other") return text; return arg; },
+            () -> { boolean flag = false; return flag ? text : arg; }
+        };
+        for (S fn : tests) {
+            System.out.println(fn.get());
+            try (var out = new ObjectOutputStream(new ByteArrayOutputStream())) {
+                out.writeObject(fn);
+                System.out.println("ok");
+            } catch (NotSerializableException e) {
+                System.out.println(e.getMessage());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        new Main().run("arg");
+    }
+}
+"#,
+    );
+}

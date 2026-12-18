@@ -1,4 +1,5 @@
 use super::*;
+use crate::constant::Constant;
 
 /// Write only on change because forked children inherit the class.
 pub(super) fn set_has_outer(cell: &std::cell::Cell<bool>, value: bool) {
@@ -556,6 +557,22 @@ pub(super) fn lambda_reads<'a>(
     Ok(free.used.into_keys().collect())
 }
 
+/// Whether a simple name still reads a constant field on the current receiver
+/// after Lower. Ordinary fields also need a receiver to attribute discarded code.
+pub(super) fn lambda_reads_constant_field<'a>(
+    context: &Context<'a, '_>,
+    lambda: &Lambda,
+    fields: Vec<&str>,
+) -> Result<bool> {
+    let names = fields.into_iter().map(|n| (n, "")).collect();
+    let mut free = FreeNames::new(context.classes, context.class, &names);
+    free.in_lambda = true;
+    let constant = |e: &Expr| context.constant_without_lint(e).ok().flatten();
+    free.field_constant = Some(&constant);
+    free.lambda(lambda)?;
+    Ok(!free.used.is_empty())
+}
+
 /// The names that a lambda in `class` declares, also in the classes in its body.
 pub(super) fn lambda_declares<'a>(
     classes: &'a Classes<'a>,
@@ -599,13 +616,14 @@ struct FreeNames<'a, 'v> {
     root: &'a Class,
     /// Names of local variables in scope, with the classes whose methods declare them.
     visible: &'v HashMap<&'v str, &'v str>,
-    hidden: Vec<String>,
+    hidden: Vec<(String, Option<Constant>)>,
     /// The classes around the current position, whose fields hide variables.
     scopes: Vec<&'a Class>,
     declared: Option<HashSet<String>>,
     used: FreeVariables,
     reached: indexmap::IndexSet<String>,
     in_lambda: bool,
+    field_constant: Option<&'v dyn Fn(&Expr) -> Option<crate::constant::Constant>>,
 }
 
 impl<'a, 'v> FreeNames<'a, 'v> {
@@ -624,8 +642,54 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             used: Default::default(),
             reached: Default::default(),
             in_lambda: false,
+            field_constant: None,
         }
     }
+    // The enclosing method's constants are visible only until shadowed by a
+    // declaration in the lambda. Lower removes untaken branches before capture.
+    fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
+        let Some(field) = self.field_constant else {
+            return Ok(None);
+        };
+        crate::constant::evaluate(expr, &|e| {
+            if let Expr::Name(n, _) = e
+                && let Some((_, value)) = self.hidden.iter().rev().find(|(name, _)| name == n)
+            {
+                return Ok(value.clone());
+            }
+            Ok(if self.scopes.is_empty() {
+                field(e)
+            } else {
+                None
+            })
+        })
+    }
+
+    fn condition(&self, expr: &Expr, fold_null: bool) -> Option<bool> {
+        self.field_constant?;
+        // Lower translates the children first. A conditional or a short circuit
+        // can select a constant operand even when the original type is not constant.
+        match expr {
+            Expr::Conditional(test, yes, no, _) => {
+                let operand = if self.condition(test, true)? { yes } else { no };
+                return self.condition(operand, fold_null);
+            }
+            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+                let left = self.condition(a, true)?;
+                if left == matches!(expr, Expr::Or(..)) {
+                    return if fold_null { Some(left) } else { self.condition(a, false) };
+                }
+                return self.condition(b, fold_null);
+            }
+            _ => (),
+        }
+        Context::fold_boolean_with(expr, fold_null, &|e| self.constant(e), &|e| {
+            Ok(matches!(e, Expr::String(_)))
+        })
+        .ok()
+        .flatten()
+    }
+
     fn name(&mut self, n: &str) -> Result<()> {
         let Some(&class) = self.visible.get(n) else {
             return Ok(());
@@ -634,7 +698,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             "" => n.to_owned(),
             _ => format!("{n}@{class}"),
         };
-        if self.used.contains_key(&variable) || self.hidden.iter().any(|h| h == n) {
+        if self.used.contains_key(&variable) || self.hidden.iter().any(|(h, _)| h == n) {
             return Ok(());
         }
         for scope in &self.scopes {
@@ -649,7 +713,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         if let Some(declared) = &mut self.declared {
             declared.insert(name.to_owned());
         }
-        self.hidden.push(name.to_owned());
+        self.hidden.push((name.to_owned(), None));
     }
     fn constructor(&mut self, name: &str) -> Result<()> {
         // `Lambda::names` has the classes a lambda creates.
@@ -775,13 +839,27 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             match &s.kind {
                 Stmt::LocalClass(n) => self.class(self.classes.get(n)?)?,
                 Stmt::Local(l, v) => {
+                    let slot = self.hidden.len();
                     self.hide(&l.name);
                     if let Some(v) = v {
+                        if self.field_constant.is_some()
+                            && l.readonly
+                            && let Ok(Some(value)) = self.constant(&v.expr)
+                        {
+                            let ty = l.ty.clone().unwrap_or_else(|| value.ty());
+                            if let Some(literal) = value.into_field(&ty) {
+                                self.hidden[slot].1 = Some(Constant::from_field(&literal, &ty));
+                            }
+                        }
                         self.expr(&v.expr)?;
                     }
                 }
                 Stmt::Assert(e, v) => {
-                    self.expr(e)?;
+                    match self.condition(e, false) {
+                        Some(true) => continue,
+                        Some(false) => (),
+                        None => self.expr(e)?,
+                    }
                     if let Some(v) = v {
                         self.expr(v)?;
                     }
@@ -837,6 +915,10 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     }
                 }
                 Stmt::If(e, a, b, _) => {
+                    if let Some(taken) = self.condition(e, true) {
+                        self.block(if taken { a } else { b })?;
+                        continue;
+                    }
                     self.expr(e)?;
                     let scope = self.hidden.len();
                     self.hide_patterns(e, true);
@@ -897,7 +979,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         expr.collect_bindings(outcome, true, &mut bindings);
         for local in bindings {
             if self.visible.contains_key(local.name.as_str()) {
-                self.hidden.push(local.name.clone());
+                self.hidden.push((local.name.clone(), None));
             }
         }
     }
@@ -959,7 +1041,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     };
                     for local in locals {
                         if let Stmt::Local(l, _) = &local.kind {
-                            self.hidden.push(l.name.clone());
+                            self.hidden.push((l.name.clone(), None));
                         }
                     }
                 }
@@ -1033,6 +1115,10 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 }
             }
             Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+                // Lower keeps just the operand that determines the result.
+                if let Some(left) = self.condition(a, true) {
+                    return self.expr(if left == matches!(e, Expr::Or(..)) { a } else { b });
+                }
                 self.expr(a)?;
                 let scope = self.hidden.len();
                 self.hide_patterns(a, matches!(e, Expr::And(..)));
@@ -1057,6 +1143,9 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 self.expr(&b.expr)?;
             }
             Expr::Conditional(a, b, c, _) => {
+                if let Some(taken) = self.condition(a, true) {
+                    return self.expr(if taken { b } else { c });
+                }
                 self.expr(a)?;
                 let scope = self.hidden.len();
                 self.hide_patterns(a, true);

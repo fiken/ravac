@@ -1274,6 +1274,7 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         let mut fields = Vec::new();
+        let mut constants = Vec::new();
         for name in lambda.names.keys() {
             if let Some(class) = name.strip_prefix("<new>") {
                 let class = match self.classes.find(class)? {
@@ -1302,22 +1303,27 @@ impl<'a> Context<'a, '_> {
             }
             if !lambda.params.contains(name)
                 && self.slot(name).is_none()
-                && self
-                    .lexical_field(name)?
-                    .is_some_and(|f| {
-                        f.capture.is_none()
-                            && f.field.flags & STATIC == 0
-                            // javac 25 captures after `Lower` folds constant fields.
-                            && (self.classes.compiler_level < 24 || f.field.constant.get().is_none())
-                    })
+                && let Some(f) = self.lexical_field(name)?
+                && f.capture.is_none()
+                && f.field.flags & STATIC == 0
             {
-                fields.push(name.as_str());
+                if self.classes.compiler_level < 24 || f.field.constant.get().is_none() {
+                    fields.push(name.as_str());
+                } else if f.receiver.name == self.class.name {
+                    // Lower substitutes simple constant names reached through an enclosing
+                    // instance. A field on this receiver still counts, even when inherited.
+                    constants.push(name.as_str());
+                }
             }
         }
-        // A local declaration or a parameter of a nested lambda can hide the field.
-        Ok(!fields.is_empty()
+        if !fields.is_empty()
             && !local_classes::lambda_reads(self.classes, self.class, lambda, fields.into_iter())?
-                .is_empty())
+                .is_empty()
+        {
+            return Ok(true);
+        }
+        Ok(!constants.is_empty()
+            && local_classes::lambda_reads_constant_field(self, lambda, constants)?)
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower

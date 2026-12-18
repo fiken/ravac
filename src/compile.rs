@@ -9956,15 +9956,30 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Lower.visitAssert checks the translated expression's constant type. Unlike
     /// an if, it does not apply Lower.expValue to null comparisons.
     fn folded_boolean(&mut self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
-        if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
+        Self::fold_boolean_with(condition, fold_null, &|e| self.constant(e), &|e| {
+            self.lowered_literal(e)
+        })
+    }
+
+    fn fold_boolean_with(
+        condition: &Expr,
+        fold_null: bool,
+        constant: &impl Fn(&Expr) -> Result<Option<crate::constant::Constant>>,
+        literal: &impl Fn(&Expr) -> Result<bool>,
+    ) -> Result<Option<bool>> {
+        if let Some(crate::constant::Constant::Bool(value)) = constant(condition)? {
             return Ok(Some(value));
         }
         if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
             let and = matches!(condition, Expr::And(..));
-            return Ok(match self.folded_boolean(a, fold_null)? {
-                Some(value) if value == and => self.folded_boolean(b, fold_null)?,
-                decided => decided,
-            });
+            return Ok(
+                match Self::fold_boolean_with(a, fold_null, constant, literal)? {
+                    Some(value) if value == and => {
+                        Self::fold_boolean_with(b, fold_null, constant, literal)?
+                    }
+                    decided => decided,
+                },
+            );
         }
         if !fold_null {
             return Ok(None);
@@ -9983,8 +9998,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(match (null_typed(a), null_typed(b)) {
             (true, true) => Some(eq),
-            (true, false) if self.lowered_literal(b)? => Some(!eq),
-            (false, true) if self.lowered_literal(a)? => Some(!eq),
+            (true, false) if literal(b)? => Some(!eq),
+            (false, true) if literal(a)? => Some(!eq),
             _ => None,
         })
     }
