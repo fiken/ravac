@@ -86,6 +86,7 @@ impl Parser<'_> {
             self.duplicate_field(offset, &name, class);
         }
         let owner = class.name.as_str();
+        let mut before_deferred = None;
         let args = if self.peek() == "(" {
             let site = if self.words[self.pos + 1].1 == ")" {
                 offset
@@ -99,10 +100,12 @@ impl Parser<'_> {
                 outer_lambdas: self.lambda_names.len(),
                 field: Some(offset),
             });
-            let args = self.args(site);
+            let args = self.arguments_with_site(site, None);
             self.initializer_lambda = initializer;
             self.static_boundary = outer;
-            args?
+            let (args, _, eager) = args?;
+            before_deferred = Some(eager);
+            args
         } else {
             InvocationArgs {
                 diamond: None,
@@ -121,6 +124,7 @@ impl Parser<'_> {
                 Some(Type::Object(owner.into())),
                 false,
                 true,
+                before_deferred,
                 offset,
                 None,
                 vec![],

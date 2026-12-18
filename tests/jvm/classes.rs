@@ -2915,3 +2915,56 @@ class Main {
 }"#;
     assert!(compare_program("nested-inherited-interface-bridge", src).ends_with(b"\n1\nok\n"));
 }
+
+#[test]
+fn anonymous_class_names_follow_argument_and_receiver_attribution_order() {
+    let src = r#"package demo;
+class Main {
+    static class Box<T> {
+        Box() {}
+        Box(T value) { print(value); }
+    }
+    static void print(Object value) { System.out.println(value.getClass().getName()); }
+    Main add(Object value) { print(value); return this; }
+    public static void main(String[] args) {
+        print(new Main() {}.add(new Box<>() {}).add(new Box<String>() {}));
+        print(new Box<Object>(new Box<>() {}) {});
+        print(new Box<>(new Box<>() {}) {});
+    }
+}"#;
+    compare_program("anonymous-argument-order", src);
+}
+
+#[test]
+fn an_outer_creation_can_precede_the_first_anonymous_body() {
+    let src = r#"package demo;
+class Main {
+    static class Box<T> {
+        Box() {}
+        Box(Object value) { System.out.println(value.getClass().getName()); }
+    }
+    public static void main(String[] args) {
+        System.out.println(new Box<Object>(new Box<>() {}) {}.getClass().getName());
+    }
+}"#;
+    compare_program("anonymous-first-body", src);
+}
+
+#[test]
+fn enum_constants_and_qualified_creations_enter_before_deferred_arguments() {
+    let src = r#"package demo;
+class Main {
+    static class Box<T> {}
+    class Inner { Inner(Object value) { print(value); } }
+    enum Choice {
+        A(new Box<>() {}) {}, B(new Box<String>() {}) {};
+        Choice(Object value) { print(value); print(this); }
+    }
+    static void print(Object value) { System.out.println(value.getClass().getName()); }
+    public static void main(String[] args) {
+        print(Choice.A);
+        print(new Main() {}.new Inner(new Box<>() {}) {});
+    }
+}"#;
+    compare_program("anonymous-enum-arguments", src);
+}

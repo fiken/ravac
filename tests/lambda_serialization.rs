@@ -1170,3 +1170,41 @@ public class Main {
         b"ref8\nfn9\nconstant5\n",
     );
 }
+
+#[test]
+fn deserialization_preserves_the_anonymous_class_selected_by_an_argument() {
+    compare_serialized(
+        "serialized-anonymous-diamond-argument",
+        r#"package demo;
+import java.io.*;
+public class Main {
+    static class Task<T> implements Serializable {
+        private static final long serialVersionUID = 1L;
+        String run() { return ""; }
+    }
+    static Task<?> first(Task<?> a, Task<?> b) { return a; }
+    static Task<?> create() {
+        return first(new Task<>() {
+            private static final long serialVersionUID = 1L;
+            String run() { return "first"; }
+        }, new Task<Integer>() {
+            private static final long serialVersionUID = 1L;
+            String run() { return "second"; }
+        });
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(create());
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task<?>) in.readObject()).run());
+            }
+        }
+    }
+}
+"#,
+        b"first\n",
+    );
+}

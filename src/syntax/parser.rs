@@ -196,6 +196,8 @@ pub(super) struct Parser<'a> {
     pub(super) classes_entered: usize,
     pub(super) has_assertion: bool,
     pub(super) generated: Vec<Class>,
+    pub(super) anonymous_order: Option<Vec<(String, usize)>>,
+    pub(super) anonymous_ordinals: Option<HashMap<usize, usize>>,
     pub(super) enclosing_method: Option<(String, String)>,
     pub(super) initializer_lambda: Option<InitializerContext>,
     pub(super) record_constructor: Option<RecordConstructor>,

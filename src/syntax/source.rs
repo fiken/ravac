@@ -585,6 +585,8 @@ impl<'a> Source<'a> {
             has_assertion: false,
             type_memo: None,
             generated: vec![],
+            anonymous_order: None,
+            anonymous_ordinals: None,
             enclosing_method: None,
             scope_name: None,
             initializer_lambda: None,

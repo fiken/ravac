@@ -804,6 +804,7 @@ impl<'a> Parser<'a> {
         ty: Option<Type>,
         diamond: bool,
         enum_constant: bool,
+        before_deferred: Option<usize>,
         class_offset: usize,
         first_argument: Option<usize>,
         mut annotations: Vec<Annotation>,
@@ -820,6 +821,20 @@ impl<'a> Parser<'a> {
             .filter(|c| c.enclosing.as_ref() == Some(&host) && c.anonymous.is_some())
             .count()
             + 1;
+        let pos = self.words[self.pos].0;
+        if let Some(order) = &mut self.anonymous_order {
+            // A non-diamond creation enters its class before the deferred
+            // constructor arguments, including for enum constant bodies.
+            order.insert(before_deferred.unwrap_or(order.len()), (host.clone(), pos));
+        } else if self.anonymous_ordinals.is_none() {
+            self.anonymous_ordinals = Some(self.anonymous_argument_order());
+        }
+        let ordinal = self
+            .anonymous_ordinals
+            .as_ref()
+            .and_then(|map| map.get(&pos))
+            .copied()
+            .unwrap_or(ordinal);
         let nested = format!("{host}${ordinal}");
         let qualified = ty.is_none();
         let ty = ty

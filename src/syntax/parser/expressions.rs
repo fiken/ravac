@@ -82,9 +82,14 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::syntax) fn args(&mut self, offset: usize) -> Result<InvocationArgs> {
-        Ok(self.arguments_with_site(offset)?.0)
+        Ok(self.arguments_with_site(offset, None)?.0)
     }
-    fn arguments_with_site(&mut self, offset: usize) -> Result<(InvocationArgs, Option<usize>)> {
+    pub(in crate::syntax) fn arguments_with_site(
+        &mut self,
+        offset: usize,
+        receiver: Option<usize>,
+    ) -> Result<(InvocationArgs, Option<usize>, usize)> {
+        let mut eager = receiver.unwrap_or_else(|| self.anonymous_count());
         self.need("(")?;
         let mut first = None;
         let (mut args, mut positions) = self.argument_pool.pop().unwrap_or_default();
@@ -92,7 +97,30 @@ impl<'a> Parser<'a> {
         if !self.take(")") {
             loop {
                 let start = self.words[self.pos].0;
-                args.push(self.expr_at(0, &mut last)?);
+                let before = self.anonymous_count();
+                let arg = self.expr_at(0, &mut last)?;
+                if let Some(order) = &mut self.anonymous_order
+                    && order.len() > before
+                {
+                    // ArgumentAttr enters standalone arguments first, then
+                    // the receiver, then the deferred arguments in order.
+                    let deferred = self.last_group == Some((start, self.pos))
+                        || arg.uses_diamond()
+                        || matches!(
+                            arg,
+                            Expr::Call(_, _, _, None, _)
+                                | Expr::Lambda(_)
+                                | Expr::MethodReference(..)
+                                | Expr::Conditional(..)
+                                | Expr::Switch(_)
+                        );
+                    if !deferred {
+                        let count = order.len() - before;
+                        order[eager..].rotate_right(count);
+                        eager += count;
+                    }
+                }
+                args.push(arg);
                 positions.push(last);
                 if self.last_group == Some((start, self.pos)) {
                     self.checks.grouped_arguments.insert(last, start);
@@ -129,8 +157,42 @@ impl<'a> Parser<'a> {
                 positions: sites,
             },
             first,
+            eager,
         ))
     }
+
+    fn anonymous_count(&self) -> usize {
+        self.anonymous_order.as_ref().map_or(0, Vec::len)
+    }
+
+    // Binary names must be final when entering each body. Discover nested
+    // argument boundaries before entering the first of several anonymous classes.
+    pub(super) fn anonymous_argument_order(&self) -> HashMap<usize, usize> {
+        let words = &self.source.words;
+        let mut ordinals = HashMap::default();
+        // Count from the beginning: an outer creation can precede the
+        // first body. Annotations can have argument lists of their own.
+        if words
+            .iter()
+            .filter(|w| matches!(w.1, "new" | "enum"))
+            .nth(1)
+            .is_some()
+        {
+            let mut probe = self.source.parser(self.lookup, &|_, _| Ok(()));
+            probe.anonymous_order = Some(vec![]);
+            probe.qualified_parents = self.qualified_parents;
+            if probe.compilation_unit(None).is_ok() {
+                let mut counts = HashMap::<String, usize>::default();
+                for (host, pos) in probe.anonymous_order.unwrap() {
+                    let ordinal = counts.entry(host).or_default();
+                    *ordinal += 1;
+                    ordinals.insert(pos, *ordinal);
+                }
+            }
+        }
+        ordinals
+    }
+
     pub(in crate::syntax) fn take_void_parameter(&mut self, declaration: usize) -> bool {
         let offset = self.words[self.pos].0;
         if self.take("void") {
@@ -699,6 +761,7 @@ impl<'a> Parser<'a> {
         // Like javac, a lambda is a primary that operators may follow; only a
         // block body leaves anything for them.
         let mut reference_annotations = vec![];
+        let receiver_start = self.anonymous_count();
         let primary_issues = self.checks.enter_issues.len();
         // javac's `term3` returns `illegal()` without parsing selectors or suffixes.
         let mut illegal = false;
@@ -1108,7 +1171,8 @@ impl<'a> Parser<'a> {
                         erroneous_type |= missing || issue.erroneous_type();
                     }
                     let class_issues = self.checks.enter_issues.len();
-                    let (mut args, first_argument) = self.arguments_with_site(start)?;
+                    let (mut args, first_argument, eager) =
+                        self.arguments_with_site(start, None)?;
                     args.diamond = creation.arguments.filter(|_| diamond);
                     args.type_arguments = creation.arguments.filter(|_| !diamond);
                     args.constructor_types = constructor_types;
@@ -1123,6 +1187,7 @@ impl<'a> Parser<'a> {
                             Some(ty),
                             diamond,
                             false,
+                            (!diamond).then_some(eager),
                             creation.name,
                             first_argument,
                             annotations,
@@ -1440,7 +1505,7 @@ impl<'a> Parser<'a> {
                         .entry(format!("<qnew>{member}"))
                         .or_insert(self.words[self.pos.saturating_sub(1)].0);
                 }
-                let (mut args, first_argument) = self.arguments_with_site(*offset)?;
+                let (mut args, first_argument, eager) = self.arguments_with_site(*offset, None)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);
                 args.constructor_types = constructor_types;
                 let anonymous = if self.peek() == "{" {
@@ -1449,6 +1514,7 @@ impl<'a> Parser<'a> {
                         None,
                         args.diamond.is_some(),
                         false,
+                        args.diamond.is_none().then_some(eager),
                         name_site,
                         first_argument,
                         std::mem::take(&mut annotations),
@@ -1611,7 +1677,7 @@ impl<'a> Parser<'a> {
                     self.checks.grouped_arguments.insert(selector, start);
                 }
                 *offset = self.words[self.pos].0;
-                let args = self.args(*offset)?;
+                let args = self.arguments_with_site(*offset, Some(receiver_start))?.0;
                 self.checks
                     .call_arguments
                     .insert(*offset, args.positions.clone());
