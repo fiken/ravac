@@ -189,3 +189,16 @@ wording. Differences and tool failures cause a nonzero exit.
 Choose a new output directory for each run. It contains a summary and the source
 and tool output of each failing case. Reproduce case 28 with the same seed and
 `--offset 28 --cases 1`. Use `--ravac` to test a specific binary.
+
+Use `--family streams` to exercise overload resolution for stream collectors
+with constructor references and wildcard targets. The original four families
+keep their default rotation so earlier seeds and offsets still reproduce the
+same programs. The following case checks whether the compiler picks
+`pick(Object)` or `pick(List<?>)` for a call to `Collectors.toCollection`.
+
+```sh
+python3 bench/differential.py --jdk "$JAVA_HOME" --family streams --seed 181226 \
+    --offset 490 --cases 1 --output work/stream-490
+```
+
+When reproducing a case from a single family, include the same `--family` option.

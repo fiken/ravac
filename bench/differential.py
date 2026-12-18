@@ -87,13 +87,33 @@ def callback(r):
     }}""", f'result = "start"; apply({arg} -> {body}{actual}); return result;'
 
 
+def streams(r):
+    source = r.choice(['Stream.of("a", "bb")', "Stream.of(1, 2)", "Stream.<String>empty()",
+                       "Stream.empty()", 'Stream.of("s", 2)', "Stream.of(1L, 2.0)"])
+    mapper = r.choice(["", ".map(Case::id)", ".map(Function.identity())", ".map(Object::toString)"])
+    factory = r.choice(["ArrayList", "LinkedList", "HashSet", "LinkedHashSet"])
+    collector = r.choice([f"Collectors.toCollection({factory}::new)", "Collectors.toList()",
+                          "Collectors.toSet()", "Collectors.collectingAndThen(Collectors.toList(), List::copyOf)"])
+    result = f"{source}{mapper}.collect({collector})"
+    element = r.choice(["?", "? extends Number", "? super String", "String", "Integer", "Object"])
+    target = r.choice(["Iterable", "Collection", "List", "Set", factory]) + f"<{element}>"
+    expr = r.choice([result, f"id({result})", f"flag ? {result} : null"])
+    return f"""
+    static <T> T id(T t) {{ return t; }}
+    static String pick(Object value) {{ return "Object"; }}
+    static String pick({target} value) {{ return "{target}"; }}""", f"return pick({expr});"
+
+
+# Keep the original rotation stable so that seeds and offsets remain reproducible.
 GENERATORS = (calls, conditional, assignment, callback)
+FAMILIES = {g.__name__: g for g in (*GENERATORS, streams)}
 
 
-def generate(seed, index):
-    generator = GENERATORS[index % len(GENERATORS)]
+def generate(seed, index, family=None):
+    generator = FAMILIES[family] if family else GENERATORS[index % len(GENERATORS)]
     methods, body = generator(random.Random(f"{seed}/{index}"))
-    return generator.__name__, f"""import java.util.function.*;
+    imports = "import java.util.*; import java.util.stream.*; " if generator is streams else ""
+    return generator.__name__, f"""{imports}import java.util.function.*;
 class Case {{
 {methods}
     static String test(boolean flag) {{
@@ -114,7 +134,7 @@ def jdk_command(jdk, name):
 
 
 def check(args, index):
-    family, source = generate(args.seed, index)
+    family, source = generate(args.seed, index, args.family)
     env = dict(os.environ, JAVA_HOME=str(args.jdk), RAVAC_JOBS="1")
     logs = {}
     with TemporaryDirectory() as tmp:
@@ -148,7 +168,7 @@ def check(args, index):
                 if p.returncode:
                     return name + "-runtime-error"
                 results.append(p.stdout)
-                if family == "calls":
+                if family in ("calls", "streams"):
                     p = run(name + "-bytecode", [*jdk_command(args.jdk, "javap"), "-c", "-p",
                                                 "-classpath", name, "Case"])
                     matches = re.findall(r"// Method (?:Case\.)?pick:(\S+)", p.stdout)
@@ -178,6 +198,7 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--ravac", type=Path, default=Path("target/release/ravac"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--family", choices=FAMILIES, help="generate only this family of programs")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--cases", type=int, default=100)
