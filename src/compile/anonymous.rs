@@ -1258,6 +1258,18 @@ impl<'a> Context<'a, '_> {
         site: Option<usize>,
     ) -> Result<bool> {
         let mut scope = self.class;
+        // Lower discarded this call before receiver capture. Its arguments
+        // still need attribution, but the static lambda has no receiver slot.
+        if let references::ReceiverUses::Pruned(uses) = self.lambda_receivers
+            && self.omitted_lambda_receiver(owner)?
+            && site.is_some_and(|offset| {
+                uses.iter()
+                    .any(|(at, name)| *at == offset && name == &owner.name)
+            })
+        {
+            self.code.op(0x01, 1);
+            return Ok(true);
+        }
         if self.observe_constructor_receiver(owner, site) {
             self.code.op(0x01, 1);
             return Ok(true);

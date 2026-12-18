@@ -1348,3 +1348,27 @@ fn lambda_constant_fields_cannot_cross_a_static_boundary() {
     );
     assert_eq!(errors.matches("compiler.err.non-static.cant.be.ref").count(), 2);
 }
+
+#[test]
+fn discarded_calls_still_require_an_accessible_enclosing_instance() {
+    let diagnostics = compare_diagnostics(
+        "discarded-lambda-static-context",
+        &[(
+            "Bad.java",
+            r#"import java.util.function.Supplier;
+class Bad {
+    String text() { return "f"; }
+    static class Nested {
+        Supplier<String> get() { return () -> false ? text() : "ok"; }
+    }
+    static void run() {
+        class Local {
+            Supplier<String> get() { return () -> { if (false) return text(); return "ok"; }; }
+        }
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("non-static.cant.be.ref").count(), 2);
+}

@@ -53,6 +53,14 @@ pub(super) enum ReceiverUses<'p> {
     None,
     Observe(&'p std::cell::RefCell<Vec<(usize, String)>>),
     Lower(&'p [(usize, String)]),
+    /// Implicit receivers in branches removed before capture on JDK 24+.
+    Pruned(&'p [(usize, String)]),
+}
+
+enum LambdaReceiver {
+    Required,
+    None,
+    Pruned(Vec<(usize, String)>),
 }
 
 enum CallReceiver {
@@ -1292,21 +1300,25 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn lambda_needs_receiver(
+    fn lambda_receiver(
         &self,
         lambda: &Lambda,
         target: &Type,
         argument: bool,
-    ) -> Result<bool> {
+    ) -> Result<LambdaReceiver> {
         if lambda.names.contains_key("this")
             || self.classes.compiler_level < 24 && lambda.names.contains_key("<local class>")
         {
-            return Ok(true);
+            return Ok(LambdaReceiver::Required);
         }
+        let mut instance = false;
         let mut overloaded = false;
         for (method, arity) in &lambda.unqualified_calls {
             match self.call_receiver(method, *arity)? {
-                CallReceiver::Instance => return Ok(true),
+                CallReceiver::Instance => {
+                    instance = true;
+                    break;
+                }
                 CallReceiver::Overloaded => overloaded = true,
                 CallReceiver::Static => {}
             }
@@ -1323,13 +1335,13 @@ impl<'a> Context<'a, '_> {
                         .and_then(|binary| self.classes.find(&binary).ok().flatten()),
                 };
                 if class.is_none_or(|c| c.outer_instance().is_some()) {
-                    return Ok(true);
+                    return Ok(LambdaReceiver::Required);
                 }
                 // javac's `visitNewClass` captures `this` for a local class created inside it.
                 if let Some(class) = class
                     && self.captures_via_this(class)?
                 {
-                    return Ok(true);
+                    return Ok(LambdaReceiver::Required);
                 }
                 continue;
             }
@@ -1353,7 +1365,7 @@ impl<'a> Context<'a, '_> {
                 local_classes::lambda_reads(self.classes, self.class, lambda, fields.iter().copied())?;
             if !reads.names.is_empty() {
                 if self.classes.compiler_level < 24 || !reads.may_prune {
-                    return Ok(true);
+                    return Ok(LambdaReceiver::Required);
                 }
                 lowered_fields.extend(fields);
             }
@@ -1361,17 +1373,39 @@ impl<'a> Context<'a, '_> {
         if !lowered_fields.is_empty()
             && !local_classes::lambda_lowered_reads(self, lambda, lowered_fields)?.is_empty()
         {
-            return Ok(true);
+            return Ok(LambdaReceiver::Required);
         }
         // A static overload may have the same arity as an instance method.
         // Observe the selected receivers only when nothing else captures this.
-        Ok(overloaded
-            && (self.probing_types
-                || self.before_super
-                || !matches!(self.lambda_receivers, ReceiverUses::None)
-                || self
-                    .observe_lambda_receivers(lambda, target, argument)
-                    .is_none_or(|uses| !uses.is_empty())))
+        if !instance && !overloaded {
+            return Ok(LambdaReceiver::None);
+        }
+        if self.probing_types
+            || self.before_super
+            || !matches!(self.lambda_receivers, ReceiverUses::None)
+        {
+            return Ok(LambdaReceiver::Required);
+        }
+        let discarded =
+            if self.classes.compiler_level >= 24 && !lambda.names.contains_key("<local class>") {
+                local_classes::discarded_calls(self, lambda)?
+            } else {
+                HashSet::default()
+            };
+        if instance && discarded.is_empty() {
+            return Ok(LambdaReceiver::Required);
+        }
+        let Some(uses) = self.observe_lambda_receivers(lambda, target, argument) else {
+            return Ok(LambdaReceiver::Required);
+        };
+        if !uses.is_empty() && uses.iter().all(|(site, _)| discarded.contains(site)) {
+            return Ok(LambdaReceiver::Pruned(uses));
+        }
+        Ok(if instance || !uses.is_empty() {
+            LambdaReceiver::Required
+        } else {
+            LambdaReceiver::None
+        })
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower
@@ -1672,9 +1706,13 @@ impl<'a> Context<'a, '_> {
             }
         }
         let parameter = self.constructor_outer_parameter();
-        let needs_receiver =
-            (self.method.flags & STATIC == 0 || self.before_super || parameter.is_some())
-                && self.lambda_needs_receiver(lambda, target, argument)?;
+        let receiver =
+            if self.method.flags & STATIC == 0 || self.before_super || parameter.is_some() {
+                self.lambda_receiver(lambda, target, argument)?
+            } else {
+                LambdaReceiver::None
+            };
+        let needs_receiver = matches!(receiver, LambdaReceiver::Required);
         let needs_outer = self.before_super && needs_receiver;
         let observed = if needs_receiver
             && (needs_outer || parameter.is_some())
@@ -1689,7 +1727,10 @@ impl<'a> Context<'a, '_> {
             .as_deref()
             .filter(|_| needs_outer)
             .map(ReceiverUses::Lower)
-            .unwrap_or(self.lambda_receivers);
+            .unwrap_or(match &receiver {
+                LambdaReceiver::Pruned(uses) => ReceiverUses::Pruned(uses),
+                _ => self.lambda_receivers,
+            });
         let ctor_outer = parameter.zip(observed.as_ref()).and_then(|(source, uses)| {
             let (site, _) = uses.iter().find(|(_, owner)| *owner != self.class.name)?;
             Some((*site, source))

@@ -590,6 +590,33 @@ pub(super) fn lambda_lowered_reads<'a>(
     Ok(free.used.into_keys().collect())
 }
 
+/// Only drop an implicit receiver at a call site we see before Lower and
+/// no longer see after it folds the branch. Keep other receiver uses intact.
+pub(super) fn discarded_calls<'a>(
+    context: &Context<'a, '_>,
+    lambda: &Lambda,
+) -> Result<HashSet<usize>> {
+    let names = Default::default();
+    let mut all = FreeNames::new(context.classes, context.class, &names);
+    all.in_lambda = true;
+    all.calls = Some(HashSet::default());
+    all.lambda(lambda)?;
+    if !all.has_condition || all.has_class {
+        return Ok(HashSet::default());
+    }
+    let mut kept = FreeNames::new(context.classes, context.class, &names);
+    kept.in_lambda = true;
+    kept.calls = Some(HashSet::default());
+    let constant = |e: &Expr| context.constant_without_lint(e).ok().flatten();
+    kept.field_constant = Some(&constant);
+    kept.lambda(lambda)?;
+    let mut discarded = all.calls.unwrap();
+    for site in kept.calls.unwrap() {
+        discarded.remove(&site);
+    }
+    Ok(discarded)
+}
+
 /// The names that a lambda in `class` declares, also in the classes in its body.
 pub(super) fn lambda_declares<'a>(
     classes: &'a Classes<'a>,
@@ -642,6 +669,7 @@ struct FreeNames<'a, 'v> {
     in_lambda: bool,
     has_class: bool,
     has_condition: bool,
+    calls: Option<HashSet<usize>>,
     field_constant: Option<&'v dyn Fn(&Expr) -> Option<crate::constant::Constant>>,
 }
 
@@ -663,6 +691,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             in_lambda: false,
             has_class: false,
             has_condition: false,
+            calls: None,
             field_constant: None,
         }
     }
@@ -1119,9 +1148,11 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 self.reached.extend(t.declared_name().map(str::to_owned));
             }
             Expr::Lambda(l) => self.lambda(l)?,
-            Expr::Call(r, _, args, ..) => {
+            Expr::Call(r, _, args, _, site) => {
                 if let Some(r) = r {
                     self.expr(r)?;
+                } else if let (Some(calls), Some(site)) = (&mut self.calls, site) {
+                    calls.insert(site.selector);
                 }
                 self.exprs(args)?;
             }

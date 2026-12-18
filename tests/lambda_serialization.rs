@@ -857,3 +857,47 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn discarded_calls_capture_the_receiver_only_before_lowering() {
+    compare_program(
+        "lambda-discarded-calls",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+public class Main {
+    interface S extends Supplier<Integer>, Serializable {}
+    static final boolean disabled = false;
+    int read() { return 9; }
+    int get(String value) { return value.length(); }
+    static int get(int value) { return value; }
+
+    void run() throws Exception {
+        S[] tasks = {
+            () -> disabled ? read() : 0,
+            () -> { if (false) return read(); return 1; },
+            () -> (true || read() == 0) ? 2 : 3,
+            () -> true ? get(4) : get("unused"),
+            () -> ((S) () -> false ? read() : 5).get(),
+            () -> { boolean disabled = true; return disabled ? read() : 6; },
+            () -> (false ? read() : 0) + read()
+        };
+        for (S task : tasks) {
+            System.out.println(task.get());
+            try (var out = new ObjectOutputStream(new ByteArrayOutputStream())) {
+                out.writeObject(task);
+                System.out.println("ok");
+            } catch (NotSerializableException e) {
+                System.out.println(e.getMessage());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        new Main().run();
+    }
+}
+"#,
+    );
+}
