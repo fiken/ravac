@@ -41,7 +41,7 @@ pub(super) struct YieldTarget {
     expected: Option<Type>,
     /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
     /// branch and 0 for fallthrough in a condition).
-    crossing: Vec<(Type, Option<i32>)>,
+    crossing: Vec<(Type, Option<CaptureSite>, Option<i32>)>,
     context: YieldContext,
     exits: Vec<YieldExit>,
     void_arms: Vec<usize>,
@@ -60,9 +60,20 @@ enum SwitchOutcome {
 struct YieldExit {
     jump: usize,
     ty: Type,
+    /// Where javac captures the type, if it does.
+    site: Option<CaptureSite>,
     int_constant: Option<i32>,
     /// The value is on the operand stack rather than in the result slot.
     stacked: bool,
+}
+
+impl YieldExit {
+    fn captured(&self, classes: &Classes<'_>) -> Type {
+        match self.site {
+            Some(site) => types::capture_at(classes, self.ty.clone(), site),
+            None => self.ty.clone(),
+        }
+    }
 }
 
 fn declares_locals(body: &[Statement]) -> bool {
@@ -78,13 +89,9 @@ pub(super) fn accepting_type<'t>(
     for (index, ty) in arms.iter().enumerate() {
         // javac unboxes an erroneous type to a number.
         let mut takes_all = !ty.is_error() || !arms.iter().any(|t| types::unboxed(t).is_some());
-        // javac has captured every arm, so a wildcard in an enclosing type takes no other type.
-        let captured = matches!(ty, Type::Member(..))
-            .then(|| types::capture_at(classes, ty.clone(), CaptureSite::None));
-        let target = captured.as_ref().unwrap_or(ty);
         for (_, other) in arms.iter().enumerate().filter(|&(i, _)| i != index) {
-            takes_all &= types::assignable(classes, other, target)?
-                || types::unchecked_conversion(classes, other, target)?;
+            takes_all &= types::assignable(classes, other, ty)?
+                || types::unchecked_conversion(classes, other, ty)?;
         }
         if takes_all {
             return Ok(Some(ty));
@@ -98,7 +105,7 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
         .first()
         .ok_or("switch expression has no yielding arm")?
         .ty;
-    if exits.iter().all(|exit| exit.ty == *first) {
+    if exits.iter().all(|exit| exit.ty == *first) && exits.iter().all(|exit| exit.captured(classes) == *first) {
         return Ok(first.clone());
     }
     let primitives: Vec<_> = exits
@@ -135,7 +142,7 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
         .iter()
         .filter(|e| e.ty != Type::Null)
         .map(|e| {
-            types::wrapper(&e.ty).map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
+            types::wrapper(&e.ty).map_or_else(|| e.captured(classes), |(n, _)| Type::Object(n.into()))
         })
         .collect();
     if let Some(ty) = accepting_type(classes, &boxed)? {
@@ -292,7 +299,7 @@ impl YieldTarget {
         value: usize,
         state: &FinalAssignments,
     ) {
-        let (ty, int_constant) = self.crossing[value].clone();
+        let (ty, site, int_constant) = self.crossing[value].clone();
         if matches!(self.context, YieldContext::Condition(_)) && int_constant == Some(1) {
             self.taken.push(jump);
             merge_state(&mut self.taken_state, state);
@@ -301,6 +308,7 @@ impl YieldTarget {
         self.exits.push(YieldExit {
             jump,
             ty,
+            site,
             int_constant,
             stacked: self.reload,
         });
@@ -1738,13 +1746,15 @@ impl Context<'_, '_> {
         }
         let index = self.yields.len() - 1;
         let entry = self.yields.last_mut().unwrap();
+        let site = (matches!(entry.context, YieldContext::Standalone) && !types::uncaptured(expr))
+            .then(|| CaptureSite::of(expr));
         if crossing && slot.is_none() {
             return Err("yield across cleanup without a result slot".into());
         }
         // javac's `switchResult` is loaded again before the jump, above the stashed operands.
         let reload = (entry.reload && ty != Type::Void).then(|| entry.stash.clone());
         if crossing {
-            entry.crossing.push((ty.clone(), int_constant));
+            entry.crossing.push((ty.clone(), site, int_constant));
             let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
             let Some(stash) = reload else {
                 return self.branch_to(target, self.finals.clone());
@@ -1773,6 +1783,7 @@ impl Context<'_, '_> {
         entry.exits.push(YieldExit {
             jump,
             ty,
+            site,
             int_constant,
             stacked: slot.is_none() || reload,
         });
@@ -1796,7 +1807,7 @@ impl Context<'_, '_> {
         let taken = value == matches!(self.yields[index].context, YieldContext::Condition(true));
         if crossing {
             let entry = &mut self.yields[index];
-            entry.crossing.push((Type::Boolean, Some(i32::from(taken))));
+            entry.crossing.push((Type::Boolean, None, Some(i32::from(taken))));
             let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
             if stash.is_empty() {
                 self.branch_to(target, self.finals.clone())?;
@@ -1849,6 +1860,7 @@ impl Context<'_, '_> {
         entry.exits.extend(exits.into_iter().map(|jump| YieldExit {
             jump,
             ty: Type::Boolean,
+            site: None,
             int_constant: None,
             stacked: false,
         }));

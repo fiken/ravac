@@ -342,6 +342,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         match t {
             Type::Wildcard => Ok(()),
             Type::Extends(tb) if matches!(**tb, Type::Super(_)) => Ok(()),
+            Type::Super(tb) if matches!(**tb, Type::Extends(_)) => Ok(()),
             Type::Extends(tb) => match s {
                 Type::Wildcard => self.subtype(&object(), tb),
                 Type::Extends(sb) => self.subtype(sb, tb),

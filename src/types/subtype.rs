@@ -170,9 +170,10 @@ pub(crate) fn subtype_check(
         (_, Type::Member(outer, inner)) => {
             let name = inner.class_name().ok_or("expected member class")?;
             Ok(match as_super(classes, actual, &name)? {
+                Some(raw) if allow_raw && wanted.reifiable() && raw.raw_in_variable().is_some() => true,
                 Some(Type::Member(owner, member)) => {
                     // javac does not capture an enclosing type.
-                    subtype_check(classes, &owner, outer, active, allow_raw, false)?
+                    subtype_check(classes, &owner, outer, active, false, false)?
                         && subtype(&member, inner)?
                 }
                 Some(Type::Object(_)) => allow_raw && wanted.reifiable(),
@@ -206,6 +207,8 @@ pub(crate) fn subtype_check(
                             }
                             _ => subtype(arg, t)?,
                         },
+                        // javac's `wildLowerBound` of an upper bounded wildcard is the null type.
+                        Type::Super(t) if matches!(**t, Type::Extends(_)) => true,
                         Type::Super(t) => match arg {
                             Type::Super(a) => subtype(t, a)?,
                             _ => subtype(t, arg)?,

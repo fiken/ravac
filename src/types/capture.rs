@@ -26,7 +26,10 @@ pub(crate) fn capture_qualifier(
 
 /// Expressions whose type javac does not capture.
 pub(crate) fn uncaptured(expr: &Expr) -> bool {
-    matches!(expr, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_))
+    matches!(
+        expr,
+        Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_) | Expr::MemberNew(..)
+    )
 }
 
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {

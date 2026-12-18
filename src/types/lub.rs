@@ -233,22 +233,23 @@ pub(crate) fn common_type(
             .collect::<Vec<_>>()
             .join("|");
         // javac's `merge` only merges the type's own arguments, and keeps the first enclosing type.
-        let members = projections
-            .iter()
-            .map(|t| match t {
-                Type::Member(outer, inner) => Some((&**outer, (**inner).clone())),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
-        let outer = members.as_ref().and_then(|parts| Some(parts.first()?.0.clone()));
-        let projections = match members {
-            Some(parts) if matches!(parts[0].1, Type::Object(_)) => {
+        // A raw one takes every other.
+        let nested = projections.iter().all(|t| matches!(t, Type::Member(..)));
+        let outer = match &projections[0] {
+            Type::Member(_, inner) if nested && matches!(**inner, Type::Object(_)) => {
                 minimal.push(projections[0].clone());
                 continue;
             }
-            Some(parts) => parts.into_iter().map(|(_, inner)| inner).collect(),
-            None => projections,
+            Type::Member(outer, _) if nested => Some((**outer).clone()),
+            _ => None,
         };
+        let projections: Vec<_> = projections
+            .into_iter()
+            .map(|t| match t {
+                Type::Member(_, inner) => *inner,
+                t => t,
+            })
+            .collect();
         let arg_lists = projections
             .iter()
             .map(|t| match t {

@@ -2834,3 +2834,196 @@ fn nested_branches_with_different_enclosing_types_do_not_take_exponential_time()
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+const OVERLOADED_INNER: &str = r#"
+    static class X<A> {
+        class J {
+            String s;
+            J(A a) { s = "A"; }
+            J(A a, List<A> l) { s = "A, List"; }
+            J(Object a, Object l) { s = "Object, Object"; }
+        }
+    }
+"#;
+
+#[test]
+fn inner_classes_of_raw_and_variable_qualifiers_are_raw() {
+    common::compare_class_files(
+        "raw-inner-constructors",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static <V extends X<String>> void variable(V v) {{
+        System.out.println(v.new J("").s + v.new J(1).s + v.new J("", List.of("")).s + v.new J("", 1).s);
+        System.out.println(v.new J("") {{ }}.s);
+    }}
+    static void raw(X v) {{ System.out.println(v.new J("").s + v.new J("", List.of("")).s + v.new J(1) {{ }}.s); }}
+    static class Sub extends X.J {{ Sub(X<String> x) {{ x.super(1); }} }}
+    public static void main(String[] args) {{
+        variable(new X<String>());
+        raw(new X<String>());
+        System.out.println(new Sub(new X<>()).s);
+    }}"#)))],
+        &["demo.Main"],
+    );
+    common::compare_diagnostics(
+        "parameterized-inner-constructors",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static void m(X<String> v) {{ v.new J(1); v.new J(1) {{ }}; }}
+    static class Sub extends X<String>.J {{ Sub(X<String> x) {{ x.super(1); }} }}"#)))],
+        &[],
+    );
+    common::compare_diagnostics(
+        "implicit-inner-constructors",
+        &[("X.java", "class X<A> { class J { J(A a) { } } void m(X<A> x, X r) { new J(\"\"); this.new J(\"\"); x.new J(\"\"); r.new J(\"\"); } }")],
+        &[],
+    );
+}
+
+#[test]
+fn constructor_parameters_are_captured_with_the_qualifier() {
+    common::compare_program(
+        "captured-constructor-parameters",
+        &common::enclosing_types(r#"
+    static class X<A> {
+        class J { String s; J(A a) { s = "" + a; } }
+        class K<B> { String s; K(A a, B b) { s = "" + a + b; } }
+        class M { String s; @SafeVarargs M(A... a) { s = "" + a; } }
+    }
+    static <T> void m(boolean t, X<?> v, X<? extends T> w) {
+        System.out.println(v.new J(null).s + w.new J(null).s + v.new J(t ? null : null).s);
+        System.out.println(v.new K<String>(null, "b").s + v.new K<>(null, "b").s + v.new M(null).s);
+        System.out.println((switch (1) { default -> v; }).new J(null).s + (t ? v : null).new J(null).s);
+    }
+    public static void main(String[] args) { m(true, new X<String>(), new X<String>()); }"#),
+    );
+    for qualifier in ["(b ? v : v)", "vs[0]"] {
+        reject(
+            "uncaptured-constructor-parameter",
+            &common::enclosing_types(&format!(r#"
+    static class X<A> {{ class J {{ J(A a) {{ }} }} }}
+    static void m(boolean b, X<?> v, X<?>[] vs) {{ {qualifier}.new J(null); }}"#)),
+            "cant.apply.symbol",
+        );
+    }
+    common::compare_diagnostics(
+        "captured-constructor-parameter-mismatch",
+        &[("Main.java", &common::enclosing_types(r#"
+    static class X<A> { class J { J(A a) { } } }
+    static class Y<A> { class J { J(List<? super A> a) { } } }
+    static void m(boolean b, X<?> v, X<? extends Number> w, Y<? extends Number> y) {
+        v.new J("");
+        w.new J(1);
+        (b ? y : y).new J("");
+    }"#))],
+        &[],
+    );
+}
+
+#[test]
+fn anonymous_classes_of_a_variable_qualifier_have_no_signature() {
+    common::compare_class_files(
+        "variable-anonymous-signature",
+        &[("Main.java", r#"package demo;
+public class Main {
+    static <V extends X> Object f(V v) { return v.new J() { }; }
+    public static void main(String[] args) { System.out.println(f(new X<String>()).getClass().getGenericSuperclass()); }
+}
+class X<A> { class J { } }
+"#)],
+        &["demo.Main", "demo.Main$1"],
+    );
+}
+
+const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
+
+#[test]
+fn inner_classes_of_different_type_variables_do_not_convert() {
+    common::compare_diagnostics(
+        "different-variable-qualifiers",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{PLAIN_INNER}
+    static <V extends X<String>, W extends X<Integer>> void m(V v, W w) {{ var q = v.new J(); q = v.new J(); q = w.new J(); }}"#)))],
+        &[],
+    );
+    reject(
+        "raw-variable-qualifier",
+        &common::enclosing_types(&format!(r#"{PLAIN_INNER}
+    static <V extends X> void m(X<?> x, V v) {{ X<?>.K<String> q = v.new K<String>(); }}"#)),
+        "prob.found.req",
+    );
+    common::compare_diagnostics(
+        "raw-variable-qualifier-unbounded",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{PLAIN_INNER}
+    static <V extends X> void m(X<?> x, V v) {{ X<?>.J q = v.new J(); var r = x.new J(); r = v.new J(); }}
+    static void n(X<String> x, X r) {{ var q = last(x.new K<String>(), r.new K<String>()); X<String>.K<String> s = q; }}"#)))],
+        &["-Xlint:unchecked"],
+    );
+    common::compare_diagnostics(
+        "joined-variable-qualifiers",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{PLAIN_INNER}
+    static <V extends X<String>, W extends X<Integer>> void m(boolean b, V v, W w) {{
+        var q = b ? v.new J() : w.new J();
+        X<String>.J s = q;
+    }}"#)))],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
+fn creations_with_an_uncaptured_qualifier_take_other_arms() {
+    common::compare_diagnostics(
+        "uncaptured-creation-arms",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{PLAIN_INNER}
+    static void m(boolean b, int n, X<String> x, X<?>[] xs) {{
+        var q = b ? x.new J() : xs[0].new J();
+        X<String>.J s = q;
+        var r = switch (n) {{ case 0 -> x.new J(); default -> xs[0].new J(); }};
+        X<String>.J t = r;
+    }}"#)))],
+        &[],
+    );
+}
+
+#[test]
+fn lower_bounds_of_uncaptured_qualifiers_accept_every_argument() {
+    common::compare_class_files(
+        "uncaptured-lower-bounds",
+        &[("Main.java", &common::enclosing_types(r#"
+    static class X<A> {
+        class J { J(Consumer<? super A> c) { } J(List<? super A> l, int i) { } }
+        class K<B> { K(Comparator<? super A> c) { } }
+    }
+    static void m(boolean b, X<?> v, X<? extends CharSequence> w, List<? extends Number> l) {
+        (b ? w : w).new J(x -> x.length());
+        (b ? w : w).new J(l, 1);
+        (b ? v : v).new K<>(Comparator.naturalOrder());
+        System.out.println("ok");
+    }
+    public static void main(String[] args) { m(true, new X<String>(), new X<String>(), List.of()); }"#))],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn anonymous_constructors_pass_their_parameters_on_captured() {
+    common::compare_diagnostics(
+        "anonymous-passed-parameters",
+        &[("Main.java", &common::enclosing_types(r#"
+    static class X<A> {
+        class J { J(List<? super A> l) { } }
+        class P { P(int i, A[] a) { } }
+        class E { E(List<? extends A> l, List<List<? super A>> m) { } }
+        class O { O(List<? super A> l) { } O(Object o) { } }
+        class V { V(A... a) { } }
+    }
+    static void m(boolean b, X<?>[] xs, X<? extends Number> v, List<Object> l) {
+        xs[0].new J(l) { };
+        xs[0].new P(1, null) { };
+        (b ? v : v).new V() { };
+        (b ? v : v).new E(null, null) { };
+        xs[0].new O(l) { };
+        v.new J(l) { };
+        v.new P(1, null) { };
+        v.new V() { };
+    }"#))],
+        &[],
+    );
+}

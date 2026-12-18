@@ -95,8 +95,12 @@ impl ClassLookups<'_> {
 
 #[derive(Clone, Copy)]
 pub(super) enum ConstructorUse {
-    New { diamond: bool },
-    Super,
+    New {
+        diamond: bool,
+        /// The qualifier is raw, so a class without type parameters is too.
+        raw: bool,
+    },
+    Super { raw: bool },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1400,6 +1404,30 @@ impl<'a> Context<'a, '_> {
         Ok(vec![])
     }
 
+    /// Whether `owner` has no type parameters itself, and is created or extended as a member of a
+    /// raw type or a type variable.
+    fn raw_member_class(
+        &self,
+        owner: &Class,
+        receiver: Option<&Type>,
+        usage: ConstructorUse,
+    ) -> Result<bool> {
+        if self.classes.class_parameters(&owner.name)? != ClassParameters::Enclosing {
+            return Ok(false);
+        }
+        let (raw, extended) = match usage {
+            ConstructorUse::New { raw, .. } => (raw, false),
+            ConstructorUse::Super { raw } => (raw, true),
+        };
+        let Some(ty) = receiver.filter(|_| !raw) else {
+            return Ok(raw);
+        };
+        Ok(ty.raw_in_variable().is_some()
+            || extended
+                && ty.class_name().is_some_and(|name| *name != *owner.name)
+                && matches!(types::as_super(self.classes, ty, &owner.name)?, Some(Type::Object(_))))
+    }
+
     pub(super) fn constructor_candidates(
         &mut self,
         owner: &'a Class,
@@ -1411,14 +1439,14 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<Vec<Candidate<'a>>>> {
         let name = "<init>";
         let arity = args.len();
-        let host = matches!(usage, ConstructorUse::Super).then_some(self.class);
+        let host = matches!(usage, ConstructorUse::Super { .. }).then_some(self.class);
         let mut methods =
             self.lookup_class_methods_from(host, owner, receiver, name, Some(arity))?;
         if methods.is_empty() && self.diagnostics.is_some() {
             methods = self.lookup_class_methods_from(host, owner, receiver, name, None)?;
         }
         if methods.is_empty() {
-            let diamond = matches!(usage, ConstructorUse::New { diamond: true });
+            let diamond = matches!(usage, ConstructorUse::New { diamond: true, .. });
             if self.report_inapplicable(
                 owner,
                 ReceiverType::allocation(receiver, diamond),
@@ -1434,14 +1462,15 @@ impl<'a> Context<'a, '_> {
                 owner.name
             ));
         }
-        if owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
-            && match receiver {
-                None => true,
-                Some(ty) => matches!(
-                    types::as_super(self.classes, ty, &owner.name)?,
-                    Some(Type::Object(_))
-                ),
-            }
+        if self.raw_member_class(owner, receiver, usage)?
+            || owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
+                && match receiver {
+                    None => true,
+                    Some(ty) => matches!(
+                        types::as_super(self.classes, ty, &owner.name)?,
+                        Some(Type::Object(_))
+                    ),
+                }
         {
             for method in &mut methods {
                 method.erase();
@@ -1486,7 +1515,7 @@ impl<'a> Context<'a, '_> {
         // An inferred diamond can hold captures of the results of its functional or branching
         // arguments; those are typed against the wildcards again, as for an inferred method's
         // formals.
-        if matches!(usage, ConstructorUse::New { diamond: true })
+        if matches!(usage, ConstructorUse::New { diamond: true, .. })
             && receiver.is_some_and(|ty| ty.contains_capture())
         {
             for method in &mut methods {

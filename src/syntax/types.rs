@@ -792,11 +792,10 @@ impl Type {
         }
     }
 
-    /// The wildcard `? super self`. Every type contains the lower bound of `? extends X`.
+    /// The wildcard `? super self`.
     pub(crate) fn lower_wildcard(self) -> Self {
         match self {
-            Self::Wildcard | Self::Extends(_) => Self::Wildcard,
-            Self::Super(_) => self,
+            Self::Wildcard | Self::Super(_) => self,
             bound => Self::Super(Box::new(bound)),
         }
     }

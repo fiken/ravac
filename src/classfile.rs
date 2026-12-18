@@ -1979,6 +1979,7 @@ fn supertype_signature<'a>(
         .anonymous
         .as_ref()
         .and_then(|a| a.generic_parent.get())
+        .filter(|parent| parent.raw_in_variable().is_none())
     {
         return Some(
             if class.interfaces.is_empty() {

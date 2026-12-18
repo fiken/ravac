@@ -950,7 +950,11 @@ impl<'a> Context<'a, '_> {
                 };
                 if !matches!(arg, Type::Wildcard | Type::Extends(_)) {
                     return match arg {
-                        Type::Super(lower) => (**lower).clone(),
+                        // A wildcard for a variable in `? super A` is used by its upper bound.
+                        Type::Super(lower) => match &**lower {
+                            Type::Extends(upper) => (**upper).clone(),
+                            lower => lower.clone(),
+                        },
                         other => other.clone(),
                     };
                 }

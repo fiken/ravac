@@ -571,6 +571,10 @@ impl<'a> Context<'a, '_> {
                     .filter(|t| unchecked_params.is_some() || matches!(t, Type::Parameterized(..))))
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
+            let raw = match qualifier {
+                Some(q) if matches!(receiver, None | Some(Type::Object(_))) => self.raw_qualifier(parent, q.receiver)?,
+                _ => false,
+            };
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
             lookup.method_owners = self.method_owners.clone();
             lookup.diagnostics = self.diagnostics.as_deref_mut();
@@ -580,7 +584,7 @@ impl<'a> Context<'a, '_> {
                 &args.values,
                 args.constructor_types.as_deref(),
                 Some(args.offset),
-                calls::ConstructorUse::Super,
+                calls::ConstructorUse::Super { raw },
             )?
             else {
                 self.code.op(0x01, 1);
@@ -636,6 +640,13 @@ impl<'a> Context<'a, '_> {
                 check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
+            if self.pool.emitting
+                && !self.probing_types
+                && let Some(q) = qualifier
+                && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
+            {
+                self.check_passed_parameters(parent, method, q.parent, site)?;
+            }
             if let Some(mut candidates) = trace_candidates
                 && let Some(sites) = &class.hierarchy_sites
             {

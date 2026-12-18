@@ -139,11 +139,10 @@ impl Context<'_, '_> {
         }
         let boxed =
             |t: &Type| types::wrapper(t).map_or_else(|| t.clone(), |(n, _)| Type::Object(n.into()));
-        let arms = [boxed(a), boxed(b)];
+        let arms = [captured(&boxed(a), left), captured(&boxed(b), right)];
         if let Some(ty) = switches::accepting_type(self.classes, &arms)? {
             return Ok(ty.clone());
         }
-        let arms = [captured(&arms[0], left), captured(&arms[1], right)];
         types::common_reference_type(self.classes, &arms)
             .or_else(|| {
                 matches!(context, ConditionalContext::StringOperand)

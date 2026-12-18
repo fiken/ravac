@@ -1649,7 +1649,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         } else {
                             access_site
                         },
-                        calls::ConstructorUse::Super,
+                        calls::ConstructorUse::Super { raw: false },
                     )?
                     else {
                         return Ok(None);
@@ -2354,7 +2354,7 @@ impl<'a, 'p> Context<'a, 'p> {
             &args.values,
             args.constructor_types.as_deref(),
             Some(selector),
-            calls::ConstructorUse::Super,
+            calls::ConstructorUse::Super { raw: false },
         )? {
             self.with_argument_positions((Some(&args.positions), None), |ctx| {
                 ctx.select(
@@ -6923,6 +6923,12 @@ impl<'a, 'p> Context<'a, 'p> {
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
         // javac evaluates the qualifier after `new` and `dup`, as the first constructor argument.
+        if let Some(name) = anonymous
+            && self.pool.emitting
+            && !base.contains_switch()
+        {
+            self.pool.class(name);
+        }
         let (receiver, base_code) = self.nested_code(|s| {
             if anonymous.is_some() {
                 s.anonymous_qualifier(base)
@@ -7214,8 +7220,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .push((offset.unwrap_or(*base_site), message));
             }
         }
-        let captures_outer = args.diamond.is_some() && anonymous.is_none();
-        let parent = if captures_outer {
+        let parent = if anonymous.is_none() {
             types::capture_qualifier(self.classes, &receiver, inner.outer_instance().unwrap(), base, site)?
         } else {
             types::enclosing_type(self.classes, &receiver, inner.outer_instance().unwrap())?
@@ -7395,7 +7400,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let sites = &application[..];
         // Inference has checked the bounds of a diamond's own arguments.
         let validated = match &qualified {
-            Type::Member(outer, _) if captures_outer => outer,
+            Type::Member(outer, _) if diamond && anonymous.is_none() => outer,
             ty => ty,
         };
         validate_type(
@@ -7474,6 +7479,15 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.truncate_locals(scope);
         Ok(result)
+    }
+
+    /// Whether `qualifier` gives its member class `inner` a raw enclosing type.
+    fn raw_qualifier(&self, inner: &Class, qualifier: &Type) -> Result<bool> {
+        let Some(outer) = inner.outer_instance() else {
+            return Ok(false);
+        };
+        Ok(matches!(types::enclosing_type(self.classes, qualifier, outer)?, Some(Type::Object(_)))
+            && self.classes.class_parameters(outer)? != ClassParameters::None)
     }
 
     /// javac forbids diamond together with explicit constructor type arguments.
@@ -7951,6 +7965,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(_) => Some(&Type::Wildcard),
             None => None,
         };
+        let raw = match &qualifier {
+            Some((_, ty)) if receiver.is_none() => self.raw_qualifier(owner, ty)?,
+            _ => false,
+        };
         let Some(mut candidates) = self.constructor_candidates(
             owner,
             receiver,
@@ -7959,6 +7977,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(args.offset),
             calls::ConstructorUse::New {
                 diamond: args.diamond.is_some(),
+                raw,
             },
         )?
         else {

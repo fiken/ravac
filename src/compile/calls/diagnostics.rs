@@ -2034,6 +2034,85 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// The constructor that javac adds to an anonymous class passes its parameters on, captured. A
+    /// type that names an uncaptured wildcard of the qualifier can then be no subtype of itself.
+    pub(in crate::compile) fn check_passed_parameters(
+        &mut self,
+        parent: &Class,
+        method: &Method,
+        ty: &Type,
+        site: usize,
+    ) -> Result<()> {
+        let wildcard = |t: &Type| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_));
+        let Type::Member(outer, _) = ty else {
+            return Ok(());
+        };
+        if !outer.direct_arguments().iter().any(wildcard) {
+            return Ok(());
+        }
+        let vars = types::bindings(self.classes, parent, ty)?;
+        let instantiated = |method: &Method| -> Vec<Type> {
+            let bind = |name: &str, _: &Type| vars.get(name).cloned();
+            let params = method.params.iter();
+            params
+                .map(|(_, ty)| types::collapse_wildcards(&crate::syntax::map_variables(ty, &bind)))
+                .collect()
+        };
+        let params = instantiated(method);
+        let Some(i) = params.iter().position(|ty| !passes_itself(ty)) else {
+            return Ok(());
+        };
+        let actual: Vec<_> = params
+            .iter()
+            .enumerate()
+            .map(|(n, ty)| types::capture_at(self.classes, ty.clone(), CaptureSite::part(method, n)))
+            .collect();
+        // The added constructor can call another overload.
+        for other in parent.methods.iter().filter(|m| m.name == "<init>" && !std::ptr::eq(*m, method)) {
+            let formals = instantiated(other);
+            if formals.len() == actual.len() {
+                let mut applies = true;
+                for (from, to) in actual.iter().zip(&formals) {
+                    applies &= passes_itself(to) && types::assignable(self.classes, from, to)?;
+                }
+                if applies {
+                    return Ok(());
+                }
+            }
+        }
+        let mut printer = TypePrinter::new(self.classes);
+        let (key, required) = match &params[i] {
+            Type::Array(element, _) if method.flags & VARARGS != 0 && i + 1 == params.len() => {
+                ("varargs.argument.mismatch", &**element)
+            }
+            ty => ("no.conforming.assignment.exists", ty),
+        };
+        let why = format!(
+            "(compiler.misc.inconvertible.types: {}, {})",
+            printer.print(&actual[i]),
+            printer.print(required)
+        );
+        let message = if self.classes.compact_method_diagnostics && key.starts_with("no.") {
+            self.classes.compressed_diagnostics.set(true);
+            format!("compiler.err.prob.found.req: {why}")
+        } else {
+            let name = parent.name.rsplit(['/', '$']).next().unwrap_or_default();
+            format!(
+                "compiler.err.cant.apply.symbol: kindname.constructor, {name}, {}, {}, kindname.class, {}, (compiler.misc.{key}: {why})",
+                print_types(self.classes, &params),
+                print_types(self.classes, &actual),
+                TypePrinter::new(self.classes).print(&types::instance_type(self.classes, parent)?),
+            )
+        };
+        self.case_error(
+            site,
+            BodyError::AnonymousConstructor {
+                message,
+                after_super: site + 1,
+            },
+        )
+    }
+
     /// javac checks the callbacks of an unchecked anonymous diamond against the erased parameters,
     /// but generates them for the types of the first inference.
     pub(in crate::compile) fn keep_callback_targets(
@@ -4770,5 +4849,26 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
             argument: None,
             compressed,
         }))
+    }
+}
+
+/// Whether the capture of `ty` is a subtype of `ty`, in which wildcards can replace variables.
+fn passes_itself(ty: &Type) -> bool {
+    let wildcard = |t: &Type| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_));
+    let wildcard_array = |t: &Type| {
+        let mut element = t;
+        while let Type::Array(inner, _) = element {
+            element = inner;
+        }
+        wildcard(element)
+    };
+    match ty {
+        Type::Parameterized(_, args) => args.iter().all(|arg| match arg {
+            Type::Super(bound) => matches!(**bound, Type::Super(_)) || !wildcard_array(bound),
+            Type::Extends(bound) => !matches!(**bound, Type::Array(..)) || !wildcard_array(bound),
+            _ => true,
+        }),
+        Type::Member(outer, inner) => passes_itself(outer) && passes_itself(inner),
+        _ => !wildcard_array(ty),
     }
 }
