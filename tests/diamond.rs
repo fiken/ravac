@@ -1366,8 +1366,13 @@ fn returned_diamonds_must_fit_the_enclosing_call_target() {
 #[test]
 fn nested_returned_diamonds_with_overloaded_constructors_compile_quickly() {
     let mut expression = "1".to_string();
+    // Only the target can determine the first type argument of Q.
+    let mut targeted = "1".to_string();
+    let mut target = "Integer".to_string();
     for _ in 0..40 {
         expression = format!("new P<>(() -> {expression})");
+        targeted = format!("new Q<>(k -> k.length(), {targeted})");
+        target = format!("Q<Function<String, Integer>, {target}>");
     }
     let workspace = common::Workspace::new("diamond-returned-nested");
     let file = workspace.0.join("Main.java");
@@ -1377,11 +1382,13 @@ fn nested_returned_diamonds_with_overloaded_constructors_compile_quickly() {
             "import java.util.function.*;\nclass Main {{\n\
              static class P<A> {{ P(Supplier<A> s) {{}} P(A a) {{}} }}\n\
              static <T> T run(Supplier<T> s) {{ return s.get(); }}\n\
-             static Object m() {{ return run(() -> {expression}); }}\n}}\n"
+             static class Q<A, B> {{ Q(A a, B b) {{}} Q(A a, java.util.ArrayList<B> b) {{}} }}\n\
+             static Object m() {{ return run(() -> {expression}); }}\n\
+             static {target} n() {{ return {targeted}; }}\n}}\n"
         ),
     )
     .unwrap();
-    // Lifting each level twice would take 2^40 steps.
+    // Inferring each level twice would take 2^40 steps.
     let output = common::ravac()
         .arg("-d")
         .arg(workspace.0.join("out"))
@@ -1389,4 +1396,179 @@ fn nested_returned_diamonds_with_overloaded_constructors_compile_quickly() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn returned_anonymous_diamonds_take_type_arguments_from_the_enclosing_call_target() {
+    compare_program(
+        "diamond-returned-anonymous",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class One<A, B> {
+        final A a;
+        One(Function<String, A> f) { a = f.apply("abc"); }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T, R> R map(T t, Function<T, R> f) { return f.apply(t); }
+    static One<Integer, Void> implicit() { return run(() -> new One<>(k -> k.length()) { }); }
+    static One<Integer, Void> explicit() { return run(() -> new One<>((String k) -> k.length()) { }); }
+    static One<Integer, Void> reference() { return run(() -> new One<>(String::length) { }); }
+    static One<Integer, Void> block() {
+        return run(() -> { int n = 2; return new One<>(k -> { return k.length() * n; }) { }; });
+    }
+    static One<Integer, Void> parameter() { return map("z", z -> new One<>(k -> k.length() + z.length()) { }); }
+    static TreeMap<String, Integer> sorted() { return run(() -> new TreeMap<>((x, y) -> y.compareTo(x)) { }); }
+    public static void main(String[] args) {
+        for (var one : List.of(implicit(), explicit(), reference(), block(), parameter()))
+            System.out.println(one.a + " " + one.getClass().getGenericSuperclass());
+        TreeMap<String, Integer> map = sorted();
+        map.put("a", 1);
+        map.put("b", 2);
+        System.out.println(map + " " + map.getClass().getGenericSuperclass());
+    }
+}"#,
+    );
+}
+
+#[test]
+fn returned_diamonds_lift_conditional_and_switch_arguments() {
+    compare_program(
+        "diamond-returned-branches",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static ArrayList<Integer> diamonds(boolean b) {
+        return run(() -> new ArrayList<>(b ? new ArrayList<>() : new LinkedList<>(List.of(1))));
+    }
+    static ArrayList<Integer> calls(boolean b) { return run(() -> new ArrayList<>(b ? List.of() : List.of(1))); }
+    static TreeMap<String, Integer> callbacks(int n) {
+        return run(() -> new TreeMap<>(switch (n) {
+            case 0 -> (x, y) -> x.compareTo(y);
+            default -> { int z = -1; yield (x, y) -> z * x.compareTo(y); }
+        }));
+    }
+    public static void main(String[] args) {
+        System.out.println(diamonds(true) + " " + diamonds(false) + " " + calls(true) + " " + calls(false));
+        for (int n = 0; n < 2; n++) {
+            TreeMap<String, Integer> map = callbacks(n);
+            map.put("a", 1);
+            map.put("b", 2);
+            System.out.println(map);
+        }
+    }
+}"#,
+    );
+}
+
+#[test]
+fn returned_diamonds_select_constructors_by_applicability_alone() {
+    compare_program(
+        "diamond-returned-selection",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Pair<A, B> {
+        A a;
+        B b;
+        Pair(Function<String, A> f, Object... rest) { }
+        Pair(A a, B b) { this.a = a; this.b = b; }
+    }
+    static class Many<A> {
+        A[] all;
+        @SafeVarargs Many(A... all) { this.all = all; }
+        Many(List<A> list) { }
+    }
+    static class Link<A> {
+        A a;
+        Link(A a, Function<? super A, ? extends A> next) { this.a = next.apply(a); }
+        <S extends A> Link(S s, Supplier<S> q) { a = s; }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static Pair<Function<String, Integer>, String> pair() { return run(() -> new Pair<>(k -> k.length(), "b")); }
+    static Many<Function<String, Integer>> many() { return run(() -> new Many<>(k -> k.length(), k -> 2)); }
+    static Many<Supplier<Integer>> single() { return run(() -> new Many<>(() -> 3)); }
+    static Link<Number> link() { return run(() -> new Link<>(1, x -> 2.5)); }
+    public static void main(String[] args) {
+        System.out.println(pair().a.apply("abc") + pair().b);
+        System.out.println(many().all[0].apply("abcd") + " " + many().all[1].apply(""));
+        System.out.println(single().all[0].get() + " " + link().a);
+    }
+}"#,
+    );
+}
+
+#[test]
+fn unchecked_returned_diamonds_leave_no_variables_in_the_enclosing_call() {
+    compare_program(
+        "diamond-returned-unchecked-bound",
+        r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+public class Main {
+    static class Sorted<A extends Comparable<? super A>> {
+        final List<A> list;
+        Sorted(Collection<? extends A> values) { list = new ArrayList<>(values); Collections.sort(list); }
+    }
+    static Map<String, Sorted<String>> collect(List<String> in, List raw) {
+        return in.stream().collect(Collectors.toMap(x -> x, x -> new Sorted<>(raw)));
+    }
+    public static void main(String[] args) {
+        System.out.println(collect(List.of("k"), List.of("b", "a")).get("k").list);
+    }
+}"#,
+    );
+}
+
+#[test]
+fn diamond_constructor_phases_do_not_depend_on_the_target() {
+    compare_program(
+        "diamond-constructor-phases",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Pick<A> {
+        Pick(A a, long n) { System.out.println("long"); }
+        Pick(A a, Object o) { System.out.println("Object"); }
+        Pick(A a, int... rest) { System.out.println("int..."); }
+    }
+    static class Nested<A, B> {
+        Nested(A a, B... rest) { System.out.println("B..."); }
+        Nested(List<A> a, B b) { System.out.println("List"); }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static Nested<Function<String, Integer>, Nested<Function<String, Integer>, Integer>> nested() {
+        return new Nested<>(k -> k.length(), new Nested<>(j -> j.length(), 1) { });
+    }
+    public static void main(String[] args) {
+        Pick<Function<String, Integer>> direct = new Pick<>(k -> k.length(), 1);
+        Pick<Function<String, Integer>> returned = run(() -> new Pick<>(k -> k.length(), 1));
+        Pick<Function<String, Integer>> text = run(() -> new Pick<>(k -> k.length(), "x"));
+        nested();
+    }
+}"#,
+    );
+}
+
+#[test]
+fn unchecked_returned_anonymous_diamonds_keep_their_class_type() {
+    compare_program(
+        "diamond-returned-anonymous-unchecked",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Mapped<A> { Mapped(List<A> list, Function<A, A> f) { } }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        List raw = List.of("a");
+        System.out.println(run(() -> new Mapped<>(raw, k -> k) { public int q = 4; }).q);
+    }
+}"#,
+    );
 }

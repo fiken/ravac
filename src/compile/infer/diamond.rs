@@ -19,15 +19,12 @@ impl ReturnedDiamond {
             enclosing,
             anonymous,
         } = ctx.diamond_allocation(expr)?;
-        if anonymous
-            && matches!(expr, Expr::MemberNew(..))
-            && !enclosing.as_ref().is_some_and(Type::denotable)
-        {
+        if anonymous && undenotable_outer(expr, enclosing.as_ref()) {
             return None;
         }
         let mut arguments = Vec::with_capacity(args.values.len());
         for arg in &args.values {
-            if !ctx.standalone_return(arg).ok()? {
+            if !specificity::all_results(arg, &mut |part| ctx.standalone_return(part).unwrap_or(false)) {
                 return None;
             }
             let ty = ctx.evidence(arg)?;
@@ -36,14 +33,7 @@ impl ReturnedDiamond {
         let candidates = diamond_constructors(owner, args.values.len()).unwrap_or_default();
         let constructor =
             lifted_constructor(ctx, owner, enclosing.as_ref(), args, anonymous, &candidates)?;
-        if anonymous
-            && let Some(signature) = constructor
-                .as_ref()
-                .and_then(|c| owner.methods[c.index].binary_signature.as_deref())
-            && signature.starts_with('<')
-            && crate::signature::declaration_parameters(signature).is_none()
-        {
-            // The anonymous class's super call checks class-dependent constructor bounds.
+        if anonymous && constructor.as_ref().is_some_and(|c| class_dependent_bounds(&owner.methods[c.index])) {
             return None;
         }
         Some(Self {
@@ -58,6 +48,7 @@ impl ReturnedDiamond {
     /// gives that diamond an erroneous type, which bounds nothing.
     pub(super) fn lift(self, solver: &mut Solver<'_, '_, '_>) -> Option<Option<Type>> {
         let owner = solver.classes.get(&self.owner).ok()?;
+        let before = solver.clone();
         let first = solver.vars.len();
         let mut signature = solver.constructor_type(
             owner,
@@ -88,6 +79,8 @@ impl ReturnedDiamond {
             return Some(None);
         }
         if raw {
+            // The variables of an unchecked invocation do not join the enclosing inference.
+            *solver = before;
             return Some(Some(signature.result.erased()));
         }
         Some(Some(qualify_diamond(
@@ -130,14 +123,28 @@ pub(in crate::compile) fn diamond(
     inputs: &InvocationArgs,
     anonymous: bool,
 ) -> Result<Option<Diamond>> {
+    diamond_memo(ctx, owner, enclosing, target, inputs, anonymous, false)
+}
+
+/// With `selection_only`, the type is not instantiated.
+fn diamond_memo(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    enclosing: Option<&Type>,
+    target: Option<&Type>,
+    inputs: &InvocationArgs,
+    anonymous: bool,
+    selection_only: bool,
+) -> Result<Option<Diamond>> {
     let args = &inputs.values;
-    let compute = || diamond_uncached(ctx, owner, enclosing, target, inputs, anonymous).transpose();
+    let compute =
+        || diamond_uncached(ctx, owner, enclosing, target, inputs, anonymous, selection_only).transpose();
     if args.is_empty() {
         return compute();
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
-        &format!("diamond {} {anonymous}", owner.name),
+        &format!("diamond {} {anonymous} {selection_only}", owner.name),
         &[enclosing, target],
     );
     let probes = ctx.probes.get_or_init(Default::default);
@@ -180,6 +187,7 @@ fn diamond_uncached(
     target: Option<&Type>,
     inputs: &InvocationArgs,
     anonymous: bool,
+    selection_only: bool,
 ) -> Option<Result<Diamond>> {
     let args = &inputs.values;
     if owner.flags & INTERFACE != 0 && args.is_empty() {
@@ -305,18 +313,24 @@ fn diamond_uncached(
                 failed_solver.get_or_insert(solver);
             }
         }
-        if candidates.len() > 1 {
-            candidates.retain(|(index, solver, sig)| {
-                let mut attempt = solver.clone();
-                let applicable = attempt
-                    .diamond_solution(ctx, args, sig, |known| defaults(*index, known))
-                    .is_some();
-                if !applicable {
-                    // A speculative instantiation can fail even when the arguments are compatible.
-                    only_bound_failures = false;
-                }
-                applicable
-            });
+        if candidates.len() > 1 && !selection_only {
+            let solvable: Vec<bool> = candidates
+                .iter()
+                .map(|(index, solver, sig)| {
+                    let mut attempt = solver.clone();
+                    attempt
+                        .diamond_solution(ctx, args, sig, |known| defaults(*index, known))
+                        .is_some()
+                })
+                .collect();
+            // A speculative instantiation can fail even when the arguments are compatible.
+            only_bound_failures &= solvable.iter().all(|&s| s);
+            // Applicable constructors end the phases even if only the target can determine their
+            // type arguments (JLS 15.12.2).
+            if solvable.contains(&true) {
+                let mut solvable = solvable.into_iter();
+                candidates.retain(|_| solvable.next() == Some(true));
+            }
         }
         if candidates.is_empty() {
             continue;
@@ -353,6 +367,18 @@ fn diamond_uncached(
             _ => None,
         };
         let (index, mut solver, sig) = candidates.swap_remove(maximal[0]);
+        if selection_only {
+            return Some(Ok(Diamond {
+                ty: sig.result,
+                constructor: Some(DiamondConstructor {
+                    index,
+                    ambiguous,
+                    varargs: expand,
+                    unchecked_params: None,
+                    unchecked: false,
+                }),
+            }));
+        }
         let raw = anonymous && solver.unchecked;
         let unchecked = !anonymous && solver.unchecked;
         let contextual = target.filter(|_| !raw).and_then(|target| {
@@ -590,6 +616,17 @@ fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<usize>> {
     Some(found)
 }
 
+fn undenotable_outer(expr: &Expr, enclosing: Option<&Type>) -> bool {
+    matches!(expr, Expr::MemberNew(..)) && !enclosing.is_some_and(Type::denotable)
+}
+
+/// The anonymous class's super call checks constructor bounds that mention class parameters.
+fn class_dependent_bounds(ctor: &Method) -> bool {
+    ctor.binary_signature
+        .as_deref()
+        .is_some_and(|s| s.starts_with('<') && crate::signature::declaration_parameters(s).is_none())
+}
+
 fn lifted_constructor(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -614,6 +651,28 @@ fn lifted_constructor(
             selected.ambiguous.is_none().then_some(Some(selected))
         }
     }
+}
+
+/// Like `lifted_constructor`, but the arguments need not determine the instantiation: the target
+/// of the enclosing call can (JLS 15.12.2).
+fn targeted_constructor(
+    ctx: &Context<'_, '_>,
+    allocation: &DiamondAllocation<'_, '_>,
+    candidates: &[usize],
+) -> Option<Option<DiamondConstructor>> {
+    let DiamondAllocation {
+        owner,
+        inputs,
+        anonymous,
+        ref enclosing,
+    } = *allocation;
+    let enclosing = enclosing.as_ref();
+    lifted_constructor(ctx, owner, enclosing, inputs, anonymous, candidates).or_else(|| {
+        let selected = diamond_memo(ctx, owner, enclosing, None, inputs, anonymous, true)
+            .ok()??
+            .constructor?;
+        selected.ambiguous.is_none().then_some(Some(selected))
+    })
 }
 
 impl<'e> Solver<'_, '_, 'e> {
@@ -868,7 +927,11 @@ impl<'e> Solver<'_, '_, 'e> {
     /// callbacks their scope. The constructor is the one applicable with the nested calls'
     /// variables, or else the most specific one (JLS 15.9.3).
     pub(super) fn lift_returned_diamond(&mut self, ctx: &Context<'_, '_>, e: &'e Expr) -> Option<Type> {
-        let allocation = ctx.diamond_allocation(e).filter(|a| !a.anonymous)?;
+        let allocation = ctx.diamond_allocation(e)?;
+        let anonymous = allocation.anonymous;
+        if anonymous && undenotable_outer(e, allocation.enclosing.as_ref()) {
+            return None;
+        }
         let arity = allocation.inputs.values.len();
         let candidates = diamond_constructors(allocation.owner, arity).unwrap_or_default();
         let enclosing = allocation.enclosing.as_ref();
@@ -880,6 +943,9 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut found = vec![];
         for &index in &candidates {
+            if anonymous && class_dependent_bounds(&allocation.owner.methods[index]) {
+                return None;
+            }
             let selected = Some(DiamondConstructor {
                 index,
                 ambiguous: None,
@@ -892,8 +958,12 @@ impl<'e> Solver<'_, '_, 'e> {
         let (mut attempt, lifted) = if found.len() == 1 {
             found.pop()?.1
         } else {
-            let selected =
-                lifted_constructor(ctx, allocation.owner, enclosing, allocation.inputs, false, &candidates)?;
+            let selected = targeted_constructor(ctx, &allocation, &candidates)?;
+            if anonymous
+                && selected.as_ref().is_some_and(|c| class_dependent_bounds(&allocation.owner.methods[c.index]))
+            {
+                return None;
+            }
             let position = selected
                 .as_ref()
                 .filter(|c| !c.varargs)
@@ -908,7 +978,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // body is checked.
         let unchecked = attempt.unchecked
             || attempt.deferred.len() > self.deferred.len()
-                && diamond(ctx, allocation.owner, enclosing, None, allocation.inputs, false)
+                && diamond(ctx, allocation.owner, enclosing, None, allocation.inputs, anonymous)
                     .ok()
                     .flatten()
                     .and_then(|d| d.constructor)
@@ -916,7 +986,8 @@ impl<'e> Solver<'_, '_, 'e> {
         // JLS 18.5.2.1: an unchecked invocation contributes its erased type and leaves the
         // enclosing call checked.
         if unchecked {
-            return Some(lifted.erased());
+            // The standalone type of an anonymous diamond is its class.
+            return (!anonymous).then(|| lifted.erased());
         }
         attempt.unchecked = self.unchecked;
         *self = attempt;
@@ -928,18 +999,14 @@ impl<'e> Solver<'_, '_, 'e> {
         ctx: &Context<'_, '_>,
         allocation: &DiamondAllocation<'_, 'e>,
     ) -> Option<Type> {
-        let owner = allocation.owner;
-        let args = &allocation.inputs.values;
-        let enclosing = allocation.enclosing.as_ref();
-        let candidates = diamond_constructors(owner, args.len()).unwrap_or_default();
-        let selected = lifted_constructor(
-            ctx,
-            owner,
-            enclosing,
-            allocation.inputs,
-            allocation.anonymous,
-            &candidates,
-        )?;
+        let &DiamondAllocation { owner, inputs, anonymous, .. } = allocation;
+        let candidates = diamond_constructors(owner, inputs.values.len()).unwrap_or_default();
+        let selected = if anonymous {
+            // The superclass of an anonymous argument is inferred standalone.
+            lifted_constructor(ctx, owner, allocation.enclosing.as_ref(), inputs, anonymous, &candidates)
+        } else {
+            targeted_constructor(ctx, allocation, &candidates)
+        }?;
         self.lift_diamond_with(ctx, allocation, selected)
     }
 
