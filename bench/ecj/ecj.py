@@ -99,8 +99,15 @@ def jdk_identity(home):
     return identity
 
 
+def compilation_flags(flags, out):
+    # Never let a stray class in the caller's directory or CLASSPATH
+    # satisfy a dependency of a standalone case.
+    return [*flags, "-classpath", out, "-d", out]
+
+
 def key(case):
     jdk, flags, _, vm = plan(case)
+    flags = compilation_flags(flags, "<output>")
     blob = json.dumps([jdk, jdk_identity(JDKS[jdk]), JAVA_OPTS, flags, vm, case["files"],
                        expects_run(case), "-constants"], ensure_ascii=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
@@ -121,16 +128,18 @@ def ecj_accepts(case):
 class Javac:
     """A pool of in-process javac servers per JDK."""
 
-    def __init__(self, jobs):
+    def __init__(self, jobs, output):
+        self.output = output
         self.pools = {}
         self.jobs = jobs
         self.lock = threading.Lock()
 
     def start(self, jdk):
         server = subprocess.Popen(
-            [JDKS[jdk] / "bin/java", *JAVA_OPTS, "-XX:+UseSerialGC", "-Xss16m", "-Xmx2g",
+            [(JDKS[jdk] / "bin/java").absolute(), *JAVA_OPTS, "-XX:+UseSerialGC", "-Xss16m", "-Xmx2g",
              "--add-exports", "jdk.compiler/com.sun.tools.javac=ALL-UNNAMED", HERE / "JavacServer.java"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+            # javac writes crash arguments in the server working directory.
+            cwd=self.output, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
         return server
 
     def compile(self, jdk, errfile, arguments, timeout=120, tool=None):
@@ -220,7 +229,7 @@ def javac_side(case, base, javac):
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    rc = javac.compile(jdk, base / "javac.err", [*flags, "-d", out, *sources]) if sources else "nosources"
+    rc = javac.compile(jdk, base / "javac.err", [*compilation_flags(flags, out), *sources]) if sources else "nosources"
     err = (base / "javac.err").read_text() if (base / "javac.err").is_file() else ""
     result = {"rc": rc, "err": normalize(err, src), "classes": classes(out)}
     accepted = ecj_accepts(case)
@@ -239,7 +248,7 @@ def ravac_side(case, base, ravac, timeout=60):
         shutil.rmtree(out)
     out.mkdir(parents=True)
     try:
-        r = subprocess.run([ravac, *flags, "-d", out, *sources], capture_output=True, timeout=timeout,
+        r = subprocess.run([ravac, *compilation_flags(flags, out), *sources], capture_output=True, timeout=timeout,
                            env={**os.environ, "JAVA_HOME": str(JDKS[jdk])})
         rc = r.returncode
         err = r.stderr.decode(errors="replace")
@@ -335,7 +344,7 @@ def run(args):
     work.mkdir(parents=True, exist_ok=True)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    javac = Javac(args.javac_jobs)
+    javac = Javac(args.javac_jobs, out)
     ravac = args.ravac.resolve()
     groups = {}
     for c in cases:

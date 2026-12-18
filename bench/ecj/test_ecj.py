@@ -2,7 +2,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ecj
 
@@ -14,6 +14,20 @@ class Comparison(unittest.TestCase):
         self.assertEqual(ecj.lost_tests(before, results, re.compile(r"^A\.").search),
                          [("A.fail", "code"), ("A.missing", "not run")])
         self.assertEqual(len(ecj.lost_tests(before, {}, re.compile("").search)), len(before))
+
+    def test_both_compilers_use_a_private_class_path(self):
+        case = dict(kind="runNegativeTest", expected="ERROR in X.java", files=["X.java", "class X { Missing m; }"],
+                    suite="F_21", hints=[], options=[])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ecj.subprocess, "run") as run:
+            base = Path(tmp)
+            server = Mock()
+            server.compile.return_value = 1
+            run.return_value = Mock(returncode=1, stderr=b"")
+            ecj.javac_side(case, base, server)
+            ecj.ravac_side(case, base, "ravac")
+            for command, out in [(server.compile.call_args.args[2], "javac-out"),
+                                 (run.call_args.args[0], "ravac-out")]:
+                self.assertEqual(command[command.index("-classpath") + 1], base / out)
 
     def test_reference_cache_distinguishes_builds_of_the_same_jdk(self):
         case = dict(kind="runConformTest", expected="21", files=["X.java", ""],
