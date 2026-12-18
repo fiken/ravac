@@ -390,10 +390,8 @@ fn diamond_uncached(
                 }),
             }));
         }
-        let raw = anonymous && solver.unchecked;
-        let unchecked = !anonymous && solver.unchecked;
         let contextual = |fresh: bool| {
-            let target = target.filter(|_| !raw)?;
+            let target = target.filter(|_| !(anonymous && solver.unchecked))?;
             let mut attempt = solver.clone();
             if fresh {
                 attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
@@ -484,18 +482,18 @@ fn diamond_uncached(
             }
         }
         // A poly argument can make a declared bound hold only by unchecked conversion.
-        let unchecked = unchecked
-            || !anonymous
-                && (solved_unchecked
-                    || solver.vars.iter().zip(&values).any(|(var, value)| {
-                        var.upper.iter().take(var.declared_upper_count).any(|bound| {
-                            let bound = Solver::apply(bound, &values);
-                            proper(value)
-                                && proper(&bound)
-                                && Solver::new(ctx.classes).subtype(value, &bound).is_err()
-                                && types::unchecked_bound(ctx.classes, value, &bound) == Some(true)
-                        })
-                    }));
+        let unchecked = solver.unchecked
+            || solved_unchecked
+            || solver.vars.iter().zip(&values).any(|(var, value)| {
+                var.upper.iter().take(var.declared_upper_count).any(|bound| {
+                    let bound = Solver::apply(bound, &values);
+                    proper(value)
+                        && proper(&bound)
+                        && Solver::new(ctx.classes).subtype(value, &bound).is_err()
+                        && types::unchecked_bound(ctx.classes, value, &bound) == Some(true)
+                })
+            });
+        let raw = anonymous && unchecked;
         let ty = if raw {
             sig.result.erased()
         } else {

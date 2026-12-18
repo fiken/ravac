@@ -7141,6 +7141,29 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
         if !known_instance {
             self.within_code(&mut base_code, |s| s.check_not_null(None));
+            // javac's TransTypes casts the null-checked qualifier to its unerased type.
+            if anonymous.is_some()
+                && matches!(receiver, Type::Capture(_))
+                && self.pool.emitting
+                && !self.probing_types
+            {
+                let offset = match base {
+                    Expr::Conditional(_, _, _, site) => Some(site.question),
+                    Expr::Switch(switch) => Some(switch.offset),
+                    _ => erasure::read_site(base),
+                };
+                let error =
+                    BodyError::InaccessibleMember("<captured wildcard>".into(), "null".into(), 0);
+                let message = if self.diagnostics.is_some() {
+                    error.raw_message(self.classes)
+                } else {
+                    error.plain_message(self.classes)
+                };
+                self.classes
+                    .erasure_errors
+                    .borrow_mut()
+                    .push((offset.unwrap_or(*base_site), message));
+            }
         }
         let captures_outer = args.diamond.is_some() && anonymous.is_none();
         let parent = if captures_outer {
@@ -7196,6 +7219,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let anonymous_diamond = diamond && anonymous.is_some();
         let (leaf, constructor) = if diamond {
+            let inference_target = match (&parent, target) {
+                (Some(outer), Some(Type::Member(expected, _)))
+                    if matches!(outer, Type::Parameterized(..) | Type::Member(..))
+                        && !types::assignable(self.classes, outer, expected)? =>
+                {
+                    None
+                }
+                (_, Some(Type::Member(_, leaf))) => Some(leaf.as_ref()),
+                (_, other) => other,
+            };
             let target = match target {
                 Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
                 other => other,
@@ -7204,7 +7237,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self,
                 inner,
                 parent.as_ref(),
-                target,
+                inference_target,
                 args,
                 anonymous_diamond,
             ) {
@@ -7233,6 +7266,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let invalid_enclosing = parent
             .as_ref()
             .filter(|ty| anonymous.is_some() && !self.probing_types && !ty.denotable())
+            // An unchecked diamond has the erased type, enclosing class included.
+            .filter(|_| !constructor.as_ref().is_some_and(|d| d.unchecked))
             .cloned();
         let qualified = match &parent {
             _ if variable_qualifier

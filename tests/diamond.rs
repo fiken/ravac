@@ -1,6 +1,6 @@
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{compare_class_files, compare_diagnostics, compare_program};
 
 #[test]
 fn nested_diamonds_keep_the_innermost_type_for_overload_resolution() {
@@ -1914,6 +1914,114 @@ fn anonymous_diamonds_have_no_target_from_competing_varargs() {
     static void v(K<String>... k) { }
     static void v(int i, K<Integer>... k) { }
     static void m() { v(1, new K<>("t") { }); }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn unchecked_anonymous_diamonds_erase_a_captured_enclosing_type() {
+    compare_class_files(
+        "diamond-anonymous-unchecked-enclosing",
+        &[("demo/Main.java", r#"package demo;
+import java.util.List;
+public class Main {
+    static class Out<O> {
+        class In<A> { A a; In(List<A> l) { a = l.get(0); } A get(A a, O o) { return a; } }
+    }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        Out<? extends Number> w = new Out<Integer>();
+        List raw = List.of("x");
+        var v = w.new In<>(raw) { @Override Object get(Object a, Object o) { return a; } };
+        System.out.println(v.a + " " + v.get(1, 2) + " " + v.getClass().getGenericSuperclass());
+        System.out.println(id(w.new In<>(raw) { }).a);
+    }
+}"#)],
+        &["demo.Main", "demo.Main$1", "demo.Main$2"],
+    );
+    compare_diagnostics(
+        "diamond-anonymous-captured-enclosing",
+        &[("T.java", r#"import java.util.List;
+class T {
+    static class Out<O> { class In<A> { In(List<A> l) { } A get(A a, O o) { return a; } } }
+    void checked(Out<? extends Number> w, List<String> l) { w.new In<>(l) { }; }
+    void override(Out<? extends Number> w, List raw) {
+        w.new In<>(raw) { @Override Object get(Object a, Number o) { return a; } };
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn unchecked_callbacks_erase_the_anonymous_superclass() {
+    compare_program(
+        "diamond-anonymous-unchecked-callback",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Out<O> {
+        class In<A> { A a; In(Supplier<List<A>> s) { a = s.get().get(0); } O get(O o) { return o; } }
+    }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        List raw = List.of("x");
+        Out<? extends Number> w = new Out<Integer>();
+        var v = w.new In<>(() -> raw) { @Override Object get(Object o) { return o + "y"; } };
+        System.out.println(v.a + " " + v.get(1) + " " + v.getClass().getGenericSuperclass());
+        System.out.println(id(w.new In<>(() -> raw) { }).a);
+    }
+}"#,
+    );
+    compare_diagnostics(
+        "diamond-anonymous-unchecked-callback-errors",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static class G<A> { G(Function<String, List<A>> f) { } }
+    static class H<A> { H(Supplier<List<A>> s) { } A get(A a) { return a; } }
+    void m(List raw, List<String> l) {
+        new G<>(x -> raw) { };
+        H<String> h = new H<>(() -> l) { @Override Integer get(Integer a) { return a; } };
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn anonymous_classes_cannot_have_captured_variable_qualifiers() {
+    compare_diagnostics(
+        "anonymous-captured-variable-qualifier",
+        &[("T.java", r#"import java.util.List;
+class T {
+    static class Out<O> { class In<A> { In(List<A> l) { } } class Plain { } }
+    void m(List<? extends Out<String>> l, List raw) {
+        l.get(0).new In<>(raw) { };
+        (l.get(0)).new Plain() { };
+        l.forEach(o -> o.new Plain() { });
+        l.get(0).new Plain();
+        var o = l.get(0);
+        o.new In<>(raw) { };
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn targets_with_another_enclosing_type_do_not_make_diamonds_unchecked() {
+    compare_diagnostics(
+        "diamond-enclosing-target-mismatch",
+        &[("T.java", r#"import java.util.List;
+class T {
+    static class Out<O> { class In<A> { In(A a) { } } }
+    void m(Out<Integer> o, List raw) {
+        Out<String>.In<List<String>> named = o.new In<>(raw);
+        Out<String>.In<List<String>> anonymous = o.new In<>(raw) { };
+    }
 }"#)],
         &[],
     );
