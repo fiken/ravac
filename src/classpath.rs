@@ -2707,17 +2707,29 @@ impl<'a> Classes<'a> {
             return Ok(true);
         }
         let bound = self.hierarchy_bound();
+        // After the identity check a source class with no direct interfaces
+        // has exactly its parent's supertypes, including the parent itself.
+        // Share the cache entry across siblings in large overload sets.
+        let key = if bound && source != "java/lang/Object"
+            && let Some(class) = self.source_class(source)
+            && class.interfaces.is_empty()
+            && let Some(parent) = &class.parent
+        {
+            parent.as_str()
+        } else {
+            source
+        };
         if bound
             && let Some(known) = self
                 .subtype_cache
-                .find(target, |sources| sources.get(source).copied())
+                .find(target, |sources| sources.get(key).copied())
         {
             return Ok(known);
         }
         let result = self.is_subtype_uncached(source, target)?;
         if bound && !self.pass_bad_class(source, target, result)? {
             self.subtype_cache.update(target, |sources| {
-                sources.insert(source.to_owned(), result);
+                sources.insert(key.to_owned(), result);
             });
         }
         Ok(result)
