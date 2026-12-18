@@ -590,6 +590,27 @@ pub(super) fn lambda_lowered_reads<'a>(
     Ok(free.used.into_keys().collect())
 }
 
+#[derive(Clone, Copy)]
+enum LoweredCondition {
+    Constant(bool),
+    NullTest(bool),
+}
+
+impl LoweredCondition {
+    fn value(self) -> bool {
+        match self {
+            Self::Constant(value) | Self::NullTest(value) => value,
+        }
+    }
+
+    fn constant(self) -> Option<bool> {
+        match self {
+            Self::Constant(value) => Some(value),
+            Self::NullTest(_) => None,
+        }
+    }
+}
+
 /// Only drop an implicit receiver at a call site we see before Lower and
 /// no longer see after it folds the branch. Keep other receiver uses intact.
 pub(super) fn discarded_calls<'a>(
@@ -725,30 +746,41 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         })
     }
 
-    fn condition(&mut self, expr: &Expr, fold_null: bool) -> Option<bool> {
+    // A null comparison can select a branch in Lower without giving the
+    // expression a constant type. Propagate both facts in a single traversal:
+    // revisiting the left operand below each ! can take exponential time.
+    fn condition(&mut self, expr: &Expr, start: Option<usize>) -> Option<LoweredCondition> {
         self.has_condition = true;
         self.field_constant?;
-        // Lower translates the children first. A conditional or a short circuit
-        // can select a constant operand even when the original type is not constant.
         match expr {
-            Expr::Conditional(test, yes, no, _) => {
-                let operand = if self.condition(test, true)? { yes } else { no };
-                return self.condition(operand, fold_null);
+            // Parentheses around ! retain the original type of the expression.
+            Expr::Unary(UnaryOp::Not, value, site) if start == Some(site.operator) => {
+                let operand = self.condition(value, Some(site.right))?;
+                return operand.constant().map(|v| LoweredCondition::Constant(!v));
             }
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-                let left = self.condition(a, true)?;
-                if left == matches!(expr, Expr::Or(..)) {
-                    return if fold_null { Some(left) } else { self.condition(a, false) };
+            Expr::Conditional(test, yes, no, site) => {
+                let taken = self.condition(test, Some(site.start))?.value();
+                let operand = if taken { yes } else { no };
+                return self.condition(operand, Some(site.arms[usize::from(!taken)].start));
+            }
+            Expr::And(a, b, site) | Expr::Or(a, b, site) => {
+                let left = self.condition(a, Some(site.left))?;
+                if left.value() == matches!(expr, Expr::Or(..)) {
+                    return Some(left);
                 }
-                return self.condition(b, fold_null);
+                return self.condition(b, Some(site.right));
             }
             _ => (),
         }
-        Context::fold_boolean_with(expr, fold_null, &|e| self.constant(e), &|e| {
+        if let Some(Constant::Bool(value)) = self.constant(expr).ok()? {
+            return Some(LoweredCondition::Constant(value));
+        }
+        Context::fold_boolean_with(expr, true, &|_| Ok(None), &|e| {
             Ok(matches!(e, Expr::String(_)))
         })
         .ok()
         .flatten()
+        .map(LoweredCondition::NullTest)
     }
 
     fn name(&mut self, n: &str) -> Result<()> {
@@ -917,7 +949,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     }
                 }
                 Stmt::Assert(e, v) => {
-                    match self.condition(e, false) {
+                    match self.condition(e, None).and_then(LoweredCondition::constant) {
                         Some(true) => continue,
                         Some(false) => (),
                         None => self.expr(e)?,
@@ -977,7 +1009,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     }
                 }
                 Stmt::If(e, a, b, _) => {
-                    if let Some(taken) = self.condition(e, true) {
+                    if let Some(taken) = self.condition(e, None).map(LoweredCondition::value) {
                         self.block(if taken { a } else { b })?;
                         continue;
                     }
@@ -1178,10 +1210,17 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     self.expr(&v.expr)?;
                 }
             }
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+            Expr::And(a, b, site) | Expr::Or(a, b, site) => {
                 // Lower keeps just the operand that determines the result.
-                if let Some(left) = self.condition(a, true) {
-                    return self.expr(if left == matches!(e, Expr::Or(..)) { a } else { b });
+                if let Some(left) = self
+                    .condition(a, Some(site.left))
+                    .map(LoweredCondition::value)
+                {
+                    return self.expr(if left == matches!(e, Expr::Or(..)) {
+                        a
+                    } else {
+                        b
+                    });
                 }
                 self.expr(a)?;
                 let scope = self.hidden.len();
@@ -1206,8 +1245,11 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 self.expr(a)?;
                 self.expr(&b.expr)?;
             }
-            Expr::Conditional(a, b, c, _) => {
-                if let Some(taken) = self.condition(a, true) {
+            Expr::Conditional(a, b, c, site) => {
+                if let Some(taken) = self
+                    .condition(a, Some(site.start))
+                    .map(LoweredCondition::value)
+                {
                     return self.expr(if taken { b } else { c });
                 }
                 self.expr(a)?;

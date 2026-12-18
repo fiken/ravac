@@ -901,3 +901,64 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn negated_short_circuits_follow_javac_capture_rules() {
+    compare_program(
+        "negated-short-circuit-capture",
+        r#"package demo;
+import java.io.Serializable;
+import java.lang.invoke.SerializedLambda;
+import java.util.function.Supplier;
+
+public class Main {
+    interface S extends Supplier<Integer>, Serializable {}
+    int field = 3;
+    int read() { return field; }
+
+    void run(boolean flag, Integer local) throws Exception {
+        S[] tasks = {
+            () -> !(false && flag) ? 1 : read(),
+            () -> (!(false && flag)) ? 1 : read(),
+            () -> { if (!(true || flag)) return field; return 2; },
+            () -> !(true || flag) && field > 0 ? 3 : 4,
+            () -> !!(false ? flag : true) ? 5 : local,
+            () -> !(flag && false) ? local : read()
+        };
+        for (S task : tasks) {
+            var method = task.getClass().getDeclaredMethod("writeReplace");
+            method.setAccessible(true);
+            var lambda = (SerializedLambda) method.invoke(task);
+            System.out.println(task.get() + "/" + lambda.getCapturedArgCount());
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        new Main().run(true, 7);
+        new Main().run(false, 8);
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn deeply_nested_negations_in_lambda_capture_analysis() {
+    let mut expr = String::from("!(true || flag)");
+    for i in 0..32 {
+        let op = if i % 2 == 0 { "&&" } else { "||" };
+        expr = format!("!((true ? {expr} : flag) {op} flag)");
+    }
+    let source = r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    int read() { return 9; }
+    Supplier<Integer> create(boolean flag) {
+        return () -> EXPR ? 1 : read();
+    }
+    public static void main(String[] args) {
+        System.out.println(new Main().create(true).get());
+    }
+}"#.replace("EXPR", &expr);
+    assert_eq!(compare_program("lambda-deep-negations", &source), b"9\n");
+}
