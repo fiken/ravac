@@ -577,7 +577,8 @@ fn equal_timestamps_keep_the_first_constant_seen_by_javac() {
     fs::write(&helper, "class Helper { static final int X = 2; }").unwrap();
     let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
     for file in [helper, w.0.join("bin/Helper.class")] {
-        fs::File::open(file).unwrap().set_modified(stamp).unwrap();
+        fs::OpenOptions::new().write(true).open(file).unwrap()
+            .set_modified(stamp).unwrap();
     }
     fs::write(
         w.0.join("Main.java"),

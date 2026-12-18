@@ -752,21 +752,32 @@ impl SearchPath {
         let package = ArchiveIndex::package(name);
         let jmod_file = format!("classes/{name}.class");
         let class_file = &jmod_file["classes/".len()..];
+        if !self.sources.patches.is_empty() && let Some(bytes) = self.sources.patches.get(name) {
+            return read(Ok(bytes), None, false).map(Some);
+        }
         // A binary patch can replace even a runtime image class or ct.sym signature.
         let mut binary = self.patch_entry(package, class_file, &jmod_file, platform)?;
         // Within a patch, prefer its source to the original module even if the
         // original binary is newer. A binary in the patch itself still competes
         // with its source by timestamp below.
-        if binary.is_none()
-            && let Some(graph) = platform.modules.get()
-            && !graph.own_patches.is_empty()
-            && !graph.exports(package)
+        let foreign_patch = platform.modules.get().and_then(|graph| {
+            graph.binary_patches.iter().find_map(|(paths, packages)| {
+                (packages.contains(package) && !paths.iter().any(|p| graph.own_patches.contains(p)))
+                    .then_some(paths)
+            })
+        });
+        if let Some(graph) = platform.modules.get()
+            && (foreign_patch.is_some() || binary.is_none() && !graph.own_patches.is_empty() && !graph.exports(package))
             && let Some(i) = self.sources.locate(&mut self.entries, name)?
-            && graph.own_patches.contains(&self.entries[i].path)
-            && self.sources.request(&mut self.entries, name, None)?
+            && (foreign_patch.is_some_and(|paths| paths.contains(&self.entries[i].path))
+                || graph.own_patches.contains(&self.entries[i].path))
+            && self.sources.request(&mut self.entries, name, binary, true)?
         {
             return Ok(None);
         }
+        // A binary patch cannot be displaced by an unrelated source
+        // on the class path, even with -Xprefer:source.
+        let patch_binary = binary.is_some() && foreign_patch.is_some();
         let mut signature = None;
         if binary.is_none() {
             if let Some(signatures) = &mut self.signatures {
@@ -791,8 +802,8 @@ impl SearchPath {
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
-        if binary.is_none_or(|i| i >= platform.system_count)
-            && self.sources.request(&mut self.entries, name, binary)?
+        if !patch_binary && binary.is_none_or(|i| i >= platform.system_count)
+            && self.sources.request(&mut self.entries, name, binary, false)?
         {
             return Ok(None);
         }
@@ -1591,6 +1602,24 @@ impl Libraries {
         let SearchPath { sources, entries, .. } = &mut *path;
         if sources.locate(entries, name)?.is_some() {
             path.read_class(name, self.platform(), true, |_, _, _| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    pub fn install_patch(&self, name: &Path, output: &Path) -> Result<()> {
+        let mut path = self.path.borrow_mut();
+        let package = name.parent().unwrap();
+        let dir = output.join(package);
+        if !dir.is_dir() { return Ok(()); }
+        for file in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let file = file.map_err(|e| e.to_string())?.path();
+            if file.extension().is_some_and(|ext| ext == "class") {
+                let member = package.join(file.file_stem().unwrap()).to_string_lossy().replace('\\', "/");
+                let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+                self.missing.write().remove(&member);
+                path.sources.requested.remove(&member);
+                path.sources.patches.insert(member, bytes);
+            }
         }
         Ok(())
     }

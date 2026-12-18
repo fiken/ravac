@@ -165,13 +165,24 @@ fn run() -> Result<ExitCode> {
         Ok(args) => args,
         Err(code) => return Ok(code),
     };
-    compile_inputs(&arguments, &vm, None)
+    compile_inputs(&arguments, &vm, None, None)
+}
+
+/// An implicit source belonging to another module is checked with that
+/// module's reads, even with -implicit:none. Its binaries stay private
+/// to this compilation. Use the original path for diagnostics in JARs.
+struct PatchJob<'a> {
+    root: &'a Path,
+    file: &'a Path,
+    output: &'a Path,
+    bytes: Vec<u8>,
 }
 
 fn compile_inputs(
     arguments: &[std::ffi::OsString],
     vm: &[std::ffi::OsString],
     batch: Option<module::source_path::Batch<'_>>,
+    patch_job: Option<PatchJob<'_>>,
 ) -> Result<ExitCode> {
     let options::Options {
         release_options,
@@ -218,7 +229,7 @@ fn compile_inputs(
         platform,
         analyzers,
         module_version,
-    } = match options::Options::parse(arguments, vm)? {
+    } = match options::Options::parse(arguments, vm, batch.is_some() || patch_job.is_some())? {
         Ok(options) => options,
         Err(code) => return Ok(code),
     };
@@ -229,7 +240,16 @@ fn compile_inputs(
     let mut staged = None;
     let mut header_names = None;
     let mut generation_started = None;
-    let mut files = if let Some(batch) = batch {
+    let explicit_dest = explicit_dest || patch_job.is_some();
+    let print_source = print_source && patch_job.is_none();
+    let mut files = if let Some(job) = &patch_job {
+        inputs = vec![job.file.to_owned()];
+        dest = job.output.to_owned();
+        header_dir = None;
+        source_roots = Some(Vec::new());
+        processing = Default::default();
+        vec![job.file.metadata().ok()]
+    } else if let Some(batch) = batch {
         inputs = batch.inputs;
         jobs = batch.jobs;
         signatures_only = batch.signatures_only;
@@ -625,7 +645,9 @@ fn compile_inputs(
     }
     let found = || opened.as_ref().is_some_and(|(_, class_path)| class_path.has_processor());
     let mut generated_classes = None;
-    if !single_module && (class_names_error.is_none() && processing.enabled() || discover && found()) {
+    if !single_module && patch_job.is_none()
+        && (class_names_error.is_none() && processing.enabled() || discover && found())
+    {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;
         let status = processing.run(&inputs, &dest, &scratch)?;
@@ -746,7 +768,7 @@ fn compile_inputs(
                         headers: &headers,
                         generated: generated_classes.as_deref(),
                     };
-                    let run = || compile_inputs(arguments, vm, Some(batch));
+                    let run = || compile_inputs(arguments, vm, Some(batch), None);
                     let (status, lines) = if capture || signatures_only {
                         let (result, lines) = console::capture(run);
                         (result?, lines)
@@ -919,7 +941,14 @@ fn compile_inputs(
         None => None,
     };
     if !patches.is_empty() && module_options.module.is_none() && versions.source >= 9 && !multi_module_layout {
-        module_options.patch_reader = module_options.patch_for_sources(&inputs);
+        module_options.patch_reader = if let Some(job) = &patch_job {
+            module_options.patches.iter().find_map(|option| {
+                let (name, paths) = option.split_once('=')?;
+                std::env::split_paths(paths).any(|p| p == job.root).then(|| name.to_owned())
+            })
+        } else {
+            module_options.patch_for_sources(&inputs)
+        };
     }
     let reader = module_options.module.as_ref().map(|(name, _)| name)
         .or(module_options.patch_reader.as_ref());
@@ -1165,7 +1194,11 @@ fn compile_inputs(
             option_warnings += 1;
         }
     }
-    let sources = if selection.is_some() {
+    let checking_patch = patch_job.is_some();
+    let sources = if let Some(job) = patch_job {
+        libraries.open_archives();
+        vec![load(job.file, job.bytes)?]
+    } else if selection.is_some() {
         inputs
             .iter()
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
@@ -1343,7 +1376,7 @@ fn compile_inputs(
             }
             // The process exits shortly. Releasing the class table and source text takes measurable
             // time.
-            if !single_module {
+            if !single_module && !checking_patch {
                 std::mem::forget(libraries);
                 std::mem::forget(texts);
             }
@@ -1374,6 +1407,17 @@ fn compile_inputs(
                         return Ok(lint.expected.finish(status));
                     }
                 };
+                if !patches.is_empty() && !checking_patch && !single_module
+                    && let Some(root) = libraries.system_modules()?.foreign_patch_source(&path)
+                {
+                    let tmp = processing::Scratch::new()?;
+                    let job = PatchJob { root, file: &path, output: &tmp.0, bytes };
+                    let status = compile_inputs(arguments, vm, None, Some(job))?;
+                    if status != ExitCode::SUCCESS { return Ok(status); }
+                    let member = path.strip_prefix(root).unwrap().with_extension("");
+                    libraries.install_patch(&member, &tmp.0)?;
+                    continue;
+                }
                 if known_paths.insert(&path, inode(&path)) {
                     let Some(text) = append(&path, load(&path, bytes)?, &mut malformed) else {
                         continue;

@@ -207,6 +207,7 @@ impl<'a> Options<'a> {
     pub fn parse(
         arguments: &'a [OsString],
         vm: &'a [OsString],
+        nested: bool,
     ) -> Result<std::result::Result<Self, ExitCode>> {
         let mut release_options = vec![];
         let mut class_operands = vec![];
@@ -262,6 +263,9 @@ impl<'a> Options<'a> {
         let mut analyzers = lint::Analyzers::default();
         let mut module_version = None;
         let (mut help_shown, mut version_shown) = (false, false);
+        // Nested module compilations share the driver's console. Opening
+        // -Xstdout again would truncate diagnostics from earlier rounds.
+        let inherit_output = nested || from_provider;
         // After `-Xstdout` javac writes the help and the version to the file as well.
         let mut redirected = false;
         // javac checks a source file when it reads the argument. The files are read ahead here.
@@ -545,7 +549,7 @@ impl<'a> Options<'a> {
             ) {
                 // Like javac, print once and compile any sources. The platform host passes the
                 // option on to the compiler that already printed.
-                if !std::mem::replace(&mut help_shown, true) && !from_provider {
+                if !std::mem::replace(&mut help_shown, true) && !inherit_output {
                     if redirected {
                         diagnosticln!("{USAGE}");
                     } else {
@@ -554,7 +558,7 @@ impl<'a> Options<'a> {
                 }
                 continue;
             } else if arg == "-version" || arg == "--version" {
-                if !std::mem::replace(&mut version_shown, true) && !from_provider {
+                if !std::mem::replace(&mut version_shown, true) && !inherit_output {
                     // Build tools such as Maven read the javac version from the first word after
                     // `javac`.
                     let full = platform
@@ -572,8 +576,7 @@ impl<'a> Options<'a> {
                 continue;
             } else if arg == "-Xstdout" {
                 let file = Path::new(value!("-Xstdout"));
-                // The platform host's compiler inherits the redirected output.
-                if !from_provider && let Err(error) = redirect_output(file) {
+                if !inherit_output && let Err(error) = redirect_output(file) {
                     let reason = error.to_string();
                     let reason = reason.split(" (os error").next().unwrap_or_default();
                     let detail = format!("{} ({reason})", file.display());

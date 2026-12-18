@@ -3088,3 +3088,92 @@ public class Main extends A {
         assert_eq!(run.stdout, b"42\n");
     }
 }
+
+#[test]
+fn clients_read_patch_sources_without_emitting_the_other_modules_classes() {
+    let w = Workspace::new("implicit-patch-source");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/A.java", "package p; public class A { public static final int X = 1; }");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "mods/m", "src/module-info.java", "src/p/A.java",
+    ]));
+    write(&w.0, "patch/p/A.java", "package p; public class A { public static final int X = 2; }");
+    write(&w.0, "other/p/A.java", "package p; public class A { public static final int X = 3; }");
+    write(&w.0, "Main.java", "class Main { public static void main(String[] args) { System.out.print(p.A.X); } }");
+    fs::create_dir_all(w.0.join("bin/p")).unwrap();
+    fs::copy(w.0.join("mods/m/p/A.class"), w.0.join("bin/p/A.class")).unwrap();
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    for name in ["bin/p/A.class", "patch/p/A.java"] {
+        fs::OpenOptions::new().write(true).open(w.0.join(name)).unwrap()
+            .set_modified(stamp).unwrap();
+    }
+    for (roots, flag, expected) in [
+        (vec!["patch"], "-Xprefer:newer", b"2"),
+        (vec!["patch", "bin"], "-Xprefer:newer", b"2"),
+        (vec!["bin", "patch"], "-Xprefer:newer", b"1"),
+        (vec!["bin"], "-Xprefer:source", b"1"),
+    ] {
+        let patch = format!("m={}", std::env::join_paths(roots).unwrap().to_str().unwrap());
+        for mut compiler in [jdk("javac"), ravac()] {
+            success(compiler.current_dir(&w.0).args([
+                "-p", "mods", "--add-modules", "m", "--patch-module", &patch,
+                "-sourcepath", "other", flag, "-d", "out", "Main.java",
+            ]));
+            assert!(!w.0.join("out/p/A.class").exists());
+            let run = success(jdk("java").current_dir(&w.0).args(["-cp", "out", "Main"]));
+            assert_eq!(run.stdout, expected, "{compiler:?}");
+        }
+    }
+}
+
+#[test]
+fn implicit_patch_bodies_are_checked_with_their_own_module_reads() {
+    let w = Workspace::new("implicit-patch-reads");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/Marker.java", "package p; public class Marker {}");
+    write(&w.0, "src/internal/B.java", "package internal; public class B {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "mods/m", "src/module-info.java", "src/p/Marker.java", "src/internal/B.java",
+    ]));
+    write(&w.0, "client/q/C.java", "package q; public class C { public static final int X = 4; }");
+    write(&w.0, "Main.java", "class Main { int x = p.A.X; }");
+    for (members, valid) in [
+        ("internal.B b; public static final int X = 2;", true),
+        ("public static final int X = q.C.X;", false),
+        ("public static final int X = 2; void broken() { missing(); }", false),
+    ] {
+        write(&w.0, "patch/p/A.java", &format!("package p; public class A {{ {members} }}"));
+        for mut compiler in [jdk("javac"), ravac()] {
+            let result = compiler.current_dir(&w.0).args([
+                "-p", "mods", "--add-modules", "m", "--patch-module", "m=patch",
+                "-sourcepath", "client", "-implicit:none", "-d", "out", "Main.java",
+            ]).output().unwrap();
+            assert_eq!(result.status.success(), valid, "{compiler:?}: {members}: {}",
+                String::from_utf8_lossy(&result.stderr));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn patch_compilations_keep_diagnostics_from_previous_sources() {
+    let w = Workspace::new("patch-diagnostics");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/Marker.java", "package p; public class Marker {}");
+    success(jdk("javac").current_dir(&w.0).args([
+        "-d", "mods/m", "src/module-info.java", "src/p/Marker.java",
+    ]));
+    for name in ["A", "B"] {
+        write(&w.0, &format!("patch/p/{name}.java"),
+            &format!("package p; public class {name} {{ java.util.List raw; }}"));
+    }
+    write(&w.0, "Main.java", "class Main { p.A a; p.B b; }");
+    for (mut compiler, log) in [(jdk("javac"), "javac.log"), (ravac(), "ravac.log")] {
+        success(compiler.current_dir(&w.0).args([
+            "-p", "mods", "--add-modules", "m", "--patch-module", "m=patch",
+            "-Xlint:rawtypes", "-Xstdout", log, "-d", "out", "Main.java",
+        ]));
+        let text = fs::read_to_string(w.0.join(log)).unwrap();
+        assert!(text.contains("A.java") && text.contains("B.java"), "{compiler:?}: {text}");
+    }
+}

@@ -823,6 +823,16 @@ impl SystemModules {
         self.forward_roots.iter().any(|(root, _)| path.starts_with(root))
     }
 
+    pub fn foreign_patch_source(&self, path: &std::path::Path) -> Option<&std::path::Path> {
+        self.binary_patches.iter().find_map(|(paths, allowed)| {
+            paths.iter().find(|root| {
+                !self.own_patches.contains(*root)
+                    && path.strip_prefix(root).ok().and_then(|p| p.parent())
+                        .is_some_and(|p| allowed.contains(p.to_string_lossy().replace('\\', "/").as_str()))
+            }).map(|root| root.as_path())
+        })
+    }
+
     pub(super) fn provides(&self, module: &str, package: &str) -> bool {
         self.exporters.get(package).is_none_or(|owner| owner == module)
     }

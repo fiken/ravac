@@ -48,7 +48,8 @@ pub(super) struct SourcePath {
     archives_indexed: bool,
     packages: HashSet<String>,
     files: HashMap<String, usize>,
-    requested: HashSet<String>,
+    pub(super) requested: HashSet<String>,
+    pub(super) patches: HashMap<String, Vec<u8>>,
     preference: SourcePreference,
     class_path_start: usize,
     pub fail_complete: Option<String>,
@@ -91,6 +92,7 @@ impl SourcePath {
             packages: HashSet::default(),
             files: HashMap::default(),
             requested: HashSet::default(),
+            patches: HashMap::default(),
             preference,
             class_path_start,
             fail_complete: None,
@@ -217,6 +219,7 @@ impl SourcePath {
         entries: &mut [Entry],
         name: &str,
         binary: Option<usize>,
+        patch: bool,
     ) -> Result<bool> {
         let Some(i) = self.locate(entries, name)? else {
             return Ok(false);
@@ -238,8 +241,8 @@ impl SourcePath {
             // it searches binaries first. Module patches precede the class path
             // and use separate lookup.
             let source_first = class_time == source_time
-                && matches!(self.preference, SourcePreference::NewerOnClassPath)
-                && i >= self.class_path_start
+                && (patch || matches!(self.preference, SourcePreference::NewerOnClassPath)
+                    && i >= self.class_path_start)
                 && (i < b || (i == b && matches!(entries[i].kind, EntryKind::Jar(_))
                     && entries[i].archive()?.listed_before(&member, &class)));
             if class_time >= source_time && !source_first {
