@@ -40,6 +40,7 @@ pub(crate) enum SourcePreference {
     Source,
     Newer,
     NewerOnClassPath,
+    ModuleOutput { path: PathBuf, prefer_source: bool },
 }
 
 pub(super) struct SourcePath {
@@ -231,8 +232,18 @@ impl SourcePath {
         }
         let member = format!("{name}.java");
         let path = entries[i].path.join(&member);
-        if !matches!(self.preference, SourcePreference::Source)
-            && let Some(b) = binary
+        // ClassFinder searches a named module's output before its
+        // sources. Explicit files (including those selected by -m)
+        // have already taken precedence over the output.
+        if let Some(b) = binary
+            && let SourcePreference::ModuleOutput { path, .. } = &self.preference
+            && entries[b].path == *path
+        {
+            return Ok(false);
+        }
+        if let Some(b) = binary
+            && !matches!(self.preference, SourcePreference::Source
+                | SourcePreference::ModuleOutput { prefer_source: true, .. })
         {
             let class = format!("{name}.class");
             let class_time = modified(&mut entries[b], &class)?;

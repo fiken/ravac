@@ -926,7 +926,7 @@ fn compile_inputs(
     module_options.suppress_option_warnings = !lint.enabled(lint::Category::Options, true);
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
-        None if versions.source >= 9 && (!multi_module_layout || current_descriptor) => {
+        None if explicit_dest && versions.source >= 9 && (!multi_module_layout || current_descriptor) => {
             match classpath::compiled_module(&dest, versions.latest, draw_diagnostics) {
                 Ok(module) => module,
                 Err(classpath::CompiledModuleError::Read(error)) => return Err(error),
@@ -952,6 +952,8 @@ fn compile_inputs(
     }
     let reader = module_options.module.as_ref().map(|(name, _)| name)
         .or(module_options.patch_reader.as_ref());
+    // Without -d the output is next to each source, not the working directory.
+    let has_output = explicit_dest && reader.is_some() && dest.is_dir();
     if let Some(reader) = reader {
         if reader == "java.base" && module.is_some() && inputs.is_empty() && !extra_declarations {
             let key = "compiler.err.no.java.lang";
@@ -968,7 +970,7 @@ fn compile_inputs(
             .any(|(module, targets)| {
                 module == reader && targets.split(',').any(|t| t == "ALL-UNNAMED")
             });
-        if dest.is_dir() {
+        if has_output {
             paths.insert(0, dest.clone());
         }
         hide_unnamed = !reads_unnamed;
@@ -1011,7 +1013,9 @@ fn compile_inputs(
     let check_modules = versions.source >= 9;
     let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some()
         || module_options.patch_reader.is_some() && !module_options.reads.is_empty();
-    let preference = if prefer_source {
+    let preference = if has_output && module_options.module.is_some() {
+        classpath::SourcePreference::ModuleOutput { path: dest.clone(), prefer_source }
+    } else if prefer_source {
         classpath::SourcePreference::Source
     } else if source_roots.is_none() {
         classpath::SourcePreference::NewerOnClassPath
@@ -1032,9 +1036,9 @@ fn compile_inputs(
         // A patched automatic module can read the unnamed module.
         if named && hide_unnamed {
             if patches.is_empty() {
-                class_path.paths.truncate(usize::from(dest.is_dir()));
+                class_path.paths.truncate(usize::from(has_output));
             } else {
-                class_path.paths.retain(|p| p == &dest || patches.contains(p));
+                class_path.paths.retain(|p| has_output && p == &dest || patches.contains(p));
             }
         }
         // Once it enters the sources, zipfs opens the archives javac can see and fails on the first

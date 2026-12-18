@@ -3177,3 +3177,59 @@ fn patch_compilations_keep_diagnostics_from_previous_sources() {
         assert!(text.contains("A.java") && text.contains("B.java"), "{compiler:?}: {text}");
     }
 }
+
+#[test]
+fn named_module_prefers_existing_output_for_implicit_dependencies() {
+    use std::time::{Duration, SystemTime};
+
+    for compiler in [|| jdk("javac"), ravac] {
+        let w = Workspace::new("module-output-precedence");
+        let root = &w.0;
+        let value = "src/m/p/Value.java";
+        write(root, "src/m/module-info.java", "module m { exports p; }");
+        write(root, value, "package p; public class Value { public static final int X = 1; }");
+        write(root, "src/m/p/Main.java", r#"package p;
+            public class Main {
+                public static void main(String[] args) { System.out.print(Value.X); }
+            }"#);
+        let options = ["--module-source-path", "src", "-d", "out"];
+        success(jdk("javac").current_dir(root).args(options).args(["-m", "m"]));
+        write(root, value, "package p; public class Value { public static final int X = 2; }");
+        let stamp = |file: &str, seconds| {
+            fs::OpenOptions::new().write(true).open(root.join(file)).unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+        };
+        stamp("out/m/p/Value.class", 1_600_000_000);
+        stamp(value, 1_600_000_060);
+        let run = || success(jdk("java").current_dir(root).args(["-p", "out", "-m", "m/p.Main"])).stdout;
+        success(compiler().current_dir(root).args(options).args(["-Xprefer:source", "src/m/p/Main.java"]));
+        assert_eq!(run(), b"1");
+
+        // Without -d, a binary in the working directory is not module output,
+        // even when it is newer than the source.
+        fs::create_dir(root.join("p")).unwrap();
+        fs::copy(root.join("out/m/p/Value.class"), root.join("p/Value.class")).unwrap();
+        stamp("p/Value.class", 1_600_000_120);
+        success(compiler().current_dir(root).args(["-sourcepath", "src/m", "src/m/p/Main.java"]));
+        let output = success(jdk("java").current_dir(root).args(["-cp", "src/m", "p.Main"]));
+        assert_eq!(output.stdout, b"2");
+
+        // -m selects the newer sources explicitly, including Value.
+        stamp("out/m/p/Main.class", 1_600_000_000);
+        stamp("src/m/p/Main.java", 1_600_000_060);
+        success(compiler().current_dir(root).args(options).args(["-m", "m"]));
+        assert_eq!(run(), b"2");
+    }
+}
+
+#[test]
+fn working_directory_descriptor_does_not_hide_class_path_without_output_option() {
+    let w = Workspace::new("module-working-directory");
+    write(&w.0, "src/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/p/A.java", "package p; public class A {}");
+    write(&w.0, "client/Main.java", "class Main { p.A field; }");
+    success(jdk("javac").current_dir(&w.0).args(["-d", ".", "src/module-info.java", "src/p/A.java"]));
+    for mut compiler in [jdk("javac"), ravac()] {
+        success(compiler.current_dir(&w.0).args(["-cp", ".", "client/Main.java"]));
+    }
+}
