@@ -3330,6 +3330,61 @@ impl<'a> Context<'a, '_> {
         }))
     }
 
+    fn unary_factory_variable<'fv>(
+        &self,
+        factory: &'fv Candidate<'_>,
+        output: &Type,
+    ) -> Option<&'fv str> {
+        let (vars, _) = crate::signature::formals(factory.binary_signature.as_deref()?)?;
+        let [(var, bounds)] = vars.as_slice() else {
+            return None;
+        };
+        if !bounds.iter().all(|b| *b == "Ljava/lang/Object;") {
+            return None;
+        }
+        let result = factory.result_at_target(self.classes, output)?;
+        match result.direct_arguments() {
+            [Type::Variable(n, _)] if n.as_ref() == *var => Some(*var),
+            _ => None,
+        }
+    }
+
+    // In a forwarded call like chain(defer(() -> source.map(x -> ...))), the
+    // mapper's free result variable can be solved against the enclosing target
+    // before the mapper body supplies a narrower bound. Require an independent
+    // input so this never changes the types of the mapper's parameters.
+    fn forwards_mapper_result(&self, expr: &Expr, output: &Type) -> Option<()> {
+        let Expr::Call(base, name, inner, None, _) = expr else {
+            return None;
+        };
+        let [Expr::Lambda(mapper)] = inner.as_slice() else {
+            return None;
+        };
+        // A poly result such as List.of(x) can still constrain the mapper
+        // through its own inference variables. Leave it to ordinary inference.
+        if !specificity::lambda_results(mapper)
+            .into_iter()
+            .all(|expr| specificity::all_results(expr, &mut |r| !deferred_argument(r)))
+        {
+            return None;
+        }
+        let (_, methods) = infer::invoked_methods(self, base.as_deref(), name, inner)?;
+        let [factory] = methods.as_slice() else {
+            return None;
+        };
+        let var = self.unary_factory_variable(factory, output)?;
+        let variable = |ty: &Type| matches!(ty, Type::Variable(n, _) if n.as_ref() == var);
+        let callback = factory.generic_formal(0)?;
+        let (_, params, returns) = self.functional_signature(&callback).ok()?;
+        (variable(&returns)
+            && !params.iter().any(|p| p.contains_variable(&variable))
+            && callback
+                .direct_arguments()
+                .iter()
+                .any(|t| variable(t) || matches!(t, Type::Extends(bound) if variable(bound))))
+        .then_some(())
+    }
+
     // A factory returning Node<T, ? extends Leaf<T>> can fix the
     // recursive N in Supplier<Node<T,N>> to Leaf<T>. Check the factory
     // against its wildcard target without changing the inferred argument
@@ -3361,6 +3416,34 @@ impl<'a> Context<'a, '_> {
         let Type::Parameterized(name, args) = declared else { return None };
         if owner != name || args.len() != values.len() {
             return None;
+        }
+        if self.generic_parent
+            && self.generic_arguments
+            && let [Type::Extends(variable)] = args.as_slice()
+            && formals.len() == 1
+            && let Type::Variable(v, _) = variable.as_ref()
+            && v.as_ref() == self.unary_factory_variable(method, output)?
+            && let [Type::Extends(bound)] = values.as_slice()
+            && method.inferred_parameter(index)
+        {
+            let (descriptor, inputs, result) = self.functional_signature(param).ok()?;
+            if !inputs.is_empty() || &result != output {
+                return None;
+            }
+            let results = specificity::lambda_results(lambda);
+            let [call @ Expr::Call(_, _, _, None, _)] = results.as_slice() else {
+                return None;
+            };
+            match &lambda.body {
+                LambdaBody::Value(_) => self.forwards_mapper_result(call, output)?,
+                LambdaBody::Block(statements) => {
+                    let scopes = self.return_scopes(statements, &[], lambda, descriptor)?;
+                    scopes
+                        .with_scope(self, call, |ctx| ctx.forwards_mapper_result(call, output))?;
+                }
+            }
+            let projected = Type::Parameterized(owner.clone(), vec![(**bound).clone()]);
+            return Some(Type::Parameterized(sam.clone(), vec![projected]));
         }
         let position = args.iter().zip(values).position(|(a, v)| {
             let Type::Variable(_, bound) = a else { return false };

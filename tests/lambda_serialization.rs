@@ -300,14 +300,34 @@ public class Main {
     assert_eq!(output, b"hello\ntrue\ntrue\n");
 }
 
-#[test]
-fn inherited_method_references_deserialize_across_compilers() {
+fn compare_serialized(name: &str, program: &str, expected: &[u8]) {
     use common::{Workspace, jdk, ravac, success};
     use std::fs;
 
-    let w = Workspace::new("serialized-interface-owner");
+    let w = Workspace::new(name);
     let source = w.0.join("Main.java");
-    fs::write(&source, r#"package demo;
+    fs::write(&source, program).unwrap();
+    for (name, mut compiler) in [("reference", jdk("javac")), ("ours", ravac())] {
+        let out = w.0.join(name);
+        fs::create_dir(&out).unwrap();
+        success(compiler.arg("-d").arg(out).arg(&source));
+    }
+    let run = |name: &str| {
+        let mut cmd = jdk("java");
+        cmd.current_dir(&w.0).args(["-Xverify:all", "-cp", name, "demo.Main"]);
+        cmd
+    };
+    for (writer, reader) in [("reference", "ours"), ("ours", "reference")] {
+        success(run(writer).arg("write"));
+        assert_eq!(success(&mut run(reader)).stdout, expected);
+    }
+}
+
+#[test]
+fn inherited_method_references_deserialize_across_compilers() {
+    compare_serialized(
+        "serialized-interface-owner",
+        r#"package demo;
 import java.io.*;
 import java.util.function.*;
 
@@ -336,21 +356,55 @@ class Main {
             }
         }
     }
-}"#).unwrap();
-    for (name, mut compiler) in [("reference", jdk("javac")), ("ours", ravac())] {
-        let out = w.0.join(name);
-        fs::create_dir(&out).unwrap();
-        success(compiler.arg("-d").arg(out).arg(&source));
+}"#,
+        b"ok\nok\n",
+    );
+}
+
+#[test]
+fn nested_mapper_lambdas_deserialize_across_compilers() {
+    compare_serialized(
+        "serialized-nested-mapper",
+        r#"package demo;
+import java.io.*;
+import java.util.function.*;
+
+class Main<T> {
+    interface F<A, B> extends Function<A, B>, Serializable {}
+    static F<?, ?> fn;
+    static Main<String> start() { return new Main<>(); }
+    <V> Main<V> then(Main<V> next) { return next; }
+    <R> Main<R> map(F<? super T, ? extends R> f) { fn = f; return new Main<>(); }
+    static <V> Main<V> defer(Supplier<? extends Main<? extends V>> factory) {
+        return (Main<V>) factory.get();
     }
-    let run = |name: &str| {
-        let mut cmd = jdk("java");
-        cmd.current_dir(&w.0).args(["-Xverify:all", "-cp", name, "demo.Main"]);
-        cmd
-    };
-    for (writer, reader) in [("reference", "ours"), ("ours", "reference")] {
-        success(run(writer).arg("write"));
-        assert_eq!(success(&mut run(reader)).stdout, b"ok\nok\n");
+    static Main<CharSequence> run() {
+        return start().then(defer(() -> {
+            var source = start();
+            return source.map(x -> x);
+        }));
     }
+    static Main<Object> list() {
+        return start().then(defer(() -> start().map(x -> java.util.List.of(x))));
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            run();
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(fn);
+                list();
+                out.writeObject(fn);
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((F<String, CharSequence>) in.readObject()).apply("hello"));
+                System.out.println(((F<String, Object>) in.readObject()).apply("world"));
+            }
+        }
+    }
+}"#,
+        b"hello\n[world]\n",
+    );
 }
 
 #[test]
