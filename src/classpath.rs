@@ -720,24 +720,24 @@ impl SearchPath {
         class_file: &str,
         jmod_file: &str,
         platform: Platform,
-    ) -> Result<Option<usize>> {
-        let Some(graph) = platform.modules.get() else { return Ok(None) };
-        for (paths, packages) in &graph.binary_patches {
-            if !packages.contains(package) {
+    ) -> Result<(Option<usize>, bool)> {
+        let Some(graph) = platform.modules.get() else { return Ok((None, false)) };
+        for patch in &graph.binary_patches {
+            if !patch.packages.contains(package) {
                 continue;
             }
             // The destination can also be a patch root. Its position on the
             // class path must not change the order specified by --patch-module.
-            for path in paths {
+            for path in patch.staged.iter().chain(&patch.output).chain(&patch.roots) {
                 for i in platform.system_count..self.binary_count {
                     let entry = &mut self.entries[i];
                     if entry.path == *path && entry.contains_class(class_file, jmod_file)? {
-                        return Ok(Some(i));
+                        return Ok((Some(i), patch.staged.as_ref() == Some(path)));
                     }
                 }
             }
         }
-        Ok(None)
+        Ok((None, false))
     }
 
     /// With `decoded`, `read` receives only the first bytes if `Entry::decoded` already holds the
@@ -756,17 +756,18 @@ impl SearchPath {
             return read(Ok(bytes), None, false).map(Some);
         }
         // A binary patch can replace even a runtime image class or ct.sym signature.
-        let mut binary = self.patch_entry(package, class_file, &jmod_file, platform)?;
+        let (mut binary, staged) = self.patch_entry(package, class_file, &jmod_file, platform)?;
         // Within a patch, prefer its source to the original module even if the
         // original binary is newer. A binary in the patch itself still competes
         // with its source by timestamp below.
         let foreign_patch = platform.modules.get().and_then(|graph| {
-            graph.binary_patches.iter().find_map(|(paths, packages)| {
-                (packages.contains(package) && !paths.iter().any(|p| graph.own_patches.contains(p)))
-                    .then_some(paths)
+            graph.binary_patches.iter().find_map(|patch| {
+                (patch.packages.contains(package) && !patch.roots.iter().any(|p| graph.own_patches.contains(p)))
+                    .then_some(&patch.roots)
             })
         });
         if let Some(graph) = platform.modules.get()
+            && !staged
             && (foreign_patch.is_some() || binary.is_none() && !graph.patching_source
                 && !graph.own_patches.is_empty() && !graph.exports(package))
             && let Some(i) = self.sources.locate(&mut self.entries, name)?
@@ -1123,7 +1124,7 @@ impl Libraries {
         } else {
             Vec::new()
         };
-        let staged = options.staged.take();
+        let staged = options.staged.clone();
         let modules = if let Some(descriptors) = descriptors {
             let modules = SystemModules::from_descriptors(descriptors, located, options, raw)?;
             OnceCell::from(modules)

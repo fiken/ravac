@@ -3372,3 +3372,37 @@ fn compiling_a_patch_requires_its_target_module() {
     write(&w.0, "patch/p/A.java", "package p; public class A {}");
     rejected(&w, "missing", &["--patch-module", "missing=patch", "patch/p/A.java"]);
 }
+
+#[test]
+fn patched_siblings_supply_the_class_selected_in_their_own_build() {
+    let w = Workspace::new("sibling-patch");
+    let root = &w.0;
+    write(root, "src/m/module-info.java", "module m { exports p; }");
+    write(root, "src/n/module-info.java", "module n { requires m; }");
+    write(root, "src/n/q/Main.java",
+        "package q; public class Main { public static void main(String[] args) { System.out.print(p.A.X); } }");
+    for (dir, value) in [("src/m", 1), ("patch", 2), ("binary", 3)] {
+        write(root, &format!("{dir}/p/A.java"),
+            &format!("package p; public class A {{ public static final int X = {value}; }}"));
+    }
+    success(jdk("javac").current_dir(root).args(["-d", "bin", "binary/p/A.java"]));
+    for compiler in [|| jdk("javac"), ravac] {
+        for (name, patch, explicit, expected) in [
+            ("implicit", "m=patch", false, b"2"),
+            ("explicit", "m=bin", true, b"1"),
+        ] {
+            let mut command = compiler();
+            command.current_dir(root).args([
+                "-d", name, "--module-source-path", "src", "--patch-module", patch, "src/n/q/Main.java",
+            ]);
+            if explicit {
+                command.arg("src/m/p/A.java");
+            }
+            success(&mut command);
+            let run = success(jdk("java").current_dir(root).args(["-p", name, "-m", "n/q.Main"]));
+            assert_eq!(run.stdout, expected, "{command:?}");
+            assert!(root.join(name).join("m/p/A.class").is_file());
+            fs::remove_dir_all(root.join(name)).unwrap();
+        }
+    }
+}

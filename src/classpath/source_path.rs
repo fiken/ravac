@@ -115,8 +115,10 @@ impl SourcePath {
         target: u8,
     ) {
         if root.is_dir() {
-            let index = entries.len();
-            entries.push(Entry::new(root.to_owned(), target));
+            let index = entries.iter().position(|entry| entry.path == root).unwrap_or_else(|| {
+                entries.push(Entry::new(root.to_owned(), target));
+                entries.len() - 1
+            });
             self.forward.insert(index, packages.clone());
             self.roots.push(index);
         }
@@ -233,7 +235,7 @@ impl SourcePath {
         };
         // Only complete a missing type across a module boundary. A sibling
         // with its own output uses that binary regardless of source timestamps.
-        if binary.is_some() && self.forward.contains_key(&i) {
+        if binary.is_some() && self.forward.contains_key(&i) && !matches!(lookup, Lookup::Patch) {
             return Ok(false);
         }
         // In a module being built, compare its output and binary

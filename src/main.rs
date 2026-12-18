@@ -736,6 +736,9 @@ fn compile_inputs(
         }
         match selected {
             Ok(mut jobs) if jobs.len() > 1 => {
+                for job in jobs.iter_mut().filter(|job| job.implicit) {
+                    job.roots.extend(module_options.patches_for(&job.name));
+                }
                 if header_dir.is_none() {
                     source_texts.clear();
                 }

@@ -300,6 +300,13 @@ pub enum ModuleImport {
     },
 }
 
+pub(super) struct ModulePatch {
+    pub roots: Vec<std::path::PathBuf>,
+    pub packages: HashSet<String>,
+    pub staged: Option<std::path::PathBuf>,
+    pub output: Option<std::path::PathBuf>,
+}
+
 #[derive(Default)]
 pub(crate) struct SystemModules {
     pub(super) forward_roots: Vec<(std::path::PathBuf, HashSet<String>)>,
@@ -316,7 +323,7 @@ pub(crate) struct SystemModules {
     /// Only patches of the module whose declaration is being compiled.
     pub(super) patching_source: bool,
     pub(super) own_patches: HashSet<std::path::PathBuf>,
-    pub(super) binary_patches: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
+    pub(super) binary_patches: Vec<ModulePatch>,
     patch_exports: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     observable: HashMap<String, ModuleFacts>,
     /// Present on the module paths, but excluded by --limit-modules.
@@ -690,18 +697,25 @@ impl SystemModules {
                 .filter(|(_, owner)| owner.as_str() == module)
                 .map(|(package, _)| package.clone())
                 .collect();
-            Some((std::env::split_paths(paths).collect(), packages))
+            let sibling = options.module_source_path.as_ref().is_some_and(|layout| layout.contains_module(module));
+            Some(ModulePatch {
+                roots: std::env::split_paths(paths).collect(),
+                packages,
+                staged: options.staged.as_ref().filter(|_| sibling).map(|root| root.join(module)),
+                output: options.module_output.as_ref().filter(|_| sibling).map(|root| root.join(module)),
+            })
         }).collect();
         // Cycles introduced by --add-reads are legal. Restrict lookups
         // in a later module to its exports to the current reader.
         let mut forward_roots = Vec::new();
         if let Some(layout) = &options.module_source_path {
-            for name in options.forward_modules {
+            for name in std::mem::take(&mut options.forward_modules) {
                 let packages: HashSet<_> = visible.iter()
                     .filter(|(_, owner)| **owner == name)
                     .map(|(package, _)| package.clone()).collect();
                 if !packages.is_empty() {
-                    forward_roots.extend(layout.roots(&name).into_iter().map(|p| (p, packages.clone())));
+                    let roots = options.patches_for(&name).into_iter().chain(layout.roots(&name));
+                    forward_roots.extend(roots.map(|p| (p, packages.clone())));
                 }
             }
         }
@@ -846,11 +860,11 @@ impl SystemModules {
     }
 
     pub fn foreign_patch_source(&self, path: &std::path::Path) -> Option<&std::path::Path> {
-        self.binary_patches.iter().find_map(|(paths, allowed)| {
-            paths.iter().find(|root| {
+        self.binary_patches.iter().find_map(|patch| {
+            patch.roots.iter().find(|root| {
                 !self.own_patches.contains(*root)
                     && path.strip_prefix(root).ok().and_then(|p| p.parent())
-                        .is_some_and(|p| allowed.contains(p.to_string_lossy().replace('\\', "/").as_str()))
+                        .is_some_and(|p| patch.packages.contains(p.to_string_lossy().replace('\\', "/").as_str()))
             }).map(|root| root.as_path())
         })
     }
