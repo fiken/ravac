@@ -16150,3 +16150,25 @@ class Main {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn reversed_callback_chain_preserves_interface_targets_for_null_results() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<U,V,U> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> null)));
+        System.out.println(choose(call(value(), (x,y) -> null)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("reversed-callback-null-result", source),
+        b"object\nsequence\n"
+    );
+}

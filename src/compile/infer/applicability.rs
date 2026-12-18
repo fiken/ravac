@@ -3031,30 +3031,40 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let Some(t) = solver.declared_parent(mid)
         && ivar(first) == Some(t)
         && let Ok((_, inputs, output)) = ctx.functional_signature(callback)
-        && (mid < r || match mode {
+        && inputs.len() == 2
+    {
+        let forwards = |params: &[String]| {
+            let LambdaBody::Value(body) = &lambda.body else { return false };
+            specificity::all_results(&body.expr, &mut |arm| {
+                params.iter().any(|p| forwarded_parameter(ctx, arm, p).is_some())
+                    || dependent_callback_result(ctx, arm, lambda)
+            })
+        };
+        let unbounded = solver.vars[t].upper.iter().all(is_object);
+        if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
+            && unbounded && plain_interface_target(ctx, name) && forwards(&lambda.params)
+        {
+            // A forwarded result or null adds no independent bound.
+            // Leave the interface intersection to invocation typing.
+            return false;
+        }
+        let class_target = match mode {
             ChainSite::Argument(Type::Array(..)) => true,
             ChainSite::Argument(ty) => ty.declared_name().is_some_and(|name| {
                 ctx.classes.get(name).is_ok_and(|c| c.flags & INTERFACE == 0)
             }),
             _ => false,
-        })
-        && inputs.len() == 2 && inputs.iter().any(|p| ivar(p) == Some(mid))
-        && let Some(i) = inputs.iter().position(|p| p == &sig.result)
-    {
-        // A callback returning T can widen the common input without
-        // constraining V. The overload still has to admit a fresh V.
-        if &output == first && matches!(mode, ChainSite::Argument(_))
-            && solver.vars[t].upper.iter().all(is_object)
+        };
+        if (mid < r || class_target) && inputs.iter().any(|p| ivar(p) == Some(mid))
+            && let Some(i) = inputs.iter().position(|p| p == &sig.result)
         {
-            return true;
-        }
-        if output == sig.result && let LambdaBody::Value(body) = &lambda.body
-            && specificity::all_results(&body.expr, &mut |arm| {
-                forwarded_parameter(ctx, arm, &lambda.params[i]).is_some()
-                    || dependent_callback_result(ctx, arm, lambda)
-            })
-        {
-            return true;
+            // Returning T can widen the common input without constraining V.
+            if &output == first && matches!(mode, ChainSite::Argument(_)) && unbounded {
+                return true;
+            }
+            if output == sig.result && forwards(std::slice::from_ref(&lambda.params[i])) {
+                return true;
+            }
         }
     }
     if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
