@@ -3993,6 +3993,27 @@ pub(super) fn arguments_applicable<'e>(
     Some(reduced && (!resolve || solver.solution().is_some()))
 }
 
+/// Why `arg` does not fit `formal` while a method is being selected, when it depends on an
+/// unchecked call erased before its callbacks are reduced.
+pub(in crate::compile) fn selection_mismatch(
+    ctx: &Context<'_, '_>,
+    arg: &Expr,
+    formal: &Type,
+) -> Option<String> {
+    let mut solver = applicability_solver(ctx.classes);
+    solver.lifted_input(ctx, arg, &object(), LiftSite::MethodApplicability)?;
+    if !solver.late_erasure {
+        return None;
+    }
+    let mut check = applicability_solver(ctx.classes);
+    check.lifted_input(ctx, arg, formal, LiftSite::MethodApplicability);
+    let reason = check.failure_message().unwrap_or_else(|| {
+        let actual = solver.selection_type(ctx, arg).unwrap_or_else(object);
+        format!("(compiler.misc.inconvertible.types: {}, {})", check.show(&actual), check.show(formal))
+    });
+    Some(format!("(compiler.misc.no.conforming.assignment.exists: {reason})"))
+}
+
 /// Use the nested call's bounds before deferred callbacks contribute their constraints (JLS 18.5.2.2).
 pub(in crate::compile) fn nested_callback_applicability(
     ctx: &Context<'_, '_>,
@@ -4006,7 +4027,11 @@ pub(in crate::compile) fn nested_callback_applicability(
     };
     let deferred = std::mem::take(&mut solver.deferred);
     if solver.unchecked {
-        // Unchecked applicability erases the invocation result before it meets the enclosing target.
+        // Unchecked applicability erases the invocation result before it meets the enclosing target,
+        // and without the results of its deferred callbacks.
+        if !deferred.is_empty() && let Some(values) = solver.clone().solution() {
+            return Ok(Some(Solver::apply(&result, &values).erased()));
+        }
         return ctx
             .type_probe(&mut Pool::default())
             .invocation_expr(call, CallContext::standalone(call))
@@ -6084,8 +6109,15 @@ pub(super) fn argument_target_uncached(
         let Some(param) = param_for(index + k) else { return false };
         solver.ready_unchecked_callback(ctx, value, &param)
     });
-    let unchecked_input = unchecked_input
-        || method.inference_target.as_ref().or(target).is_some() && unchecked_callback();
+    let late = !unchecked_input
+        && (solver.fresh_prefix.is_none() || method.inference_target.as_ref().or(target).is_some())
+        && unchecked_callback();
+    if late && solver.fresh_prefix.is_none() {
+        // Without its target the call is inferred on its own.
+        solver.fresh_prefix = Some(super::fresh_prefix(""));
+        solver.uninferred_nodes = true;
+    }
+    let unchecked_input = unchecked_input || late;
     if exact_reference {
         let mut attempt = solver.clone();
         if attempt.functional(ctx, arg, &f).is_some() {
@@ -6762,9 +6794,10 @@ impl<'e> Solver<'_, '_, 'e> {
             if attempt.late_erasure && !self.overload_phase {
                 let mut node = self.clone();
                 node.overload_phase = true;
-                if lift(&mut node) && node.solve().is_none() && node.uninferred_failure.is_some() {
-                    rejection = Rejection { reason: node.failure_message(), plain: None, unsolvable: true };
-                    continue;
+                if let Some(Err(early)) = node.applicability(ctx, method, declared, args)
+                    && early.unsolvable
+                {
+                    return Some(Err(early));
                 }
             }
             if declared.is_empty() && let Some((failed, i)) = attempt.declared_node_failure() {

@@ -4385,6 +4385,11 @@ pub(in crate::compile) fn callback_failure(
         return None;
     }
     let own = solver.vars.len();
+    if check == CallbackCheck::FixedArity
+        && let Some(failure) = solver.late_erasure_failure(ctx, method, &params, args)
+    {
+        return Some(failure);
+    }
     let (mut solver, params, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;
     if check == CallbackCheck::FixedArity && (expanded || solver.deferred.is_empty()) {
         return None;
@@ -4443,6 +4448,42 @@ pub(in crate::compile) fn callback_failure(
         None
     };
     Some((raw, plain))
+}
+
+impl Solver<'_, '_, '_> {
+    /// javac erases a call for its implicit lambda only once it has selected the enclosing method.
+    /// An erased type that no longer fits the array does not make that a variable-arity invocation.
+    fn late_erasure_failure(
+        &self,
+        ctx: &Context<'_, '_>,
+        method: &calls::Candidate<'_>,
+        params: &[Type],
+        args: &[Expr],
+    ) -> Option<(String, Option<String>)> {
+        let (arg, param) = args.last().zip(params.last())?;
+        let mut check = self.clone();
+        if check.argument(ctx, arg, param).is_some() {
+            return None;
+        }
+        let mut selection = self.clone();
+        selection.overload_phase = true;
+        let (_, _, expanded) = selection.applicability(ctx, method, params, args)?.ok()?;
+        if expanded {
+            return None;
+        }
+        if let Some(reason) = check.failure_message() {
+            let plain = ctx.diagnostics.is_none().then(|| check.format_failure(false, true)).flatten();
+            return Some((reason, plain));
+        }
+        let actual = ctx.evidence(arg)?;
+        let (from, to) = (self.show(&actual), self.show(param));
+        let plain = ctx.diagnostics.is_none().then(|| crate::messages::text(
+            "compiler.misc.infer.no.conforming.assignment.exists",
+            &[&variable_names(&self.vars), &msg!("compiler.misc.inconvertible.types", from, to)],
+        ));
+        let detail = format!("(compiler.misc.inconvertible.types: {from}, {to})");
+        Some((argument_inference_error(&self.vars, false, detail), plain))
+    }
 }
 
 // Diagnose the first value returned to the fresh type variable before

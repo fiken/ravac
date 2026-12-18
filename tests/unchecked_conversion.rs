@@ -1336,8 +1336,8 @@ class RawBound {
     assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
 }
 
-fn compare_callbacks(name: &str, statements: &str) -> String {
-    let source = format!(r#"import java.util.*;
+fn callback_source(statements: &str) -> String {
+    format!(r#"import java.util.*;
 import java.util.function.*;
 class Test {{
     static class Box<A> {{ void show() {{}} }}
@@ -1352,12 +1352,42 @@ class Test {{
     static <A> Box<A> stuck(BiFunction<String, List<A>, List<A>> f) {{ return null; }}
     static <A> List<A> fixed(Supplier<Box<String>> s, A a) {{ return null; }}
     static <T> Box<T> inner(Supplier<Box<T>> s) {{ return null; }}
-    static void test(boolean b, List raw, Comparable comparable, Box box) {{
+    static <T> List<T> two(T t, T u) {{ return null; }}
+    @SafeVarargs static <T> List<T> suppliers(Supplier<T>... s) {{ return null; }}
+    static <A, B> B conv(A a, Function<A, B> f) {{ return f.apply(a); }}
+    static <A extends Comparable<? super A>> List<A> sorted(Function<String, List<A>> f) {{ return null; }}
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) {{ return null; }}
+    static <A> A pick(Supplier<Box<String>> s, A a) {{ return a; }}
+    static void over(String s) {{}}
+    static void over(StringBuilder s) {{}}
+    static void over(long s) {{}}
+    static void test(boolean b, List raw, List<String> ls, StringBuilder bs, Comparable comparable, Box box) {{
 {statements}
     }}
 }}
-"#);
-    compare_diagnostics(name, &[("Test.java", &source)], &["-Xlint:unchecked"])
+"#)
+}
+
+fn compare_callbacks(name: &str, statements: &str) -> String {
+    compare_diagnostics(name, &[("Test.java", &callback_source(statements))], &["-Xlint:unchecked"])
+}
+
+// The argument types in javac's message depend on its speculative attribution.
+fn assert_rejected(name: &str, source: &str, key: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg("-d").arg(workspace.0.join("out")).arg(&file).output().unwrap();
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && diagnostics.contains(key), "{diagnostics}");
+    }
+}
+
+fn compare_callback_classes(name: &str, source: &str) {
+    let source = source
+        .replace("class Test {", "public class Main {\n    public static void main(String[] args) {}");
+    common::compare_class_files(name, &[("Main.java", &format!("package demo; {source}"))], &["demo.Main"]);
 }
 
 #[test]
@@ -1429,5 +1459,108 @@ fn raw_callback_branch_does_not_hide_an_invalid_one() {
     ] {
         let diagnostics = compare_callbacks(name, statement);
         assert!(diagnostics.contains("compiler.err"), "{diagnostics}");
+    }
+}
+
+#[test]
+fn conditional_callback_result_does_not_fit_a_generic_array() {
+    for (name, statement) in [
+        ("conditional-callback-array", "Arrays.asList(conv(1, k -> b ? \"x\" : \"y\"));"),
+        ("conditional-callback-format", "String s = String.format(\"%s\", conv(1, k -> b ? \"x\" : \"y\"));"),
+        ("conditional-callback-block", "List<String> s = List.of(conv(1, k -> { return b ? \"x\" : \"y\"; }));"),
+    ] {
+        let diagnostics = compare_callbacks(name, statement);
+        assert!(diagnostics.contains("compiler.err"), "{diagnostics}");
+    }
+}
+
+#[test]
+fn raw_callback_result_leaves_a_recursive_variable_fresh() {
+    let source = callback_source("
+        var a = run(() -> sorted(k -> raw));
+        Object c = run(() -> max(k -> raw));
+        var d = suppliers(() -> max(k -> raw), () -> \"s\");
+        id(max(k -> raw)).compareTo(null);
+    ");
+    compare_callback_classes("raw-callback-recursive-variable", &source);
+}
+
+#[test]
+fn erased_callback_result_does_not_select_variable_arity() {
+    for (name, statement) in [
+        ("erased-callback-factory", "List.of(result(k -> { if (b) return ls; return raw; }));"),
+        ("erased-callback-factory-target", "List<String> x = List.of(result(k -> { if (b) return ls; return raw; }));"),
+    ] {
+        assert_rejected(name, &callback_source(statement),
+            "compiler.err.prob.found.req: (compiler.misc.infer.no.conforming.assignment.exists: E,");
+    }
+}
+
+#[test]
+fn erased_callback_result_does_not_hide_its_recursive_bound() {
+    for (name, statement) in [
+        ("erased-callback-bound", "id(id(max(k -> b ? raw : ls)));"),
+        ("erased-callback-supplier", "id(run(() -> max(k -> b ? raw : ls)));"),
+    ] {
+        assert_rejected(name, &callback_source(statement), "compiler.misc.incompatible.upper.bounds");
+    }
+}
+
+#[test]
+fn unchecked_call_is_erased_before_its_callbacks_during_selection() {
+    for (name, statement) in [
+        ("erased-overload-argument", "over(pick(() -> box, conv(1, k -> k)));"),
+        ("erased-nested-overload-argument", "over(id(pick(() -> box, conv(1, k -> k))));"),
+    ] {
+        assert_rejected(name, &callback_source(statement), "compiler.err.cant.apply.symbols");
+    }
+    let source = callback_source("over(pick(() -> box, 1)); over(pick(() -> box, \"s\"));");
+    compare_callback_classes("erased-overload-selected", &source);
+}
+
+#[test]
+fn dependent_lower_bounds_resolve_the_leaf_first() {
+    let source = callback_source("
+        var a = two(suppliers(() -> bs, () -> ls), suppliers(() -> 1, () -> run(() -> max(k -> raw))));
+        var c = two(List.of(new Object()), suppliers(() -> 1, () -> id(\"s\")));
+    ");
+    compare_callback_classes("nested-lower-bounds", &source);
+}
+
+#[test]
+fn nested_callbacks_are_checked_for_raw_results_once() {
+    let mut expression = "1".to_string();
+    for i in 0..40 {
+        expression = format!("f(v{i} -> new ArrayList<>(Arrays.asList({expression}, null)))");
+    }
+    let workspace = Workspace::new("raw-callback-nested");
+    let file = workspace.0.join("Test.java");
+    std::fs::write(&file, format!(
+        "import java.util.*;\nimport java.util.function.*;\nclass Test {{\n\
+         static <A> List<A> f(Function<String, List<A>> f) {{ return f.apply(\"\"); }}\n\
+         static void test() {{ var x = {expression}; }}\n}}\n"
+    )).unwrap();
+    // Reducing each callback twice would take 2^40 steps.
+    success(ravac().arg("-d").arg(workspace.0.join("out")).arg(&file));
+}
+
+#[test]
+fn failed_fresh_variable_lists_its_equality_bounds() {
+    for (name, statement) in [
+        ("fresh-equality-argument", "List<String> a = order(empty());"),
+        ("fresh-equality-nested", "List<String> a = order(same(empty()));"),
+        ("fresh-equality-recursive", "List<String> a = same(recursive());"),
+    ] {
+        let source = format!("import java.util.List;
+class Test {{
+    static <E extends Comparable<E>> List<E> order(List<E> l) {{ return l; }}
+    static <T> List<T> empty() {{ return null; }}
+    static <U> List<U> same(List<U> l) {{ return l; }}
+    static <A extends Comparable<A>> List<A> recursive() {{ return null; }}
+    static void test() {{ {statement} }}
+}}
+");
+        let diagnostics = compare_diagnostics(name, &[("Test.java", &source)], &[]);
+        assert!(diagnostics.contains("inferred.do.not.conform.to.eq.bounds"), "{diagnostics}");
     }
 }

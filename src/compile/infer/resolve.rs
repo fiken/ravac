@@ -1377,8 +1377,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let cyclic = ready.is_empty();
             node.retain(|a| remaining.contains(a));
             let batch = if cyclic {
-                let remaining = if node.is_empty() { &remaining } else { &node };
-                let pick = remaining
+                let pick = |remaining: &[usize]| remaining
                     .iter()
                     .copied()
                     .find(|&a| self.vars[a].eq.iter().any(proper))
@@ -1440,7 +1439,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .or_else(|| remaining.iter().copied().find(free))
                     })
                     .unwrap_or(remaining[0]);
-                vec![pick]
+                let mut a = pick(if node.is_empty() { &remaining } else { &node });
+                // A `lub` waits for the variables its parameterized bounds mention. With captures
+                // the conflict javac finds between them is not modelled, so keep the order.
+                let var = &self.vars[a];
+                if node.is_empty() && !var.eq.iter().any(proper) && var.lower.iter().any(proper)
+                    && var.lower.iter().any(|t| matches!(t, Type::Parameterized(..)) && !proper(t))
+                    && !var.lower.iter().any(Type::contains_capture)
+                {
+                    a = pick(&self.first_leaf(&remaining));
+                }
+                vec![a]
             } else {
                 ready
             };
@@ -2547,7 +2556,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let eq: Vec<Type> = self.vars[a].eq.iter().map(|e| substitute(e, &values)).collect();
             if eq.iter().any(|e| *e != value && self.equal(e, &value).is_err()) {
                 let rest = eq.into_iter().filter(|e| *e != value);
-                let bounds = std::iter::once(value.clone()).chain(rest).collect();
+                // A recursive variable has got its own instantiation back from the other ones.
+                let own = self.vars[a].recursive_upper(a).then(|| value.clone());
+                let bounds = own.into_iter().chain(rest).collect();
                 return Err(Uninferred::Eq(value, bounds));
             }
         }
@@ -2688,6 +2699,56 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             node = next;
         }
         node
+    }
+
+    /// The node javac solves first: the first strongly connected component Tarjan's algorithm
+    /// completes from the first variable of `set`, which depends on no other.
+    fn first_leaf(&self, set: &[usize]) -> Vec<usize> {
+        let mut edges = vec![vec![]; self.vars.len()];
+        for &v in set {
+            let var = &self.vars[v];
+            for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+                visit(t, &mut |i| edges[v].push(i));
+                if let Some(i) = ivar(t) && i < edges.len() {
+                    edges[i].push(v);
+                }
+            }
+        }
+        let mut index = vec![None; self.vars.len()];
+        for (i, v) in index.iter_mut().enumerate() {
+            if !set.contains(&i) {
+                *v = Some(usize::MAX);
+            }
+        }
+        // (variable, next edge, lowest index reached)
+        let mut path = vec![(set[0], 0, 0)];
+        let mut order = vec![set[0]];
+        index[set[0]] = Some(0);
+        while let Some((v, next, low)) = path.last_mut() {
+            if let Some(&n) = edges[*v].get(*next) {
+                *next += 1;
+                match index.get(n) {
+                    Some(None) => {
+                        index[n] = Some(order.len());
+                        path.push((n, 0, order.len()));
+                        order.push(n);
+                    }
+                    Some(Some(seen)) => *low = (*low).min(*seen),
+                    None => {}
+                }
+                continue;
+            }
+            let (v, low) = (*v, *low);
+            let own = index[v].unwrap();
+            if low == own {
+                return set.iter().copied().filter(|a| order[own..].contains(a)).collect();
+            }
+            path.pop();
+            if let Some((_, _, parent)) = path.last_mut() {
+                *parent = (*parent).min(low);
+            }
+        }
+        set.to_vec()
     }
 
     /// Whether `v` depends on `n` in javac's dependency graph.

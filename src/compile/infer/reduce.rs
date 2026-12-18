@@ -788,11 +788,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 // joins, but not while it is still selecting a method.
                 let eager = std::mem::replace(&mut attempt.unchecked, self.unchecked);
                 let unchecked = eager || !self.applicability_only && !self.overload_phase
-                    && attempt.deferred[self.deferred.len()..].iter().any(|node| {
-                        poly(node.expr) && node.scopes.with_scope(ctx, node.expr, |ctx| {
-                            attempt.ready_unchecked_callback(ctx, node.expr, &node.formal)
-                        })
-                    });
+                    && attempt.late_unchecked_callback(ctx, arg, self.deferred.len());
                 if unchecked
                     && (matches!(result, Type::Inference(_) | Type::Parameterized(..))
                         || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
@@ -804,6 +800,16 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                 {
                     self.late_erasure |= !eager;
+                    let actual = if (self.applicability_only || self.overload_phase)
+                        && attempt.deferred.len() > self.deferred.len()
+                        && ivar(&result).is_some()
+                    {
+                        let erased = self.selection_type(ctx, arg).unwrap_or_else(|| actual.clone());
+                        self.late_erasure |= erased != actual;
+                        erased
+                    } else {
+                        actual
+                    };
                     self.standalone_argument(ctx, arg, actual, f)?;
                     return Some(None);
                 }
@@ -873,7 +879,16 @@ impl<'e> Solver<'_, '_, 'e> {
                 *self = attempt;
                 return Some(None);
             }
-            if self.applicability_only || site == LiftSite::Result && self.jls {
+            if self.applicability_only {
+                return None;
+            }
+            if site == LiftSite::Result && self.jls {
+                // The standalone type only describes the failure.
+                let actual = ctx.evidence(arg)?;
+                let mut check = self.clone();
+                if check.standalone_argument(ctx, arg, actual, f).is_none() {
+                    *self = check;
+                }
                 return None;
             }
         }
@@ -940,6 +955,43 @@ impl<'e> Solver<'_, '_, 'e> {
             self.standalone_argument(ctx, arg, actual, f)?;
         }
         Some(None)
+    }
+
+    /// The type of `call` while a method is still being selected: solved without its deferred
+    /// callbacks, and erased if unchecked.
+    pub(super) fn selection_type(&self, ctx: &Context<'_, '_>, call: &Expr) -> Option<Type> {
+        let mut alone = Solver::new(self.classes);
+        alone.applicability_only = true;
+        let result = alone.lift_call(ctx, call)?;
+        alone.deferred.clear();
+        let values = alone.solution()?;
+        let result = Solver::apply(&result, &values);
+        Some(if alone.unchecked { result.erased() } else { result })
+    }
+
+    /// Whether a callback deferred by the lifted `call` can be reduced already, and needs an
+    /// unchecked conversion. Each enclosing lambda asks again.
+    fn late_unchecked_callback(&self, ctx: &Context<'_, '_>, call: &Expr, deferred: usize) -> bool {
+        let check = || self.deferred[deferred..].iter().any(|node| {
+            poly(node.expr) && node.scopes.with_scope(ctx, node.expr, |ctx| {
+                self.ready_unchecked_callback(ctx, node.expr, &node.formal)
+            })
+        });
+        if self.deferred.len() == deferred || ctx.locals.iter().any(|(_, ty)| !proper(ty)) {
+            return check();
+        }
+        let key = ctx.memo_key(
+            std::ptr::from_ref(call) as usize,
+            ("late", self.jls, self.infer_captures, self.proper_first, self.uninferred_nodes, self.fresh_prefix.as_deref()),
+            &[],
+        );
+        let probes = ctx.probes.get_or_init(Default::default);
+        if let Some(late) = probes.borrow().late.get(&key) {
+            return *late;
+        }
+        let late = check();
+        probes.borrow_mut().late.insert(key, late);
+        late
     }
 
     pub(super) fn standalone_argument(

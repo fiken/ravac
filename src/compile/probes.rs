@@ -90,6 +90,7 @@ pub(super) struct LambdaProbes {
     pub(super) covered: HashMap<(usize, u64), Box<[Type]>>,
     pub(super) applicable: HashMap<(usize, u64), Option<bool>>,
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
+    pub(super) late: HashMap<(usize, u64), bool>,
     pub(super) operations: memo::Operations,
     /// Argument lists of calls whose inference variables join those of an enclosing call.
     pub(super) propagated: HashSet<usize>,

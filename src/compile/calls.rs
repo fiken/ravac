@@ -5298,6 +5298,20 @@ impl<'a> Context<'a, '_> {
             method.forced_target_error = true;
             method.target_error = Some(reason);
         }
+        for (i, arg) in args.iter().enumerate() {
+            if !infer::poly_argument(self, arg) || !self.has_nested_callback(arg) {
+                continue;
+            }
+            for method in methods.iter_mut().filter(|m| !m.generic() && m.driver_inapplicable.is_none()) {
+                let Some(formal) = method.params.get(i).or(method.params.last()) else { continue };
+                if let Some(reason) = infer::selection_mismatch(self, arg, formal)
+                    && [infer::Phase::Strict, infer::Phase::Loose, infer::Phase::Varargs].into_iter()
+                        .all(|phase| infer::applicable(self, method, receiver_type, args, phase) == Some(false))
+                {
+                    method.driver_inapplicable = Some(reason);
+                }
+            }
+        }
         // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()
