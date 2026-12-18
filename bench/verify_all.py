@@ -1,6 +1,7 @@
 """Run the whole verification in order: release build, Cargo tests, OpenJDK's javac tests on JDK 21
 and 25, the ECJ cases and the library builds. Prints one line per step and exits nonzero if any failed."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -30,17 +31,16 @@ def jtreg(jdk):
     return command
 
 
-# name → (JDK for JAVA_HOME, command, patterns whose last match goes into the summary)
+# name → (JDK for JAVA_HOME, command)
 STEPS = {
-    "build": (None, lambda args, out: ["cargo", "build", "--release"], []),
-    "cargo": (21, lambda args, out: [sys.executable, HERE / "cargo_test.py", *replay_options(args)], []),
-    "jtreg21": (21, jtreg(21), [r"Test results: .*", LOST]),
-    "jtreg25": (25, jtreg(25), [r"Test results: .*", LOST]),
+    "build": (None, lambda args, out: ["cargo", "build", "--release"]),
+    "cargo": (21, lambda args, out: [sys.executable, HERE / "cargo_test.py", *replay_options(args)]),
+    "jtreg21": (21, jtreg(21)),
+    "jtreg25": (25, jtreg(25)),
     "ecj": (None, lambda args, out: [sys.executable, HERE / "ecj/ecj.py", "run", "--output", out / "ecj",
-                                        *(["--work", out / "ecj-work"] if args.no_memo else [])],
-            [r'"cases": \d+', r'"ok": \d+', LOST]),
+                                        *(["--work", out / "ecj-work"] if args.no_memo else [])]),
     "libraries": (25, lambda args, out: [sys.executable, HERE / "libraries/verify.py",
-                                              *(["--full"] if args.no_memo else [])], []),
+                                              *(["--full"] if args.no_memo else [])]),
 }
 
 
@@ -58,13 +58,28 @@ def library_totals(log):
             f"{sum(t[1] + t[2] for t in tests)} failed")
 
 
-def detail(name, log):
+def detail(name, log, out):
     if name == "cargo":
         return cargo_totals(log)
     if name == "libraries":
         return library_totals(log)
-    found = [m[-1].group(0) for p in STEPS[name][2] if (m := list(re.finditer(p, log)))]
-    return re.sub(r"lost against .*: ", "lost: ", "; ".join(found)).replace('"', "")
+    if name == "build":
+        return ""
+    # jtreg's console counts can differ from its per-test report. ECJ
+    # prints a second "ok" count for the subset where javac agrees.
+    try:
+        report = json.loads((out / name / "summary.json").read_text())
+        if name == "ecj":
+            counts = {"cases": report["cases"], **report["statuses"]}
+        else:
+            counts = report["outcomes"]
+        parts = [f"{key}: {value}" for key, value in counts.items()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        parts = ["summary unavailable"]
+    lost = re.findall(LOST, log)
+    if lost:
+        parts.append(f"lost: {lost[-1]}")
+    return "; ".join(parts)
 
 
 def main():
@@ -91,7 +106,7 @@ def main():
         if name not in selected:
             summary.append((name, "skipped", "", ""))
             continue
-        jdk, command, _ = STEPS[name]
+        jdk, command = STEPS[name]
         env = {**os.environ, **({"JAVA_HOME": str(JDKS[jdk])} if jdk else {})}
         log = out / f"{name}.log"
         print(f"→ {name} ({log})", flush=True)
@@ -101,7 +116,7 @@ def main():
                                   stdout=f, stderr=subprocess.STDOUT).returncode
         text = log.read_text(errors="replace")
         status = "ok" if code == 0 else f"FAILED ({code})"
-        summary.append((name, status, f"{time.monotonic() - started:.0f} s", detail(name, text)))
+        summary.append((name, status, f"{time.monotonic() - started:.0f} s", detail(name, text, out)))
         if code:
             print("\n".join("    " + line for line in text.splitlines()[-15:]), flush=True)
     print()
