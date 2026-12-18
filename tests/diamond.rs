@@ -1572,3 +1572,51 @@ public class Main {
 }"#,
     );
 }
+
+#[test]
+fn recursive_diamond_bounds_allow_nested_empty_list() {
+    let output = compare_program(
+        "diamond-recursive-empty-list",
+        r#"package demo;
+        import java.util.*;
+        public class Main<P extends Comparable<P>, S extends List<P>> {
+            private final List<? extends S> items;
+            Main(List<? extends S> items) { this.items = items; }
+            int count() { return items.size(); }
+            public static void main(String[] args) {
+                System.out.println(new Main<>(Collections.emptyList()).count());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"0\n");
+}
+
+#[test]
+fn fresh_diamond_variables_preserve_argument_bounds() {
+    use common::{Workspace, jdk, ravac};
+    let work = Workspace::new("diamond-recursive-list-conflict");
+    for declaration in [
+        r#"class A<P extends Comparable<P>, S extends Comparable<S>> {
+            A(List<S> items) {}
+            static Object make() { return new A<>(Collections.emptyList()); }
+        }"#,
+        r#"class A<P extends Comparable<P>, S extends P> {
+            A(List<? extends S> items) {}
+            static Object make() { return new A<>(Collections.emptyList()); }
+        }"#,
+        r#"class A<P extends Number & Comparable<P>, S extends Comparable<S>> {
+            A(P value, List<? super P> items) {}
+            static <V extends Comparable<? super V>> V one() { return null; }
+            static A<?, ?> make() { return new A<>(one(), (List<Object>) null); }
+        }"#,
+    ] {
+        let source = format!("import java.util.*;\n{declaration}");
+        std::fs::write(work.0.join("A.java"), &source).unwrap();
+        for mut compiler in [jdk("javac"), ravac()] {
+            let output = compiler.current_dir(&work.0).arg("A.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{source}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("make"), "{error}");
+        }
+    }
+}

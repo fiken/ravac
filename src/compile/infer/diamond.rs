@@ -768,12 +768,14 @@ impl<'e> Solver<'_, '_, 'e> {
         // constraints from the target type or from comparing two constructors.
         let unresolved = vec![None; self.vars.len()];
         let mut values = uninferred(&unresolved)?;
-        if values.len() != self.vars.len() {
+        let declared = values.len();
+        if declared > self.vars.len() {
             return None;
         }
         let known: Vec<_> = self
             .vars
             .iter()
+            .take(declared)
             .enumerate()
             .map(|(i, v)| {
                 (v.eq.iter().chain(&v.lower).any(proper)
@@ -788,13 +790,33 @@ impl<'e> Solver<'_, '_, 'e> {
         if known.iter().any(Option::is_some) {
             values = uninferred(&known)?;
         }
+        if declared < self.vars.len() {
+            // In new C<>(emptyList()) with a List<? extends S> parameter,
+            // the invocation adds a variable T with T <: S. For a single
+            // upper-bounded argument use S itself, subject to all bounds
+            // below. Equality, lower bounds and dependent variables need
+            // joint inference and cannot be defaulted independently.
+            let arg = &self.vars[declared];
+            if self.vars.len() != declared + 1
+                || !arg.eq.is_empty()
+                || !arg.lower.is_empty()
+                || !arg.upper.iter().take(arg.declared_upper_count).all(is_object)
+            {
+                return None;
+            }
+            let i = arg.upper.iter().find_map(ivar)?;
+            if i >= declared || self.declared_parent(i).is_some() {
+                return None;
+            }
+            values.push(values[i].clone());
+        }
         let valid = self
             .vars
             .iter()
             .zip(&values)
-            .zip(&known)
-            .all(|((var, t), fixed)| {
-                let first_upper = if fixed.is_some() {
+            .enumerate()
+            .all(|(i, (var, t))| {
+                let first_upper = if i >= declared || known[i].is_some() {
                     0
                 } else {
                     var.declared_upper_count
