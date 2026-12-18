@@ -2251,16 +2251,35 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             child.lower.is_empty()
                 && child.upper.iter().any(|t| ivar(t) == Some(x))
                 && child.upper.iter().any(|t| ivar(t) == Some(0))
-                && r.lower.iter().any(|a| matches!(a, Type::Parameterized(..))
-                    && a.contains_capture() && self.vars[x].lower.iter().any(|b| {
-                        b != a && b.contains_capture() && b.declared_name() == a.declared_name()
-                    }))
+                && r.lower.iter().any(|a| {
+                    let declared = match a {
+                        Type::Parameterized(..) if a.contains_capture() => a,
+                        Type::Capture(c) if matches!(c.upper, Type::Parameterized(..)) => &c.upper,
+                        _ => return false,
+                    };
+                    self.vars[x].lower.iter().any(|b| {
+                        b != a && matches!(b, Type::Parameterized(..))
+                            && b.contains_capture() && b.declared_name() == declared.declared_name()
+                    })
+                })
         })
     }
 
     pub(super) fn solve_captured_callback(&mut self) -> Option<Vec<Type>> {
         let retry = self.clone();
-        self.solution().or_else(|| self.retry_callback(retry, 0))
+        if let Some(values) = self.solution() {
+            // A receiver like Box<? extends List<?>> can leave Y
+            // bounded by both CAP extends List<?> and List<CAP2>.
+            // javac retries this conflict too. Multiple arguments
+            // to the inner call can instead yield List<?> by lub.
+            if !matches!(values[0], Type::Capture(_))
+                || !values[1..].iter().any(|v| matches!(v, Type::Parameterized(..))
+                    && v.contains_capture())
+            {
+                return Some(values);
+            }
+        }
+        self.retry_callback(retry, 0)
     }
 
     // For R extends F<R>, the target class is also an upper bound

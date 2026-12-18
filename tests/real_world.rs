@@ -546,9 +546,12 @@ class Main {
         System.out.println(pick(b.map(x -> flag ? low(x) : x).orElse(null)));
         System.out.println(pick(Optional.of(a).map(x -> flag ? low(x) : x).orElse(null)));
         System.out.println(pick(b.map(x -> flag ? pair(x, x) : x).orElse(null)));
+        Optional<? extends List<?>> outer = b;
+        System.out.println(pick(outer.map(x -> flag ? low(x) : x).orElse(null)));
+        System.out.println(pick(outer.map(x -> flag ? pair(x, x) : x).orElse(null)));
     }
 }"#,
         ),
-        b"Object\nObject\nCollection\nCollection\n"
+        b"Object\nObject\nCollection\nCollection\nObject\nCollection\n"
     );
 }
