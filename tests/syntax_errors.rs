@@ -314,6 +314,44 @@ fn malformed_type_arguments_resume_at_the_next_member() {
 }
 
 #[test]
+fn unterminated_annotation_in_a_local_type_stops_at_eof() {
+    let workspace = common::Workspace::new("unterminated-local-annotation");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, "class T {void m(){ x@A( }}").unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let mut child = compiler
+            .arg("-XDrawDiagnostics")
+            .arg(&file)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() >= 30 {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("compiler did not stop at the end of the annotation");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        assert!(errors.contains("compiler.err.illegal.start.of.expr"), "{errors}");
+    }
+}
+
+#[test]
+fn implicit_class_in_a_hidden_package_reports_the_package_error() {
+    compare_each(
+        "hidden-implicit-class",
+        &[("Object.java".into(), "package java.lang;class T{} void main(){}".into())],
+        &[],
+        &[],
+    );
+}
+
+#[test]
 fn annotation_arrays_report_missing_values_at_the_delimiter() {
     for (name, value) in [
         ("annotation_leading_comma", "{, 7}"),

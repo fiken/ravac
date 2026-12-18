@@ -404,11 +404,11 @@ impl<'s> Parsed<'s> {
             }
             match parsed {
                 Ok(mut group) => {
-                    if unnamed {
-                        let top = group
-                            .iter_mut()
+                    // A package owned by another module can hide the entire group.
+                    if unnamed
+                        && let Some(top) = group.iter_mut()
                             .find(|c| c.enclosing.is_none() && !c.name.ends_with("package-info"))
-                            .unwrap();
+                    {
                         if preview_class {
                             top.flags |= syntax::SYNTHETIC;
                         }

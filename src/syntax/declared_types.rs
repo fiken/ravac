@@ -632,24 +632,9 @@ impl Parser<'_> {
         while i < end {
             let word = self.words[i].1;
             if word == "@" && depth == 0 {
-                i += 2;
-                while self.words[i].1 == "." && identifier(self.words[i + 1].1) {
-                    i += 2;
-                }
-                if self.words[i].1 == "(" {
-                    let mut parens = 0usize;
-                    loop {
-                        match self.words[i].1 {
-                            "(" => parens += 1,
-                            ")" => parens -= 1,
-                            _ => {}
-                        }
-                        i += 1;
-                        if parens == 0 {
-                            break;
-                        }
-                    }
-                }
+                // Recovery can leave an annotation without its closing parenthesis.
+                // after_annotations stops at EOF and leaves an interface declaration untouched.
+                i = self.after_annotations(i).max(i + 1);
                 continue;
             }
             if depth == 0 && matches!(word, "[" | "...") && array_site {
