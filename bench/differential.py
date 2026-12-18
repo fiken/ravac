@@ -127,6 +127,50 @@ class Case {{
 """
 
 
+def module_case(r):
+    """Only name a few inputs so compilation discovers sources across modules."""
+    names = list("abcdef"[:r.randint(2, 6)])
+    sources = {}
+    inputs = []
+    for i, name in enumerate(names):
+        deps = names[max(0, i - r.randint(1, 3)):i]
+        requires = " ".join(f"requires m.{dep};" for dep in deps)
+        root = f"src/m.{name}"
+        info = f"{root}/module-info.java"
+        sources[info] = f"module m.{name} {{ {requires} exports {name}; }}\n"
+        api = f"{root}/{name}/Api.java"
+        value = f"{root}/{name}/Value.java"
+        terms = [str(i + 1)]
+        for dep in deps:
+            method = r.choice(["get()", "supplier().getAsInt()", "V", f"id({i})"])
+            terms.append(f"{dep}.Api.{method}")
+        sources[value] = f"""package {name};
+class Value {{
+    static int get() {{ return {' + '.join(terms)}; }}
+}}
+"""
+        sources[api] = f"""package {name};
+public class Api {{
+    public static final int V = {i + 1};
+    public static int get() {{ return Value.get(); }}
+    public static java.util.function.IntSupplier supplier() {{ return Api::get; }}
+    public static <T> T id(T v) {{ return v; }}
+    public static void main(String[] args) {{ System.out.println(get()); }}
+}}
+"""
+        if name == names[-1]:
+            inputs.append(api)
+        else:
+            inputs.extend(r.choice([[], [info], [value], [api, value]]))
+    last = names[-1]
+    return sources, inputs, f"m.{last}/{last}.Api"
+
+
+def class_hashes(directory):
+    return {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in directory.rglob("*.class")}
+
+
 def jdk_command(jdk, name):
     # Keep JVM performance data warnings out of tool and program output.
     prefix = "" if name == "java" else "-J"
@@ -134,15 +178,29 @@ def jdk_command(jdk, name):
 
 
 def check(args, index):
-    family, source = generate(args.seed, index, args.family)
+    if args.family == "modules":
+        family = "modules"
+        sources, inputs, main_class = module_case(random.Random(f"{args.seed}/{index}"))
+    else:
+        family, source = generate(args.seed, index, args.family)
+        sources, inputs, main_class = {"Case.java": source}, ["Case.java"], "Case"
     env = dict(os.environ, JAVA_HOME=str(args.jdk), RAVAC_JOBS="1")
-    logs = {}
+    logs = {"inputs": inputs}
+    if family == "modules":
+        env["RAVAC_DEFER"] = "0"
+
+    def write_sources(directory):
+        for path, text in sources.items():
+            file = directory / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / "Case.java").write_text(source)
+        write_sources(root)
 
-        def run(label, command):
-            p = subprocess.run(command, cwd=root, env=env, timeout=args.timeout,
+        def run(label, command, **options):
+            p = subprocess.run(command, cwd=root, env={**env, **options}, timeout=args.timeout,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, errors="replace")
             logs[label] = dict(rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
@@ -153,18 +211,32 @@ def check(args, index):
             codes = []
             for name, command in compilers.items():
                 (root / name).mkdir()
-                p = run(name, [*command, "-proc:none", "-classpath", name, "-d", name, "Case.java"])
+                path = ["--module-source-path", "src"] if family == "modules" else ["-classpath", name]
+                p = run(name, [*command, "-proc:none", *path, "-d", name, *inputs])
                 if p.returncode not in (0, 1):
                     return name + "-error"
                 codes.append(p.returncode)
             if codes[0] != codes[1]:
                 return "false-accept" if codes[0] else "false-reject"
             if codes[0]:
-                return "rejected"
+                return "invalid-module-case" if family == "modules" else "rejected"
+            if family == "modules":
+                (root / "parallel").mkdir()
+                p = run("parallel", [args.ravac, "-proc:none", "--module-source-path", "src",
+                                     "-d", "parallel", *reversed(inputs)], RAVAC_JOBS="4", RAVAC_DEFER="1")
+                if p.returncode:
+                    return "parallel-error"
+                hashes = {name: class_hashes(root / name) for name in (*compilers, "parallel")}
+                logs["classes"] = hashes
+                if hashes["ravac"] != hashes["parallel"]:
+                    return "unstable"
+                if hashes["javac"].keys() != hashes["ravac"].keys():
+                    return "class-set"
             results = []
             descriptors = []
             for name in compilers:
-                p = run(name + "-run", [*jdk_command(args.jdk, "java"), "-Xverify:all", "-cp", name, "Case"])
+                path = ["--module-path", name, "-m"] if family == "modules" else ["-cp", name]
+                p = run(name + "-run", [*jdk_command(args.jdk, "java"), "-Xverify:all", *path, main_class])
                 if p.returncode:
                     return name + "-runtime-error"
                 results.append(p.stdout)
@@ -187,7 +259,7 @@ def check(args, index):
         if status not in ("ran", "rejected"):
             dest = args.output / f"{index}-{family}-{status}"
             dest.mkdir(parents=True, exist_ok=True)
-            (dest / "Case.java").write_text(source)
+            write_sources(dest)
             (dest / "results.json").write_text(json.dumps(logs, indent=2))
             print(dest, flush=True)
         return status
@@ -198,7 +270,7 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--ravac", type=Path, default=Path("target/release/ravac"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--family", choices=FAMILIES, help="generate only this family of programs")
+    parser.add_argument("--family", choices=(*FAMILIES, "modules"), help="generate only this family of programs")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--cases", type=int, default=100)

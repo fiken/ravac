@@ -209,3 +209,16 @@ python3 bench/differential.py --jdk "$JAVA_HOME" --family streams --seed 181226 
 ```
 
 When reproducing a case from a single family, include the same `--family` option.
+
+Use `--family modules` to compile chains of two to six named modules with
+a mix of explicit and implicit sources. Each program should compile. The test
+compares the set of class files and the output of the main module with javac.
+It also checks that reversing the inputs and switching from one eager ravac
+worker to four workers with deferred parsing produces byte-identical classes.
+For example, this case needs types from a module whose only explicit input
+is its descriptor.
+
+```sh
+python3 bench/differential.py --jdk "$JAVA_HOME" --family modules --seed 181226 \
+    --offset 1 --cases 1 --output work/modules-1
+```
