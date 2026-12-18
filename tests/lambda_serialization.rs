@@ -543,6 +543,38 @@ class Main extends Base {
 }
 
 #[test]
+fn constructing_a_local_record_does_not_capture_this() {
+    compare_serialized(
+        "serialized-local-record",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+class Main {
+    interface Task extends Supplier<Object>, Serializable {}
+
+    Task create(int value) {
+        record Id(int number) {}
+        return () -> new Id(value);
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(new Main().create(42));
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"Id[number=42]\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",

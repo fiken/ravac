@@ -413,6 +413,7 @@ impl<'a> Parser<'a> {
             && self.type_variables.values().any(|v| v.class_parameter))
         .then(|| self.words[self.pos + 2 + usize::from(annotation)].1 == "<");
         self.imports.local_types.push(LocalType {
+            is_static: static_local,
             simple: simple.clone(),
             binary: binary.clone(),
             owner_depth,

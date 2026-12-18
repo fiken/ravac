@@ -131,6 +131,7 @@ pub struct Imports {
 
 #[derive(Clone)]
 pub(super) struct LocalType {
+    pub(super) is_static: bool,
     pub(super) simple: String,
     pub(super) binary: String,
     pub(super) owner_depth: usize,
