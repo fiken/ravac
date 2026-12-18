@@ -910,7 +910,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let all = (0..self.vars.len()).collect();
         self.solve_set_with_trace(all, resolve_lower_dependencies, trace)?
             .into_iter()
+            .map(|value| value.filter(|t| !self.conflicting_wildcard_intersection(t)))
             .collect()
+    }
+
+    // Substitution can expose a conflict that wildcard_upper_conflict
+    // could not see while T was open. For example, List<?> & Collection<T>
+    // does not satisfy Collection<String> after T becomes String. Looking
+    // at the Collection conjunct alone would accept the wrong overload.
+    fn conflicting_wildcard_intersection(&self, value: &Type) -> bool {
+        let upper = match value {
+            Type::Variable(n, bound) if n.starts_with(crate::syntax::FRESH_VARIABLE) => &**bound,
+            _ => value,
+        };
+        let Type::Intersection(bounds) = upper else { return false; };
+        bounds.iter().filter(|t| wildcarded(t)).any(|child| {
+            bounds.iter().any(|parent| {
+                matches!((child, parent), (Type::Parameterized(a, _), Type::Parameterized(b, _))
+                    if a != b && self.classes.is_subtype(a, b).unwrap_or(false))
+                    // Recursive bounds still contain a fresh variable whose
+                    // own intersection is being constructed.
+                    && !parent.contains_variable(&|v| matches!(v, Type::Variable(n, _)
+                        if n.starts_with(crate::syntax::FRESH_VARIABLE)))
+                    && !self.assignable(child, parent) && !self.assignable(parent, child)
+            })
+        })
     }
 
     // Incorporation copies proper upper bounds along subtype constraints.

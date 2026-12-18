@@ -15813,3 +15813,31 @@ public class Main {
     let output = compare_program("branch-callback-order", source);
     assert_eq!(output, b"a1:4\n");
 }
+
+#[test]
+fn wildcard_child_must_satisfy_the_substituted_generic_parent() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+class Main {
+    static <T,C extends Collection<T>> C free() { return null; }
+    static <T,C extends Collection<T>> C from(T x, C c) { return c; }
+    static <S> String pass(S s) { return pick(from(s, null)); }
+    static String pick(Object x) { return "object"; }
+    static String pick(List<?> x) { return "list"; }
+    static String exact(Object x) { return "object"; }
+    static String exact(List<String> x) { return "strings"; }
+    static String numbers(Object x) { return "object"; }
+    static String numbers(Set<? extends Number> x) { return "numbers"; }
+    public static void main(String[] args) {
+        System.out.println(pick(free()));
+        System.out.println(pass(null));
+        System.out.println(pick(Stream.of("x").collect(Collectors.toCollection(ArrayList::new))));
+        System.out.println(pick(Stream.of("x").collect(Collectors.toCollection(() -> new ArrayList<>()))));
+        System.out.println(exact(Stream.of("x").collect(Collectors.toCollection(ArrayList::new))));
+        System.out.println(numbers(Stream.of("x").collect(Collectors.toCollection(HashSet::new))));
+    }
+}"#;
+    let output = compare_program("substituted-wildcard-parent", source);
+    assert_eq!(output, b"object\nobject\nobject\nlist\nstrings\nobject\n");
+}
