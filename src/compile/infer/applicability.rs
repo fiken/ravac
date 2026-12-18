@@ -2843,6 +2843,14 @@ fn dependent_callback_result(ctx: &Context<'_, '_>, expr: &Expr, lambda: &Lambda
         && solver.vars[a].upper.iter().all(is_object)
 }
 
+fn forwarded_callback(ctx: &Context<'_, '_>, lambda: &Lambda, params: &[String]) -> bool {
+    let LambdaBody::Value(body) = &lambda.body else { return false };
+    specificity::all_results(&body.expr, &mut |arm| {
+        params.iter().any(|p| forwarded_parameter(ctx, arm, p).is_some())
+            || dependent_callback_result(ctx, arm, lambda)
+    })
+}
+
 // Fold only the constraints of a simple identity, never the actual
 // invocation. Two independent factories can constrain one another.
 pub(super) fn forwarded_arms<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<Vec<&'e Expr>> {
@@ -3033,16 +3041,9 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let Ok((_, inputs, output)) = ctx.functional_signature(callback)
         && inputs.len() == 2
     {
-        let forwards = |params: &[String]| {
-            let LambdaBody::Value(body) = &lambda.body else { return false };
-            specificity::all_results(&body.expr, &mut |arm| {
-                params.iter().any(|p| forwarded_parameter(ctx, arm, p).is_some())
-                    || dependent_callback_result(ctx, arm, lambda)
-            })
-        };
         let unbounded = solver.vars[t].upper.iter().all(is_object);
         if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
-            && unbounded && plain_interface_target(ctx, name) && forwards(&lambda.params)
+            && unbounded && plain_interface_target(ctx, name) && forwarded_callback(ctx, lambda, &lambda.params)
         {
             // A forwarded result or null adds no independent bound.
             // Leave the interface intersection to invocation typing.
@@ -3062,7 +3063,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             if &output == first && matches!(mode, ChainSite::Argument(_)) && unbounded {
                 return true;
             }
-            if output == sig.result && forwards(std::slice::from_ref(&lambda.params[i])) {
+            if output == sig.result && forwarded_callback(ctx, lambda, std::slice::from_ref(&lambda.params[i])) {
                 return true;
             }
         }
@@ -7208,6 +7209,31 @@ fn linked_target(
         && !(numeric && !is_object(target))
     {
         return None;
+    }
+    // When V precedes U, an interface can constrain V without
+    // constraining T. Keep the common input wide for a callback that
+    // forwards a parameter, instead of fixing T to the fresh factory X.
+    if !numeric && !ctx.generic_overload && method.flags & VARARGS == 0
+        && args.len() == 2 && lambda.params.len() == 2 && lambda.explicit_types.is_empty()
+        && let Type::Object(name) = target
+        && plain_interface_target(ctx, name) && recursive_factory(ctx, first_arg).is_some()
+        && forwarded_callback(ctx, lambda, &lambda.params)
+    {
+        let mut solver = Solver::new(ctx.classes);
+        let sig = solver.method_type(method.owner, receiver, method)?;
+        let [first, formal] = sig.params.as_slice() else { return None };
+        let (_, inputs, output) = ctx.functional_signature(formal).ok()?;
+        if solver.vars.len() == 3 && let Some(v) = ivar(&sig.result)
+            && let Some(u) = solver.declared_parent(v) && v < u
+            && let Some(t) = solver.declared_parent(u)
+            && ivar(first) == Some(t) && solver.vars[t].upper.iter().all(is_object)
+            && (output == *first || output == sig.result)
+            && inputs.contains(first) && inputs.iter().all(|p| p == first || ivar(p) == Some(u))
+        {
+            let mut values = vec![Some(object()); 3];
+            values[v] = Some(target.clone());
+            return Some(Ok(substitute(formal, &values)));
+        }
     }
     // A proper input to the callback lets the result of id(low(x))
     // be checked against the selected interface instead of a fresh V.

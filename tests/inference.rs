@@ -16172,3 +16172,25 @@ class Main {
         b"object\nsequence\n"
     );
 }
+
+#[test]
+fn recursive_callback_keeps_the_selected_interface_when_typing_inputs() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<T,U,T> f) { f.apply(t, null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(choose(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-callback-interface-input", source),
+        b"object\nsequence\n"
+    );
+}
