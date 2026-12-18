@@ -409,3 +409,42 @@ public class Main implements Serializable {
 "#,
     );
 }
+
+#[test]
+fn shadowed_instance_fields_do_not_prevent_lambda_serialization() {
+    compare_program(
+        "lambda-shadowed-field",
+        r#"package demo;
+import java.io.*;
+import java.util.List;
+import java.util.function.Supplier;
+
+public class Main {
+    String text = "field";
+    interface S extends Supplier<String>, Serializable {}
+
+    void run(String value) throws IOException {
+        S[] tests = {
+            () -> { String text = value; return text; },
+            () -> List.of(value).stream().map(text -> text).findFirst().get(),
+            () -> { for (String text : List.of(value)) return text; return ""; },
+            () -> { if (value.isEmpty()) { String text = "local"; return text; } return text; }
+        };
+        for (S fn : tests) {
+            System.out.println(fn.get());
+            try (var out = new ObjectOutputStream(new ByteArrayOutputStream())) {
+                out.writeObject(fn);
+                System.out.println("ok");
+            } catch (NotSerializableException e) {
+                System.out.println(e.getMessage());
+            }
+        }
+    }
+
+    public static void main(String[] args) throws IOException {
+        new Main().run("value");
+    }
+}
+"#,
+    );
+}

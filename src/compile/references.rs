@@ -1273,6 +1273,7 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(true);
         }
+        let mut fields = Vec::new();
         for name in lambda.names.keys() {
             if let Some(class) = name.strip_prefix("<new>") {
                 let class = match self.classes.find(class)? {
@@ -1310,10 +1311,13 @@ impl<'a> Context<'a, '_> {
                             && (self.classes.compiler_level < 24 || f.field.constant.get().is_none())
                     })
             {
-                return Ok(true);
+                fields.push(name.as_str());
             }
         }
-        Ok(false)
+        // A local declaration or a parameter of a nested lambda can hide the field.
+        Ok(!fields.is_empty()
+            && !local_classes::lambda_reads(self.classes, self.class, lambda, fields.into_iter())?
+                .is_empty())
     }
 
     /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower
