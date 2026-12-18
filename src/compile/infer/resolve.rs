@@ -2137,22 +2137,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
-    // A single low(x) producing Y extends X can leave Y open even
-    // when a concrete argument fixes X. Additional variables from a
-    // sibling or a second result branch need joint resolution.
+    // Follow low(low(x)) through pairs of X and Y extends X, in
+    // either declaration order. Each intermediate X must have only
+    // its own Y and the next invocation's result as lower bounds.
+    // Siblings and multiple result branches need joint resolution.
     pub(super) fn open_callback_input(&self, r: usize, start: usize, target: Option<&Type>) -> bool {
         let result = &self.vars[r];
-        if self.vars.len() != start + 2 || result.declared_upper_count != 1 || result.lower.len() != 1 {
-            return false;
-        }
-        let Some(y) = result.lower.first().and_then(ivar) else { return false };
-        let output = &self.vars[y];
-        if y < start || !output.direct_dependent_result || !output.lower.is_empty() || !output.eq.is_empty() {
-            return false;
-        }
-        let Some(x) = self.declared_parent(y) else { return false };
-        let input = &self.vars[x];
-        if x < start || !input.upper.iter().all(is_object) { return false; }
+        if result.declared_upper_count != 1 || result.lower.len() != 1 { return false; }
+        let Some(mut y) = result.lower.first().and_then(ivar) else { return false };
+        let mut at = start;
+        let input = loop {
+            let output = &self.vars[y];
+            if y < at || !output.direct_dependent_result || !output.lower.is_empty() || !output.eq.is_empty() {
+                return false;
+            }
+            let Some(x) = self.declared_parent(y) else { return false };
+            let input = &self.vars[x];
+            if x < at || x.max(y) != at + 1 || !input.upper.iter().all(is_object) { return false; }
+            at += 2;
+            if at == self.vars.len() { break input; }
+            if input.lower.len() != 2 { return false; }
+            let Some(next) = input.lower.iter().filter_map(ivar).find(|&i| i >= at) else { return false };
+            y = next;
+        };
         if input.lower.iter().any(is_object) { return true; }
 
         // Keep successful solutions for narrower inputs. An invariant

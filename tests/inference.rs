@@ -16055,6 +16055,7 @@ fn an_object_input_leaves_the_dependent_callback_result_open() {
 import java.util.function.Function;
 class Main {
     static <V,R extends V> R low(V v) { return null; }
+    static <Y extends X,X> Y reversed(X x) { return null; }
     static <T,R extends Comparable<R>> R call(T v, Function<? super T,R> f) {
         return f.apply(v);
     }
@@ -16071,6 +16072,8 @@ class Main {
     public static void main(String[] args) {
         System.out.println(pick(call(null, x -> low(x))));
         System.out.println(pick(call(new Object(), x -> low(x))));
+        System.out.println(pick(call(null, x -> low(low(x)))));
+        System.out.println(pick(call((Object) 1, x -> reversed(low(reversed(x))))));
         System.out.println(branches(true));
         System.out.println(choose(call(null, x -> low(x))));
         System.out.println(choose(call(new Object(), x -> low(x))));
@@ -16078,7 +16081,7 @@ class Main {
 }"#;
     assert_eq!(
         compare_program("object-callback-result", source),
-        b"specific\nspecific\nnumber\nnumber\nnumber\n"
+        b"specific\nspecific\nspecific\nspecific\nnumber\nnumber\nnumber\n"
     );
 }
 
