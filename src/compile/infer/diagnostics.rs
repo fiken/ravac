@@ -2434,6 +2434,51 @@ pub(in crate::compile) fn fresh_callback_error(
     incompatible_lambda(&mut solver)
 }
 
+// The target constrains the invocation result V, which is also an input
+// and the output of the callback. A failure converting the other input
+// U (V <: U) to V must not reopen overload selection.
+pub(in crate::compile) fn linked_callback_error(
+    ctx: &Context<'_, '_>,
+    arg: &Expr,
+) -> Option<String> {
+    let Expr::Call(_, _, args, _, _) = arg else { return None };
+    // Only the first input may constrain the common parent. A sibling
+    // argument or a declared bound can rule out the target independently.
+    let [_, callback] = args.as_slice() else { return None };
+    if !implicit_lambda(callback) {
+        return None;
+    }
+    let mut solver = Solver::for_callback_error(ctx.classes, true, false);
+    let result = solver.lift_call(ctx, arg)?;
+    let parent = solver.declared_parent(ivar(&result)?)?;
+    let common = solver.declared_parent(parent)?;
+    if !solver.vars[common].upper.iter().all(is_object) {
+        return None;
+    }
+    let [node] = solver.deferred.as_slice() else { return None };
+    let (_, inputs, output) = ctx.functional_signature(&node.formal).ok()?;
+    if output != result || !inputs.contains(&result)
+        || !inputs.iter().any(|p| ivar(p) == Some(parent))
+    {
+        return None;
+    }
+    // Multiple return paths and nested poly invocations can introduce
+    // independent bounds. Null arms and a simple identity add none.
+    let Expr::Lambda(lambda) = node.expr else { return None };
+    let LambdaBody::Value(body) = &lambda.body else { return None };
+    let part = sole_non_null_result(&body.expr)?;
+    if let Expr::Call(_, _, args, None, _) = part {
+        if !identity_method(ctx, part)
+            || !matches!(args.as_slice(), [value] if !poly_argument(ctx, value))
+        {
+            return None;
+        }
+    } else if poly_argument(ctx, part) {
+        return None;
+    }
+    incompatible_lambda(&mut solver)
+}
+
 fn incompatible_lambda(solver: &mut Solver<'_, '_, '_>) -> Option<String> {
     incompatible_lambda_in(solver, None)
 }

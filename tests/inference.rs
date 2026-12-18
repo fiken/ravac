@@ -13318,6 +13318,72 @@ class Bad {
 }
 
 #[test]
+fn an_implicit_lambda_failure_cannot_reopen_the_object_overload() {
+    let source = r#"import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(CharSequence x) {}
+    void test(boolean flag) { pick(call(value(), (x,y) -> BODY)); }
+}"#;
+    let workspace = Workspace::new("implicit-lambda-overload-failure");
+    let file = workspace.0.join("Main.java");
+    for (body, status) in [
+        ("flag ? null : id(x)", 1),
+        ("switch (1) { default -> id(1); }", 1),
+        ("flag ? null : id(y)", 0),
+    ] {
+        std::fs::write(&file, source.replace("BODY", body)).unwrap();
+        for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+            for mut compiler in [common::jdk("javac"), ravac()] {
+                let output = compiler.args(flags).arg(&file).output().unwrap();
+                assert_eq!(output.status.code(), Some(status), "{body} {flags:?}: {output:?}");
+                if status != 0 {
+                    let message = String::from_utf8_lossy(&output.stderr);
+                    assert!(message.contains("Main.java:"), "{message}");
+                    assert!(!message.contains("#fresh"), "{message}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_independent_result_variable_can_still_make_the_narrower_overload_inapplicable() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<X>> X value() { return null; }
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String test(boolean flag) { return pick(call(value(), (x,y) -> flag ? null : id(low(x)))); }
+    public static void main(String[] args) { System.out.println(test(true)); }
+}"#;
+    assert_eq!(compare_program("linked-callback-poly-result", source), b"object\n");
+}
+
+#[test]
+fn a_block_forwarding_the_result_parameter_can_select_the_object_overload() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> { return x; })));
+    }
+}"#;
+    assert_eq!(compare_program("linked-callback-block", source), b"object\n");
+}
+
+#[test]
 fn recursive_lambda_inputs_keep_their_distinct_return_constraints_in_both_modes() {
     let source = r#"import java.util.function.BiFunction;
 class Test {

@@ -6517,9 +6517,9 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(ControlFlow::Break(None));
         }
-        // A nested callback may fail once the enclosing invocation
-        // receives the selected overload's target. Retrying with standalone
-        // argument types would silently select a less specific overload.
+        // A nested callback can fail once the enclosing invocation receives
+        // the selected overload's target. Retrying with standalone argument
+        // types would silently select a less specific overload.
         if !matches!(selected, Ok(Some(_)))
             // A branch probe can be the only pass that reports this call.
             && (!self.probing_types
@@ -6532,30 +6532,47 @@ impl<'a> Context<'a, '_> {
                         if self.forced_target_errors.contains(&site.arguments)))
             && !methods[index].generic()
             && matches!(methods[index].params.as_slice(), [param] if param.reference())
-            && matches!(args, [Expr::Call(_, _, inner, None, _)]
-                if inner.iter().any(|arg| self.has_nested_callback(arg)))
+            && let [arg @ Expr::Call(_, _, inner, None, _)] = args
         {
-            let target = &methods[index].params[0];
-            if self.diagnostic_count() == reported
-                && self.report_nested_callback_bounds(
-                    owner, receiver, &methods[index], args, 0, target, reported,
-                )?
-            {
-                return Ok(ControlFlow::Break(None));
+            let nested = inner.iter().any(|arg| self.has_nested_callback(arg));
+            let linked = if nested { None } else { infer::linked_callback_error(self, arg) };
+            if nested || linked.is_some() {
+                let target = &methods[index].params[0];
+                if self.diagnostic_count() == reported
+                    && self.report_nested_callback_bounds(
+                        owner, receiver, &methods[index], args, 0, target, reported,
+                    )?
+                {
+                    return Ok(ControlFlow::Break(None));
+                }
+                if self.diagnostic_count() == reported
+                    && self.report_inapplicable(
+                        owner,
+                        receiver,
+                        RejectedCandidates::Selected(&methods[index]),
+                        args,
+                        None,
+                        self.call_parens.last().copied().flatten().or(offset),
+                    )?
+                {
+                    return Ok(ControlFlow::Break(None));
+                }
+                // A conversion inside the implicit lambda may surface here as
+                // an erased descriptor mismatch. Report it on the inner call.
+                if self.diagnostics.is_none()
+                    && !self.probing_types
+                    && self.pool.emitting
+                    && selected
+                        .as_ref()
+                        .is_err_and(|e| expected_signature(e).is_some())
+                    && let Expr::Call(_, _, _, None, Some(site)) = arg
+                    && let Some(message) = linked
+                {
+                    self.plain_call_error(site.arguments, message, "compiler.err.prob.found.req")?;
+                    return Ok(ControlFlow::Break(None));
+                }
+                return selected.map(|_| ControlFlow::Break(None));
             }
-            if self.diagnostic_count() == reported
-                && self.report_inapplicable(
-                    owner,
-                    receiver,
-                    RejectedCandidates::Selected(&methods[index]),
-                    args,
-                    None,
-                    self.call_parens.last().copied().flatten().or(offset),
-                )?
-            {
-                return Ok(ControlFlow::Break(None));
-            }
-            return selected.map(|_| ControlFlow::Break(None));
         }
         // An implicit lambda can invalidate the chosen method after
         // applicability. Retrying with standalone argument types would
