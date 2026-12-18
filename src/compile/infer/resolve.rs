@@ -2234,47 +2234,52 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 || target.is_some_and(|ty| self.supertype(ty, name).is_none()))
     }
 
-    // In map(x -> flag ? low(x) : x), low's result Y extends X
-    // must also fit the mapper result R. Two reads of List<?> can
-    // give X and R distinct captures. Only reopen the direct fork
-    // Y <: X, Y <: R, with no other constraints on Y.
-    pub(super) fn captured_callback_fork(&self) -> bool {
+    // In map(x -> flag ? low(k) : x), low's result Y extends X
+    // must also fit the mapper result R. If X and R have incompatible
+    // lower bounds (e.g. Integer and String), javac reopens the whole
+    // node. Only retry the direct fork Y <: X, Y <: R with no lower
+    // bound on Y and no other proper upper bounds than Object.
+    pub(super) fn callback_result_fork(&self) -> bool {
         if self.vars.len() != 3 || self.vars.iter().any(|v| {
             v.throws || v.capture.is_some() || !v.eq.is_empty()
                 || v.upper.iter().any(|t| !is_object(t) && ivar(t).is_none())
         }) {
             return false;
         }
-        let r = &self.vars[0];
+        // Distinct interfaces can form a fresh intersection. Also,
+        // multiple lower bounds can have an interface as their lub.
+        // Only compare classes when both bounds have a single erasure.
+        let erasure = |i: usize| {
+            let mut bounds = self.vars[i].lower.iter().filter(|t| proper(t)).map(|t| {
+                if let Type::Capture(c) = t { c.upper.declared_name() } else { t.declared_name() }
+            });
+            let first = bounds.next()??;
+            bounds.all(|name| name == Some(first)).then_some(first)
+        };
+        let Some(left) = erasure(0) else { return false };
         [(1, 2), (2, 1)].into_iter().any(|(x, y)| {
             let child = &self.vars[y];
             child.lower.is_empty()
                 && child.upper.iter().any(|t| ivar(t) == Some(x))
                 && child.upper.iter().any(|t| ivar(t) == Some(0))
-                && r.lower.iter().any(|a| {
-                    let declared = match a {
-                        Type::Parameterized(..) if a.contains_capture() => a,
-                        Type::Capture(c) if matches!(c.upper, Type::Parameterized(..)) => &c.upper,
-                        _ => return false,
-                    };
-                    self.vars[x].lower.iter().any(|b| {
-                        b != a && matches!(b, Type::Parameterized(..))
-                            && b.contains_capture() && b.declared_name() == declared.declared_name()
+                && erasure(x).is_some_and(|right| {
+                    left == right || [left, right].into_iter().all(|name| {
+                        self.classes.get(name).is_ok_and(|c| c.flags & crate::syntax::INTERFACE == 0)
                     })
                 })
         })
     }
 
-    pub(super) fn solve_captured_callback(&mut self) -> Option<Vec<Type>> {
+    pub(super) fn solve_callback_fork(&mut self) -> Option<Vec<Type>> {
         let retry = self.clone();
         if let Some(values) = self.solution() {
             // A receiver like Box<? extends List<?>> can leave Y
             // bounded by both CAP extends List<?> and List<CAP2>.
             // javac retries this conflict too. Multiple arguments
             // to the inner call can instead yield List<?> by lub.
-            if !matches!(values[0], Type::Capture(_))
-                || !values[1..].iter().any(|v| matches!(v, Type::Parameterized(..))
-                    && v.contains_capture())
+            if !matches!(&values[0], Type::Capture(c) if values[1..].iter().any(|v|
+                matches!(v, Type::Parameterized(..)) && v.contains_capture()
+                    && v.declared_name() == c.upper.declared_name()))
             {
                 return Some(values);
             }

@@ -555,3 +555,44 @@ class Main {
         b"Object\nObject\nCollection\nCollection\nObject\nCollection\n"
     );
 }
+
+#[test]
+fn mapper_results_reopen_incompatible_lower_bounds_on_dependent_calls() {
+    assert_eq!(
+        compare_program(
+            "mapper-dependent-bounds",
+            r#"package demo;
+import java.util.*;
+class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <Y extends X,X> Y pair(X a, X b) { return null; }
+    static String pick(Object x) { return "Object"; }
+    static String pick(String x) { return "String"; }
+    static String pick(List<?> x) { return "List"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        Optional<String> text = Optional.of("a");
+        Integer k = 1;
+        var mapped = text.map(x -> flag ? low(k) : x);
+        System.out.println(pick(mapped.orElse(null)));
+        System.out.println(pick(text.map(x -> flag ? x : low(k)).orElse(null)));
+        System.out.println(pick(text.map(x -> flag ? low(x) : x).orElse(null)));
+        Optional<? extends String> outer = text;
+        Collection<?> other = List.of(1);
+        System.out.println(pick(outer.map(x -> flag ? x : low(other)).orElse(null)));
+        Optional<List<Integer>> lists = Optional.of(List.of(1));
+        Set<String> set = Set.of("a");
+        List<Integer> result = lists.map(x -> flag ? low(set) : x).orElse(null);
+        System.out.println(pick(lists.map(x -> flag ? low(set) : x).orElse(null)));
+        HashSet<Integer> numbers = new HashSet<>();
+        System.out.println(pick(Optional.<List<String>>of(List.of("x"))
+            .map(x -> flag ? low(numbers) : flag ? x : new ArrayList<String>()).orElse(null)));
+        LinkedList<? extends Number> k2 = new LinkedList<>();
+        Optional<? extends LinkedList<?>> q = Optional.<LinkedList<?>>of(new LinkedList<>());
+        System.out.println(pick(q.map(x -> flag ? pair(k2, k2) : x).orElse(null)));
+    }
+}"#,
+        ),
+        b"Object\nObject\nString\nString\nList\nList\nObject\n"
+    );
+}
