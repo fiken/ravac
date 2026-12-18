@@ -2960,6 +2960,25 @@ fn long_call_chains_and_deep_expressions_fit_on_the_stack() {
 }
 
 #[test]
+fn excessive_call_nesting_reports_an_error_instead_of_aborting() {
+    let workspace = Workspace::new("excessive-call-nesting");
+    let file = workspace.0.join("Main.java");
+    let depth = if cfg!(debug_assertions) { 8_192 } else { 24_576 };
+    let source = format!(
+        "class Main {{ double f(double x) {{ return {}x{}; }} }}",
+        "Math.sqrt(1.0 + ".repeat(depth),
+        ")".repeat(depth),
+    );
+    std::fs::write(&file, source).unwrap();
+    // A parallel pass may be holding diagnostics until all bodies are filled.
+    let result = ravac().env("RAVAC_JOBS", "4").arg(&file).output().unwrap();
+    let errors = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("nested too deeply") || errors.contains("code too large"), "{errors}");
+    assert!(!workspace.0.join("Main.class").exists());
+}
+
+#[test]
 fn nested_numeric_calls_keep_type_probes_off_the_recursive_stack() {
     // Debug builds use substantially larger stack frames.
     let depth = if cfg!(debug_assertions) { 512 } else { 6144 };

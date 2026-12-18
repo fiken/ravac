@@ -676,6 +676,7 @@ impl<'a> Parser<'a> {
         offset: &mut usize,
         mode: ExpressionMode,
     ) -> Result<Expr> {
+        crate::check_stack();
         let first = self.pos;
         let start = self.words[first].0;
         *offset = start;

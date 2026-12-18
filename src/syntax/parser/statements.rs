@@ -4,6 +4,7 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(in crate::syntax) fn block(&mut self) -> Result<Vec<Statement>> {
+        crate::check_stack();
         self.block_depth += 1;
         let block = self.block_statements();
         self.block_depth -= 1;
@@ -711,6 +712,7 @@ impl<'a> Parser<'a> {
         })
     }
     pub(in crate::syntax) fn statement(&mut self) -> Result<Statement> {
+        crate::check_stack();
         let offset = self.words[self.pos].0;
         let block = self.peek() == "{";
         let kind = self.statement_kind()?;

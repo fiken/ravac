@@ -52,6 +52,7 @@ impl<'a> Parser<'a> {
         Ok(n)
     }
     fn ty(&mut self) -> Result<Type> {
+        crate::check_stack();
         let ty = self.type_prefix()?;
         ty.with_dimensions(self.dimensions()?)
     }

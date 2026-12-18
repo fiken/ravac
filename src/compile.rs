@@ -2531,6 +2531,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
+        crate::check_stack();
         self.warn_unsafe_varargs_use(expr, ty, false, None);
         // Speculative typing has no observable effect besides its result and the value
         // it leaves on the stack, so a nested generic call is typed once per target
@@ -3769,6 +3770,7 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
         usage: FieldUse,
     ) -> Result<Member<'a>> {
+        crate::check_stack();
         let member = self.selected_field(receiver, name, offset, usage)?;
         if let Some(error) = self.leaked_super_error(receiver, &member)
             && !matches!(usage, FieldUse::Qualifier(..))
@@ -5514,6 +5516,7 @@ impl<'a, 'p> Context<'a, 'p> {
         (access_frames, own_result): (usize, bool),
         annotations: Option<erasure::InvocationAnnotations>,
     ) -> Result<Type> {
+        crate::check_stack();
         let class_path_receiver = self.class_path_value.as_ref()
             .filter(|v| receiver.and_then(value_site) == Some(v.site))
             .cloned();
@@ -7876,6 +7879,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
+        crate::check_stack();
         let result = match self.typing_key(expr) {
             Some(key) => self.typed_once(key, |s| {
                 let ty = s.computed_expr(expr)?;
@@ -7909,6 +7913,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(value) = value.filter(|v| !matches!(v, crate::constant::Constant::Text(_))) else {
             return self.unfolded_expr(expr);
         };
+        self.folded_numeric_expr(expr, value)
+    }
+
+    // Keep the temporary Code buffers off the recursive path for nonconstants.
+    #[inline(never)]
+    fn folded_numeric_expr(&mut self, expr: &Expr, value: crate::constant::Constant) -> Result<Type> {
         // javac's `Gen.genExpr` loads a constant expression's value. Compile the operation only
         // for its diagnostics.
         let outer = std::mem::take(&mut self.code);

@@ -4,6 +4,7 @@ use super::*;
 
 impl<'a, 'p> Context<'a, 'p> {
     pub(super) fn compile_statement_inner(&mut self, stmt: &Statement) -> Result<bool> {
+        crate::check_stack();
         let lines = self.code.block_lines();
         self.source_line(stmt.offset);
         match &stmt.kind {

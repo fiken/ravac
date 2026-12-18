@@ -1441,12 +1441,34 @@ fn raise_file_limit() {
 /// allow. Only the pages a build reaches take memory.
 const STACK: usize = 256 << 20;
 
+// Keep room for helper calls and cleanup while unwinding. The compiler thread
+// requests STACK bytes. Threads without that reservation leave the marker unset.
+thread_local! {
+    static STACK_START: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct NestingLimit;
+
+#[inline]
+fn check_stack() {
+    let start = STACK_START.get();
+    if start != 0 && start.abs_diff(std::ptr::from_ref(&start) as usize) >= STACK - (16 << 20) {
+        // An ordinary type error can be discarded by overload resolution.
+        // Stop the entire compilation, including speculative checks.
+        std::panic::resume_unwind(Box::new(NestingLimit));
+    }
+}
+
 fn main() -> ExitCode {
     console::phase("start");
     #[cfg(unix)]
     raise_file_limit();
     let compiler = thread::Builder::new().name("main".into()).stack_size(STACK);
-    match compiler.spawn(compile_and_exit) {
+    match compiler.spawn(|| {
+        let mark = 0u8;
+        STACK_START.set(std::ptr::from_ref(&mark) as usize);
+        compile_and_exit()
+    }) {
         Ok(compiler) => {
             parallel::allow_fork();
             compiler.join().unwrap_or(ExitCode::from(101))
@@ -1465,7 +1487,19 @@ fn compile_and_exit() -> ExitCode {
             report(info);
         }
     }));
-    let code = match run() {
+    let result = std::panic::catch_unwind(run).unwrap_or_else(|payload| {
+        if payload.is::<NestingLimit>() {
+            // A deferred body pass or module batch may still be holding output.
+            // Discard its incomplete diagnostics and always print the fatal error.
+            console::release(false);
+            console::skip(0);
+            drop(console::deferred());
+            Err("source code nested too deeply".into())
+        } else {
+            std::panic::resume_unwind(payload)
+        }
+    });
+    let code = match result {
         Ok(code) => {
             console::flush();
             code
