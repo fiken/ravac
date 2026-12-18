@@ -2957,6 +2957,37 @@ class Main {
 }
 
 #[test]
+fn nested_override_bridges_follow_the_nearest_covariant_implementation() {
+    let src = r#"package demo;
+import java.io.*;
+class Base implements Serializable {
+    public Object get() { return "base"; }
+}
+class Mid extends Base {
+    public CharSequence get() { return "mid"; }
+    public Mid clone() { return new Mid(); }
+    static class Next extends Mid {
+        public String get() { return "next"; }
+        static class Child extends Next {}
+    }
+}
+class Main {
+    public static void main(String[] args) throws Exception {
+        Base b = new Mid.Next.Child();
+        System.out.println(ObjectStreamClass.lookup(b.getClass()).getSerialVersionUID());
+        for (var method : b.getClass().getDeclaredMethods()) {
+            if (!method.isBridge()) throw new AssertionError(method);
+            if (method.getName().equals("clone")) {
+                System.out.println(method.invoke(b).getClass().getSimpleName());
+            } else if (!"next".equals(method.invoke(b))) throw new AssertionError(method);
+        }
+        System.out.println(b.getClass().getDeclaredMethods().length + ":" + b.get());
+    }
+}"#;
+    assert!(compare_program("nested-covariant-bridges", src).ends_with(b"\nMid\n3:next\n"));
+}
+
+#[test]
 fn anonymous_class_names_follow_argument_and_receiver_attribution_order() {
     let src = r#"package demo;
 class Main {

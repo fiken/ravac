@@ -1206,12 +1206,14 @@ pub(super) fn check_implementations<'a>(
             }
         }
     }
-    if emitting
-        && let Some((&parent, ancestors)) = supers.split_first()
-        && parent.hierarchy_sites.is_some()
-        && class.lexically_within(parent)
-    {
-        enclosing_override_bridges(class, parent, ancestors, &mut bridges.generated, classes, pool)?;
+    if emitting {
+        // Translate nearest overrides first. A more distant enclosing
+        // superclass may still owe a bridge for an inherited descriptor.
+        for (index, &parent) in pending.iter().enumerate() {
+            enclosing_override_bridges(
+                class, parent, &supers[index + 1..], &mut bridges.generated, classes, pool,
+            )?;
+        }
     }
     if class.flags & PUBLIC != 0 && pool.emitting {
         visibility_bridges(class, supers, &mut bridges.generated, classes, pool)?;
