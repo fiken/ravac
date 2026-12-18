@@ -1198,3 +1198,195 @@ class Main {
     );
     assert_eq!(result, b"-1\n-1\n");
 }
+
+const RETURNED_DIAMOND_TYPES: &str = r#"
+    record Box<A, B>(List<A> data, B extra) {
+        <T> Box(List<T> l, Function<T, A> f) { this(l.stream().map(f).toList(), (B) null); }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+"#;
+
+#[test]
+fn returned_diamonds_take_type_arguments_from_the_enclosing_call_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.function.*;
+public class Main {
+    TYPES
+    interface Action<E extends Exception> { void run() throws E; }
+    static class Spread<A, B> {
+        final List<A> values = new ArrayList<>();
+        Spread(Function<String, A> f, String... s) { for (String x : s) values.add(f.apply(x)); }
+    }
+    static <E extends Exception> void call(Action<E> r) throws E { r.run(); }
+    static <R> R call(Callable<R> r) {
+        try { return r.call(); } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    static Box<Integer, Void> expression(List<String> in) {
+        return run(() -> new Box<>(in, k -> k.length()));
+    }
+    static Box<Integer, Void> block(List<String> in) {
+        return run(() -> { return new Box<>(in, k -> k.length()); });
+    }
+    static Box<Integer, Void> scopes(List<String> in) {
+        return run(() -> {
+            if (in.size() > 1) { String n = "xyz"; return new Box<>(in, k -> k.length() + n.length()); }
+            int n = 2;
+            return new Box<>(in, k -> k.length() * n);
+        });
+    }
+    static Box<Integer, Void> local(List<String> in) {
+        Box<Integer, Void> b = run(() -> { return new Box<>(in, k -> k.length()); });
+        return b;
+    }
+    // Selects the function constructor, which rejects null when run.
+    static Box<Integer, Void> nullArgument() {
+        return run(() -> { return new Box<>(List.of(1), null); });
+    }
+    static Box<Integer, Void> overloaded(List<String> in) {
+        return call(() -> { List<String> all = in; return new Box<>(all, k -> k.length()); });
+    }
+    static Box<Integer, Void> parameter(List<String> in) {
+        return Optional.of(in).<Box<Integer, Void>>map(x -> new Box<>(x, k -> k.length())).get();
+    }
+    static Box<Box<Integer, Void>, Void> nested(List<String> in) {
+        return new Box<>(in, k -> new Box<>(List.of(k), q -> q.length()));
+    }
+    static Box<Box<Integer, Void>, Void> nestedInCall(List<String> in) {
+        return run(() -> new Box<>(in, k -> new Box<>(List.of(k), q -> q.length())));
+    }
+    static Spread<Integer, Void> spread() {
+        return run(() -> new Spread<>(k -> k.length(), "a", "bc"));
+    }
+    static TreeMap<String, Integer> sorted() {
+        TreeMap<String, Integer> map = run(() -> new TreeMap<>((a, b) -> b.compareTo(a)));
+        map.put("a", 1);
+        map.put("b", 2);
+        return map;
+    }
+    public static void main(String[] args) {
+        List<String> in = List.of("ab", "cde");
+        System.out.println(expression(in) + " " + block(in) + " " + local(in));
+        System.out.println(scopes(in) + " " + scopes(List.of("abcd")));
+        System.out.println(overloaded(in) + " " + parameter(in));
+        System.out.println(nested(in) + " " + nestedInCall(in));
+        System.out.println(spread().values + " " + sorted());
+    }
+}
+"#
+    .replace("TYPES", RETURNED_DIAMOND_TYPES);
+    compare_program("diamond-returned-target", &source);
+}
+
+#[test]
+fn unchecked_returned_diamonds_leave_the_enclosing_call_checked() {
+    compare_program(
+        "diamond-returned-unchecked",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    static class Num<A extends Number, B> {
+        final A a;
+        Num(List<String> l, Function<String, A> f) { a = f.apply(l.get(0)); }
+    }
+    static class Cmp<A extends Comparable<A>> {
+        final A a;
+        Cmp(Function<String, A> f) { a = f.apply(""); }
+        void show() { System.out.println(a); }
+    }
+    static <T> List<T> wrap(Supplier<T> s) { return List.of(s.get()); }
+    public static void main(String[] args) {
+        List raw = List.of("abc");
+        var implicit = wrap(() -> new Num<>(raw, k -> 7));
+        Num a = implicit.get(0);
+        var explicit = wrap(() -> new Num<>(raw, (String k) -> 8));
+        Num b = explicit.get(0);
+        var nested = wrap(() -> new ArrayList<>(List.copyOf(raw)));
+        List c = nested.get(0);
+        System.out.println(a.a + " " + b.a + " " + c);
+        // The callback's raw result makes the diamond unchecked.
+        Comparable value = "x";
+        var callback = wrap(() -> new Cmp<>(k -> value));
+        callback.get(0).show();
+        Stream.of("y").map(x -> new Cmp<>(k -> value)).forEach(v -> v.show());
+    }
+}"#,
+    );
+}
+
+#[test]
+fn returned_diamonds_must_fit_the_enclosing_call_target() {
+    let source = |body: &str| {
+        format!(
+            "import java.util.*;\nimport java.util.function.*;\nclass Main {{{RETURNED_DIAMOND_TYPES}\
+             static Box<Integer, Void> m(List<String> in) {{ return {body}; }}\n}}\n"
+        )
+    };
+    let workspace = common::Workspace::new("diamond-returned-mismatch");
+    let file = workspace.0.join("Main.java");
+    for body in [
+        "run(() -> { return new Box<>(in, k -> k.trim()); })",
+        "run(() -> new Box<>(in, k -> k.trim()))",
+        "run(() -> { return new Box<>(List.of(1), \"x\"); })",
+        "run(() -> new Box<>(List.of(\"x\"), (Void) null))",
+    ] {
+        std::fs::write(&file, source(body)).unwrap();
+        // The messages name different inference variables. Compare the error and its position.
+        let errors = [common::jdk("javac"), common::ravac()].map(|mut compiler| {
+            let output = compiler
+                .args(["-XDrawDiagnostics", "-d"])
+                .arg(workspace.0.join("out"))
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{body}");
+            let text = String::from_utf8(output.stderr).unwrap();
+            text.lines()
+                .filter_map(|l| l.split_once(": compiler.err.prob.found.req: "))
+                .map(|(position, _)| position.to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(errors[0].len(), 1, "{body}");
+        assert_eq!(errors[1], errors[0], "{body}");
+    }
+    // The callback's parameter has its inferred type.
+    compare_diagnostics(
+        "diamond-returned-callback-error",
+        &[(
+            "Main.java",
+            &source("run(() -> { return new Box<>(in, k -> k.missing()); })"),
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn nested_returned_diamonds_with_overloaded_constructors_compile_quickly() {
+    let mut expression = "1".to_string();
+    for _ in 0..40 {
+        expression = format!("new P<>(() -> {expression})");
+    }
+    let workspace = common::Workspace::new("diamond-returned-nested");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(
+        &file,
+        format!(
+            "import java.util.function.*;\nclass Main {{\n\
+             static class P<A> {{ P(Supplier<A> s) {{}} P(A a) {{}} }}\n\
+             static <T> T run(Supplier<T> s) {{ return s.get(); }}\n\
+             static Object m() {{ return run(() -> {expression}); }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    // Lifting each level twice would take 2^40 steps.
+    let output = common::ravac()
+        .arg("-d")
+        .arg(workspace.0.join("out"))
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

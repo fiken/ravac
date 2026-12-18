@@ -147,8 +147,12 @@ impl<'e> Solver<'_, '_, 'e> {
                         None => continue,
                     },
                     None => {
+                        let first = self.deferred.len();
                         match scopes.with_scope(&probe, e, |p| self.lift_returned_diamond(p, e)) {
-                            Some(lifted) => lifted,
+                            Some(lifted) => {
+                                scopes.adopt(e, &mut self.deferred[first..]);
+                                lifted
+                            }
                             None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
                         }
                     }

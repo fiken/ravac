@@ -240,6 +240,7 @@ fn diamond_uncached(
                 continue;
             }
             let mut solver = Solver::new(ctx.classes);
+            solver.jls = true;
             if ctor.generic() {
                 solver.fresh_prefix = Some(super::fresh_prefix(""));
             }
@@ -862,17 +863,23 @@ impl<'e> Solver<'_, '_, 'e> {
         })
     }
 
-    /// Adds the inference variables and argument constraints of a nested diamond
-    /// allocation, returning its class type in terms of those variables.
-    /// A returned diamond whose arguments include poly invocations: their variables join
-    /// this bound set, unless they defer callbacks that need the lambda's scope. The
-    /// constructor is the one applicable with the nested calls' variables (JLS 15.9.3).
+    /// A returned diamond with poly arguments: its variables join this bound set, so the target
+    /// of the enclosing call can determine them (JLS 18.5.2.1). The caller gives the deferred
+    /// callbacks their scope. The constructor is the one applicable with the nested calls'
+    /// variables, or else the most specific one (JLS 15.9.3).
     pub(super) fn lift_returned_diamond(&mut self, ctx: &Context<'_, '_>, e: &'e Expr) -> Option<Type> {
         let allocation = ctx.diamond_allocation(e).filter(|a| !a.anonymous)?;
         let arity = allocation.inputs.values.len();
-        let mut found = vec![];
-        for index in diamond_constructors(allocation.owner, arity)? {
+        let candidates = diamond_constructors(allocation.owner, arity).unwrap_or_default();
+        let enclosing = allocation.enclosing.as_ref();
+        let lift = |selected| {
             let mut attempt = self.clone();
+            attempt.unchecked = false;
+            let lifted = attempt.lift_diamond_with(ctx, &allocation, selected)?;
+            Some((attempt, lifted))
+        };
+        let mut found = vec![];
+        for &index in &candidates {
             let selected = Some(DiamondConstructor {
                 index,
                 ambiguous: None,
@@ -880,13 +887,38 @@ impl<'e> Solver<'_, '_, 'e> {
                 unchecked_params: None,
                 unchecked: false,
             });
-            if let Some(lifted) = attempt.lift_diamond_with(ctx, &allocation, selected)
-                && attempt.deferred.len() == self.deferred.len()
-            {
-                found.push((attempt, lifted));
-            }
+            found.extend(lift(selected).map(|lifted| (index, lifted)));
         }
-        let [(attempt, lifted)] = <[_; 1]>::try_from(found).ok()?;
+        let (mut attempt, lifted) = if found.len() == 1 {
+            found.pop()?.1
+        } else {
+            let selected =
+                lifted_constructor(ctx, allocation.owner, enclosing, allocation.inputs, false, &candidates)?;
+            let position = selected
+                .as_ref()
+                .filter(|c| !c.varargs)
+                .and_then(|c| found.iter().position(|(index, _)| *index == c.index));
+            // Lifting the arguments again would double the work at each nesting level.
+            match position {
+                Some(position) => found.swap_remove(position).1,
+                None => lift(selected)?,
+            }
+        };
+        // A deferred callback can also make the invocation unchecked, which only shows once its
+        // body is checked.
+        let unchecked = attempt.unchecked
+            || attempt.deferred.len() > self.deferred.len()
+                && diamond(ctx, allocation.owner, enclosing, None, allocation.inputs, false)
+                    .ok()
+                    .flatten()
+                    .and_then(|d| d.constructor)
+                    .is_some_and(|c| c.unchecked);
+        // JLS 18.5.2.1: an unchecked invocation contributes its erased type and leaves the
+        // enclosing call checked.
+        if unchecked {
+            return Some(lifted.erased());
+        }
+        attempt.unchecked = self.unchecked;
         *self = attempt;
         Some(lifted)
     }
@@ -911,6 +943,8 @@ impl<'e> Solver<'_, '_, 'e> {
         self.lift_diamond_with(ctx, allocation, selected)
     }
 
+    /// Adds the inference variables and argument constraints of a nested diamond
+    /// allocation, returning its class type in terms of those variables.
     fn lift_diamond_with(
         &mut self,
         ctx: &Context<'_, '_>,

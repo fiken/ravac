@@ -924,15 +924,7 @@ impl<'e> Solver<'_, '_, 'e> {
     ) -> Option<()> {
         let first = self.deferred.len();
         scopes.with_scope(ctx, expr, |p| reduce(self, p))?;
-        if matches!(scopes, BranchScopes::Arms(_)) {
-            let pending = &mut self.deferred[first..];
-            scopes.inherit(expr, pending);
-            for arg in pending {
-                if matches!(arg.scopes, BranchScopes::Outer) {
-                    arg.scopes = scopes.clone();
-                }
-            }
-        }
+        scopes.adopt(expr, &mut self.deferred[first..]);
         Some(())
     }
 
