@@ -2550,6 +2550,27 @@ pub(in crate::compile) fn nested_callback_bounds(
         if output != result || !inputs.contains(&output) || !inputs.iter().any(|p| ivar(p) == Some(mid)) {
             return None;
         }
+        // A conditional can hide an incompatible lambda result until its arms
+        // receive the selected overload's target. Check it in the lambda scope.
+        // The diagnostic probe cannot take this plain-mode fallback again.
+        if let LambdaBody::Value(body) = &lambda.body
+            && matches!(body.expr, Expr::Conditional(..))
+        {
+            use crate::diagnostics::BodyError;
+            let mut errors = Vec::new();
+            let mut pool = Pool::default();
+            let mut probe = ctx.type_probe(&mut pool);
+            probe.diagnostics = Some(&mut errors);
+            let _ = probe.checked_expr(call, target);
+            if errors.iter().any(|e| matches!(
+                &e.kind,
+                BodyError::Inference(reason, _) | BodyError::TargetMismatch { reason, .. }
+                    if reason.starts_with("(compiler.misc.incompatible.ret.type.in.lambda:")
+            )) {
+                let (reason, suffix) = plain_lambda_failure(&mut solver, None, None)?;
+                return Some((actual, reason, suffix));
+            }
+        }
         ctx.inferred_lambda_mismatch(node.expr, &solver.named(&node.formal))?;
         let results = specificity::lambda_results(lambda);
         let [body] = results.as_slice() else { return None };

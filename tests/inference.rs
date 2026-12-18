@@ -15866,3 +15866,27 @@ class Main {
     let output = compare_program("wildcard-collector-target", source);
     assert_eq!(output, b"object\nstrings\nobject\nnumbers\nlist\n");
 }
+
+#[test]
+fn recursive_lambda_conditional_matches_javac_acceptance_in_both_modes() {
+    let source = r#"import java.util.function.BiFunction;
+class Test {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Number x) {}
+    void test(boolean b) { pick(call(value(), (x,y) -> b ? null : id(ARG))); }
+}"#;
+    let workspace = Workspace::new("recursive-conditional-overload");
+    let file = workspace.0.join("Test.java");
+    for (arg, status) in [("1", 1), ("y", 0), ("null", 0)] {
+        std::fs::write(&file, source.replace("ARG", arg)).unwrap();
+        for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+            for mut compiler in [common::jdk("javac"), ravac()] {
+                let output = compiler.args(flags).arg(&file).output().unwrap();
+                assert_eq!(output.status.code(), Some(status), "{arg} {flags:?}: {output:?}");
+            }
+        }
+    }
+}
