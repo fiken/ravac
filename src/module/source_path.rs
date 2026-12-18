@@ -477,6 +477,7 @@ pub(crate) struct Batch<'a> {
     pub requested: &'a std::cell::RefCell<Vec<(usize, PathBuf)>>,
     pub generated: Option<&'a Path>,
     pub output: &'a Path,
+    pub staged: &'a std::rc::Rc<crate::classpath::StagedModules>,
     pub headers: &'a crate::session::BatchHeaders,
     pub generation_started: &'a std::cell::Cell<bool>,
 }

@@ -232,6 +232,45 @@ struct Decoded {
 // class moves to the thread that uses it.
 unsafe impl Send for Decoded {}
 
+/// Private batch output. A module's staged packages can change only when
+/// the queue runs that module again. Never cache the user's output tree.
+#[derive(Default)]
+pub(crate) struct StagedModules {
+    roots: Vec<PathBuf>,
+    packages: RefCell<HashMap<String, HashSet<String>>>,
+}
+
+impl StagedModules {
+    pub fn new(output: &Path) -> Rc<Self> {
+        Rc::new(Self {
+            roots: vec![output.join("classes"), output.join("signatures")],
+            packages: RefCell::default(),
+        })
+    }
+
+    pub fn invalidate(&self, module: &str) {
+        self.packages.borrow_mut().remove(module);
+    }
+
+    fn paths(&self, module: &str) -> impl Iterator<Item = PathBuf> {
+        self.roots.iter().map(move |root| root.join(module))
+    }
+
+    fn add_packages(&self, module: &str, packages: &mut HashSet<String>) -> Result<()> {
+        let mut cache = self.packages.borrow_mut();
+        if !cache.contains_key(module) {
+            let mut found = HashSet::default();
+            for path in self.paths(module).filter(|path| path.is_dir()) {
+                module_path::directory_packages(&path, "", &mut found)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            cache.insert(module.to_owned(), found);
+        }
+        packages.extend(cache[module].iter().cloned());
+        Ok(())
+    }
+}
+
 enum EntryKind {
     Directory,
     Jar(u8),
@@ -1130,12 +1169,11 @@ impl Libraries {
         if let Some(output) = &options.module_output {
             for mut desc in siblings {
                 let dir = output.join(&desc.name);
-                for root in std::iter::once(dir.clone()).chain(options.staged.iter().map(|p| p.join(&desc.name))) {
-                    if root.is_dir() {
-                        module_path::directory_packages(&root, "", &mut desc.packages)
-                            .map_err(|e| format!("{}: {e}", root.display()))?;
-                    }
+                if dir.is_dir() {
+                    module_path::directory_packages(&dir, "", &mut desc.packages)
+                        .map_err(|e| format!("{}: {e}", dir.display()))?;
                 }
+                options.staged.add_packages(&desc.name, &mut desc.packages)?;
                 let mut entry = Entry::of(dir, true, versions.target);
                 entry.module_path_name = Some(desc.name.clone());
                 candidates.push((desc, entry));
@@ -1180,7 +1218,7 @@ impl Libraries {
                 if !modules.resolved(name) || !seen.insert(name) {
                     continue;
                 }
-                for path in staged.iter().map(|root| root.join(name)).filter(|path| path.is_dir()) {
+                for path in staged.paths(name).filter(|path| path.is_dir()) {
                     let mut stage = Entry::of(path, true, versions.target);
                     stage.module_path_name = Some(name.clone());
                     entries.push(stage);

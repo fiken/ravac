@@ -261,7 +261,7 @@ fn compile_inputs(
         // A later module may request another type from a module whose
         // explicit classes are ready. Keep signature-only files out of
         // the directories used for publishing, even under -implicit:none.
-        module_options.staged = vec![batch.output.join("classes"), batch.output.join("signatures")];
+        module_options.staged = batch.staged.clone();
         if header_dir.is_some() {
             header_dir = Some(batch.output.join("headers"));
         }
@@ -745,6 +745,7 @@ fn compile_inputs(
                     source_texts.clear();
                 }
                 let output = processing::Scratch::new()?;
+                let stages = classpath::StagedModules::new(&output.0);
                 let published = |item: &module::source_path::Selection| item.output(&output.0);
                 let mut failure = None;
                 let mut messages = module::source_path::BatchDiagnostics::default();
@@ -768,7 +769,9 @@ fn compile_inputs(
                     }
                     let requests = std::cell::RefCell::new(Vec::new());
                     let generation_started = std::cell::Cell::new(false);
+                    stages.invalidate(&item.name);
                     let batch = module::source_path::Batch {
+                        staged: &stages,
                         generation_started: &generation_started,
                         inputs,
                         jobs: &jobs,
