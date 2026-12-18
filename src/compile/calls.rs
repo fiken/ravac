@@ -1044,6 +1044,10 @@ impl<'a> Candidate<'a> {
         found.get()
     }
 
+    pub(super) fn infers(&self) -> bool {
+        self.generic() && !self.fixed_parameters && !self.raw_receiver
+    }
+
     /// The declared type of argument `index` of a generic method.
     pub(super) fn generic_formal(&self, index: usize) -> Option<Type> {
         let signature = self.binary_signature.as_deref().filter(|s| s.starts_with('<'))?;
@@ -1474,8 +1478,9 @@ impl<'a> Context<'a, '_> {
                 ));
             }
         }
-        // An inferred diamond can hold captures of its functional arguments' results; those
-        // are typed against the wildcards again, as for an inferred method's formals.
+        // An inferred diamond can hold captures of the results of its functional or branching
+        // arguments; those are typed against the wildcards again, as for an inferred method's
+        // formals.
         if matches!(usage, ConstructorUse::New { diamond: true })
             && receiver.is_some_and(|ty| ty.contains_capture())
         {
@@ -1483,7 +1488,8 @@ impl<'a> Context<'a, '_> {
                 for param in &mut method.params {
                     for arg in args
                         .iter()
-                        .filter(|arg| matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..)))
+                        .filter(|arg| matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..)
+                            | Expr::Conditional(..) | Expr::Switch(_)))
                     {
                         *param = infer::uncapture(param, arg);
                     }

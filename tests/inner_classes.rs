@@ -2583,3 +2583,166 @@ fn rejected_inner_diamonds_have_no_member_errors() {
         &[],
     );
 }
+
+const BOUNDED_INNER: &str = r#"
+    static class Bound<O> {
+        O o;
+        Bound(O o) { this.o = o; }
+        class Dep<A extends O> { A a; Dep() { } Dep(A a) { this.a = a; } }
+        class Cmp<A extends Comparable<? super O>> { A a; Cmp(A a) { this.a = a; } }
+        class Lst<A> { A a; Lst(List<? extends O> l, A a) { this.a = a; } }
+        class Rec<A extends Bound<O>.Rec<A>> { A r; }
+        class One<A> { A a; One(A a) { this.a = a; } class Deep<B> { B b; Deep(B b) { this.b = b; } } }
+    }
+"#;
+
+/// Checks that both compilers report `error`, whose position or companions may differ.
+fn reject(name: &str, source: &str, error: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains(&format!("compiler.err.{error}")), "{source}\n{errors}");
+    }
+}
+
+fn bounded_inner(members: &str) -> String {
+    common::enclosing_types(&format!("{BOUNDED_INNER}{members}"))
+}
+
+#[test]
+fn diamonds_take_bounds_from_uncaptured_enclosing_wildcards() {
+    common::compare_program(
+        "uncaptured-enclosing-diamond",
+        &bounded_inner(r#"
+    static void m(boolean b, int n, Bound<? extends Number> w, Bound<?> q, Bound<?>[] qs, Bound<? extends Number>[] ws) {
+        System.out.println((b ? w : w).new Lst<>(List.of(1), 2).a.intValue());
+        System.out.println((switch (n) { case 0 -> w; default -> w; }).new Lst<>(List.of(1), 3).a);
+        System.out.println(ws[0].new Lst<>(List.of(1), 4).a + id(ws[0].new Lst<>(List.of(1), 5)).a);
+        System.out.println(id((b ? q : q).new Cmp<>("a")).a + qs[0].new Cmp<>("b").a + id(qs[0].new Cmp<>("c")).a);
+        System.out.println(id((switch (n) { case 0 -> q; default -> q; }).new Cmp<>("d")).a);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Bound<Integer> i = new Bound<>(1);
+        m(true, 0, i, i, new Bound[] { i }, new Bound[] { i });
+    }"#),
+    );
+    common::compare_diagnostics(
+        "uncaptured-enclosing-diamond-mismatch",
+        &[("Main.java", &bounded_inner(r#"
+    static void m(boolean b, Bound<? extends Number> w, Bound<? extends Number>[] ws) {
+        (b ? w : w).new Lst<>(new ArrayList<String>(), 1);
+        ws[0].new Dep<>(1);
+        id(ws[0].new Lst<>(List.of(1), 1)).a.length();
+    }"#))],
+        &[],
+    );
+}
+
+#[test]
+fn null_branches_do_not_hide_wildcard_diamond_arguments() {
+    common::compare_program(
+        "null-branch-diamond-argument",
+        &bounded_inner(r#"
+    static void m(boolean b, int n, Bound<List<?>> r) {
+        var v = r.new Dep<>(b ? r.o : null);
+        var w = r.new Dep<>(switch (n) { case 0 -> r.o; default -> null; });
+        System.out.println(v.a.size() + w.a.size());
+    }
+    public static void main(String[] args) { m(true, 0, new Bound<>(List.of(1))); }"#),
+    );
+}
+
+#[test]
+fn captured_inner_arguments_keep_the_declared_bound() {
+    common::compare_diagnostics(
+        "captured-inner-argument-bound",
+        &[("Main.java", &bounded_inner(r#"
+    static void m(boolean b, Bound<List<String>>.Dep<?> d, Bound<Integer>.Rec<?> x, Bound<Integer>.Rec<?> y) {
+        d.a.size();
+        List<?> list = d.a;
+        var a = d.a;
+        int i = a;
+        String s = last(x, y).r;
+    }"#))],
+        &[],
+    );
+}
+
+#[test]
+fn creations_from_a_type_variable_keep_the_variable() {
+    common::compare_program(
+        "variable-qualifier",
+        &bounded_inner(r#"
+    static <V extends Bound<? extends Number>> void m(V v, List<V> vs) {
+        System.out.println(id(v.new One<>(1)).a + run(() -> v.new One<>(2)).a);
+        System.out.println(vs.get(0).new One<>("s") { }.a);
+    }
+    public static void main(String[] args) {
+        Bound<Integer> i = new Bound<>(1);
+        m(i, List.of(i));
+    }"#),
+    );
+    common::compare_diagnostics(
+        "variable-qualifier-mismatch",
+        &[("Main.java", &bounded_inner(r#"
+    static <V extends Bound<Integer>> void m(V v) {
+        v.new Dep<>("");
+    }"#))],
+        &[],
+    );
+    for statement in [
+        "v.new One<>(1).new Deep<>(2);",
+        "for (var one : List.of(v.new One<>(1))) { }",
+    ] {
+        let member = format!("static <V extends Bound<Integer>> void m(V v) {{ {statement} }}");
+        reject("variable-qualifier-tree", &bounded_inner(&member), "improperly.formed.type.inner.raw.param");
+    }
+}
+
+#[test]
+fn inferred_anonymous_diamonds_need_a_denotable_enclosing_type() {
+    common::compare_program(
+        "anonymous-diamond-enclosing-wildcard",
+        &bounded_inner(r#"
+    static void m(Bound<?>[] qs) {
+        System.out.println(qs[0].new One<>(1) { }.a);
+        System.out.println(id(qs[0].new One<Integer>(2) { }).a);
+        Supplier<Object> s = () -> qs[0].new One<>(3) { };
+        System.out.println(Main.<Object>id(qs[0].new One<>(4) { }) != s.get());
+    }
+    public static void main(String[] args) { m(new Bound<?>[] { new Bound<>(1) }); }"#),
+    );
+    for creation in [
+        "id(qs[0].new One<>(1) { })",
+        "run(() -> qs[0].new One<>(1) { })",
+        "new ArrayList<>(List.of(qs[0].new One<>(1) { }))",
+    ] {
+        let member = format!("static void m(Bound<?>[] qs) {{ {creation}; }}");
+        reject("inferred-anonymous-diamond", &bounded_inner(&member), "enclosing.class.type.non.denotable");
+    }
+}
+
+#[test]
+fn conditionals_join_the_captured_types_of_their_arms() {
+    common::compare_diagnostics(
+        "conditional-captured-arms",
+        &[("Main.java", &bounded_inner(r#"
+    static class Num<A extends Number> { A a; }
+    static void m(boolean b, Num<?> n, Bound<?>.Dep<?> d, Bound<Integer>.Rec<?> x, Bound<Integer>.Rec<?> y, Bound<? extends Number> w) {
+        var first = b ? n : n;
+        int i = first;
+        var second = b ? d : d;
+        i = second;
+        var third = b ? x : y;
+        i = third;
+        var dep = w.new Dep<>(null);
+        var fourth = b ? dep : dep;
+        i = fourth.a;
+    }"#))],
+        &[],
+    );
+}

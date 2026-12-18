@@ -149,6 +149,67 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    /// javac captures the type of a creation that inference checks, its enclosing type included,
+    /// and an anonymous class cannot name the captured type.
+    pub(super) fn check_inferred_creations(&mut self, args: &[Expr]) -> Result<()> {
+        if !self.pool.emitting || self.probing_types {
+            return Ok(());
+        }
+        let mut creations = vec![];
+        for arg in args {
+            specificity::all_results(arg, &mut |part| {
+                let parts = match part {
+                    Expr::Lambda(lambda) => specificity::lambda_results(lambda),
+                    _ => vec![part],
+                };
+                for part in parts {
+                    specificity::all_results(part, &mut |part| {
+                        creations.push(part);
+                        true
+                    });
+                }
+                true
+            });
+        }
+        for creation in creations {
+            let Expr::MemberNew(_, new) = creation else {
+                continue;
+            };
+            let (Some(name), Some(diamond)) = (&new.anonymous, new.args.diamond) else {
+                continue;
+            };
+            let class = self.classes.get(name)?;
+            let parent = class.anonymous.as_ref().and_then(|a| a.generic_parent.get());
+            let Some(Type::Member(outer, _)) = parent else {
+                continue;
+            };
+            let site = CaptureSite::of(creation);
+            let captured = types::capture_at(self.classes, (**outer).clone(), site);
+            if captured == **outer {
+                continue;
+            }
+            self.report_body_error(new.base_site, BodyError::NonDenotableEnclosing(captured.clone()))?;
+            let mut invalid = vec![];
+            invalid_type_arguments(&captured, &mut invalid);
+            let parent = self.classes.get(class.anonymous_parent())?;
+            self.undenotable_diamond(diamond, parent, &invalid)?;
+        }
+        Ok(())
+    }
+
+    fn undenotable_diamond(&mut self, offset: usize, parent: &Class, invalid: &[Type]) -> Result<()> {
+        let owner = crate::diagnostics::TypePrinter::new(self.classes)
+            .print(&Type::Object(parent.name.clone().into()));
+        let reason = if invalid.len() == 1 { "arg" } else { "args" };
+        let invalid = crate::diagnostics::print_types(self.classes, invalid);
+        self.case_error(
+            offset,
+            BodyError::Invocation(format!(
+                "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), (compiler.misc.diamond.invalid.{reason}: {invalid}, (compiler.misc.diamond: {owner}))"
+            )),
+        )
+    }
+
     pub(super) fn capture_binding(
         &self,
         index: Option<usize>,
@@ -690,9 +751,7 @@ impl<'a> Context<'a, '_> {
                     _ => None,
                 })
                 .or(anon.diamond_outer.as_deref());
-            let bindings = outer.and_then(|t| {
-                types::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()
-            });
+            let bindings = outer.and_then(|t| types::enclosing_bindings(self.classes, parent, t).ok());
             let formals = parent
                 .signature
                 .as_deref()
@@ -757,20 +816,7 @@ impl<'a> Context<'a, '_> {
                 let (Some(offset), false) = (diamond, self.probing_types) else {
                     return Err("anonymous superclass type arguments are not denotable".into());
                 };
-                let print = |t: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(t);
-                let owner = print(&Type::Object(parent.name.clone().into()));
-                let invalid = crate::diagnostics::print_types(self.classes, &invalid_arguments);
-                let reason = if invalid_arguments.len() == 1 {
-                    "arg"
-                } else {
-                    "args"
-                };
-                self.case_error(
-                    offset,
-                    BodyError::Invocation(format!(
-                        "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), (compiler.misc.diamond.invalid.{reason}: {invalid}, (compiler.misc.diamond: {owner}))"
-                    )),
-                )?;
+                self.undenotable_diamond(offset, parent, &invalid_arguments)?;
             }
             if !self.probing_types {
                 for arg in args {

@@ -83,7 +83,7 @@ pub(crate) fn subtype_check(
         {
             Ok(true)
         }
-        (Type::Null, target) => Ok(target.reference()),
+        (Type::Null, target) => Ok(target.accepts_null()),
         // javac's error type is related to every reference type.
         (Type::Error(_) | Type::None, other) | (other, Type::Error(_) | Type::None) => {
             Ok(other.reference())
@@ -171,7 +171,9 @@ pub(crate) fn subtype_check(
             let name = inner.class_name().ok_or("expected member class")?;
             Ok(match as_super(classes, actual, &name)? {
                 Some(Type::Member(owner, member)) => {
-                    subtype(&owner, outer)? && subtype(&member, inner)?
+                    // javac does not capture an enclosing type.
+                    subtype_check(classes, &owner, outer, active, allow_raw, false)?
+                        && subtype(&member, inner)?
                 }
                 Some(Type::Object(_)) => allow_raw && wanted.reifiable(),
                 _ => false,
@@ -192,6 +194,7 @@ pub(crate) fn subtype_check(
                 for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
                     let compatible = match bound {
                         Type::Wildcard => true,
+                        Type::Extends(t) if matches!(**t, Type::Super(_)) => true,
                         Type::Extends(t) => match arg {
                             Type::Extends(a) => subtype(a, t)?,
                             Type::Wildcard | Type::Super(_) => {

@@ -476,18 +476,9 @@ pub enum CaptureSite {
     Offset(usize),
     /// A bound of an intersection-typed receiver, by the receiver's address.
     Receiver(usize),
-    /// The bound of a type variable, by a hash of its name.
-    Variable(u64),
 }
 
 impl CaptureSite {
-    pub fn variable(name: &str) -> Self {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        name.hash(&mut hasher);
-        Self::Variable(hasher.finish())
-    }
-
     pub fn of<T>(node: &T) -> Self {
         Self::Node(std::ptr::from_ref(node) as usize)
     }
@@ -757,6 +748,53 @@ impl Type {
                 || matches!(&**bound, Self::Object(name) if name == "java/lang/Object"))
     }
 
+    /// A declared or captured type variable.
+    pub(crate) fn type_variable(&self) -> bool {
+        matches!(self, Self::Variable(..) | Self::Capture(_))
+    }
+
+    /// A type that can enclose an inner class type: one with type arguments, or a type variable.
+    pub(crate) fn encloses(&self) -> bool {
+        matches!(self, Self::Parameterized(..) | Self::Member(..)) || self.type_variable()
+    }
+
+    /// Whether a type variable encloses a class named in the type, or with `generic` a class
+    /// with type arguments. Source code has no such type.
+    pub(crate) fn enclosed_by_variable(&self, generic: bool) -> bool {
+        match self {
+            Self::Array(t, _) | Self::Extends(t) | Self::Super(t) => t.enclosed_by_variable(generic),
+            Self::Parameterized(_, args) => args.iter().any(|t| t.enclosed_by_variable(generic)),
+            Self::Member(outer, inner) => {
+                outer.type_variable() && (!generic || matches!(**inner, Self::Parameterized(..)))
+                    || outer.enclosed_by_variable(generic)
+                    || inner.enclosed_by_variable(generic)
+            }
+            _ => false,
+        }
+    }
+
+    /// The wildcard `? extends self`, where `self` can be a wildcard substituted for a variable.
+    pub(crate) fn upper_wildcard(self) -> Self {
+        match self {
+            Self::Wildcard | Self::Extends(_) => self,
+            bound => Self::Extends(Box::new(bound)),
+        }
+    }
+
+    /// The wildcard `? super self`. Every type contains the lower bound of `? extends X`.
+    pub(crate) fn lower_wildcard(self) -> Self {
+        match self {
+            Self::Wildcard | Self::Extends(_) => Self::Wildcard,
+            Self::Super(_) => self,
+            bound => Self::Super(Box::new(bound)),
+        }
+    }
+
+    /// javac's null type is no subtype of a wildcard without a lower bound.
+    pub(crate) fn accepts_null(&self) -> bool {
+        self.reference() && !matches!(self, Self::Wildcard | Self::Extends(_))
+    }
+
     pub fn reifiable(&self) -> bool {
         match self {
             Self::Variable(..) | Self::Inference(_) | Self::Intersection(_) | Self::Capture(_) => {
@@ -946,6 +984,7 @@ impl Type {
 
     pub fn push_signature(&self, out: &mut String) {
         match self {
+            Self::Member(outer, inner) if outer.type_variable() => inner.push_signature(out),
             Self::Member(outer, inner) => {
                 outer.push_signature(out);
                 out.pop();

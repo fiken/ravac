@@ -115,7 +115,7 @@ pub(in crate::compile) struct DiamondConstructor {
 
 pub(in crate::compile) fn qualify_diamond(enclosing: Option<&Type>, result: Type) -> Type {
     match enclosing {
-        Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+        Some(outer) if outer.encloses() => {
             Type::Member(Box::new(outer.clone()), Box::new(result))
         }
         _ => result,
@@ -268,7 +268,7 @@ fn diamond_uncached(
             let mut applicable = true;
             let mut bound_error = None;
             for (i, (arg, p)) in args.iter().zip(&sig.params).enumerate() {
-                let compatible = (!matches!(arg, Expr::Null) || p.reference())
+                let compatible = (!matches!(arg, Expr::Null) || p.accepts_null())
                     && if poly(arg) {
                         !matches!(p, Type::Array(..))
                     } else {
@@ -901,9 +901,7 @@ impl<'e> Solver<'_, '_, 'e> {
     ) -> Option<MethodType> {
         let (class_formals, _) = formals(owner.signature.as_deref()?)?;
         let mut outer_vars = match enclosing {
-            Some(t) => {
-                types::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()?
-            }
+            Some(outer) => types::enclosing_bindings(self.classes, owner, outer).ok()?,
             None => Bindings::default(),
         };
         types::bind_local_scope(owner, &mut outer_vars);

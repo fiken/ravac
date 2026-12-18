@@ -39,9 +39,8 @@ fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Opt
         sign @ (b'+' | b'-') => {
             *s = &s[1..];
             return Some(match read_type(s, resolve)? {
-                Type::Wildcard => Type::Wildcard,
-                bound if sign == b'+' => Type::Extends(Box::new(bound)),
-                bound => Type::Super(Box::new(bound)),
+                bound if sign == b'+' => bound.upper_wildcard(),
+                bound => bound.lower_wildcard(),
             });
         }
         b'*' => {

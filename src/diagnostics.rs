@@ -2225,6 +2225,7 @@ impl<'a> TypePrinter<'a> {
                 let name = self.class_name(name);
                 self.parameterized(name, args)
             }
+            Type::Member(outer, inner) if outer.type_variable() => self.print(inner),
             Type::Member(outer, inner) => {
                 let binary = inner.class_name().unwrap();
                 let simple = self

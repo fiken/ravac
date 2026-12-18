@@ -2492,3 +2492,23 @@ fn field_reads_beside_branching_arguments_use_the_parameter_type() {
         &["two", "text", "bounded", "main"],
     );
 }
+
+#[test]
+fn anonymous_creations_cast_a_type_variable_qualifier() {
+    compare_methods(
+        "anonymous-variable-qualifier",
+        &common::enclosing_types(r#"
+    static <V extends Out<Integer>> void m(V v, List<V> vs, Object o) {
+        v.new In<>(1) { };
+        vs.get(0).new In<>(1) { };
+        ((V) o).new In<>(1) { };
+        vs.get(0).new In<>(1);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<Integer> x = new Out<>(1);
+        m(x, List.of(x), x);
+    }"#),
+        &["m"],
+    );
+}

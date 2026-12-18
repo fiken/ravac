@@ -67,7 +67,7 @@ pub(crate) fn glb_bounds(classes: &Classes<'_>, types: Vec<Type>) -> Vec<Type> {
     types.dedup();
     // Whether the class of `b` is in the closure of `a`, perhaps with another parameterization.
     let below = |a: &Type, b: &Type| {
-        matches!(b, Type::Object(_) | Type::Parameterized(..))
+        matches!(b, Type::Object(_) | Type::Parameterized(..) | Type::Member(..))
             && b.declared_name()
                 .is_some_and(|name| matches!(as_super(classes, a, name), Ok(Some(_))))
     };

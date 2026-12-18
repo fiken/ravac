@@ -149,7 +149,7 @@ fn validate_type(
             return Ok(());
         }
         let member = classes.get(&inner_name)?;
-        if member.outer_instance() != outer.class_name().as_deref() {
+        if !outer.type_variable() && member.outer_instance() != outer.class_name().as_deref() {
             return Err(msg!("compiler.err.illegal.qual.not.icls", member.name));
         }
         inner
@@ -1732,6 +1732,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     call.check_varargs_access(self, access_site, None, &saved.types)?;
                     call.warn_identity(&self, explicit, positions.unwrap_or_default());
                     call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
+                    if call.method.infers() {
+                        self.check_inferred_creations(input_args)?;
+                    }
                     if self.pool.emitting
                         && let (Some(at), Some(end), Some(positions)) =
                             (access_site, call_end, positions)
@@ -3821,6 +3824,9 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(true);
         }
         if ty.is_error() {
+            if self.pool.emitting && !self.probing_types {
+                self.erroneous_receiver(expr);
+            }
             self.code.op(0x57, -1);
             return Ok(true);
         }
@@ -3835,6 +3841,19 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.op(0x57, -1);
         Ok(true)
+    }
+
+    /// javac accepts members of a capture whose bounds have no common subclass, but crashes when it
+    /// erases them.
+    fn erroneous_receiver(&self, expr: &Expr) {
+        let error = BodyError::Dereference(Type::Object("<captured wildcard>".into()));
+        let message = if self.diagnostics.is_some() {
+            error.raw_message(self.classes)
+        } else {
+            error.plain_message(self.classes)
+        };
+        let offset = expr.member_offset().or(self.attribution_site).unwrap_or_default();
+        self.classes.erasure_errors.borrow_mut().push((offset, message));
     }
 
     fn mark_qualifier(&self, mut base: &Expr) {
@@ -5261,7 +5280,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.hold_value(ty);
             } else {
                 let name = format!("<call-arg:{}>", self.locals.len());
-                let slot = self.declare(&name, &own)?;
+                let slot = self.declare_validated(&name, &own)?;
                 self.code.store(slot, ty)?;
                 saved.names.push(Expr::Name(name, None));
             }
@@ -5272,7 +5291,8 @@ impl<'a, 'p> Context<'a, 'p> {
             let max_locals = self.code.max_locals;
             for ty in &declared {
                 let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
-                self.declare(&name, ty)?;
+                // Inference has checked the types it gives an argument.
+                self.declare_validated(&name, ty)?;
                 self.virtual_locals
                     .insert(name.clone(), self.locals.len() - 1);
                 saved.names.push(Expr::Name(name, None));
@@ -6383,6 +6403,9 @@ impl<'a, 'p> Context<'a, 'p> {
             (Some(true), false) => stacked_receiver.into_iter().map(Held::Value).collect(),
             _ => vec![Held::Value(Type::Object(owner.name.clone().into()))],
         };
+        if call.method.infers() {
+            self.check_inferred_creations(input_args)?;
+        }
         let mut call = call;
         call.stack_arguments(std::mem::take(&mut saved.code), below);
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last.into()))?;
@@ -6773,6 +6796,9 @@ impl<'a, 'p> Context<'a, 'p> {
             &allocation_args.positions,
         );
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
+        if allocation_args.diamond.is_some() || call.method.infers() {
+            self.check_inferred_creations(&allocation_args.values)?;
+        }
         call.stack_arguments(std::mem::take(&mut saved.code), below);
         let actual = call.emit_arguments(self, Some(allocation_args.offset), Some(last))?;
         self.truncate_locals(scope);
@@ -7152,8 +7178,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     _ => false,
                 };
         if !known_instance {
-            self.within_code(&mut base_code, |s| s.check_not_null(None));
             // javac's TransTypes casts the null-checked qualifier to its unerased type.
+            if anonymous.is_some() && matches!(receiver, Type::Variable(..)) {
+                self.within_code(&mut base_code, |s| {
+                    let name = receiver.class_name().ok_or("expected reference cast")?;
+                    let [high, low] = s.pool.class(&name).to_be_bytes();
+                    // A generic call or field read is already cast.
+                    if !matches!(base, Expr::ReferenceCast(..)) && s.code.ends_with(&[0xc0, high, low]) {
+                        return Ok(());
+                    }
+                    s.checkcast(&receiver.erased())
+                })?;
+            }
+            self.within_code(&mut base_code, |s| s.check_not_null(None));
             if anonymous.is_some()
                 && matches!(receiver, Type::Capture(_))
                 && self.pool.emitting
@@ -7181,7 +7218,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let parent = if captures_outer {
             types::capture_qualifier(self.classes, &receiver, inner.outer_instance().unwrap(), base, site)?
         } else {
-            types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?
+            types::enclosing_type(self.classes, &receiver, inner.outer_instance().unwrap())?
         };
         let leaf = match types {
             Some(args) if !args.is_empty() => {
@@ -7190,16 +7227,18 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => Type::Object(binary.clone().into()),
         };
         let diamond = types == Some(&[]);
-        let variable_qualifier = anonymous.is_some() && matches!(receiver, Type::Variable(..));
         // javac's erroneous qualifier gives the creation an erroneous type.
         let error = if self.failed_value(base) {
             None
         } else if types.is_some()
-            && !variable_qualifier
             && let Some(Type::Object(owner)) = &parent
             && self.classes.class_parameters(owner)? != ClassParameters::None
         {
             Some((args.offset, DeclarationError::RawEnclosingType))
+        } else if receiver.enclosed_by_variable(types.is_none()) {
+            // javac writes the qualifier's type as a tree, where no type variable encloses a class.
+            let offset = if types.is_some() { args.offset } else { name_site };
+            Some((offset, DeclarationError::RawEnclosingType))
         } else if types.is_none()
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
             && inner
@@ -7233,17 +7272,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let (leaf, constructor) = if diamond {
             let inference_target = match (&parent, target) {
                 (Some(outer), Some(Type::Member(expected, _)))
-                    if matches!(outer, Type::Parameterized(..) | Type::Member(..))
+                    if outer.encloses()
                         && !types::assignable(self.classes, outer, expected)? =>
                 {
                     None
                 }
                 (_, Some(Type::Member(_, leaf))) => Some(leaf.as_ref()),
                 (_, other) => other,
-            };
-            let target = match target {
-                Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
-                other => other,
             };
             let inferred = match infer::diamond(
                 self,
@@ -7262,6 +7297,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             };
             failed_diamond = inferred.is_none();
+            let target = match target {
+                Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
+                other => other,
+            };
             let constructor = inferred.as_ref().and_then(|d| d.constructor.clone());
             let leaf = inferred
                 .map(|d| d.ty)
@@ -7280,15 +7319,14 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let invalid_enclosing = parent
             .as_ref()
-            .filter(|ty| anonymous.is_some() && !self.probing_types && !ty.denotable())
+            .filter(|ty| anonymous.is_some() && !self.probing_types && !ty.denotable() && !ty.type_variable())
             // An unchecked diamond has the erased type, enclosing class included.
             .filter(|_| !constructor.as_ref().is_some_and(|d| d.unchecked))
             .cloned();
         let qualified = match &parent {
-            _ if variable_qualifier
-                || constructor
-                    .as_ref()
-                    .is_some_and(|d| d.unchecked_params.is_some()) =>
+            _ if constructor
+                .as_ref()
+                .is_some_and(|d| d.unchecked_params.is_some()) =>
             {
                 leaf
             }
@@ -7300,8 +7338,8 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 leaf
             }
-            Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
-                Type::Member(Box::new(t.clone()), Box::new(leaf))
+            Some(outer) if outer.encloses() => {
+                Type::Member(Box::new(outer.clone()), Box::new(leaf))
             }
             _ if diamond && !anonymous_diamond && matches!(leaf, Type::Object(_)) => {
                 target.cloned().unwrap_or(Type::Wildcard)
@@ -7529,12 +7567,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.attribution_error(offset, error);
         if raw_outer {
-            self.attribution_error(
-                args.offset,
-                BodyError::Invocation(
-                    DeclarationError::RawEnclosingType.message(self.diagnostics.is_some()),
-                ),
-            );
+            self.raw_enclosing_type(args.offset);
         }
         self.diagnose_argument_expressions(&args.values, false);
         if let Some(anon) = anonymous {
@@ -9502,7 +9535,15 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.attribution_error(local.type_offset, error);
         }
+        if local.ty.is_none() && ty.enclosed_by_variable(true) {
+            self.raw_enclosing_type(local.type_offset);
+        }
         Ok(())
+    }
+
+    fn raw_enclosing_type(&mut self, offset: usize) {
+        let message = DeclarationError::RawEnclosingType.message(self.diagnostics.is_some());
+        self.attribution_error(offset, BodyError::Invocation(message));
     }
 
     fn foreach_variable_type(&self, local: &LocalDecl, element: &Type) -> Type {

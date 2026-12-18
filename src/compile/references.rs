@@ -1699,11 +1699,11 @@ impl<'a> Context<'a, '_> {
         let mut invalid_params = wrong_arity || wrong_types;
         if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
             for (ty, &site) in params.iter().zip(&lambda.parameter_type_offsets) {
-                if types::variable_enclosed(ty) {
-                    let error = DeclarationError::RawEnclosingType.message(self.diagnostics.is_some());
-                    self.attribution_error(site, BodyError::Invocation(error));
-                    invalid_params = true;
+                if ty.enclosed_by_variable(true) {
+                    self.raw_enclosing_type(site);
                 }
+                // javac attributes the parameter's type as a tree, which loses an enclosing variable.
+                invalid_params |= ty.enclosed_by_variable(false);
             }
         }
         if invalid_params {

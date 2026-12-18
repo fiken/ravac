@@ -346,9 +346,7 @@ pub(super) fn uninferred_diamond(
 ) -> Option<Vec<Type>> {
     let (class_parameters, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match enclosing {
-        Some(outer) => {
-            types::bindings(classes, classes.get(&outer.class_name()?).ok()?, outer).ok()?
-        }
+        Some(outer) => types::enclosing_bindings(classes, owner, outer).ok()?,
         None => Bindings::default(),
     };
     types::bind_local_scope(owner, &mut vars);

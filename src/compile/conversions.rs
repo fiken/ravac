@@ -98,12 +98,24 @@ impl Context<'_, '_> {
             }
             .unwrap_or_else(|| t.clone())
         };
+        // javac joins the captured types of the arms.
+        let captured = |t: &Type, arm| {
+            if unboxable && !types::uncaptured(arm) {
+                types::capture_conversion(self.classes, t.clone(), arm)
+            } else {
+                t.clone()
+            }
+        };
         let (x, y) = (unboxed(a), unboxed(b));
         let primitive = (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
             && !(pending
                 && (self.method_variable_result(left) || self.method_variable_result(right)));
         if a == b {
-            return Ok(a.clone());
+            let captured = [captured(a, left), captured(b, right)];
+            if captured[0] == captured[1] {
+                return Ok(a.clone());
+            }
+            return Ok(types::common_reference_type(self.classes, &captured).unwrap_or_else(|| a.clone()));
         }
         if primitive && x == y {
             return Ok(x);
@@ -131,6 +143,7 @@ impl Context<'_, '_> {
         if let Some(ty) = switches::accepting_type(self.classes, &arms)? {
             return Ok(ty.clone());
         }
+        let arms = [captured(&arms[0], left), captured(&arms[1], right)];
         types::common_reference_type(self.classes, &arms)
             .or_else(|| {
                 matches!(context, ConditionalContext::StringOperand)

@@ -20,8 +20,7 @@ pub(crate) fn bindings<'a>(
     actual: &Type,
 ) -> Result<Bindings<'a>> {
     let (mut vars, actual) = if let Type::Member(outer, inner) = actual {
-        let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
-        (bindings(classes, parent, outer)?, inner.as_ref())
+        (enclosing_bindings(classes, class, outer)?, inner.as_ref())
     } else {
         (Bindings::default(), actual)
     };
@@ -47,6 +46,28 @@ pub(crate) fn bindings<'a>(
         }
     }
     Ok(vars)
+}
+
+/// The bindings that the enclosing type `outer` gives `class`. javac's `memberType` finds no type
+/// arguments in an enclosing type variable, so the enclosing class keeps its own variables.
+pub(crate) fn enclosing_bindings<'a>(
+    classes: &'a Classes<'_>,
+    class: &Class,
+    outer: &Type,
+) -> Result<Bindings<'a>> {
+    if outer.type_variable()
+        && let Some(name) = class.outer_instance()
+    {
+        return own_bindings(classes, classes.get(name)?);
+    }
+    let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
+    bindings(classes, parent, outer)
+}
+
+/// The variables of `class` bound to themselves.
+pub(crate) fn own_bindings<'a>(classes: &'a Classes<'_>, class: &'a Class) -> Result<Bindings<'a>> {
+    let scope = crate::diagnostics::where_clauses::Declaration(class, None);
+    bindings(classes, class, &instance_type_in(classes, class, Some(scope))?)
 }
 
 /// The name and first bound of each formal in `class`'s signature, as `formals` reads them.
@@ -386,6 +407,19 @@ pub(crate) fn replace_variable(bound: &Type, variable: &Type, replacement: &Type
     }
 }
 
+/// The enclosing type of an inner class of `owner` created through `qualifier`. javac keeps a
+/// type variable as it is.
+pub(crate) fn enclosing_type(
+    classes: &Classes<'_>,
+    qualifier: &Type,
+    owner: &str,
+) -> Result<Option<Type>> {
+    if qualifier.type_variable() {
+        return Ok(Some(qualifier.clone()));
+    }
+    as_super(classes, qualifier, owner)
+}
+
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
     as_super_in_header(classes, actual, target, None)
 }
@@ -657,14 +691,8 @@ fn parent_templates(classes: &Classes<'_>, class: &Class) -> Option<std::rc::Rc<
 fn instantiate(template: &Type, vars: &crate::signature::Bindings<'_>) -> Option<Type> {
     Some(match template {
         Type::Variable(name, _) => vars.get(&**name)?.clone(),
-        Type::Extends(bound) => match instantiate(bound, vars)? {
-            Type::Wildcard => Type::Wildcard,
-            bound => Type::Extends(Box::new(bound)),
-        },
-        Type::Super(bound) => match instantiate(bound, vars)? {
-            Type::Wildcard => Type::Wildcard,
-            bound => Type::Super(Box::new(bound)),
-        },
+        Type::Extends(bound) => instantiate(bound, vars)?.upper_wildcard(),
+        Type::Super(bound) => instantiate(bound, vars)?.lower_wildcard(),
         Type::Array(element, _) => instantiate(element, vars)?.array_of(1),
         Type::Parameterized(name, args) => Type::Parameterized(
             name.clone(),

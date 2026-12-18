@@ -314,6 +314,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn contained_in(&mut self, s: &Type, t: &Type) -> Outcome {
         match t {
             Type::Wildcard => Ok(()),
+            Type::Extends(tb) if matches!(**tb, Type::Super(_)) => Ok(()),
             Type::Extends(tb) => match s {
                 Type::Wildcard => self.subtype(&object(), tb),
                 Type::Extends(sb) => self.subtype(sb, tb),
@@ -921,7 +922,7 @@ impl<'e> Solver<'_, '_, 'e> {
             actual = actual.capture_upper_bound();
         }
         if actual == Type::Null {
-            return f.reference().then_some(());
+            return f.accepts_null().then_some(());
         }
         let actual = types::capture_conversion(ctx.classes, actual, arg);
         // The fresh variables of a standalone expression are types; a nested generic call

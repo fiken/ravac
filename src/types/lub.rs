@@ -36,7 +36,11 @@ pub(crate) fn common_argument(
         args = args
             .into_iter()
             .map(|arg| match arg {
-                Type::Capture(c) => c.unfolded().upper.clone(),
+                // javac's `lub` finds no supertypes of an erroneous bound.
+                Type::Capture(c) => match &c.unfolded().upper {
+                    Type::Error(_) => Type::Object("java/lang/Object".into()),
+                    upper => upper.clone(),
+                },
                 other => other,
             })
             .collect();
@@ -216,6 +220,12 @@ pub(crate) fn common_type(
             minimal.push(projections[0].clone());
             continue;
         }
+        // javac's mergeCache: a pair of parameterizations already being merged yields `?`.
+        let pair = projections
+            .iter()
+            .map(Type::signature)
+            .collect::<Vec<_>>()
+            .join("|");
         // javac's `merge` only merges the type's own arguments, and keeps the first enclosing type.
         let members = projections
             .iter()
@@ -248,12 +258,6 @@ pub(crate) fn common_type(
         if arg_lists.iter().any(|args| args.len() != arity) {
             return None;
         }
-        // javac's mergeCache: a pair of parameterizations already being merged yields `?`.
-        let pair = projections
-            .iter()
-            .map(Type::signature)
-            .collect::<Vec<_>>()
-            .join("|");
         let args = if !visiting.insert(pair.clone()) {
             vec![Type::Wildcard; arity]
         } else {

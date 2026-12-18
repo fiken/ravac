@@ -18,33 +18,15 @@ pub(crate) fn capture_qualifier(
     base: &Expr,
     site: CaptureSite,
 ) -> Result<Option<Type>> {
-    // javac keeps a type variable as the enclosing type, so its creations share that type.
-    if let Type::Variable(name, _) = qualifier {
-        let shared = CaptureSite::variable(name);
-        return Ok(as_super(classes, qualifier, owner)?.map(|outer| capture_at(classes, outer, shared)));
+    if uncaptured(base) {
+        return enclosing_type(classes, qualifier, owner);
     }
-    if matches!(base, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_)) {
-        return as_super(classes, qualifier, owner);
-    }
-    as_super(classes, &capture_at(classes, qualifier.clone(), site), owner)
+    enclosing_type(classes, &capture_at(classes, qualifier.clone(), site), owner)
 }
 
-/// A parameterized inner class created from a type variable. javac names such a type without its
-/// enclosing type.
-pub(crate) fn variable_enclosed(ty: &Type) -> bool {
-    match ty {
-        Type::Member(outer, inner) => {
-            !inner.direct_arguments().is_empty()
-                && outer.direct_arguments().iter().any(|a| {
-                    matches!(a, Type::Capture(c) if matches!(c.site, CaptureSite::Variable(_)))
-                })
-                || variable_enclosed(outer)
-                || variable_enclosed(inner)
-        }
-        Type::Parameterized(_, args) => args.iter().any(variable_enclosed),
-        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => variable_enclosed(t),
-        _ => false,
-    }
+/// Expressions whose type javac does not capture.
+pub(crate) fn uncaptured(expr: &Expr) -> bool {
+    matches!(expr, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_))
 }
 
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
@@ -154,7 +136,9 @@ pub(crate) fn capture_arguments(
         return;
     }
     if let Type::Member(outer, inner) = actual {
-        capture_arguments(classes, outer, site, None);
+        if !outer.type_variable() {
+            capture_arguments(classes, outer, site, None);
+        }
         capture_arguments(classes, inner, site, Some(outer));
         return;
     }
@@ -170,11 +154,9 @@ pub(crate) fn capture_arguments(
         .and_then(formals)
         .map(|(parameters, _)| parameters)
         .unwrap_or_default();
+    // javac's `capture` substitutes only the type's own arguments in the bounds.
     let mut vars = enclosing
-        .and_then(|outer| {
-            let class = classes.get(&outer.class_name()?).ok()?;
-            bindings(classes, class, outer).ok()
-        })
+        .and_then(|_| own_bindings(classes, classes.get(class?.outer_instance()?).ok()?).ok())
         .unwrap_or_default();
     if let Some(class) = class {
         bind_local_scope(class, &mut vars);

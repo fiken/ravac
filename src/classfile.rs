@@ -802,6 +802,9 @@ impl Code {
             },
         )
     }
+    pub fn ends_with(&self, instruction: &[u8]) -> bool {
+        self.bytes.ends_with(instruction)
+    }
     pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
