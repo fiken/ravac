@@ -2001,7 +2001,7 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .map(|(name, ty)| match field_captures.get(name) {
                     Some(capture) if self.classes.compiler_level >= 24 => {
-                        (capture.field.name.clone(), ty.clone())
+                        (capture.field.name.clone(), ty.erased())
                     }
                     _ if name == "<capture:<outer>>"
                         && let Some(field) = &outer_name =>
@@ -5442,7 +5442,9 @@ impl<'a> Context<'a, '_> {
             self.load_enclosing_instance_at(receiver, Some(offset))?;
             captures.push(Type::Object(outer.into()));
         }
-        if name == "<init>" && !(outer_from_this && self.captures_via_this(receiver)?) {
+        let local_constructor =
+            name == "<init>" && !(outer_from_this && self.captures_via_this(receiver)?);
+        if local_constructor {
             for c in receiver.local_captures() {
                 self.load_captured(c)?;
                 captures.push(c.field.ty.clone());
@@ -5464,18 +5466,37 @@ impl<'a> Context<'a, '_> {
         };
         self.finish_lambda_accesses(depth);
         let sam_owner = functional.descriptor.owner;
-        // javac 25's lambda captures a bound receiver as `rec$`.
-        let bound_receiver = (self.classes.compiler_level >= 24 && !qualified && super_target.is_none())
-            .then(|| captures.first())
-            .flatten()
-            .map(|ty| ("rec$".to_owned(), ty.clone()));
-        let serial = functional.serializable().then(|| {
-            self.serial_lambda_prefix(
-                LambdaOrigin::MethodReference,
-                sam_owner,
-                bound_receiver.as_slice(),
-            )
-        });
+        let serial = if functional.serializable() {
+            let mut captured = Vec::new();
+            // javac 25's lambda captures a bound receiver as `rec$`.
+            if self.classes.compiler_level >= 24
+                && !qualified
+                && super_target.is_none()
+                && let Some(ty) = captures.first()
+            {
+                captured.push(("rec$".to_owned(), ty.clone()));
+            }
+            if local_constructor {
+                for c in receiver.local_captures() {
+                    // Lower substitutes the enclosing class's capture field before
+                    // LambdaToMethod names the synthetic method on javac 24+.
+                    let capture = if self.classes.compiler_level >= 24
+                        && let Some((_, field)) = self.enclosing_capture(&c.variable)?
+                    {
+                        (field.field.name.clone(), field.field.ty.erased())
+                    } else {
+                        (
+                            local_classes::variable_name(&c.variable).to_owned(),
+                            c.field.ty.clone(),
+                        )
+                    };
+                    captured.push(capture);
+                }
+            }
+            Some(self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &captured))
+        } else {
+            None
+        };
         // javac's `interfaceParameterIsIntersectionOrUnionType` checks only the descriptor's
         // parameters. A signature-polymorphic method keeps its own handle here.
         let intersection_params = params.iter().any(|t| t.intersection_bounds().is_some());

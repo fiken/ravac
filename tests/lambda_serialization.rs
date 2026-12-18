@@ -575,6 +575,52 @@ class Main {
 }
 
 #[test]
+fn local_constructor_references_include_captures_in_serialized_names() {
+    compare_serialized(
+        "serialized-local-constructor",
+        r#"package demo;
+import java.io.*;
+import java.util.List;
+import java.util.function.Function;
+
+class Main {
+    interface Factory extends Function<Integer, Object>, Serializable {}
+    static Factory create(int start, List<String> words, int mode) {
+        class Value {
+            final String text;
+            Value(int step) { text = words.get(0) + (start + step); }
+            public String toString() { return text; }
+        }
+        class Holder {
+            Factory factory() { return Value::new; }
+            Factory word() { return i -> words.get(i); }
+        }
+        if (mode == 2) return new Holder().word();
+        if (mode == 1) return new Holder().factory();
+        return Value::new;
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(create(3, List.of("direct"), 0));
+                out.writeObject(create(7, List.of("nested"), 1));
+                out.writeObject(create(0, List.of("word"), 2));
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Factory) in.readObject()).apply(1));
+                System.out.println(((Factory) in.readObject()).apply(2));
+                System.out.println(((Factory) in.readObject()).apply(0));
+            }
+        }
+    }
+}"#,
+        b"direct4\nnested9\nword\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",
