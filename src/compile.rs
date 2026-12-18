@@ -405,12 +405,49 @@ struct FinalAssignments {
     possible: HashSet<String>,
 }
 
+// Each nested loop snapshots the exits to enclosing targets. Usually none
+// of those jumps has been seen yet. Store the length but omit trailing zeros.
+struct ExitCounts {
+    len: usize,
+    counts: Vec<usize>,
+}
+
+impl FromIterator<usize> for ExitCounts {
+    fn from_iter<T: IntoIterator<Item = usize>>(iter: T) -> Self {
+        let mut counts = Vec::new();
+        let mut len = 0;
+        for n in iter {
+            if n != 0 {
+                counts.resize(len, 0);
+                counts.push(n);
+            }
+            len += 1;
+        }
+        Self { len, counts }
+    }
+}
+
+impl ExitCounts {
+    fn iter(&self) -> impl Iterator<Item = &usize> {
+        self.counts.iter().chain(std::iter::repeat(&0)).take(self.len)
+    }
+}
+
+#[test]
+fn loop_exit_snapshots_keep_empty_targets_in_order() {
+    for counts in [&[][..], &[0, 0], &[0, 3, 0, 1], &[2, 0, 0, 4, 0, 0]] {
+        let snapshot: ExitCounts = counts.iter().copied().collect();
+        assert!(snapshot.iter().eq(counts));
+        assert_ne!(snapshot.counts.last(), Some(&0));
+    }
+}
+
 struct LoopWrites {
     /// Jumps to each enclosing label when the loop began.
-    label_exits: Vec<usize>,
-    continue_exits: Vec<usize>,
-    branch_exits: Vec<usize>,
-    yield_exits: Vec<usize>,
+    label_exits: ExitCounts,
+    continue_exits: ExitCounts,
+    branch_exits: ExitCounts,
+    yield_exits: ExitCounts,
     id: usize,
     first_site: usize,
     flow_errors: usize,
@@ -9091,13 +9128,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let labels = self
             .labels
             .iter_mut()
-            .zip(&writes.label_exits)
+            .zip(writes.label_exits.iter())
             .filter(|(label, before)| label.exit.exits.len() > **before)
             .map(|(label, _)| &mut label.exit);
         let continues = self
             .loops
             .iter_mut()
-            .zip(&writes.continue_exits)
+            .zip(writes.continue_exits.iter())
             .filter(|(target, before)| target.exits.len() > **before)
             .map(|(target, _)| target);
         for target in self.breaks.last_mut().into_iter().chain(labels).chain(continues) {
@@ -9105,10 +9142,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 exit.local_writes.extend(written.iter().cloned());
             }
         }
-        for (cleanup, before) in self.resources.iter_mut().zip(&writes.branch_exits) {
+        for (cleanup, before) in self.resources.iter_mut().zip(writes.branch_exits.iter()) {
             cleanup.repeat_branches(*before, &written);
         }
-        for (target, before) in self.yields.iter_mut().zip(&writes.yield_exits) {
+        for (target, before) in self.yields.iter_mut().zip(writes.yield_exits.iter()) {
             if target.exit_count() > *before {
                 target.repeat_exits(&written);
             }
@@ -9122,7 +9159,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let labels = self
             .labels
             .iter_mut()
-            .zip(&writes.label_exits)
+            .zip(writes.label_exits.iter())
             .filter(|(label, before)| label.exit.exits.len() > **before)
             .map(|(label, _)| &mut label.exit);
         for target in self.breaks.last_mut().into_iter().chain(labels) {
