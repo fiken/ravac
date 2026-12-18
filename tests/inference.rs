@@ -13064,6 +13064,40 @@ class Main {
 }
 
 #[test]
+fn recursive_input_constrains_an_overload_even_without_a_lambda() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X extends Enum<X>> X value() { return null; }
+    static <X extends Comparable<? super X>> X seeded(X seed) { return null; }
+    static <T,U extends T,V extends U> V pair(T t, T u) { return null; }
+    static <R> R empty(Object o) { return null; }
+    static <T,U extends T,V extends U> V one(T t, Function<U,V> f) { return null; }
+    static <V extends U,U extends T,T> V reverse(T t) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "runnable"; }
+    static String text(Object x) { return "object"; }
+    static String text(String x) { return "string"; }
+    public static void main(String[] args) {
+        System.out.println(pick(one(value(), empty(value()))));
+        System.out.println(text(one(value(), empty(value()))));
+        System.out.println(text(one(value(), null)));
+        System.out.println(pick(reverse(value())));
+        System.out.println(pick(pair(seeded(1), null)));
+        System.out.println(pick(pair(seeded(null), 1)));
+    }
+}"#;
+    let output = compare_program("recursive-overload-without-lambda", source);
+    assert_eq!(output, b"object\nobject\nobject\nrunnable\nrunnable\nrunnable\n");
+    let diagnostics = compare_diagnostics(
+        "recursive-overload-without-lambda-diagnostics",
+        &[("Main.java", source)],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics}");
+}
+
+#[test]
 fn recursive_callback_inputs_preserve_the_object_overload() {
     let source = r#"package demo;
 import java.util.ArrayList;

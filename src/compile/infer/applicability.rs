@@ -350,6 +350,25 @@ impl Solver<'_, '_, '_> {
             })
     }
 
+    // A lifted recursive argument X can constrain V <: U <: T even
+    // without a lambda. A concrete lower bound on X or T already guides
+    // resolution. If javac resolves V before U, an interface target can
+    // still form an intersection with the recursive bound.
+    fn open_recursive_chain(&self, v: usize, target: &Type) -> bool {
+        let Some(u) = self.declared_parent(v) else { return false };
+        let Some(t) = self.declared_parent(u) else { return false };
+        let root = &self.vars[t];
+        (u < v || !target.declared_name().is_some_and(|name| {
+            self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+        }))
+            && !root.lower.iter().chain(&root.eq).any(proper)
+            && root.lower.iter().filter_map(ivar).any(|x| {
+                let input = &self.vars[x];
+                input.recursive_upper(x) && input.eq.is_empty() && input.lower.is_empty()
+            })
+            && self.dependent_chain(Some(v))
+    }
+
     // The lifted argument X extends F<X> constrains T. If V extends U
     // extends T, and the outer overload supplies a target for V, all
     // four variables must admit fresh bounds before checking the callback.
@@ -3633,6 +3652,9 @@ pub(super) fn arguments_applicable<'e>(
                         || matches!(resolution, Resolution::ArrayIdentity)
                             && chain_argument(ctx, arg, ChainSite::ArrayTarget),
                 },
+            Expr::Call(..) if own == 0 && let Some(v) = nested_result
+                && solver.open_recursive_chain(v, &params[0])
+                && !ctx.has_nested_callback(arg) => true,
             Expr::Call(..) if matches!(resolution, Resolution::FixedBranch(_)) =>
                 !is_object(&params[0]) && solver.dependent_chain(None) && identity_chain(ctx, arg),
             Expr::Conditional(..) | Expr::Switch(_) if matches!(resolution, Resolution::FreeResult) =>
