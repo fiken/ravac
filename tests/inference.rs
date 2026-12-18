@@ -16105,3 +16105,48 @@ class Main {
         b"object\narray\n"
     );
 }
+
+#[test]
+fn callback_returning_the_common_input_still_checks_the_invocation_result() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T, U extends T, V extends U> V call(T t, BiFunction<U,V,T> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(choose(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("callback-common-input-return", source),
+        b"object\nobject\n"
+    );
+}
+
+#[test]
+fn common_callback_input_must_still_satisfy_its_declared_bound() {
+    let source = r#"import java.util.List;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends CharSequence & Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T extends Comparable<?>, U extends T, V extends U> V call(T t, BiFunction<U,V,T> f) {
+        return null;
+    }
+    static void pick(Object o) {}
+    static void pick(List<?> x) {}
+    void test() { pick(call(value(), (x,y) -> id(1))); }
+}"#;
+    let workspace = Workspace::new("callback-common-input-bound");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

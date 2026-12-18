@@ -3017,7 +3017,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
-    // For V <: U <: T, an implicit (U, V) -> V callback contributes
+    // For V <: U <: T, an implicit callback taking U and V contributes
     // no bounds during applicability. Check the recursive input against
     // the candidate's upper bound before attributing the lambda.
     // Declaring V before U still permits an intersection with an
@@ -3038,16 +3038,24 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
             }),
             _ => false,
         })
-        && output == sig.result && inputs.len() == 2
-        && inputs.iter().any(|p| ivar(p) == Some(mid))
-        && let Some(i) = inputs.iter().position(|p| p == &output)
-        && let LambdaBody::Value(body) = &lambda.body
-        && specificity::all_results(&body.expr, &mut |arm| {
-            forwarded_parameter(ctx, arm, &lambda.params[i]).is_some()
-                || dependent_callback_result(ctx, arm, lambda)
-        })
+        && inputs.len() == 2 && inputs.iter().any(|p| ivar(p) == Some(mid))
+        && let Some(i) = inputs.iter().position(|p| p == &sig.result)
     {
-        return true;
+        // A callback returning T can widen the common input without
+        // constraining V. The overload still has to admit a fresh V.
+        if &output == first && matches!(mode, ChainSite::Argument(_))
+            && solver.vars[t].upper.iter().all(is_object)
+        {
+            return true;
+        }
+        if output == sig.result && let LambdaBody::Value(body) = &lambda.body
+            && specificity::all_results(&body.expr, &mut |arm| {
+                forwarded_parameter(ctx, arm, &lambda.params[i]).is_some()
+                    || dependent_callback_result(ctx, arm, lambda)
+            })
+        {
+            return true;
+        }
     }
     if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
         let [first, second @ Expr::Call(..), _] = args.as_slice() else { return false };
