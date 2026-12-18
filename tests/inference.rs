@@ -16050,6 +16050,66 @@ class Main {
 }
 
 #[test]
+fn an_object_input_leaves_the_dependent_callback_result_open() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends Comparable<R>> R call(T v, Function<? super T,R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "specific"; }
+    static <T,R extends Number & Comparable<R>> R numeric(T v, Function<? super T,R> f) {
+        return f.apply(v);
+    }
+    static String choose(Object x) { return "object"; }
+    static String choose(Number x) { return "number"; }
+    static String branches(boolean useInput) {
+        return choose(numeric(new Object(), x -> useInput ? low(x) : low(1)));
+    }
+    public static void main(String[] args) {
+        System.out.println(pick(call(null, x -> low(x))));
+        System.out.println(pick(call(new Object(), x -> low(x))));
+        System.out.println(branches(true));
+    }
+}"#;
+    assert_eq!(compare_program("object-callback-result", source), b"specific\nspecific\nnumber\n");
+}
+
+#[test]
+fn other_arguments_can_constrain_the_dependent_callback_result() {
+    let wildcard = r#"import java.util.List;
+import java.util.function.Function;
+class Main {
+    static <V,Y extends V> Y low(V v, List<? super Y> bound) { return null; }
+    static <T,R extends Comparable<R>> R call(T t, Function<T,R> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() { pick(call(null, x -> low(x, List.of(1)))); }
+}"#;
+    let dependent = r#"import java.util.function.Function;
+class Main {
+    static <V,Y extends V,Z extends Comparable<? super Y>> Y low(V v, Z bound) { return null; }
+    static <T,R extends Comparable<? super R>> R call(T t, Function<T,? super R> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(CharSequence x) {}
+    void test() { pick(call(null, x -> low(x, 1))); }
+}"#;
+    let workspace = Workspace::new("bounded-callback-result");
+    let file = workspace.0.join("Main.java");
+    for source in [wildcard, dependent] {
+        std::fs::write(&file, source).unwrap();
+        for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+            for mut compiler in [common::jdk("javac"), ravac()] {
+                let output = compiler.args(flags).arg(&file).output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{source} {flags:?}: {output:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn recursive_callback_results_preserve_generic_interface_overloads() {
     let source = r#"package demo;
 import java.util.function.BiFunction;
