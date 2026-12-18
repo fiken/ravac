@@ -390,8 +390,15 @@ fn diamond_uncached(
                 }),
             }));
         }
+        // javac checks these callbacks before the target joins, and an unchecked invocation
+        // ignores the target (JLS 18.5.2.1).
+        let unchecked_callback = args
+            .iter()
+            .zip(&sig.params)
+            .any(|(arg, param)| poly(arg) && solver.ready_unchecked_callback(ctx, arg, param));
+        let target = target.filter(|_| !(unchecked_callback || anonymous && solver.unchecked));
         let contextual = |fresh: bool| {
-            let target = target.filter(|_| !(anonymous && solver.unchecked))?;
+            let target = target?;
             let mut attempt = solver.clone();
             if fresh {
                 attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
@@ -482,8 +489,37 @@ fn diamond_uncached(
             }
         }
         // A poly argument can make a declared bound hold only by unchecked conversion.
+        // So can a reference to a method whose raw result fits only the inferred parameter.
+        let unchecked_reference = || {
+            args.iter().zip(&sig.params).any(|(arg, param)| {
+                let Ok((_, inputs, result)) =
+                    ctx.functional_signature(&Solver::apply(param, &values))
+                else {
+                    return false;
+                };
+                let mut unchecked = false;
+                specificity::all_results(arg, &mut |part| {
+                    if let Expr::MethodReference(base, name, _, types) = part
+                        && let Ok(output) = ctx.reference_return_type(
+                            base,
+                            name,
+                            types.as_deref().and_then(InvocationTypes::explicit),
+                            &inputs,
+                            &result,
+                        )
+                    {
+                        unchecked |= types::unchecked_warning(ctx.classes, &output, &result)
+                            .unwrap_or(false);
+                    }
+                    true
+                });
+                unchecked
+            })
+        };
         let unchecked = solver.unchecked
             || solved_unchecked
+            || unchecked_callback
+            || unchecked_reference()
             || solver.vars.iter().zip(&values).any(|(var, value)| {
                 var.upper.iter().take(var.declared_upper_count).any(|bound| {
                     let bound = Solver::apply(bound, &values);

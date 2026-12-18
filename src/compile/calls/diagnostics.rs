@@ -2034,6 +2034,35 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// javac checks the callbacks of an unchecked anonymous diamond against the erased parameters,
+    /// but generates them for the types of the first inference.
+    pub(in crate::compile) fn keep_callback_targets(
+        candidate: &mut Candidate<'a>,
+        params: &[Type],
+        args: &[Expr],
+        expand: bool,
+    ) {
+        for (i, (arg, param)) in args.iter().zip(params).enumerate() {
+            let mut callback = false;
+            specificity::all_results(arg, &mut |part| {
+                callback |= matches!(
+                    part,
+                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                );
+                true
+            });
+            if !callback {
+                continue;
+            }
+            let last = candidate.params.len() - 1;
+            if expand && i >= last {
+                candidate.params[last] = param.clone().array_of(1);
+            } else {
+                candidate.params[i] = param.clone();
+            }
+        }
+    }
+
     fn erased_callback_mismatch(
         &self,
         expr: &Expr,

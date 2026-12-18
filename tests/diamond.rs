@@ -2026,3 +2026,92 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn unchecked_anonymous_diamonds_keep_the_callback_types_of_the_first_inference() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class G<A> { A a; G(Supplier<List<A>> s) { a = s.get().get(0); } }
+    static class F<A> { A a; F(Function<A, List<A>> f) { a = f.apply(null).get(0); } }
+    static class V<A> { A a; @SafeVarargs V(int i, Supplier<List<A>>... s) { a = s[i].get().get(0); } }
+    static class B<A> { A a; B(G<A> g, Supplier<List<A>> s) { a = g.a; } }
+    static class L<A> { A a; L(List<A> l, Supplier<A> s) { a = s.get(); } }
+    static class Out<O> { class In<A> { A a; In(Supplier<List<A>> s) { a = s.get().get(0); } } }
+    static List raw() { return List.of("r"); }
+    static List of(Object o) { return List.of("o"); }
+    static void show(Object o) { System.out.println(o.getClass().getGenericSuperclass()); }
+    static <T> T id(T t) { return t; }
+    static void targets(List raw) {
+        G<String> lambda = new G<>(() -> raw) { };
+        G<String> reference = new G<>(Main::raw) { };
+        show(lambda);
+        show(reference);
+        show(id(new G<>(Main::raw) { }));
+    }
+    public static void main(String[] args) {
+        List raw = List.of("x");
+        Out<? extends Number> out = new Out<Integer>();
+        show(new G<>(() -> raw) { });
+        show(new G<>(() -> { return raw; }) { });
+        show(new G<>(Main::raw) { });
+        show(new G<>(args.length > 0 ? Main::raw : () -> raw) { });
+        show(new F<>(x -> raw) { });
+        show(new F<>((Object x) -> { return raw; }) { });
+        show(new F<>(Main::of) { });
+        show(new V<>(1, () -> raw, Main::raw) { });
+        show(new B<>(new G<>(() -> raw), () -> raw) { });
+        show(new B<>(new G<>(() -> raw) { }, Main::raw) { });
+        show(new L<>(raw, () -> "y") { });
+        show(out.new In<>(() -> raw) { });
+        targets(raw);
+    }
+}"#;
+    let classes: Vec<_> = std::iter::once("demo.Main".to_owned())
+        .chain((1..=16).map(|i| format!("demo.Main${i}")))
+        .collect();
+    compare_class_files(
+        "diamond-anonymous-callback-descriptors",
+        &[("demo/Main.java", source)],
+        &classes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+}
+
+#[test]
+fn unchecked_callbacks_ignore_the_diamond_target() {
+    compare_diagnostics(
+        "diamond-unchecked-callback-target",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static class G<A> { G(Supplier<List<A>> s) { } }
+    static class H<A> { H(Supplier<A> s) { } }
+    static class K<A extends List<String>> { K(Supplier<A> s) { } }
+    static List raw() { return null; }
+    static void u(Object o) { }
+    void m(List raw) {
+        G<String> lambda = new G<>(() -> raw);
+        G<String> reference = new G<>(T::raw);
+        H<List<String>> result = new H<>(T::raw);
+        K<ArrayList<String>> bound = new K<>(T::raw);
+        u(new G<>(() -> raw) { });
+        u(new G<>(T::raw) { });
+    }
+}"#)],
+        &["-Xlint:unchecked"],
+    );
+    compare_diagnostics(
+        "diamond-unchecked-callback-target-errors",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static class G<A> { G(Supplier<List<A>> s, Function<A, A> f) { } }
+    void m(List raw, List<Integer> l) {
+        G<String> unchecked = new G<>(() -> raw, x -> x.trim());
+        G<String> checked = new G<>(() -> l, x -> x);
+    }
+}"#)],
+        &[],
+    );
+}

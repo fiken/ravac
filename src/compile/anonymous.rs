@@ -619,6 +619,12 @@ impl<'a> Context<'a, '_> {
                 && !self.probing_types
                 && self.pool.emitting)
                 .then(|| candidates.clone());
+            if let (Some(params), [candidate]) =
+                (unchecked_params.as_deref(), candidates.as_mut_slice())
+            {
+                let expand = constructor.as_ref().is_some_and(|c| c.varargs);
+                Self::keep_callback_targets(candidate, params, &args.values, expand);
+            }
             let first = self.diagnostic_count();
             let single = candidates.len() == 1;
             let Some((method, actual)) =
