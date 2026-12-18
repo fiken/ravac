@@ -519,11 +519,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if let Some(conflict) = &self.uninferred_failure
             && !plain
         {
-            let (inferred, bound) = &**conflict;
+            let (inferred, bounds) = &**conflict;
             return Some(format!(
                 "(compiler.misc.inferred.do.not.conform.to.eq.bounds: {}, {})",
                 self.show(inferred),
-                self.show(bound)
+                bounds.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(",")
             ));
         }
         let (a, first, second) = self.failure?;
@@ -983,6 +983,7 @@ pub(in crate::compile) fn nested_applicability_failure(
     index: usize,
 ) -> Option<String> {
     let mut solver = Solver::new(ctx.classes);
+    solver.overload_phase = true;
     let generic = method.generic() && !method.fixed_parameters;
     let formal = if generic {
         solver
@@ -3233,6 +3234,7 @@ pub(in crate::compile) fn functional_bound_error<'e>(
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
     solver.lifted_from = Some(solver.vars.len());
+    solver.overload_phase = true;
     if expanded {
         calls::expand_varargs(&mut params, args.len())?;
     }

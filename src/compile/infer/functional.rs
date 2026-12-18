@@ -449,6 +449,15 @@ impl<'e> Solver<'_, '_, 'e> {
             {
                 self.unchecked |= types::unchecked_warning(ctx.classes, &output, &result).unwrap_or(false);
             }
+            if let Expr::Lambda(lambda) = arg
+                && !result.reifiable()
+            {
+                let mut check = self.clone();
+                check.unchecked = false;
+                if check.lambda_results(ctx, lambda, &params, sam, &result).is_some() {
+                    self.unchecked |= check.unchecked;
+                }
+            }
             return Some(());
         }
         let outputs = match arg {

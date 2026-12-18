@@ -1335,3 +1335,99 @@ class RawBound {
     assert!(diagnostics.contains("2 warnings"), "{diagnostics}");
     assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
 }
+
+fn compare_callbacks(name: &str, statements: &str) -> String {
+    let source = format!(r#"import java.util.*;
+import java.util.function.*;
+class Test {{
+    static class Box<A> {{ void show() {{}} }}
+    static <T> T run(Supplier<T> s) {{ return s.get(); }}
+    static <T> List<T> wrap(Supplier<T> s) {{ return null; }}
+    static <T> T id(T t) {{ return t; }}
+    static <A extends Comparable<A>> Box<A> bound(Function<String, A> f) {{ return null; }}
+    static <A extends Comparable<A>> Box<A> make() {{ return null; }}
+    static <A> Box<A> list(Function<String, List<A>> f) {{ return null; }}
+    static <A> Box<A>[] array(Function<String, List<A>> f) {{ return null; }}
+    static <A> A result(Function<String, List<A>> f) {{ return null; }}
+    static <A> Box<A> stuck(BiFunction<String, List<A>, List<A>> f) {{ return null; }}
+    static <A> List<A> fixed(Supplier<Box<String>> s, A a) {{ return null; }}
+    static <T> Box<T> inner(Supplier<Box<T>> s) {{ return null; }}
+    static void test(boolean b, List raw, Comparable comparable, Box box) {{
+{statements}
+    }}
+}}
+"#);
+    compare_diagnostics(name, &[("Test.java", &source)], &["-Xlint:unchecked"])
+}
+
+#[test]
+fn raw_callback_result_erases_the_invocation() {
+    let diagnostics = compare_callbacks("raw-callback", "
+        Box<String> a = bound(k -> comparable);
+        Box<String> c = bound((String k) -> comparable);
+        Box<Integer> d = list(k -> b ? raw : List.of(\"s\"));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_callback_result_erases_only_its_own_invocation() {
+    let diagnostics = compare_callbacks("raw-nested-callback", "
+        Box<String> a = run(() -> bound(k -> comparable));
+        wrap(() -> id(bound(k -> comparable))).get(0).show();
+        List.of(list(k -> raw)).get(0).show();
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_callback_result_erases_a_returned_variable() {
+    let diagnostics = compare_callbacks("raw-callback-variable", "
+        Object a = run(() -> b ? array((String k) -> raw) : result(k -> raw));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_result_for_a_fixed_functional_interface_erases_the_invocation() {
+    let diagnostics = compare_callbacks("raw-fixed-callback", "
+        List<String> a = fixed(() -> box, 1);
+        List<String> c = run(() -> fixed(() -> box, 1));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+    let diagnostics = compare_callbacks("checked-fixed-callback", "
+        List<String> a = fixed(() -> new Box<String>(), 1);
+    ");
+    assert!(diagnostics.contains("compiler.err.prob.found.req"), "{diagnostics}");
+}
+
+#[test]
+fn raw_result_of_a_stuck_callback_keeps_a_propagated_type() {
+    let diagnostics = compare_callbacks("raw-stuck-callback", "
+        var a = List.of(stuck((k, l) -> raw));
+        a.get(0).show();
+        List<Box<Object>> c = a;
+        Box<String> d = stuck((k, l) -> raw);
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_lower_bound_gives_way_to_a_dependent_upper_bound() {
+    let diagnostics = compare_callbacks("raw-dependent-bound", "
+        List<? extends Box<?>> a = run(() -> List.of(list(k -> raw)));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_callback_branch_does_not_hide_an_invalid_one() {
+    for (name, statement) in [
+        ("raw-callback-branch", "bound(k -> b ? comparable : \"s\");"),
+        ("raw-callback-recursive", "Box<String> a = inner(() -> bound(k -> comparable));"),
+        ("recursive-supplier-result", "Box<String> a = inner(() -> make());"),
+    ] {
+        let diagnostics = compare_callbacks(name, statement);
+        assert!(diagnostics.contains("compiler.err"), "{diagnostics}");
+    }
+}

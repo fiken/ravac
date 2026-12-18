@@ -725,6 +725,7 @@ impl<'e> Solver<'_, '_, 'e> {
             // A generic method invocation is a poly expression: its inference
             // variables join this bound set (JLS 18.5.2.2).
             let mut attempt = self.clone();
+            attempt.unchecked = false;
             // A result expression can be the first constraint on the
             // enclosing variable. A class-bounded factory cannot supply
             // the entire array, even before that variable is resolved.
@@ -751,24 +752,26 @@ impl<'e> Solver<'_, '_, 'e> {
                 // An unchecked invocation contributes its erased result (JLS 15.12.2.6).
                 // A nested argument alone can set the flag, so verify erasure
                 // before dropping the constraints of the lifted call.
-                // A deferred callback that needs one shows it only in the standalone type.
-                // Arguments keep the target, which can make the conversion checked.
-                let callback = site == LiftSite::Result
-                    && !self.applicability_only
-                    && attempt.deferred.len() > self.deferred.len()
-                    && matches!(result, Type::Parameterized(..));
-                if (attempt.unchecked || callback)
+                // javac reduces an implicit lambda with proper inputs before the target
+                // joins, but not while it is still selecting a method.
+                let eager = std::mem::replace(&mut attempt.unchecked, self.unchecked);
+                let unchecked = eager || !self.applicability_only && !self.overload_phase
+                    && attempt.deferred[self.deferred.len()..].iter().any(|node| {
+                        poly(node.expr) && node.scopes.with_scope(ctx, node.expr, |ctx| {
+                            attempt.ready_unchecked_callback(ctx, node.expr, &node.formal)
+                        })
+                    });
+                if unchecked
                     && (matches!(result, Type::Inference(_) | Type::Parameterized(..))
                         || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
                     && let Some(actual) = ctx.evidence(arg)
                     && match (&result, &actual) {
                         // A result variable is erased after instantiation.
-                        (Type::Inference(_), Type::Object(name)) => ctx.classes.get(name)
-                            .is_ok_and(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<'))),
-                        (Type::Inference(_), _) => false,
+                        (Type::Inference(_), _) => proper(&actual) && actual == actual.erased(),
                         _ => actual == result.erased(),
                     }
                 {
+                    self.late_erasure |= !eager;
                     self.standalone_argument(ctx, arg, actual, f)?;
                     return Some(None);
                 }
@@ -838,7 +841,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 *self = attempt;
                 return Some(None);
             }
-            if self.applicability_only {
+            if self.applicability_only || site == LiftSite::Result && self.jls {
                 return None;
             }
         }

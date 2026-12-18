@@ -144,7 +144,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// The failure is javac's `checkCompatibleUpperBounds`, reported as is.
     upper_glb_failure: bool,
     /// An instantiation that fails an equality bound after `instantiateAsUninferredVars`.
-    uninferred_failure: Option<Box<(Type, Type)>>,
+    uninferred_failure: Option<Box<(Type, Vec<Type>)>>,
     /// A fresh variable of `instantiateAsUninferredVars` whose bound has no glb.
     uninferred_upper: bool,
     /// Keep `Object` upper bounds, which javac lists in a bound error.
@@ -188,6 +188,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Keeps of a nested call what its return type reaches, as javac does in overload
     /// resolution, and not what its implicit lambdas wait for.
     overload_phase: bool,
+    /// A nested call was erased for an implicit lambda, which javac does only once it has
+    /// selected the method.
+    late_erasure: bool,
     // Check the varargs rank when an equality fixes the outer array component.
     check_array_rank: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
@@ -253,6 +256,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             fresh_prefix: None,
             uninferred_nodes: false,
             overload_phase: false,
+            late_erasure: false,
             check_array_rank: false,
             jls: false,
             remapped_end: 0,

@@ -1487,6 +1487,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
                 continue;
             }
+            let mut unchecked = None;
             let mut chosen = vec![];
             for &a in &batch {
                 let mut value = self.candidate(a, &values);
@@ -1505,7 +1506,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if value.is_none() && self.vars[a].upper.iter().filter(|t| proper(t)).count() > 1 {
                     self.failure.get_or_insert((a, Bound::Upper, Bound::Upper));
                 }
-                chosen.push((a, value?));
+                let value = value?;
+                // A raw type is below a parameterized bound, but not within its type arguments.
+                if !cyclic && unchecked.is_none()
+                    && let Type::Object(name) = &value
+                    && self.vars[a].upper.iter().all(proper)
+                    && self.vars[a].upper.iter().any(|t| matches!(t, Type::Parameterized(..))
+                        && (t.declared_name() == Some(name) || !self.assignable(&value, t)))
+                {
+                    unchecked = Some((a, self.clone(), values.clone()));
+                }
+                chosen.push((a, value));
             }
             for (a, value) in chosen {
                 values[a] = Some(value.clone());
@@ -1645,7 +1656,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if single.is_empty() && remaining.len() >= 16 {
                 single.extend(self.vars.iter().map(SingleDependency::new));
             }
-            self.substitute_resolved(&values, &remaining, &single)?;
+            if self.substitute_resolved(&values, &remaining, &single).is_none() {
+                // javac rolls the variable back and instantiates it with
+                // `instantiateAsUninferredVars` if that breaks a bound of a dependent one.
+                let (a, solver, saved) = unchecked?;
+                *self = solver;
+                values = saved;
+                let value = types::glb(self.classes, self.vars[a].upper.to_vec()).non_error()?;
+                self.add_eq(a, value.clone()).ok()?;
+                values[a] = Some(value);
+                remaining = (0..self.vars.len()).filter(|&i| i != a && (batch.contains(&i) || remaining.contains(&i))).collect();
+                self.substitute_resolved(&values, &remaining, &[])?;
+            }
         }
         Some(values)
     }
@@ -2485,12 +2507,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     return Err(Uninferred::Other);
                 }
             }
-            let eq: Vec<Type> = self.vars[a].eq.iter().cloned().collect();
-            for e in eq {
-                let e = substitute(&e, &values);
-                if e != value && self.equal(&e, &value).is_err() {
-                    return Err(Uninferred::Eq(value, e));
-                }
+            let eq: Vec<Type> = self.vars[a].eq.iter().map(|e| substitute(e, &values)).collect();
+            if eq.iter().any(|e| *e != value && self.equal(e, &value).is_err()) {
+                let rest = eq.into_iter().filter(|e| *e != value);
+                let bounds = std::iter::once(value.clone()).chain(rest).collect();
+                return Err(Uninferred::Eq(value, bounds));
             }
         }
         if node {
@@ -2821,8 +2842,8 @@ enum ResolutionTrace<'a> {
 /// Why `uninferred_cycle` failed.
 pub(super) enum Uninferred {
     Other,
-    /// An instantiation that fails an equality bound.
-    Eq(Type, Type),
+    /// An instantiation that fails an equality bound, with all its equality bounds.
+    Eq(Type, Vec<Type>),
     Upper(NoGlb),
     /// A fresh variable that cannot accept a proper lower bound.
     Lower(usize, Type, Type),

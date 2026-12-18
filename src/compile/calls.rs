@@ -3182,6 +3182,9 @@ impl<'a> Context<'a, '_> {
                 second.is_none() && first.is_none_or(|i| i == index)
             };
             let functional = self.function_argument(arg);
+            if let [method] = &*methods {
+                self.propagate_calls(arg, method.generic() && !method.fixed_parameters);
+            }
             let original = match check {
                 ArgumentCheck::Invocation { originals: Some(source), .. }
                     if !std::ptr::eq(source, args) =>
@@ -3201,7 +3204,11 @@ impl<'a> Context<'a, '_> {
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
             ) {
-                match self.functional_argument(
+                // javac checks a stuck callback of a propagated call after that call.
+                let checked_late = matches!(methods, [method] if self.propagated_call()
+                    && infer::stuck_callback(self, method, receiver_type, args.len(), index, arg));
+                let unchecked = self.unchecked_argument;
+                let typed = self.functional_argument(
                     owner,
                     receiver,
                     methods,
@@ -3217,7 +3224,11 @@ impl<'a> Context<'a, '_> {
                     index,
                     arg,
                     first_error,
-                )? {
+                );
+                if checked_late {
+                    self.unchecked_argument = unchecked;
+                }
+                match typed? {
                     TypedArgument::Type(ty) => ty,
                     TypedArgument::Recorded => continue,
                     TypedArgument::Abort => return Ok(None),
@@ -3482,6 +3493,37 @@ impl<'a> Context<'a, '_> {
         let mut projected = values.clone();
         projected[position] = Type::Extends(Box::new(values[position].clone()));
         Some(Type::Parameterized(sam.clone(), vec![Type::Parameterized(owner.clone(), projected)]))
+    }
+
+    /// Records the calls that yield `arg`, whose inference variables join those of the invocation it
+    /// is passed to if that is `generic` (JLS 18.5.2.1).
+    fn propagate_calls(&self, arg: &Expr, generic: bool) {
+        let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
+        specificity::all_results(arg, &mut |part| {
+            let results = match part {
+                Expr::Lambda(lambda) => specificity::lambda_results(lambda),
+                _ => vec![part],
+            };
+            for result in results {
+                specificity::all_results(result, &mut |part| {
+                    if let Expr::Call(_, _, _, None, Some(site)) = part {
+                        if generic {
+                            probes.propagated.insert(site.arguments);
+                        } else {
+                            probes.propagated.remove(&site.arguments);
+                        }
+                    }
+                    true
+                });
+            }
+            true
+        });
+    }
+
+    fn propagated_call(&self) -> bool {
+        self.call_parens.last().copied().flatten().is_some_and(|site| {
+            self.probes.get().is_some_and(|probes| probes.borrow().propagated.contains(&site))
+        })
     }
 
     /// Types a lambda, method reference or array constructor argument against the candidates' functional parameters.

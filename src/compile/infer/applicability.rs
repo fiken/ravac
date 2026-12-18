@@ -4385,15 +4385,42 @@ pub(in crate::compile) fn paired_array_target(
 }
 
 impl<'e> Solver<'_, '_, 'e> {
-    fn ready_unchecked_callback(&self, ctx: &Context<'_, '_>, value: &'e Expr, param: &Type) -> bool {
+    pub(super) fn ready_unchecked_callback(&self, ctx: &Context<'_, '_>, value: &'e Expr, param: &Type) -> bool {
         if !matches!(value, Expr::MethodReference(base, name, ..) if ctx.exact_reference(base, name))
             && !ctx.functional_signature(param).is_ok_and(|(_, inputs, _)| inputs.iter().all(proper))
         {
             return false;
         }
         let mut check = self.clone();
+        check.unchecked = false;
         check.functional(ctx, value, param).is_some() && check.unchecked
     }
+}
+
+/// Whether `arg` waits for the inference variables in its parameter types, and the type of the call
+/// mentions variables that join the enclosing inference.
+pub(in crate::compile) fn stuck_callback(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    arity: usize,
+    index: usize,
+    arg: &Expr,
+) -> bool {
+    if !method.generic() || method.fixed_parameters || !(implicit_lambda(arg)
+        || matches!(arg, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name)))
+    {
+        return false;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(mut mt) = solver.method_type(method.owner, receiver, method) else { return false };
+    if method.flags & VARARGS != 0 && calls::expand_varargs(&mut mt.params, arity).is_none() {
+        return false;
+    }
+    !proper(&mt.result) && mt.params.get(index).is_some_and(|formal| {
+        ivar(formal).is_some()
+            || ctx.functional_signature(formal).is_ok_and(|(_, inputs, _)| !inputs.iter().all(proper))
+    })
 }
 
 // Substituting Object can turn ? extends T into an unbounded wildcard,
@@ -6052,7 +6079,7 @@ pub(super) fn argument_target_uncached(
     // otherwise make the later descriptor proper and hide that conversion.
     // An exact reference already identifies its method. Other callbacks
     // need proper input types because the target may affect overload lookup.
-    let unchecked_callback = || varargs && poly(arg) && args.iter().enumerate().any(|(k, value)| {
+    let unchecked_callback = || poly(arg) && args.iter().enumerate().any(|(k, value)| {
         if !poly(value) {
             return false;
         }
@@ -6067,7 +6094,6 @@ pub(super) fn argument_target_uncached(
             solver = attempt;
         }
     }
-    let mut standalone = None;
     let mut conflict = false;
     if let Some(target) = method.inference_target.as_ref().or(target)
         && !unchecked_input
@@ -6075,9 +6101,6 @@ pub(super) fn argument_target_uncached(
     {
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
-            if varargs && poly(arg) {
-                standalone = Some(solver);
-            }
             solver = attempt;
         } else if (poly(arg) || method.branch_arguments)
             && method.inference_target.is_some()
@@ -6135,22 +6158,6 @@ pub(super) fn argument_target_uncached(
         attempt.uninferred_nodes = true;
     }
     let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
-    // A deferred callback result can be the first unchecked conversion.
-    // Recompute its target before reifying the varargs component.
-    // If the target was needed to infer a callback input, the
-    // unchecked result came too late to discard that target.
-    if let Some(mut retry) = standalone
-        && attempt.unchecked
-        && nodes.iter().all(|node| {
-            let deferred = implicit_lambda(node.expr)
-                || matches!(node.expr, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name));
-            !deferred || retry.proper_callback_inputs(ctx, &node.formal)
-        })
-    {
-        retry.deferred.clear();
-        failed = retry.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
-        attempt = retry;
-    }
     if let Some(target) = dependent
         && (failed.as_ref().is_none_or(|failures| !failures.is_empty())
             || attempt.fixed_callback_result(solver.vars.len(), target, None))
@@ -6754,6 +6761,14 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
+            if attempt.late_erasure && !self.overload_phase {
+                let mut node = self.clone();
+                node.overload_phase = true;
+                if lift(&mut node) && node.solve().is_none() && node.uninferred_failure.is_some() {
+                    rejection = Rejection { reason: node.failure_message(), plain: None, unsolvable: true };
+                    continue;
+                }
+            }
             if declared.is_empty() && let Some((failed, i)) = attempt.declared_node_failure() {
                 rejection = Rejection {
                     reason: failed.failure_message(),
@@ -7056,7 +7071,7 @@ impl<'e> Solver<'_, '_, 'e> {
             rejection = Rejection {
                 reason: failed.failure_message(),
                 plain: None,
-                unsolvable: node.uninferred_upper || lifted,
+                unsolvable: node.uninferred_upper || lifted || node.uninferred_failure.is_some(),
             };
         }
         Some(Err(rejection))
