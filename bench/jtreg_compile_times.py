@@ -3,6 +3,7 @@
 Only tests with an @compile directive are listed. Times are the sums over the test's compiler invocations."""
 import argparse
 from collections import defaultdict
+import gzip
 import json
 from pathlib import Path
 import re
@@ -10,13 +11,16 @@ import re
 
 def times(run):
     total = defaultdict(lambda: [0.0, 0.0, 0])
-    for line in (run / "calls.jsonl").read_text().splitlines():
-        entry = json.loads(line)
-        if entry.get("event") == "finish" and entry.get("test") and "seconds" in entry:
-            t = total[entry["test"]]
-            t[0] += entry["seconds"]
-            t[1] += entry["cpu"]
-            t[2] += 1
+    path = run / "calls.jsonl"
+    stream = path.open() if path.is_file() else gzip.open(run / "calls.jsonl.gz", "rt")
+    with stream:
+        for line in stream:
+            entry = json.loads(line)
+            if entry.get("event") == "finish" and entry.get("test") and "seconds" in entry:
+                t = total[entry["test"]]
+                t[0] += entry["seconds"]
+                t[1] += entry["cpu"]
+                t[2] += 1
     return total
 
 

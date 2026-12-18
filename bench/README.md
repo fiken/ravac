@@ -109,6 +109,8 @@ jtreg `work/` directory to `work.tar.gz` and verifies the gzip checksum before
 removing that directory. Reports, call logs and summaries stay in place.
 Run `tar -xzf work.tar.gz` in the results directory to restore individual test
 logs for the links in the HTML report. The option has no effect on `--recheck`.
+For older runs you can also compress `calls.jsonl` with gzip.
+`jtreg_compile_times.py` reads `calls.jsonl.gz` when the original is absent.
 
 To compare compile times per test, run the suite again with `--no-memo` and a script that calls the JDK's javac as `--ravac`. Then:
 
