@@ -928,6 +928,22 @@ impl Archive {
             .or_else(|| self.index_for_name(name))
     }
 
+    /// zipfs prepends siblings in central directory order. A versioned
+    /// replacement keeps its base position. New aliases are prepended in
+    /// ascending version order, walking each version's siblings in reverse.
+    pub(super) fn listed_before(&self, a: &str, b: &str) -> bool {
+        match (self.index_for_name(a), self.index_for_name(b)) {
+            (Some(i), Some(j)) => i > j,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (None, None) => {
+                let versions = &self.directory().versions;
+                let order = |name| versions.get(name).map(|&(v, i)| (v, std::cmp::Reverse(i)));
+                order(a) > order(b)
+            }
+        }
+    }
+
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         let Directory {
             names,
@@ -1364,6 +1380,30 @@ mod tests {
             let percent = slots.len() * 100 / COUNT;
             assert!(percent > 70, "{before}<i>{after}: {percent}%");
         }
+    }
+
+    #[test]
+    fn versioned_files_keep_base_positions_and_prepend_new_names() {
+        let dir = std::env::temp_dir().join(format!("ravac-listing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = archive(&dir, "multi.jar", &[
+            ("META-INF/MANIFEST.MF", "Multi-Release: true\n\n"),
+            ("p/A.java", "source"),
+            ("p/A.class", "class"),
+            ("META-INF/versions/9/p/A.java", "replacement"),
+            ("META-INF/versions/9/p/B.java", "new"),
+            ("META-INF/versions/9/p/B.class", "new"),
+            ("META-INF/versions/11/p/C.class", "new"),
+            ("META-INF/versions/17/p/B.java", "replacement"),
+        ]);
+        let jar = Archive::open(&jar, 17).unwrap();
+        let order = ["p/B.java", "p/C.class", "p/B.class", "p/A.class", "p/A.java"];
+        for pair in order.windows(2) {
+            assert!(jar.listed_before(pair[0], pair[1]), "{pair:?}");
+            assert!(!jar.listed_before(pair[1], pair[0]), "{pair:?}");
+        }
+        drop(jar);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Packages found at open time match those derived from names, including multi-release archives

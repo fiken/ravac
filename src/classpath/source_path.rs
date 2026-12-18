@@ -36,6 +36,12 @@ impl BadSource {
     }
 }
 
+pub(crate) enum SourcePreference {
+    Source,
+    Newer,
+    NewerOnClassPath,
+}
+
 pub(super) struct SourcePath {
     roots: Vec<usize>,
     forward: HashMap<usize, HashSet<String>>,
@@ -43,7 +49,8 @@ pub(super) struct SourcePath {
     packages: HashSet<String>,
     files: HashMap<String, usize>,
     requested: HashSet<String>,
-    prefer_source: bool,
+    preference: SourcePreference,
+    class_path_start: usize,
     pub fail_complete: Option<String>,
     pub pending: Vec<(PathBuf, SourceBytes)>,
 }
@@ -52,7 +59,8 @@ impl SourcePath {
     pub fn new(
         entries: &mut Vec<Entry>,
         paths: &[PathBuf],
-        prefer_source: bool,
+        preference: SourcePreference,
+        class_path_start: usize,
         target: u8,
     ) -> Self {
         let mut roots = Vec::new();
@@ -83,7 +91,8 @@ impl SourcePath {
             packages: HashSet::default(),
             files: HashMap::default(),
             requested: HashSet::default(),
-            prefer_source,
+            preference,
+            class_path_start,
             fail_complete: None,
             pending: Vec::new(),
         }
@@ -219,12 +228,23 @@ impl SourcePath {
         }
         let member = format!("{name}.java");
         let path = entries[i].path.join(&member);
-        if !self.prefer_source
+        if !matches!(self.preference, SourcePreference::Source)
             && let Some(b) = binary
-            && modified(&mut entries[b], &format!("{name}.class"))?
-                >= modified(&mut entries[i], &member)?
         {
-            return Ok(false);
+            let class = format!("{name}.class");
+            let class_time = modified(&mut entries[b], &class)?;
+            let source_time = modified(&mut entries[i], &member)?;
+            // javac keeps the first file on a tie. With a separate source path
+            // it searches binaries first. Module patches precede the class path
+            // and use separate lookup.
+            let source_first = class_time == source_time
+                && matches!(self.preference, SourcePreference::NewerOnClassPath)
+                && i >= self.class_path_start
+                && (i < b || (i == b && matches!(entries[i].kind, EntryKind::Jar(_))
+                    && entries[i].archive()?.listed_before(&member, &class)));
+            if class_time >= source_time && !source_first {
+                return Ok(false);
+            }
         }
         if self.fail_complete.as_deref() == Some(name) {
             return Ok(true);

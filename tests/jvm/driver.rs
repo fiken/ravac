@@ -569,6 +569,43 @@ fn implicit_source_selection_respects_classpath_order_and_timestamps() {
 }
 
 #[test]
+fn equal_timestamps_keep_the_first_constant_seen_by_javac() {
+    let w = Workspace::new("equal-timestamps");
+    let helper = w.0.join("Helper.java");
+    fs::write(&helper, "class Helper { static final int X = 1; }").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["-d", "bin", "Helper.java"]));
+    fs::write(&helper, "class Helper { static final int X = 2; }").unwrap();
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    for file in [helper, w.0.join("bin/Helper.class")] {
+        fs::File::open(file).unwrap().set_modified(stamp).unwrap();
+    }
+    fs::write(
+        w.0.join("Main.java"),
+        "class Main { public static void main(String[] a) { System.out.print(Helper.X); } }",
+    )
+    .unwrap();
+    success(jdk("jar").current_dir(&w.0).args([
+        "cf", "both.jar", "-C", "bin", "Helper.class", "Helper.java",
+    ]));
+    for (paths, separate, expected) in [
+        (env::join_paths([".", "bin"]).unwrap(), false, b"2"),
+        (env::join_paths(["bin", "."]).unwrap(), false, b"1"),
+        (env::join_paths([".", "bin"]).unwrap(), true, b"1"),
+        ("both.jar".into(), false, b"2"),
+    ] {
+        for mut compiler in [jdk("javac"), crate::common::ravac()] {
+            compiler.current_dir(&w.0).arg("-cp").arg(&paths);
+            if separate {
+                compiler.args(["--source-path", "."]);
+            }
+            success(compiler.args(["-implicit:none", "-d", "out", "Main.java"]));
+            let run = success(jdk("java").current_dir(&w.0).args(["-cp", "out", "Main"]));
+            assert_eq!(run.stdout, expected, "{compiler:?}");
+        }
+    }
+}
+
+#[test]
 fn classpath_lookup_distinguishes_type_and_package_case() {
     let w = Workspace::new("package-case");
     fs::write(

@@ -982,6 +982,13 @@ fn compile_inputs(
     let check_modules = versions.source >= 9;
     let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some()
         || module_options.patch_reader.is_some() && !module_options.reads.is_empty();
+    let preference = if prefer_source {
+        classpath::SourcePreference::Source
+    } else if source_roots.is_none() {
+        classpath::SourcePreference::NewerOnClassPath
+    } else {
+        classpath::SourcePreference::Newer
+    };
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = |named| {
@@ -1015,7 +1022,7 @@ fn compile_inputs(
         class_path,
         (if no_system { None } else { platform.as_deref() }, versions),
         module_options,
-        prefer_source,
+        preference,
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     );

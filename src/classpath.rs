@@ -21,7 +21,7 @@ pub(crate) use archive::mimic as mimic_jdk;
 pub use modules::ModuleImport;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
-pub(crate) use source_path::BadSource;
+pub(crate) use source_path::{BadSource, SourcePreference};
 use source_path::{SourceBytes, SourcePath};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -983,7 +983,7 @@ impl Libraries {
         class_path: impl FnOnce(bool) -> (ClassPath, &'r [PathBuf]),
         platform: (Option<&Path>, crate::versions::Versions),
         mut options: ModuleOptions,
-        prefer_source: bool,
+        preference: SourcePreference,
         raw: bool,
         output: (
             bool,
@@ -1154,7 +1154,9 @@ impl Libraries {
             entries.splice(at..at, patches);
         }
         let binary_count = entries.len();
-        let mut sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
+        let mut sources = SourcePath::new(
+            &mut entries, source_roots, preference, module_count, versions.target,
+        );
         if let Some(graph) = modules.get() {
             for (root, packages) in &graph.forward_roots {
                 sources.forward(&mut entries, root, packages, versions.target);
