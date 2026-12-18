@@ -2873,3 +2873,26 @@ class Main extends {parent} implements Right {{
         }
     }
 }
+
+#[test]
+fn a_nested_subclass_bridges_the_enclosing_override_of_object_clone() {
+    let src = r#"package demo;
+import java.io.*;
+class Base implements Serializable {
+    public Base clone() { return new Base(); }
+    static class Child extends Base {}
+}
+class Main {
+    public static void main(String[] args) throws Exception {
+        System.out.println(ObjectStreamClass.lookup(Base.Child.class).getSerialVersionUID());
+        var method = Base.Child.class.getDeclaredMethod("clone");
+        System.out.println(method.isBridge());
+        System.out.println(method.getExceptionTypes()[0].getSimpleName());
+        System.out.println(method.invoke(new Base.Child()).getClass().getSimpleName());
+    }
+}"#;
+    assert!(
+        compare_program("nested-clone-bridge", src)
+            .ends_with(b"\ntrue\nCloneNotSupportedException\nBase\n")
+    );
+}

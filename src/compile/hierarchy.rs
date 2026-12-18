@@ -1223,7 +1223,9 @@ fn enclosing_override_bridges(
     pool: &mut Pool,
 ) -> Result<()> {
     let receiver = types::instance_type(classes, parent)?;
-    for &owner in ancestors {
+    // superclasses() omits Object, whose protected clone() can also
+    // require a covariant bridge in a nested subclass.
+    for owner in ancestors.iter().copied().chain(classes.find("java/lang/Object")?) {
         for prior in owner.methods.iter().filter(|m| {
             m.flags & (PRIVATE | STATIC | ABSTRACT | FINAL | 0x0040) == 0
                 && !m.name.starts_with('<')
