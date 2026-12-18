@@ -36,6 +36,13 @@ impl ReturnedDiamond {
         if anonymous && constructor.as_ref().is_some_and(|c| class_dependent_bounds(&owner.methods[c.index])) {
             return None;
         }
+        // An unchecked anonymous diamond has the type of its class.
+        if anonymous
+            && diamond(ctx, owner, enclosing.as_ref(), None, args, true)
+                .is_ok_and(|d| d.and_then(|d| d.constructor).is_some_and(|c| c.unchecked_params.is_some()))
+        {
+            return None;
+        }
         Some(Self {
             owner: owner.name.clone(),
             constructor,
@@ -232,6 +239,7 @@ fn diamond_uncached(
 
     for expand in [false, true] {
         let mut candidates = vec![];
+        let mut confirmed = vec![];
         for (index, ctor) in owner
             .methods
             .iter()
@@ -291,11 +299,14 @@ fn diamond_uncached(
             let phase = if expand { Phase::Varargs } else { Phase::Loose };
             match diamond_applicable(ctx, owner, ctor, enclosing, args, phase) {
                 Some(false) => applicable = false,
-                Some(true) if !applicable => {
-                    applicable = true;
-                    bound_error = None;
+                Some(true) => {
+                    confirmed.push(index);
+                    if !applicable {
+                        applicable = true;
+                        bound_error = None;
+                    }
                 }
-                _ => {}
+                None => {}
             }
             if applicable
                 && args.is_empty()
@@ -311,6 +322,19 @@ fn diamond_uncached(
             } else if let Some(error) = bound_error {
                 solver.failure = Some(error);
                 failed_solver.get_or_insert(solver);
+            }
+        }
+        if candidates.len() > 1 && !expand {
+            let strict = |sig: &MethodType| {
+                args.iter().zip(&sig.params).all(|(arg, p)| {
+                    poly(arg)
+                        || ctx
+                            .evidence(arg)
+                            .is_some_and(|a| a.reference() == p.reference())
+                })
+            };
+            if candidates.iter().any(|(_, _, sig)| strict(sig)) {
+                candidates.retain(|(_, _, sig)| strict(sig));
             }
         }
         if candidates.len() > 1 && !selection_only {
@@ -334,19 +358,6 @@ fn diamond_uncached(
         }
         if candidates.is_empty() {
             continue;
-        }
-        if candidates.len() > 1 && !expand {
-            let strict = |sig: &MethodType| {
-                args.iter().zip(&sig.params).all(|(arg, p)| {
-                    poly(arg)
-                        || ctx
-                            .evidence(arg)
-                            .is_some_and(|a| a.reference() == p.reference())
-                })
-            };
-            if candidates.iter().any(|(_, _, sig)| strict(sig)) {
-                candidates.retain(|(_, _, sig)| strict(sig));
-            }
         }
         let maximal = calls::maximally_specific(&candidates, |a, b| {
             Ok(diamond_more_specific(
@@ -381,8 +392,12 @@ fn diamond_uncached(
         }
         let raw = anonymous && solver.unchecked;
         let unchecked = !anonymous && solver.unchecked;
-        let contextual = target.filter(|_| !raw).and_then(|target| {
+        let contextual = |fresh: bool| {
+            let target = target.filter(|_| !raw)?;
             let mut attempt = solver.clone();
+            if fresh {
+                attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
+            }
             let qualified;
             let result = if matches!(target, Type::Member(..)) && enclosing.is_some() {
                 qualified = qualify_diamond(enclosing, sig.result.clone());
@@ -394,6 +409,12 @@ fn diamond_uncached(
             attempt
                 .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
                 .map(|values| (values, attempt.unchecked))
+        };
+        // A callback's input can require an instantiation within both a recursive bound and a
+        // wildcard target, which only a fresh variable has (JLS 18.4).
+        let contextual = contextual(false).or_else(|| {
+            let recursive = solver.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i));
+            (recursive && args.iter().any(poly)).then(|| contextual(true)).flatten()
         });
         let mut checked = solver.clone();
         let standalone = || {
@@ -425,6 +446,10 @@ fn diamond_uncached(
         let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback) else {
             if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
                 return Some(Err(message));
+            }
+            // Without a target to determine it, an applicable constructor still ends the phases.
+            if target.is_none() && confirmed.contains(&index) {
+                return None;
             }
             only_bound_failures = false;
             continue;
@@ -965,9 +990,6 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut found = vec![];
         for &index in &candidates {
-            if anonymous && class_dependent_bounds(&allocation.owner.methods[index]) {
-                return None;
-            }
             let selected = Some(DiamondConstructor {
                 index,
                 ambiguous: None,
@@ -975,7 +997,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 unchecked_params: None,
                 unchecked: false,
             });
-            found.extend(lift(selected).map(|lifted| (index, lifted)));
+            let Some(lifted) = lift(selected) else { continue };
+            if anonymous && class_dependent_bounds(&allocation.owner.methods[index]) {
+                return None;
+            }
+            found.push((index, lifted));
         }
         let (mut attempt, lifted) = if found.len() == 1 {
             found.pop()?.1
@@ -1021,14 +1047,9 @@ impl<'e> Solver<'_, '_, 'e> {
         ctx: &Context<'_, '_>,
         allocation: &DiamondAllocation<'_, 'e>,
     ) -> Option<Type> {
-        let &DiamondAllocation { owner, inputs, anonymous, .. } = allocation;
+        let &DiamondAllocation { owner, inputs, .. } = allocation;
         let candidates = diamond_constructors(owner, inputs.values.len()).unwrap_or_default();
-        let selected = if anonymous {
-            // The superclass of an anonymous argument is inferred standalone.
-            lifted_constructor(ctx, owner, allocation.enclosing.as_ref(), inputs, anonymous, &candidates)
-        } else {
-            targeted_constructor(ctx, allocation, &candidates)
-        }?;
+        let selected = targeted_constructor(ctx, allocation, &candidates)?;
         self.lift_diamond_with(ctx, allocation, selected)
     }
 
@@ -1053,6 +1074,10 @@ impl<'e> Solver<'_, '_, 'e> {
             selected.as_ref().map(|c| &owner.methods[c.index]),
             enclosing,
         )?;
+        // An uncaptured qualifier substitutes its wildcards for the bounds.
+        if self.vars.iter().skip(first).any(|v| v.upper.iter().any(wildcard)) {
+            return None;
+        }
         for variable in self.vars.iter_mut_from(first) {
             variable.diamond_parameter = true;
         }
@@ -1118,7 +1143,7 @@ impl Context<'_, '_> {
             }
             Expr::MemberNew(base, new) => {
                 new.args.diamond?;
-                let receiver = types::capture_conversion(self.classes, self.evidence(base)?, base);
+                let receiver = types::capture_qualifier(self.classes, self.evidence(base)?, base, CaptureSite::of(expr));
                 let name = self
                     .classes
                     .member_type(&receiver.class_name()?, &new.member)

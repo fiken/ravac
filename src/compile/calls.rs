@@ -3937,6 +3937,7 @@ impl<'a> Context<'a, '_> {
         };
         let parent = discovered.as_deref().unwrap_or(class.anonymous_parent());
         let mut target = None;
+        let elements = methods.len() == 1;
         for method in methods.iter() {
             let param = if !method.fixed_parameters && method.result == method.ret {
                 infer::argument_target(
@@ -3950,7 +3951,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 None
             }
-            .or_else(|| method.params.get(index).cloned());
+            .or_else(|| if elements { method.functional_parameter(index) } else { method.params.get(index) }.cloned());
             if let Some(param @ (Type::Parameterized(..) | Type::Member(..))) = param
                 && self
                     .classes
@@ -3963,7 +3964,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let ty = match arg {
-            Expr::MemberNew(base, new) => self.member_new(base, new, target.as_ref())?,
+            Expr::MemberNew(base, new) => self.member_new(base, new, target.as_ref(), CaptureSite::of(arg))?,
             _ => self.new_anonymous(name, arguments, target.as_ref(), None)?,
         };
         // javac types a diamond argument by its inferred superclass, not the anonymous class.

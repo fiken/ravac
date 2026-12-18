@@ -731,7 +731,13 @@ impl<'e> Solver<'_, '_, 'e> {
                 // An unchecked invocation contributes its erased result (JLS 15.12.2.6).
                 // A nested argument alone can set the flag, so verify erasure
                 // before dropping the constraints of the lifted call.
-                if attempt.unchecked
+                // A deferred callback that needs one shows it only in the standalone type.
+                // Arguments keep the target, which can make the conversion checked.
+                let callback = site == LiftSite::Result
+                    && !self.applicability_only
+                    && attempt.deferred.len() > self.deferred.len()
+                    && matches!(result, Type::Parameterized(..));
+                if (attempt.unchecked || callback)
                     && (matches!(result, Type::Inference(_) | Type::Parameterized(..))
                         || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
                     && let Some(actual) = ctx.evidence(arg)

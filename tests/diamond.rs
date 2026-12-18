@@ -1620,3 +1620,301 @@ fn fresh_diamond_variables_preserve_argument_bounds() {
         }
     }
 }
+
+#[test]
+fn unchecked_single_argument_anonymous_diamonds_keep_their_class_type() {
+    compare_program(
+        "diamond-returned-anonymous-raw",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static List<String> list(List raw) { return run(() -> new ArrayList<>(raw) { }); }
+    public static void main(String[] args) {
+        List raw = List.of("a");
+        System.out.println(run(() -> new ArrayList<>(raw) { public int q = 4; }).q);
+        System.out.println(Optional.of(1).map(z -> new ArrayList<>(raw) { int q = z; }).get().q);
+        System.out.println(list(raw));
+    }
+}"#,
+    );
+}
+
+#[test]
+fn unchecked_callbacks_erase_the_nested_call_only() {
+    compare_program(
+        "call-returned-unchecked-callback",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    static class Box<A> { void show() { System.out.println("show"); } }
+    static <A extends Comparable<A>> Box<A> bounded(Function<String, A> f) { return new Box<>(); }
+    static <A> Box<A> list(Function<String, List<A>> f) { return new Box<>(); }
+    static <T> List<T> wrap(Supplier<T> s) { return List.of(s.get()); }
+    static Box<String> checked(List raw) { return wrap(() -> list(k -> raw)).get(0); }
+    public static void main(String[] args) {
+        Comparable raw = "a";
+        List rawList = List.of(raw);
+        wrap(() -> bounded(k -> raw)).get(0).show();
+        wrap(() -> list(k -> rawList)).get(0).show();
+        Stream.of("x").map(x -> bounded(k -> raw)).forEach(v -> v.show());
+        checked(rawList).show();
+    }
+}"#,
+    );
+}
+
+#[test]
+fn qualified_diamonds_capture_the_outer_type() {
+    compare_program(
+        "diamond-qualified-capture",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Out<O> {
+        O o;
+        Out(O o) { this.o = o; }
+        class In<A> {
+            A a;
+            O outer = o;
+            In(Function<O, A> f) { a = f.apply(o); }
+            In(A a, int n) { this.a = a; }
+        }
+        class Sub<A extends O> { A a; }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static Out<? extends Number>.In<Integer> returned(Out<? extends Number> w) {
+        return run(() -> w.new In<>(o -> o.intValue()));
+    }
+    public static void main(String[] args) {
+        Out<? extends Number> w = new Out<>(2.5);
+        System.out.println(returned(w).a + " " + run(() -> w.new In<>(List.of(1), 0)).a.get(0));
+        Number same = run(() -> w.new In<>(o -> o)).a;
+        Number outer = run(() -> w.new In<>("x", 1)).outer;
+        Number bound = w.new Sub<>().a;
+        System.out.println(same + " " + outer + " " + bound);
+    }
+}"#,
+    );
+    compare_diagnostics(
+        "diamond-qualified-capture-errors",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static class Out<O> { O o; List<O> os; class In<A> { In(A a, O o) { } In(List<O> l, A a) { } } }
+    void m(Out<? extends Number> w) {
+        w.new In<>(1, w.o);
+        w.new In<>(w.os, 1);
+    }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn anonymous_diamond_arguments_take_their_target_from_the_call() {
+    compare_program(
+        "diamond-argument-anonymous",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Pick<A> {
+        A a;
+        Pick(A a, long n) { this.a = a; }
+        Pick(A a, Object o) { this.a = a; System.out.println("Object"); }
+    }
+    static class Many<A> { A[] all; @SafeVarargs Many(A... all) { this.all = all; } }
+    static <T> T id(T t) { return t; }
+    static Pick<Function<String, Integer>> argument() { return id(new Pick<>(k -> k.length(), 1) { }); }
+    static Many<Pick<Function<String, Integer>>> variable() {
+        return new Many<>(new Pick<>(k -> k.length(), 1) { }, new Pick<>(String::length, "x") { });
+    }
+    @SafeVarargs static void fixed(Pick<Function<String, Integer>>... all) {
+        System.out.println(all[0].a.apply("abcd"));
+    }
+    public static void main(String[] args) {
+        System.out.println(argument().a.apply("a") + " " + variable().all[1].a.apply("ab"));
+        fixed(new Pick<>(k -> k.length(), 1) { });
+    }
+}"#,
+    );
+}
+
+#[test]
+fn applicable_diamond_constructors_end_the_phases_without_a_target() {
+    compare_program(
+        "diamond-phases-untargeted",
+        r#"package demo;
+import java.util.function.*;
+public class Main {
+    static class Pair<A, B> {
+        Pair(A a, B b) { System.out.println("fixed"); }
+        Pair(Function<String, A> f, Object... rest) { System.out.println("variable"); }
+    }
+    static class Strict<A> {
+        Strict(A a, boolean b) { System.out.println("boolean"); }
+        Strict(Function<String, A> f, Boolean b) { System.out.println("Boolean"); }
+    }
+    static class Bounded<A> {
+        <X extends A> Bounded(X x, int n) { System.out.println("int"); }
+        <X> Bounded(A a, X x) { System.out.println("X"); }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static Pair<Function<String, Integer>, Pair<Function<String, Integer>, Integer>> nested() {
+        return new Pair<>((String k) -> k.length(), new Pair<>((String j) -> j.length(), 1));
+    }
+    public static void main(String[] args) {
+        nested();
+        Strict<Function<String, Integer>> direct = new Strict<>(k -> 1, true);
+        Strict<Function<String, Integer>> returned = run(() -> new Strict<>(k -> 1, true));
+        Bounded<Function<String, Integer>> anonymous = run(() -> new Bounded<>(k -> k.length(), "a") { });
+    }
+}"#,
+    );
+}
+
+#[test]
+fn recursive_diamond_callbacks_accept_wildcard_targets() {
+    compare_program(
+        "diamond-recursive-wildcard-target",
+        r#"package demo;
+import java.util.function.*;
+public class Main {
+    static class Sorted<A extends Comparable<A>> {
+        Function<A, A> f;
+        Sorted(Function<A, A> f) { this.f = f; }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static Sorted<?> block(boolean b) {
+        return run(() -> { if (b) return new Sorted<>(k -> k); return new Sorted<>(k -> { k.compareTo(k); return k; }); });
+    }
+    static Sorted<?> mixed(boolean b, Sorted<String> s) { return run(() -> b ? new Sorted<>(k -> k) : s); }
+    public static void main(String[] args) {
+        Sorted<? extends Number> direct = new Sorted<>(k -> k);
+        System.out.println((block(true) != null) + " " + (mixed(false, new Sorted<>(k -> k)).f != null) + " " + (direct.f != null));
+    }
+}"#,
+    );
+}
+
+#[test]
+fn conditional_qualified_diamonds_keep_their_type_arguments() {
+    compare_program(
+        "diamond-qualified-conditional",
+        r#"package demo;
+import java.util.List;
+import java.util.function.*;
+public class Main {
+    static class Out<O> {
+        O o;
+        Out(O o) { this.o = o; }
+        class In<A> { A a; O outer = o; In(A a) { this.a = a; } In(Function<O, A> f, int i) { a = f.apply(o); } }
+        class Cmp<A extends Comparable<? super O>> { A a; Cmp(A a) { this.a = a; } }
+        class Plain { O p = o; }
+    }
+    static int conditional(Out<?> r, boolean b) { return (b ? r.new In<>("s") : r.new In<>("tt")).a.length(); }
+    static int choose(Out<?> r, Out<?> q, int n) {
+        var v = switch (n) { case 1 -> r.new In<>("s"); default -> q.new In<>("tt"); };
+        return v.a.length();
+    }
+    static int size(List<Out<String>.Plain> x, List<Out<Integer>.Plain> y, boolean b) { return (b ? x : y).size(); }
+    static String show(Object o) { return "" + o; }
+    public static void main(String[] args) {
+        Out<String> s = new Out<>("out");
+        Out<Integer> i = new Out<>(1);
+        System.out.println(conditional(s, true) + " " + choose(s, i, 2));
+        System.out.println(size(List.of(), List.of(i.new Plain()), false));
+        System.out.println(show((args.length > 0 ? s.new Plain() : i.new Plain()).p));
+        Out<?>[] all = { s, i };
+        System.out.println(all[0].new Cmp<>(1).a + " " + (args.length == 0 ? all[0] : all[1]).new Cmp<>(2).a);
+        Out<? super Number>[] lower = new Out[] { new Out<Number>(3) };
+        System.out.println(lower[0].new In<>(o -> 1, 0).a);
+    }
+}"#,
+    );
+}
+
+#[test]
+fn qualified_diamond_arguments_keep_the_qualifiers_capture() {
+    compare_program(
+        "diamond-qualified-argument-capture",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Out<O> {
+        O o;
+        Out(O o) { this.o = o; }
+        class Dep<A extends O> { @SuppressWarnings("unchecked") A a = (A) o; }
+        class In<A> { A a; In(Function<O, A> f, int i) { a = f.apply(o); } In(List<A> l) { } }
+    }
+    static class Sub<X> extends Out<List<X>> { Sub(List<X> l) { super(l); } }
+    static <O, A extends O> A get(Out<O>.Dep<A> d) { return d.a; }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    @SafeVarargs static <T> List<T> all(T... t) { return List.of(t); }
+    static <V extends Out<?>> int variable(V v) { return id(v.new Dep<>()).a.hashCode(); }
+    public static void main(String[] args) {
+        Out<? super Integer> lower = new Out<Number>(2.5);
+        System.out.println(get(lower.new Dep<>()).hashCode());
+        Sub<? extends Number> sub = new Sub<>(List.of(1));
+        System.out.println(run(() -> sub.new In<>(x -> x.size(), 1)).a.intValue() + " " + run(() -> sub.new Dep<>()).a.size());
+        Out<?>[] array = { lower };
+        System.out.println(id(array[0].new Dep<>()).a.hashCode() + " " + variable(new Out<>(3)));
+        List raw = List.of();
+        System.out.println(all(sub.new In<>(raw), sub.new In<>(raw)).get(0).a);
+        System.out.println((args.length == 0 ? sub.new Dep<>() : sub.new Dep<>()).a.size());
+    }
+}"#,
+    );
+    compare_diagnostics(
+        "diamond-qualified-unchecked-type",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static class Out<O> { class In<A> { In(List<? extends O> l, A... as) { } } }
+    void m(Out<Number> r, List raw) { r.new In<>(raw, 1).missing(); }
+}"#)],
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn unchecked_callbacks_of_call_arguments_use_the_target() {
+    compare_program(
+        "call-argument-unchecked-callback",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { A a; Box(A a) { this.a = a; } }
+    static <A extends Comparable<A>> Box<A> bounded(Function<String, A> f) { return new Box<>(f.apply("k")); }
+    static Optional<Box<String>> optional(Comparable raw) { return Optional.of(bounded(k -> raw)); }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        Comparable raw = "s";
+        List<Box<String>> list = List.of(bounded(k -> raw));
+        List<Box<String>> array = Arrays.asList(bounded(k -> raw), bounded(k -> "t"));
+        Box<String> returned = run(() -> bounded(k -> raw));
+        System.out.println(list.get(0).a + array.get(1).a + optional(raw).get().a + returned.a);
+    }
+}"#,
+    );
+}
+
+#[test]
+fn anonymous_diamonds_have_no_target_from_competing_varargs() {
+    compare_diagnostics(
+        "diamond-anonymous-varargs-overloads",
+        &[("T.java", r#"class T {
+    static class K<A> { K(A a) { } }
+    static void v(K<String>... k) { }
+    static void v(int i, K<Integer>... k) { }
+    static void m() { v(1, new K<>("t") { }); }
+}"#)],
+        &[],
+    );
+}

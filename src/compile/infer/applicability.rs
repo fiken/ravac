@@ -7989,6 +7989,8 @@ pub(super) fn replace_types(t: &Type, pairs: &[(Type, Type)]) -> Type {
 
 pub(in crate::compile) fn uncapture(t: &Type, arg: &Expr) -> Type {
     match t {
+        // The type of a qualified diamond has the capture of its qualifier.
+        _ if matches!(arg, Expr::MemberNew(..)) => t.clone(),
         Type::Parameterized(name, args) => Type::Parameterized(
             name.clone(),
             args.iter()

@@ -2724,7 +2724,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 *offset,
                 CallContext::Target(ty),
             ),
-            Expr::MemberNew(base, new) => self.member_new(base, new, Some(ty)),
+            Expr::MemberNew(base, new) => self.member_new(base, new, Some(ty), CaptureSite::of(expr)),
             Expr::New(owner, args, true, annotations) => {
                 let actual = self.new_object(owner, args, Some(ty), annotations)?;
                 // javac gives a failed diamond an erroneous type.
@@ -6869,6 +6869,7 @@ impl<'a, 'p> Context<'a, 'p> {
         base: &Expr,
         new: &QualifiedNew,
         target: Option<&Type>,
+        site: CaptureSite,
     ) -> Result<Type> {
         let QualifiedNew {
             anonymous,
@@ -7141,7 +7142,13 @@ impl<'a, 'p> Context<'a, 'p> {
         if !known_instance {
             self.within_code(&mut base_code, |s| s.check_not_null(None));
         }
-        let parent = types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
+        let captures_outer = args.diamond.is_some() && anonymous.is_none();
+        let parent = if captures_outer {
+            let captured = types::capture_qualifier(self.classes, receiver.clone(), base, site);
+            types::as_super(self.classes, &captured, inner.outer_instance().unwrap())?
+        } else {
+            types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?
+        };
         let leaf = match types {
             Some(args) if !args.is_empty() => {
                 Type::Parameterized(binary.clone().into(), args.to_vec())
@@ -7298,8 +7305,13 @@ impl<'a, 'p> Context<'a, 'p> {
             });
         }
         let sites = &application[..];
+        // Inference has checked the bounds of a diamond's own arguments.
+        let validated = match &qualified {
+            Type::Member(outer, _) if captures_outer => outer,
+            ty => ty,
+        };
         validate_type(
-            &qualified,
+            validated,
             self.classes,
             &mut sites.iter().peekable(),
             &mut self.diagnostics.as_deref_mut(),
@@ -7364,7 +7376,9 @@ impl<'a, 'p> Context<'a, 'p> {
             )?
         } else {
             let qualifier = Some((base_code, receiver.clone()));
-            self.construct(&binary, args, false, expected, qualifier, constructor)?
+            let unchecked = constructor.as_ref().is_some_and(|c| c.unchecked);
+            let ty = self.construct(&binary, args, false, expected, qualifier, constructor)?;
+            if unchecked { ty.erased() } else { ty }
         };
         self.truncate_locals(scope);
         Ok(result)

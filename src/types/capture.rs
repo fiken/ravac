@@ -10,6 +10,14 @@ pub(crate) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) ->
     capture_conversion(classes, actual, expr)
 }
 
+/// The qualifier type of an inner class creation, captured by its identifier, selection or call.
+pub(crate) fn capture_qualifier(classes: &Classes<'_>, outer: Type, base: &Expr, site: CaptureSite) -> Type {
+    if matches!(base, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_)) {
+        return outer;
+    }
+    capture_at(classes, outer, site)
+}
+
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
     capture_at(classes, actual, CaptureSite::of(expr))
 }

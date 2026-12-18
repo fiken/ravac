@@ -124,6 +124,26 @@ pub(crate) fn collapse_wildcards(t: &Type) -> Type {
     }
 }
 
+/// The supertype of an enclosing type without captures: `Out<List<CAP>>` gives `Out<? extends List<?>>`.
+fn uncaptured(t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter()
+                .map(|arg| match arg {
+                    Type::Capture(c) => c.wildcard.clone(),
+                    _ if arg.contains_capture() => Type::Extends(uncaptured(arg).into()),
+                    _ => arg.clone(),
+                })
+                .collect(),
+        ),
+        Type::Member(outer, inner) => Type::Member(uncaptured(outer).into(), uncaptured(inner).into()),
+        Type::Array(element, _) => uncaptured(element).array_of(1),
+        Type::Capture(c) => c.upper.clone(),
+        _ => t.clone(),
+    }
+}
+
 pub(crate) fn common_type(
     classes: &Classes<'_>,
     inputs: &[Type],
@@ -223,9 +243,17 @@ pub(crate) fn common_type(
                 Type::Member(outer, inner) => Some((&**outer, (**inner).clone())),
                 _ => None,
             })
-            .collect::<Option<Vec<_>>>()
-            .filter(|parts| parts.iter().all(|(outer, _)| *outer == parts[0].0));
-        let outer = members.as_ref().map(|parts| parts[0].0.clone());
+            .collect::<Option<Vec<_>>>();
+        let outer = members.as_ref().and_then(|parts| {
+            let (first, rest) = parts.split_first()?;
+            if rest.iter().all(|(outer, _)| *outer == first.0) {
+                return Some(first.0.clone());
+            }
+            // Each qualified diamond has its own capture of the enclosing type.
+            let declared = uncaptured(first.0);
+            rest.iter().all(|(outer, _)| uncaptured(outer) == declared).then_some(declared)
+        });
+        let members = members.filter(|_| outer.is_some());
         let projections = match members {
             Some(parts) => parts.into_iter().map(|(_, inner)| inner).collect(),
             None => projections,

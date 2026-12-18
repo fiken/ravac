@@ -744,7 +744,8 @@ impl Type {
     }
     pub fn unbounded_wildcard(&self) -> bool {
         matches!(self, Self::Wildcard)
-            || matches!(self, Self::Extends(bound) if matches!(&**bound, Self::Object(name) if name == "java/lang/Object"))
+            || matches!(self, Self::Extends(bound) if bound.unbounded_wildcard()
+                || matches!(&**bound, Self::Object(name) if name == "java/lang/Object"))
     }
 
     pub fn reifiable(&self) -> bool {

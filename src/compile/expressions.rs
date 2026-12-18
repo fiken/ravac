@@ -8,7 +8,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::TemplateProcessor { receiver, .. } => self.template_processor(receiver),
             Expr::TemplateLiteral(fragments, values) => self.template_literal(fragments, values),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
-            Expr::MemberNew(base, new) => self.member_new(base, new, None),
+            Expr::MemberNew(base, new) => self.member_new(base, new, None, CaptureSite::of(expr)),
             Expr::Index(base, index, site) => {
                 if let Some((element, array)) = self.array_index(base, index, *site)? {
                     self.code.array_load(&element);
