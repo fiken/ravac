@@ -524,3 +524,31 @@ class Main {
         b"Object\nObject\nCharSequence\n"
     );
 }
+
+#[test]
+fn mapper_result_and_dependent_call_share_distinct_list_captures() {
+    assert_eq!(
+        compare_program(
+            "mapper-capture-fork",
+            r#"package demo;
+import java.util.*;
+class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X,Y extends X> Y pair(X x, X y) { return null; }
+    static String pick(Object x) { return "Object"; }
+    static String pick(Collection<?> x) { return "Collection"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        List<?> a = List.of(1);
+        Optional<List<?>> b = Optional.of(a);
+        var mapped = b.map(x -> flag ? low(x) : x);
+        System.out.println(pick(mapped.orElse(null)));
+        System.out.println(pick(b.map(x -> flag ? low(x) : x).orElse(null)));
+        System.out.println(pick(Optional.of(a).map(x -> flag ? low(x) : x).orElse(null)));
+        System.out.println(pick(b.map(x -> flag ? pair(x, x) : x).orElse(null)));
+    }
+}"#,
+        ),
+        b"Object\nObject\nCollection\nCollection\n"
+    );
+}

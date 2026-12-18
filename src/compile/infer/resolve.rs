@@ -2234,6 +2234,35 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 || target.is_some_and(|ty| self.supertype(ty, name).is_none()))
     }
 
+    // In map(x -> flag ? low(x) : x), low's result Y extends X
+    // must also fit the mapper result R. Two reads of List<?> can
+    // give X and R distinct captures. Only reopen the direct fork
+    // Y <: X, Y <: R, with no other constraints on Y.
+    pub(super) fn captured_callback_fork(&self) -> bool {
+        if self.vars.len() != 3 || self.vars.iter().any(|v| {
+            v.throws || v.capture.is_some() || !v.eq.is_empty()
+                || v.upper.iter().any(|t| !is_object(t) && ivar(t).is_none())
+        }) {
+            return false;
+        }
+        let r = &self.vars[0];
+        [(1, 2), (2, 1)].into_iter().any(|(x, y)| {
+            let child = &self.vars[y];
+            child.lower.is_empty()
+                && child.upper.iter().any(|t| ivar(t) == Some(x))
+                && child.upper.iter().any(|t| ivar(t) == Some(0))
+                && r.lower.iter().any(|a| matches!(a, Type::Parameterized(..))
+                    && a.contains_capture() && self.vars[x].lower.iter().any(|b| {
+                        b != a && b.contains_capture() && b.declared_name() == a.declared_name()
+                    }))
+        })
+    }
+
+    pub(super) fn solve_captured_callback(&mut self) -> Option<Vec<Type>> {
+        let retry = self.clone();
+        self.solution().or_else(|| self.retry_callback(retry, 0))
+    }
+
     // For R extends F<R>, the target class is also an upper bound
     // of the dependent return Y. If ordinary resolution fails, resolve
     // R before Y in declaration order, keeping the lambda input fixed.
@@ -2247,6 +2276,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if self.classes.get(bound.declared_name()?).ok()?.flags & crate::syntax::INTERFACE == 0 {
             return None;
         }
+        self.retry_callback(retry, result)
+    }
+
+    fn retry_callback(&mut self, retry: Self, result: usize) -> Option<Vec<Type>> {
         let values: Vec<_> = retry.vars.iter()
             .map(|v| v.eq.iter().find(|t| proper(t)).cloned()).collect();
         let mut node = retry.merged_node(result, &(0..values.len()).collect::<Vec<_>>());

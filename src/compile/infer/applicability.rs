@@ -6291,6 +6291,11 @@ pub(super) fn argument_target_uncached(
         && solver.open_callback_input(r, original_vars, target)
     {
         solver.solve_callback(r)
+    } else if original_vars == 1 && implicit_lambda(arg)
+        && matches!(result_type.direct_arguments(), [r] if ivar(r) == Some(0))
+        && solver.captured_callback_fork()
+    {
+        solver.solve_captured_callback()
     } else if method.competing_overload && interface_factory_overload(&solver, original_vars)
         || open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
