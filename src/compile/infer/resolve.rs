@@ -2182,7 +2182,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let Some(next) = input.lower.iter().filter_map(ivar).find(|&i| i >= at) else { break input };
                 y = next;
             };
-            if input.lower.iter().any(is_object) { continue; }
+            // In low(null), null contributes no lower bound to X.
+            // Only the declared Y extends X remains, so the input
+            // cannot constrain the result through another supertype.
+            if input.lower.iter().any(is_object)
+                || input.eq.is_empty() && input.lower.len() == 1 && input.lower.contains(&inference(y))
+            {
+                continue;
+            }
             narrower = true;
             if !self.narrow_callback_input(r, input, target) { return false; }
         }

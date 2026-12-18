@@ -16066,6 +16066,25 @@ class Main {
 }
 
 #[test]
+fn a_null_argument_does_not_close_a_dependent_lambda_branch() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v) { return null; }
+    static <T,R extends Comparable<R>> R call(T v, Function<T,R> f) {
+        return f.apply(v);
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "specific"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(null, x -> flag ? low(x) : low(null))));
+    }
+}"#;
+    assert_eq!(compare_program("null-dependent-branch", source), b"specific\n");
+}
+
+#[test]
 fn an_object_input_leaves_the_dependent_callback_result_open() {
     let source = r#"package demo;
 import java.util.function.Function;
