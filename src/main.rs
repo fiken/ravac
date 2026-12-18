@@ -1055,14 +1055,10 @@ fn compile_inputs(
     let check_modules = versions.source >= 9;
     let add_modules = !module_options.roots.is_empty() || module_options.limit.is_some()
         || module_options.patch_reader.is_some();
-    let preference = if has_output && module_options.module.is_some() {
-        classpath::SourcePreference::ModuleOutput { path: dest.clone(), prefer_source }
-    } else if prefer_source {
-        classpath::SourcePreference::Source
-    } else if source_roots.is_none() {
-        classpath::SourcePreference::NewerOnClassPath
-    } else {
-        classpath::SourcePreference::Newer
+    let preference = classpath::SourcePreference {
+        prefer_source,
+        class_path_order: source_roots.is_none(),
+        module_output: (has_output && module_options.module.is_some()).then(|| dest.clone()),
     };
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.

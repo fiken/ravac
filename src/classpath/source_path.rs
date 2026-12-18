@@ -36,11 +36,14 @@ impl BadSource {
     }
 }
 
-pub(crate) enum SourcePreference {
-    Source,
-    Newer,
-    NewerOnClassPath,
-    ModuleOutput { path: PathBuf, prefer_source: bool },
+#[derive(Default)]
+pub(crate) struct SourcePreference {
+    /// -Xprefer:source instead of the default timestamp comparison.
+    pub prefer_source: bool,
+    /// Without a separate source path, ties follow class path order.
+    pub class_path_order: bool,
+    /// Existing -d directory of the named module being compiled.
+    pub module_output: Option<PathBuf>,
 }
 
 pub(super) enum Lookup<'a> {
@@ -223,6 +226,57 @@ impl SourcePath {
             .collect()
     }
 
+    /// Decide between an implicit source and an existing binary. Explicit
+    /// sources (including files selected by -m) have already won.
+    fn prefer_source(
+        &self,
+        entries: &mut [Entry],
+        source: usize,
+        binary: usize,
+        name: &str,
+        member: &str,
+        lookup: Lookup<'_>,
+    ) -> Result<bool> {
+        // Only patch sources can replace an existing sibling output.
+        if self.forward.contains_key(&source) && !matches!(lookup, Lookup::Patch) {
+            return Ok(false);
+        }
+        let patch = match lookup {
+            Lookup::Ordinary => false,
+            Lookup::Patch => true,
+            Lookup::PatchedModule(roots) => {
+                let patched = roots.contains(&entries[source].path);
+                if !patched && roots.contains(&entries[binary].path) {
+                    return Ok(false);
+                }
+                patched
+            }
+        };
+        // ClassFinder searches module output before ordinary sources, even
+        // with -Xprefer:source. Patch sources still compete with that output.
+        if !patch && self.preference.module_output.as_ref() == Some(&entries[binary].path) {
+            return Ok(false);
+        }
+        if self.preference.prefer_source {
+            return Ok(true);
+        }
+        let class = format!("{name}.class");
+        let class_time = modified(&mut entries[binary], &class)?;
+        let source_time = modified(&mut entries[source], member)?;
+        if source_time != class_time {
+            return Ok(source_time > class_time);
+        }
+        // On a tie javac keeps the first file encountered. A separate
+        // source path is searched after binaries.
+        if !patch && !(self.preference.class_path_order && source >= self.class_path_start) {
+            return Ok(false);
+        }
+        if source == binary && matches!(entries[source].kind, EntryKind::Jar(_)) {
+            return Ok(entries[source].archive()?.listed_before(member, &class));
+        }
+        Ok(source < binary)
+    }
+
     pub fn request(
         &mut self,
         entries: &mut [Entry],
@@ -233,59 +287,16 @@ impl SourcePath {
         let Some(i) = self.locate(entries, name)? else {
             return Ok(false);
         };
-        // Only complete a missing type across a module boundary. A sibling
-        // with its own output uses that binary regardless of source timestamps.
-        if binary.is_some() && self.forward.contains_key(&i) && !matches!(lookup, Lookup::Patch) {
-            return Ok(false);
-        }
-        // In a module being built, compare its output and binary
-        // patches with patch sources before considering regular sources.
-        let patch = match lookup {
-            Lookup::Ordinary => false,
-            Lookup::Patch => true,
-            Lookup::PatchedModule(roots) => {
-                let patched = roots.contains(&entries[i].path);
-                if !patched && binary.is_some_and(|b| roots.contains(&entries[b].path)) {
-                    return Ok(false);
-                }
-                patched
-            }
-        };
         let member = format!("{name}.java");
-        let path = entries[i].path.join(&member);
-        // ClassFinder searches a named module's output before its
-        // sources. Explicit files (including those selected by -m)
-        // have already taken precedence over the output.
-        if let Some(b) = binary
-            && let SourcePreference::ModuleOutput { path, .. } = &self.preference
-            && !patch && entries[b].path == *path
-        {
+        if let Some(b) = binary && !self.prefer_source(entries, i, b, name, &member, lookup)? {
             return Ok(false);
-        }
-        if let Some(b) = binary
-            && !matches!(self.preference, SourcePreference::Source
-                | SourcePreference::ModuleOutput { prefer_source: true, .. })
-        {
-            let class = format!("{name}.class");
-            let class_time = modified(&mut entries[b], &class)?;
-            let source_time = modified(&mut entries[i], &member)?;
-            // javac keeps the first file on a tie. With a separate source path
-            // it searches binaries first. Module patches precede the class path
-            // and use separate lookup.
-            let source_first = class_time == source_time
-                && (patch || matches!(self.preference, SourcePreference::NewerOnClassPath)
-                    && i >= self.class_path_start)
-                && (i < b || (i == b && matches!(entries[i].kind, EntryKind::Jar(_))
-                    && entries[i].archive()?.listed_before(&member, &class)));
-            if class_time >= source_time && !source_first {
-                return Ok(false);
-            }
         }
         if self.fail_complete.as_deref() == Some(name) {
             return Ok(true);
         }
         if self.requested.insert(name.to_owned()) {
             let entry = &mut entries[i];
+            let path = entry.path.join(&member);
             let bytes = entry.read(&member, &member).transpose().unwrap_or_else(|| {
                 let missing = entry.unreadable(&member, std::io::ErrorKind::NotFound.into());
                 Err(ReadError::File(missing))

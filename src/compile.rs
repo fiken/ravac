@@ -10962,7 +10962,7 @@ fn with_test_context(test: impl FnOnce(&mut Context<'_, '_>)) {
         |_| (ClassPath::new(vec![], versions.target), &[]),
         (Some(&home), versions),
         Default::default(),
-        crate::classpath::SourcePreference::Newer,
+        crate::classpath::SourcePreference::default(),
         false,
         (false, Default::default(), ConcatMode::IndyWithConstants),
     )
