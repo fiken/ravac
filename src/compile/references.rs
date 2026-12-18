@@ -1995,24 +1995,36 @@ impl<'a> Context<'a, '_> {
         let outer_name = ctor_outer
             .map(|_| self.classes.outer_field(self.class))
             .transpose()?;
-        let mut serial = functional.serializable().then(|| {
-            // javac 25's LambdaToMethod runs after Lower, which reads such a local from `val$x`.
-            let captured: Vec<_> = method.params[..captured_locals]
-                .iter()
-                .map(|(name, ty)| match field_captures.get(name) {
+        let mut serial = if functional.serializable() {
+            let mut captured = Vec::with_capacity(captured_locals);
+            for (name, ty) in &method.params[..captured_locals] {
+                let variable = variables.get(name).unwrap_or(name);
+                // Even when an outer lambda has already copied the field to a
+                // parameter slot, javac 24+ names the capture after Lower.
+                let field = if let Some(field) = field_captures.get(name) {
+                    Some(*field)
+                } else if self.classes.compiler_level >= 24
+                    && matches!(self.capture_context, CaptureKind::Lambda)
+                    && self.outside_variable(variable)
+                {
+                    self.enclosing_capture(variable)?.map(|(_, capture)| capture)
+                } else {
+                    None
+                };
+                captured.push(match field {
                     Some(capture) if self.classes.compiler_level >= 24 => {
                         (capture.field.name.clone(), ty.erased())
                     }
-                    _ if name == "<capture:<outer>>"
-                        && let Some(field) = &outer_name =>
-                    {
+                    _ if name == "<capture:<outer>>" && let Some(field) = &outer_name => {
                         (field.clone(), ty.clone())
                     }
                     _ => (local_classes::variable_name(name).to_owned(), ty.clone()),
-                })
-                .collect();
-            self.serial_lambda_prefix(LambdaOrigin::Expression, sam_owner, &captured)
-        });
+                });
+            }
+            Some(self.serial_lambda_prefix(LambdaOrigin::Expression, sam_owner, &captured))
+        } else {
+            None
+        };
         // javac 24 assigns the name before translating the nested lambda body.
         let early_body = (self.classes.compiler_level >= 24).then(|| {
             self.prepare_synthetic(

@@ -658,6 +658,44 @@ public class Main {
 }
 
 #[test]
+fn nested_lambdas_in_local_classes_preserve_the_capture_field_names() {
+    compare_serialized(
+        "serialized-nested-local-capture",
+        r#"package demo;
+import java.io.*;
+import java.util.List;
+import java.util.function.Supplier;
+
+public class Main {
+    interface Task extends Supplier<String>, Serializable {}
+
+    static Task create(List<String> words, int index) {
+        class Holder {
+            Task task() {
+                Supplier<Task> factory = () -> () -> words.get(index);
+                return factory.get();
+            }
+        }
+        return new Holder().task();
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            try (var out = new ObjectOutputStream(new FileOutputStream("data.bin"))) {
+                out.writeObject(create(List.of("zero", "one"), 1));
+            }
+        } else {
+            try (var in = new ObjectInputStream(new FileInputStream("data.bin"))) {
+                System.out.println(((Task) in.readObject()).get());
+            }
+        }
+    }
+}"#,
+        b"one\n",
+    );
+}
+
+#[test]
 fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
     compare_program(
         "lambda-constructor-outer",
