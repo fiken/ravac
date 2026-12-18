@@ -3233,3 +3233,75 @@ fn working_directory_descriptor_does_not_hide_class_path_without_output_option()
         success(compiler.current_dir(&w.0).args(["-cp", ".", "client/Main.java"]));
     }
 }
+
+#[test]
+fn a_module_under_compilation_searches_patch_sources_and_binaries_before_ordinary_sources() {
+    let w = Workspace::new("patch-source-module");
+    let root = &w.0;
+    write(root, "src/m/module-info.java", "module m { exports p; }");
+    write(root, "src/m/p/Main.java",
+        "package p; public class Main { public static void main(String[] a) { System.out.print(A.X); } }");
+    for (dir, value) in [("src/m", 1), ("patch", 2), ("binary", 3)] {
+        write(root, &format!("{dir}/p/A.java"),
+            &format!("package p; public class A {{ public static final int X = {value}; }}"));
+    }
+    success(jdk("javac").current_dir(root).args(["-d", "bin", "binary/p/A.java"]));
+    for compiler in [|| jdk("javac"), ravac] {
+        for (options, patch, dest, expected) in [
+            (vec!["--module-source-path", "src"], "m=patch", "multi", b"2"),
+            (vec!["-sourcepath", "src/m"], "m=bin", "single/m", b"3"),
+            (vec!["src/m/module-info.java"], "m=patch", "direct/m", b"2"),
+        ] {
+            let mut command = compiler();
+            let out = if dest == "multi" { "multi/m" } else { dest };
+            success(command.current_dir(root).args(options).args([
+                "--patch-module", patch, "-Xprefer:source", "-d", dest, "src/m/p/Main.java",
+            ]));
+            let result = success(jdk("java").current_dir(root).args(["-cp", out, "p.Main"]));
+            assert_eq!(result.stdout, expected, "{command:?}");
+            fs::remove_dir_all(root.join(dest)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn patch_source_competes_with_existing_module_output_by_timestamp() {
+    for compiler in [|| jdk("javac"), ravac] {
+        let w = Workspace::new("module-output-patch");
+        let root = &w.0;
+        write(root, "src/module-info.java", "module m { exports p; }");
+        write(root, "src/p/Main.java",
+            "package p; public class Main { public static void main(String[] a) { System.out.print(A.X); } }");
+        write(root, "src/p/A.java", "package p; public class A { public static final int X = 1; }");
+        write(root, "patch/p/A.java", "package p; public class A { public static final int X = 2; }");
+        success(jdk("javac").current_dir(root).args(["-d", "out", "src/module-info.java", "src/p/A.java"]));
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::OpenOptions::new().write(true).open(root.join("patch/p/A.java")).unwrap()
+            .set_modified(old).unwrap();
+        for (flag, expected) in [("-Xprefer:newer", b"1"), ("-Xprefer:source", b"2")] {
+            success(compiler().current_dir(root).args([
+                "-sourcepath", "src", "--patch-module", "m=patch", flag, "-d", "out", "src/p/Main.java",
+            ]));
+            let result = success(jdk("java").current_dir(root).args(["-cp", "out", "p.Main"]));
+            assert_eq!(result.stdout, expected);
+        }
+    }
+}
+
+#[test]
+fn a_patch_jar_source_is_not_in_a_module_source_directory() {
+    let w = Workspace::new("patch-source-archive");
+    write(&w.0, "src/m/module-info.java", "module m { exports p; }");
+    write(&w.0, "src/m/p/Main.java", "package p; public class Main { A field; }");
+    write(&w.0, "patch/p/A.java", "package p; public class A {}");
+    success(jdk("jar").current_dir(&w.0).args(["cf", "patch.jar", "-C", "patch", "."]));
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler.current_dir(&w.0).args([
+            "-XDrawDiagnostics", "--module-source-path", "src", "--patch-module", "m=patch.jar",
+            "-d", "out", "src/m/p/Main.java",
+        ]).output().unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("A.java:1:1: compiler.err.not.in.module.on.module.source.path"), "{stderr}");
+    }
+}

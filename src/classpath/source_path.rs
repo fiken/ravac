@@ -43,6 +43,12 @@ pub(crate) enum SourcePreference {
     ModuleOutput { path: PathBuf, prefer_source: bool },
 }
 
+pub(super) enum Lookup<'a> {
+    Ordinary,
+    Patch,
+    PatchedModule(&'a HashSet<PathBuf>),
+}
+
 pub(super) struct SourcePath {
     roots: Vec<usize>,
     forward: HashMap<usize, HashSet<String>>,
@@ -220,7 +226,7 @@ impl SourcePath {
         entries: &mut [Entry],
         name: &str,
         binary: Option<usize>,
-        patch: bool,
+        lookup: Lookup<'_>,
     ) -> Result<bool> {
         let Some(i) = self.locate(entries, name)? else {
             return Ok(false);
@@ -230,6 +236,19 @@ impl SourcePath {
         if binary.is_some() && self.forward.contains_key(&i) {
             return Ok(false);
         }
+        // In a module being built, compare its output and binary
+        // patches with patch sources before considering regular sources.
+        let patch = match lookup {
+            Lookup::Ordinary => false,
+            Lookup::Patch => true,
+            Lookup::PatchedModule(roots) => {
+                let patched = roots.contains(&entries[i].path);
+                if !patched && binary.is_some_and(|b| roots.contains(&entries[b].path)) {
+                    return Ok(false);
+                }
+                patched
+            }
+        };
         let member = format!("{name}.java");
         let path = entries[i].path.join(&member);
         // ClassFinder searches a named module's output before its
@@ -237,7 +256,7 @@ impl SourcePath {
         // have already taken precedence over the output.
         if let Some(b) = binary
             && let SourcePreference::ModuleOutput { path, .. } = &self.preference
-            && entries[b].path == *path
+            && !patch && entries[b].path == *path
         {
             return Ok(false);
         }

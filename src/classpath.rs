@@ -767,11 +767,12 @@ impl SearchPath {
             })
         });
         if let Some(graph) = platform.modules.get()
-            && (foreign_patch.is_some() || binary.is_none() && !graph.own_patches.is_empty() && !graph.exports(package))
+            && (foreign_patch.is_some() || binary.is_none() && !graph.patching_source
+                && !graph.own_patches.is_empty() && !graph.exports(package))
             && let Some(i) = self.sources.locate(&mut self.entries, name)?
             && (foreign_patch.is_some_and(|paths| paths.contains(&self.entries[i].path))
                 || graph.own_patches.contains(&self.entries[i].path))
-            && self.sources.request(&mut self.entries, name, binary, true)?
+            && self.sources.request(&mut self.entries, name, binary, source_path::Lookup::Patch)?
         {
             return Ok(None);
         }
@@ -802,10 +803,14 @@ impl SearchPath {
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
-        if !patch_binary && binary.is_none_or(|i| i >= platform.system_count)
-            && self.sources.request(&mut self.entries, name, binary, false)?
-        {
-            return Ok(None);
+        if !patch_binary && binary.is_none_or(|i| i >= platform.system_count) {
+            let lookup = match platform.modules.get() {
+                Some(graph) if graph.patching_source => source_path::Lookup::PatchedModule(&graph.own_patches),
+                _ => source_path::Lookup::Ordinary,
+            };
+            if self.sources.request(&mut self.entries, name, binary, lookup)? {
+                return Ok(None);
+            }
         }
         let Some(i) = binary else { return Ok(None) };
         let entry = &mut self.entries[i];

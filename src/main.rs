@@ -854,7 +854,9 @@ fn compile_inputs(
                     if let Some(dir) = &mut header_dir {
                         dir.push(&selection.name);
                     }
-                    source_roots = Some(selection.roots.clone());
+                    let mut roots = module_options.patches_for(&selection.name);
+                    roots.extend(selection.roots.iter().cloned());
+                    source_roots = Some(roots);
                     Some(selection)
                 } else {
                     source_roots = Some(Vec::new());
@@ -975,7 +977,7 @@ fn compile_inputs(
         }
         hide_unnamed = !reads_unnamed;
         if module_options.patch_reader.is_none() {
-            source_roots.get_or_insert_with(Vec::new);
+            source_roots.get_or_insert_with(|| module_options.patches_for(reader));
         }
     }
     let opening = match opened {
@@ -1426,6 +1428,20 @@ fn compile_inputs(
                     let Some(text) = append(&path, load(&path, bytes)?, &mut malformed) else {
                         continue;
                     };
+                    // javac can read a patch archive, but a source entry
+                    // inside it cannot belong to a module source directory.
+                    if multi_module_layout && let Some((root, member)) = patches.iter().find_map(|root| {
+                        path.strip_prefix(root).ok().filter(|_| root.is_file()).map(|p| (root, p))
+                    }) {
+                        let key = "compiler.err.not.in.module.on.module.source.path";
+                        let file = format!("{}(/{})", root.display(), member.display());
+                        let message = messages::diag!(draw_diagnostics, key);
+                        let display = if draw_diagnostics { member } else { Path::new(&file) };
+                        let line = module::located(display, &text, 0, &message, draw_diagnostics);
+                        let status = module::Report::failure(line).print(&mut lint);
+                        print_counts!();
+                        return Ok(lint.expected.finish(status));
+                    }
                     // A forward reference to a sibling supplies types only.
                     // Its own compilation is responsible for its outputs.
                     if single_module && emit_implicit && libraries.system_modules()?.forward_source(&path) {
