@@ -2,7 +2,7 @@
 //! round.
 
 use super::bodies::Noise;
-use crate::classpath::{Classes, Libraries};
+use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::{Class, Result};
 use crate::{classfile, compile, console, module, output, parallel};
@@ -22,14 +22,13 @@ impl<'u> Outputs<'u, '_> {
     /// Writes the round's class files and the module descriptor.
     pub fn write(
         self,
+        session: &super::Session,
         units: &'u [Class],
         origins: &[usize],
-        emit_count: usize,
         classes: &'u Classes<'_>,
         descriptor: Option<&module::Checked<'_>>,
-        binary: &Libraries,
-        dest: &Path,
     ) -> Result<()> {
+        let super::Session { emit_count, binary, dest, .. } = *session;
         let Self {
             mut compiled,
             stream,
@@ -140,8 +139,10 @@ impl<'u> Outputs<'u, '_> {
         console::phase("write");
         drop(split);
         console::phase("wait");
-        // The process exits shortly. Releasing the encoded classes takes measurable time.
-        std::mem::forget(files);
+        // A standalone process can leave its encoded classes for the OS to reclaim.
+        if !session.in_batch() {
+            std::mem::forget(files);
+        }
         Ok(())
     }
 }

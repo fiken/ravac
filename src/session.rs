@@ -57,9 +57,7 @@ pub fn compile(
     let duplicate_names =
         declared.flags.len() != headers.declarations.iter().map(Vec::len).sum::<usize>();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
-    // Lives until `bind`. The process exits shortly afterward, and releasing it takes measurable
-    // time.
-    let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
+    let import_roots = syntax::ImportRoots::default();
     let class_count = headers.declarations.iter().map(Vec::len).sum();
     let preludes = headers.resolve(
         &mut libraries,
@@ -290,18 +288,20 @@ pub fn compile(
         crate::output::write_files(&files)?;
         return Ok(Outcome::Done(ExitCode::SUCCESS));
     }
-    finished.outputs.write(
-        &units, &origins, emit_count, &classes, descriptor, binary, dest,
-    )?;
-    // The process exits shortly. Releasing syntax trees and the class table takes measurable time.
-    std::mem::forget(finished.deferred_bodies);
-    std::mem::forget(finished.source_checks);
-    std::mem::forget(finished.warnings);
-    std::mem::forget(finished.plain_types);
-    std::mem::forget(classes);
-    std::mem::forget(units);
-    std::mem::forget(declared);
-    std::mem::forget(headers.declarations);
+    finished.outputs.write(session, &units, &origins, &classes, descriptor)?;
+    // Only a standalone invocation exits after writing. A module batch
+    // can keep compiling in this process, including previously built modules.
+    if !session.in_batch() {
+        std::mem::forget(import_roots);
+        std::mem::forget(finished.deferred_bodies);
+        std::mem::forget(finished.source_checks);
+        std::mem::forget(finished.warnings);
+        std::mem::forget(finished.plain_types);
+        std::mem::forget(classes);
+        std::mem::forget(units);
+        std::mem::forget(declared);
+        std::mem::forget(headers.declarations);
+    }
     Ok(Outcome::Done(ExitCode::SUCCESS))
 }
 
@@ -375,6 +375,10 @@ pub struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
+    fn in_batch(&self) -> bool {
+        self.generation_started.is_some()
+    }
+
     /// The class table with this round's lint settings.
     pub fn classes(&self, lint: &Lint) -> Classes<'a> {
         let Self {

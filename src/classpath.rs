@@ -2656,8 +2656,8 @@ impl<'a> Classes<'a> {
             }
         }
         for h in self.headers.values_mut() {
-            // Releasing all headers takes measurable time in large builds. Serial builds reuse the
-            // space for bodies.
+            // Releasing headers takes measurable time in large builds. Serial and batch
+            // builds reuse the space for bodies and subsequent modules.
             let class = h.class.take();
             if !self.free_headers {
                 std::mem::forget(class);

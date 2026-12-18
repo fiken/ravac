@@ -838,11 +838,13 @@ impl ParseState {
 /// The qualifier q determines the member type in q.new I() {}. Finds it by compiling the hosts of
 /// `unresolved` against a probe class table, for a restart that binds names in the class bodies.
 pub fn resolve_qualified_parents<'u>(
-    libraries: Classes<'u>,
+    mut libraries: Classes<'u>,
     units: &'u [Class],
     unresolved: &[&Class],
     qualified_parents: &mut HashMap<String, Option<syntax::Type>>,
 ) -> Result<Outcome> {
+    // The caller restarts with the resolved parents in the same process.
+    libraries.free_headers = true;
     let mut probe = libraries.bind(units)?;
     probe.qualified_parents = Some(Default::default());
     let mut hosts = HashSet::default();
