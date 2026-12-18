@@ -2291,6 +2291,26 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     pub(super) fn solve_callback_fork(&mut self, x: usize) -> Option<Vec<Type>> {
         let retry = self.clone();
+        // An intersection inferred from multiple results may inherit
+        // P<String> while X inherits P<Integer>. javac detects that
+        // conflict during incorporation and reopens the whole node.
+        // Test the shared generic supertypes, since an unrelated final
+        // class alone doesn't cause this retry.
+        if self.vars[0].lower.iter().filter(|t| proper(t)).nth(1).is_some()
+            && let Some(result @ Type::Intersection(_)) = self.candidate(0, &[None, None, None])
+            && let Some(input) = self.candidate(x, &[None, None, None])
+            && let Some(name) = input.declared_name()
+            && let Ok(class) = self.classes.get(name)
+            && types::members_closure(self.classes, class).iter().any(|parent| {
+                let Some(a) = self.supertype(&input, &parent.name) else { return false };
+                if a.direct_arguments().is_empty() || a.direct_wildcard().is_some() { return false; }
+                let Some(b) = self.supertype(&result, &parent.name) else { return false };
+                b.direct_wildcard().is_none()
+                    && types::reference_cast(self.classes, &a, &b) == Ok(false)
+            })
+        {
+            return self.retry_callback(retry, 0);
+        }
         if let Some(values) = self.solution() {
             // A receiver like Box<? extends List<?>> can leave Y
             // bounded by both CAP extends List<?> and List<CAP2>.

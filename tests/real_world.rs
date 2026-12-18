@@ -632,3 +632,43 @@ class Main {
         b"List\nObject\nSequenced\nObject\n"
     );
 }
+
+#[test]
+fn mapper_intersections_check_shared_generic_supertypes() {
+    assert_eq!(
+        compare_program(
+            "mapper-intersection-conflict",
+            r#"package demo;
+import java.util.*;
+import java.util.function.Function;
+class Main {
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <R> List<R> map(R seed, Function<String, R> f) {
+        return Collections.singletonList(f.apply(""));
+    }
+    static String pick(SequencedCollection<?> x) { return "sequenced"; }
+    static String pick(Object x) { return "object"; }
+    interface P<T> {}
+    interface Q<T> {}
+    interface A<T> extends P<T>, Q<T> {}
+    interface B<T> extends P<T>, Q<T> {}
+    static String tag(P<?> x) { return "P"; }
+    static String tag(Object x) { return "object"; }
+    public static void main(String[] args) {
+        boolean flag = args.length > 0;
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        LinkedList<String> alt = new LinkedList<>();
+        List<Integer> other = List.of(1);
+        System.out.println(pick(map(set, x -> flag ? low(other) : alt).get(0)));
+        A<String> a = null;
+        B<String> b = null;
+        P<Integer> p = null;
+        Optional<String> value = Optional.empty();
+        System.out.println(tag(map(a, x -> flag ? low(p) : b).get(0)));
+        System.out.println(tag(map(a, x -> flag ? low(value) : b).get(0)));
+    }
+}"#,
+        ),
+        b"object\nobject\nP\n"
+    );
+}
