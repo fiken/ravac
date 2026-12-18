@@ -1229,13 +1229,51 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    /// Since javac 24, Lower rewrites enclosing instance references in a constructor body
+    /// to its synthetic parameter before LambdaToMethod collects captures. Initializers are
+    /// lowered separately and still read the enclosing instance through the field.
+    fn constructor_outer_parameter(&self) -> Option<&'static str> {
+        if self.classes.compiler_level < 24
+            || self.before_super
+            || self.lexical_method.name != "<init>"
+            || self.initializing_field.is_some()
+            || self.in_initializer_block
+            || self.class.outer_instance().is_none()
+        {
+            return None;
+        }
+        let name = if self.method.name == "<init>" {
+            "<outer>"
+        } else {
+            "<capture:<outer>>"
+        };
+        self.slot(name).map(|_| name)
+    }
+
+    fn observe_lambda_receivers(
+        &self,
+        lambda: &Lambda,
+        target: &Type,
+        argument: bool,
+    ) -> Option<Vec<(usize, String)>> {
+        let owners = std::cell::RefCell::new(Vec::new());
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.lexical_method = self.lexical_method;
+        probe.lambda_receivers = ReceiverUses::Observe(&owners);
+        probe.lambda(lambda, target, argument).ok()?;
+        let mut uses = owners.into_inner();
+        uses.sort_by_key(|(site, _)| *site);
+        Some(uses)
+    }
+
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
-        if lambda.names.contains("this")
-            || self.classes.compiler_level < 24 && lambda.names.contains("<local class>")
+        if lambda.names.contains_key("this")
+            || self.classes.compiler_level < 24 && lambda.names.contains_key("<local class>")
         {
             return Ok(true);
         }
-        for name in &lambda.names {
+        for name in lambda.names.keys() {
             if let Some(class) = name.strip_prefix("<new>") {
                 let class = match self.classes.find(class)? {
                     Some(class) => Some(class),
@@ -1562,14 +1600,40 @@ impl<'a> Context<'a, '_> {
                 self.duplicate_local(name, *offset)?;
             }
         }
+        let parameter = self.constructor_outer_parameter();
+        let needs_receiver = (self.method.flags & STATIC == 0 || self.before_super || parameter.is_some())
+            && self.lambda_needs_receiver(lambda)?;
+        let needs_outer = self.before_super && needs_receiver;
+        let observed = if needs_receiver
+            && (needs_outer || parameter.is_some())
+            && !self.probing_types
+            && matches!(self.lambda_receivers, ReceiverUses::None)
+        {
+            self.observe_lambda_receivers(lambda, target, argument)
+        } else {
+            None
+        };
+        let receiver_uses = observed
+            .as_deref()
+            .filter(|_| needs_outer)
+            .map(ReceiverUses::Lower)
+            .unwrap_or(self.lambda_receivers);
+        let ctor_outer = parameter.zip(observed.as_ref()).and_then(|(source, uses)| {
+            let (site, _) = uses.iter().find(|(_, owner)| *owner != self.class.name)?;
+            Some((*site, source))
+        });
         let is_static = self.before_super
             || self.method.flags & STATIC != 0
-            || !self.lambda_needs_receiver(lambda)?;
+            || !needs_receiver
+            || ctor_outer.is_some()
+                && observed
+                    .as_ref()
+                    .is_some_and(|uses| !uses.iter().any(|(_, owner)| *owner == self.class.name));
         let mut captures = vec![];
         let mut method_params = vec![];
         let mut constants = vec![];
         if !is_static {
-            captures.push(self.load_this()?);
+            captures.push(self.load_this_slot()?);
         }
         // Captures in javac order, by first body occurrence and at `new` for local class captures.
         let mut used: Vec<String> = vec![];
@@ -1595,7 +1659,17 @@ impl<'a> Context<'a, '_> {
             shared.insert(name.to_owned(), variable.to_owned());
             Ok(variable.to_owned())
         };
-        for name in &lambda.names {
+        // Merge the enclosing instance into ordinary captures at its first resolved
+        // use. The first spelling of "this" can refer to a different receiver.
+        let mut pending_outer = ctor_outer;
+        for (name, offset) in &lambda.names {
+            if let Some((site, source)) = pending_outer
+                && site <= *offset
+            {
+                created.insert(source.to_owned());
+                used.push(source.to_owned());
+                pending_outer = None;
+            }
             let mut captures: Vec<&Capture> = vec![];
             if let Some(binary) = name.strip_prefix("<new>") {
                 if let Some(class) = self.classes.find(binary)?
@@ -1630,6 +1704,10 @@ impl<'a> Context<'a, '_> {
                 created.insert(name.clone());
                 used.push(name);
             }
+        }
+        if let Some((_, source)) = pending_outer {
+            created.insert(source.to_owned());
+            used.push(source.to_owned());
         }
         let mut seen = HashSet::default();
         let mut field_captures = HashMap::default();
@@ -1691,34 +1769,14 @@ impl<'a> Context<'a, '_> {
                 }
             }
             captures.push(ty.clone());
+            let name = if name == "<outer>" {
+                "<capture:<outer>>".into()
+            } else {
+                name
+            };
             method_params.push((name, ty));
         }
         let captured_locals = method_params.len();
-        let needs_outer = self.before_super && self.lambda_needs_receiver(lambda)?;
-        let observed = if needs_outer
-            && !self.probing_types
-            && matches!(self.lambda_receivers, ReceiverUses::None)
-        {
-            let owners = std::cell::RefCell::new(Vec::new());
-            let analyzed = {
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                probe.lexical_method = self.lexical_method;
-                probe.lambda_receivers = ReceiverUses::Observe(&owners);
-                probe.lambda(lambda, target, argument).is_ok()
-            };
-            analyzed.then(|| {
-                let mut uses = owners.into_inner();
-                uses.sort_by_key(|(site, _)| *site);
-                uses
-            })
-        } else {
-            None
-        };
-        let receiver_uses = observed
-            .as_deref()
-            .map(ReceiverUses::Lower)
-            .unwrap_or(self.lambda_receivers);
         if needs_outer {
             let uses = match receiver_uses {
                 ReceiverUses::Lower(uses) => {
@@ -1792,6 +1850,9 @@ impl<'a> Context<'a, '_> {
             .collect();
         let key = std::ptr::from_ref(lambda) as usize;
         let sam_owner = functional.descriptor.owner;
+        let outer_name = ctor_outer
+            .map(|_| self.classes.outer_field(self.class))
+            .transpose()?;
         let mut serial = functional.serializable().then(|| {
             // javac 25's LambdaToMethod runs after Lower, which reads such a local from `val$x`.
             let captured: Vec<_> = method.params[..captured_locals]
@@ -1799,6 +1860,11 @@ impl<'a> Context<'a, '_> {
                 .map(|(name, ty)| match field_captures.get(name) {
                     Some(capture) if self.classes.compiler_level >= 24 => {
                         (capture.field.name.clone(), ty.clone())
+                    }
+                    _ if name == "<capture:<outer>>"
+                        && let Some(field) = &outer_name =>
+                    {
+                        (field.clone(), ty.clone())
                     }
                     _ => (local_classes::variable_name(name).to_owned(), ty.clone()),
                 })
@@ -5149,7 +5215,17 @@ impl<'a> Context<'a, '_> {
         let mut captures = vec![];
         // Like javac's lambda for `Inner::new`, an instance method obtains its own enclosing
         // instance.
+        let lowered_constructor = name == "<init>"
+            && self.lambda_site.is_some()
+            && (self.constructor_outer_parameter().is_some()
+                || (!self.before_super
+                    && matches!(self.lambda_receivers, ReceiverUses::Observe(_))))
+            && receiver.outer_instance().is_some()
+            && self
+                .enclosing_instance(receiver)?
+                .is_some_and(|scope| scope.name != self.class.name);
         let outer_from_this = name == "<init>"
+            && !lowered_constructor
             && (receiver.outer_instance().is_some() || self.captures_via_this(receiver)?)
             && !self.before_super
             && self.method.flags & STATIC == 0;

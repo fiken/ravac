@@ -429,7 +429,9 @@ impl<'a> Parser<'a> {
         } else {
             // javac 22 and earlier make lambdas declaring a local class instance lambdas.
             for names in &mut self.lambda_names[self.class_lambdas..] {
-                names.insert("<local class>".into());
+                names
+                    .entry("<local class>".into())
+                    .or_insert(self.words[self.pos.saturating_sub(1)].0);
             }
         }
         let enclosing_member = self.enclosing_member();

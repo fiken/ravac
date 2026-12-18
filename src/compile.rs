@@ -2370,7 +2370,27 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
+    // A nested lambda may temporarily use an instance method while probing. Only
+    // receiver reads from its body count, not the load creating that lambda.
+    fn observe_constructor_receiver(&self, owner: &Class, site: Option<usize>) -> bool {
+        if self.probing_types
+            && !self.before_super
+            && self.lambda_site.is_some()
+            && let references::ReceiverUses::Observe(receivers) = self.lambda_receivers
+        {
+            let offset = site.or(self.attribution_site).unwrap_or_default();
+            receivers.borrow_mut().push((offset, owner.name.clone()));
+            return true;
+        }
+        false
+    }
+
     fn load_this(&mut self) -> Result<Type> {
+        self.observe_constructor_receiver(self.class, None);
+        self.load_this_slot()
+    }
+
+    fn load_this_slot(&mut self) -> Result<Type> {
         if self.before_super {
             return Err("cannot use this before calling the superclass constructor".into());
         }

@@ -549,13 +549,17 @@ impl<'a> Parser<'a> {
             self.variable_use("this");
         }
         for names in &mut self.lambda_names {
-            names.insert(format!("<new>{name}"));
+            names
+                .entry(format!("<new>{name}"))
+                .or_insert(self.words[self.pos.saturating_sub(1)].0);
         }
     }
     pub(super) fn variable_use(&mut self, name: &str) {
         self.note_initializer_name(name);
         for names in &mut self.lambda_names {
-            names.insert(name.into());
+            names
+                .entry(name.into())
+                .or_insert(self.words[self.pos.saturating_sub(1)].0);
         }
     }
     fn shift_operator(&self) -> Option<(&'static str, usize)> {
@@ -1222,7 +1226,9 @@ impl<'a> Parser<'a> {
             if self.peek() == "(" {
                 *offset = self.words[self.pos].0;
                 for names in &mut self.lambda_names {
-                    names.insert(format!("<call>{name}"));
+                    names
+                        .entry(format!("<call>{name}"))
+                        .or_insert(self.words[self.pos.saturating_sub(1)].0);
                 }
                 let selector = self.words[self.pos - 1].0;
                 let args = self.args(*offset);
@@ -1424,7 +1430,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 for names in &mut self.lambda_names {
-                    names.insert(format!("<qnew>{member}"));
+                    names
+                        .entry(format!("<qnew>{member}"))
+                        .or_insert(self.words[self.pos.saturating_sub(1)].0);
                 }
                 let (mut args, first_argument) = self.arguments_with_site(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);

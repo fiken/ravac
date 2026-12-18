@@ -1258,6 +1258,10 @@ impl<'a> Context<'a, '_> {
         site: Option<usize>,
     ) -> Result<bool> {
         let mut scope = self.class;
+        if self.observe_constructor_receiver(owner, site) {
+            self.code.op(0x01, 1);
+            return Ok(true);
+        }
         let captured =
             self.before_super && scope.name != owner.name && self.method.flags & STATIC != 0;
         let probing = captured && self.probing_types;
@@ -1280,7 +1284,6 @@ impl<'a> Context<'a, '_> {
             self.code.local(0x19, slot, 1)?;
             scope = self.classes.get(outer)?;
         } else if scope.name != owner.name
-            && self.before_super
             && let Some((slot, ty)) = self.slot("<capture:<outer>>")
         {
             self.code.load(slot, &ty)?;

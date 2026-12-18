@@ -352,3 +352,60 @@ class Main {
         assert_eq!(success(&mut run(reader)).stdout, b"ok\nok\n");
     }
 }
+
+#[test]
+fn inner_constructor_lambdas_capture_the_enclosing_parameter_in_javac_order() {
+    compare_program(
+        "lambda-constructor-outer",
+        r#"package demo;
+import java.io.*;
+import java.util.function.Supplier;
+
+public class Main implements Serializable {
+    interface S extends Supplier<String>, Serializable {}
+    final String text;
+    Main(String value) { text = value; }
+
+    class Peer { String read() { return text; } }
+    class Inner {
+        String mine = "mine";
+        S field = () -> text;
+        S simple, nested, mixed, reference;
+        Inner(String n) {
+            simple = () -> text;
+            nested = () -> n + ((S) (() -> Main.this.text)).get();
+            mixed = () -> this.mine + n + text;
+            reference = () -> ((Supplier<Peer>) Peer::new).get().read();
+        }
+    }
+
+    static void check(S fn) throws Exception {
+        var method = fn.getClass().getDeclaredMethod("writeReplace");
+        method.setAccessible(true);
+        var lambda = (java.lang.invoke.SerializedLambda) method.invoke(fn);
+        System.out.println(lambda.getImplMethodName() + lambda.getImplMethodSignature());
+        System.out.println(fn.get());
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new ObjectOutputStream(bytes)) {
+            out.writeObject(fn);
+        } catch (NotSerializableException e) {
+            System.out.println(e.getMessage());
+            return;
+        }
+        try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            System.out.println(((S) in.readObject()).get());
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Inner inner = new Main("outer").new Inner("n");
+        check(inner.simple);
+        check(inner.nested);
+        check(inner.mixed);
+        check(inner.reference);
+        check(inner.field);
+    }
+}
+"#,
+    );
+}

@@ -219,7 +219,7 @@ pub(super) struct Parser<'a> {
     pub(super) initializer_depth: usize,
     pub(super) annotation_literal_errors: Option<Vec<usize>>,
     pub(super) type_variables: HashMap<String, TypeVariable>,
-    pub(super) lambda_names: Vec<indexmap::IndexSet<String>>,
+    pub(super) lambda_names: Vec<indexmap::IndexMap<String, usize>>,
     pub(super) local_initializers: Vec<(String, bool)>,
     pub(super) catch_writes: Vec<(String, bool)>,
     pub(super) lookup: &'a Lookup<'a>,
