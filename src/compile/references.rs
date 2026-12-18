@@ -1440,6 +1440,15 @@ impl<'a> Context<'a, '_> {
         if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
             for param in &params {
                 let Type::Intersection(bounds) = param else { continue; };
+                // A generic parent can still constrain the returned parameter.
+                // Its provisional intersection with another implicit input
+                // is not a declared upper bound on that input.
+                if self.generic_parent && param == &result
+                    && params.iter().any(|other| matches!(other, Type::Variable(name, _)
+                        if name.starts_with(crate::syntax::FRESH_VARIABLE)) && bounds.contains(other))
+                {
+                    continue;
+                }
                 let raw = self.diagnostics.is_some();
                 let problem = if bounds.len() > 1 && matches!(bounds.first(), Some(Type::Variable(name, _))
                     if !name.starts_with(crate::syntax::FRESH_VARIABLE))

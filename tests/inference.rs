@@ -15939,3 +15939,79 @@ class Main {
         b"object\nobject\nobject\nstring\n"
     );
 }
+
+#[test]
+fn recursive_callback_bounds_allow_a_forward_reference_to_the_input() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <U extends T, T, V extends U> V first(T t, BiFunction<U,V,V> f) { return null; }
+    static <U extends T, V extends U, T> V last(T t, BiFunction<V,U,V> f) { return null; }
+    static <T, V extends U, U extends T> V reversed(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(pick(first(value(), (x,y) -> y)));
+        System.out.println(pick(last(value(), (x,y) -> x)));
+        System.out.println(pick(reversed(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-callback-forward-bound", source),
+        b"object\nobject\nsequence\n"
+    );
+}
+
+#[test]
+fn recursive_callback_results_preserve_generic_interface_overloads() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<? super X>> X value() { return null; }
+    static <X, Y extends X> Y low(X x) { return null; }
+    static <T, U extends T, V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static <U extends T, T, V extends U> V forward(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static <A extends Comparable<?>> String pick(A x) { return "generic"; }
+    static String choose(Object x) { return "object"; }
+    static <A extends Number & java.io.Serializable> String choose(A x) { return "number"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> low(x))));
+        System.out.println(pick(forward(value(), (x,y) -> y)));
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(choose(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-callback-interface-bound", source),
+        b"generic\ngeneric\ngeneric\nobject\n"
+    );
+}
+
+#[test]
+fn recursive_input_intersection_depends_on_the_outer_formal() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends java.util.List<X>> X value() { return null; }
+    static <T, U extends T, V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object o) { return "object"; }
+    static <A extends CharSequence> String pick(A x) { return "generic"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(value(), (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(compare_program("recursive-input-intersection", source), b"generic\n");
+
+    let fixed = source
+        .replace("static String pick(Object o) { return \"object\"; }", "")
+        .replace("<A extends CharSequence> String pick(A x)", "<A> String pick(CharSequence x)");
+    let workspace = Workspace::new("fixed-recursive-input-intersection");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, fixed).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}

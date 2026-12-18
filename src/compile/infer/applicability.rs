@@ -350,6 +350,20 @@ impl Solver<'_, '_, '_> {
             })
     }
 
+    // An interface bound on the overload's own type parameter still
+    // permits an intersection with the recursive input. A class bound
+    // must be checked before selecting the more specific overload.
+    fn callback_site(&self, own: usize, formal: &Type) -> ChainSite<'static> {
+        if let Some(i) = ivar(formal).filter(|&i| i < own)
+            && let Some(name) = self.vars[i].upper.first().and_then(Type::declared_name)
+            && self.classes.get(name).is_ok_and(|c| c.flags & INTERFACE != 0)
+        {
+            ChainSite::InterfaceVariable
+        } else {
+            ChainSite::Ordinary
+        }
+    }
+
     // A lifted recursive argument X can constrain V <: U <: T even
     // without a lambda. A concrete lower bound on X or T already guides
     // resolution. If javac resolves V before U, an interface target can
@@ -2503,6 +2517,7 @@ pub(in crate::compile) fn plain_interface_target(ctx: &Context<'_, '_>, name: &s
 
 enum ChainSite<'a> {
     Ordinary,
+    InterfaceVariable,
     Unbounded { array: bool },
     Identity,
     // None denotes the implicit Object target during argument typing.
@@ -3005,6 +3020,8 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     // For V <: U <: T, an implicit (U, V) -> V callback contributes
     // no bounds during applicability. Check the recursive input against
     // the candidate's upper bound before attributing the lambda.
+    // javac does this when U precedes V in the declaration, even if
+    // U refers forward to T. Declaring V first can change the overload.
     if matches!(mode, ChainSite::Ordinary | ChainSite::Argument(_))
         && solver.vars.len() == 3 && lambda.params.len() == 2 && lambda.explicit_types.is_empty()
         && let [Expr::Call(_, _, a, None, _), _] = args.as_slice()
@@ -3014,7 +3031,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let Some(t) = solver.declared_parent(mid)
         && ivar(first) == Some(t)
         && let Ok((_, inputs, output)) = ctx.functional_signature(callback)
-        && t < mid && mid < r
+        && mid < r
         && output == sig.result && inputs.len() == 2
         && inputs.iter().any(|p| ivar(p) == Some(mid))
         && let Some(i) = inputs.iter().position(|p| p == &output)
@@ -3687,7 +3704,7 @@ pub(super) fn arguments_applicable<'e>(
             Expr::Call(_, _, a, None, _) if matches!(a.last(), Some(Expr::Lambda(_))) =>
                 solver.dependent_chain(nested_result) && match resolution {
                     Resolution::FixedBranch(_) => chain_argument(ctx, arg, ChainSite::Argument(&params[0])),
-                    _ => chain_argument(ctx, arg, ChainSite::Ordinary)
+                    _ => chain_argument(ctx, arg, solver.callback_site(own, &params[0]))
                         || matches!(resolution, Resolution::FreeResult)
                             && chain_argument(ctx, arg, ChainSite::FreeResult)
                         || matches!(resolution, Resolution::ArrayIdentity)

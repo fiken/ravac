@@ -3082,7 +3082,8 @@ impl<'a> Context<'a, '_> {
         let saved = self.deferred_read.take();
         let input = self.callback_input_site;
         let enclosing = self.generic_parent;
-        self.generic_parent = self.generic_arguments;
+        let parent_generic = self.generic_arguments;
+        self.generic_parent = parent_generic && !self.fixed_generic_argument;
         self.generic_arguments = matches!(methods, [method] if method.generic());
         if self.pool.emitting
             && let [Expr::Call(_, _, inner, None, Some(site)), .., Expr::Lambda(_)] = args
@@ -3092,7 +3093,7 @@ impl<'a> Context<'a, '_> {
         }
         let result =
             self.argument_code_inner(owner, receiver, methods, args, context, offset, check);
-        self.generic_arguments = self.generic_parent;
+        self.generic_arguments = parent_generic;
         self.generic_parent = enclosing;
         self.callback_input_site = input;
         self.deferred_read = saved;
