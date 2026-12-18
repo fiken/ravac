@@ -388,7 +388,13 @@ impl Inheritance<'_> {
                 if (first.method.flags | second.method.flags) & STATIC != 0 {
                     continue;
                 }
-                let check_return = concrete.is_none() && !trivial_result(first, second);
+                // An inherited concrete method can still be an overload:
+                // only the interface signature may be a subsignature.
+                let check_return = !trivial_result(first, second)
+                    && concrete.is_none_or(|(m, p)| {
+                        m.signature(classes, receiver).zip(p.signature(classes, receiver))
+                            .is_some_and(|(a, b)| !a.subsignature(b))
+                    });
                 let same_owner = first.owner.name == second.owner.name;
                 let check_clash = check_erasure
                     && !same_owner
@@ -418,8 +424,6 @@ impl Inheritance<'_> {
                     {
                         continue;
                     }
-                } else if self.shares_branch(first.owner, second.owner) {
-                    continue;
                 }
                 if !erased
                     && (types::return_substitutable(classes, &a.result, &b.result).unwrap_or(false)
@@ -427,6 +431,21 @@ impl Inheritance<'_> {
                             .unwrap_or(false))
                 {
                     continue;
+                }
+                if !same_owner && self.shares_branch(first.owner, second.owner) {
+                    // A specialized parent can make inherited parameter lists
+                    // coincide. Preserve valid overrides in the declaring type.
+                    let overrides = |m: &Member<'_>, n: &Member<'_>| {
+                        classes.is_subtype(&m.owner.name, &n.owner.name).unwrap_or(false)
+                            && types::instance_type(classes, m.owner).is_ok_and(|site| {
+                                super::adapted_return(classes, &site, m.owner, m.method, n.owner, n.method)
+                            })
+                    };
+                    if erased || self.compound || a.params.is_empty()
+                        || overrides(first, second) || overrides(second, first)
+                    {
+                        continue;
+                    }
                 }
                 if group
                     .iter()
@@ -505,6 +524,12 @@ impl Inheritance<'_> {
                 };
                 if !(l.subsignature(r) || r.subsignature(l))
                     || same_source && a.erased_matches(b)
+                    // javac prunes override-equivalent methods by owner,
+                    // even when only the inherited signature is a
+                    // subsignature of the redeclaration.
+                    || a.owner.name != b.owner.name
+                        && (classes.is_subtype(&a.owner.name, &b.owner.name).unwrap_or(false)
+                            || classes.is_subtype(&b.owner.name, &a.owner.name).unwrap_or(false))
                     || self.shadowed(b, group, false)
                 {
                     continue;

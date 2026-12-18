@@ -1413,9 +1413,14 @@ fn interface_candidate(
         if !minimal {
             continue;
         }
+        // A default must override the abstract method in its own
+        // interface. Matching only after specialization at the concrete
+        // class does not supply an implementation.
         return Ok(!std::ptr::eq(m, required)
             && classes.is_subtype(&c.name, &owner.name)?
-            && clashes::adapted_return(classes, &receiver, c, m, owner, required));
+            && clashes::adapted_return(
+                classes, &types::instance_type(classes, c)?, c, m, owner, required,
+            ));
     }
     Ok(false)
 }
@@ -1627,6 +1632,19 @@ pub(super) fn overrides<'a>(
                 .zip(&method.params)
                 .all(|(a, (_, b))| a.descriptor() == b.descriptor())
                 && (prior.binary_signature.is_none() || !adapted())
+            {
+                continue;
+            }
+            // X extends CharSequence has the same descriptor as
+            // CharSequence. A method taking X need not implement one
+            // taking CharSequence, even if their return types agree.
+            if !invalid
+                && params.iter().zip(&method.params).any(|(a, (_, b))| {
+                    a != b && (a.contains_variable(&|_| true) || b.contains_variable(&|_| true))
+                })
+                && let Some(a) = types::shared_signature(classes, class, method, &receiver)
+                && let Some(b) = types::shared_signature(classes, owner, prior, &receiver)
+                && !a.subsignature(&b)
             {
                 continue;
             }

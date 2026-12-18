@@ -289,3 +289,65 @@ class Parent implements B { public List f() { return null; } }"#).unwrap();
     );
     assert!(errors.contains("compiler.err.warnings.and.werror"));
 }
+
+#[test]
+fn a_specialized_default_does_not_implement_a_wider_parameter_at_its_declaration() {
+    let source = r#"package demo;
+interface I<T> { T convert(T value); }
+interface Base<X extends CharSequence> extends I<CharSequence> {
+    default X convert(X value) { return value; }
+}
+class Child implements Base<CharSequence> {
+    public CharSequence convert(CharSequence value) { return "child"; }
+}
+class Main {
+    public static void main(String[] args) {
+        I<CharSequence> i = new Child();
+        System.out.println(i.convert("test"));
+        for (var m : Base.class.getDeclaredMethods()) {
+            if (m.isBridge()) throw new AssertionError(m);
+        }
+    }
+}"#;
+    assert_eq!(compare_program("specialized-default", source), b"child\n");
+    let missing = source.replace(
+        "public CharSequence convert(CharSequence value) { return \"child\"; }",
+        "",
+    );
+    let errors = compare_diagnostics("specialized-default-missing", &[("Main.java", &missing)], &[]);
+    assert!(errors.contains("compiler.err.does.not.override.abstract"));
+}
+
+#[test]
+fn specialization_can_expose_incompatible_returns_in_a_single_parent() {
+    let source = r#"interface I<T> { Number get(T v); }
+interface Base<X extends Number> extends I<Number> {
+    default String get(X x) { return null; }
+}
+abstract class Child implements Base<Number> {}"#;
+    let errors = compare_diagnostics("specialized-returns", &[("Child.java", source)], &[]);
+    assert!(errors.contains("compiler.misc.incompatible.diff.ret"));
+}
+
+#[test]
+fn inherited_overloads_do_not_erase_conflicting_returns() {
+    let generic = r#"interface I<T> { String get(T v); }
+interface B<X extends Number> extends I<X> {
+    default <Z> Z get(Number v) { return null; }
+}
+abstract class D implements B<Number> {}"#;
+    let concrete = r#"import java.util.List;
+interface I<T> { List<T> get(T[] v); }
+abstract class B<X extends Number> implements I<Number> {
+    public List<X> get(X[] v) { return null; }
+}
+abstract class C<Y extends Number> extends B<Y> {}"#;
+    for (name, source) in [("generic", generic), ("concrete", concrete)] {
+        let errors = compare_diagnostics(
+            &format!("inherited-overload-{name}"),
+            &[("Test.java", source)],
+            &[],
+        );
+        assert!(errors.contains("compiler.misc.incompatible.diff.ret"));
+    }
+}

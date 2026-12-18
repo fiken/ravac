@@ -308,8 +308,8 @@ impl<'a> Finder<'a, '_> {
                     let compatible = types::same_type(&a.result, &b.result)
                         || a.result.reference()
                             && b.result.reference()
-                            && (returns::can_return(classes, &a, &b)
-                                || returns::can_return(classes, &b, &a))
+                            && (types::return_substitutable(classes, &a.result, &b.result).unwrap_or(false)
+                                || types::return_substitutable(classes, &b.result, &a.result).unwrap_or(false))
                         || self.common_overrider(s1, s2, false);
                     if !compatible {
                         return Some(Incompatibility::Return);
