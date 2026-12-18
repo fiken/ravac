@@ -1078,7 +1078,24 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.pick_stuck_node(&stuck, &outputs)
             });
             if !stuck[pick].is_empty() {
-                self.resolve_some(&stuck[pick], false)?;
+                let inputs = stuck[pick].as_slice();
+                // In a callback V -> U, resolve the parent first when T
+                // has no proper lower bound. Otherwise the target for V
+                // can needlessly constrain the callback result.
+                if nodes.len() == 1 && let [v] = *inputs
+                    && let Some((_, output)) = &signatures[pick]
+                    && let Some(u) = self.declared_parent(v)
+                    && ivar(output) == Some(u)
+                    && let Some(t) = self.declared_parent(u)
+                    && self.vars[v].lower.is_empty()
+                    && self.vars[v].has_upper_target()
+                    && self.vars[u].lower.iter().all(|ty| ivar(ty) == Some(v))
+                    && self.vars.get(t)?.lower.iter().all(|ty| ivar(ty).is_some())
+                {
+                    self.resolve_some(&[u, v], false)?;
+                } else {
+                    self.resolve_some(inputs, false)?;
+                }
             }
             signatures.remove(pick);
             let node = nodes.remove(pick);

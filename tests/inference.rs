@@ -7745,6 +7745,35 @@ class Main {
 }
 
 #[test]
+fn lifted_input_keeps_the_callback_result_open_for_a_single_child_input() {
+    let output = compare_program(
+        "single-child-lambda-input",
+        r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <X,Y extends X> Y low(X x) { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, Function<V,U> f) {
+        System.out.println(f.apply(null));
+        return null;
+    }
+    static <T,U extends T,V extends U> V both(T t, Function<V,U> f, Function<T,U> g) {
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length != 0;
+        System.out.println(pick(call(low(1), x -> flag ? x : id(1))));
+        System.out.println(pick(call(id(1), x -> flag ? x : id(1))));
+        System.out.println(pick(both(low(new Object()), x -> x, z -> z)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"1\nstring\n1\nobject\nstring\n");
+}
+
+#[test]
 fn parent_input_is_not_narrowed_to_the_child_return_type() {
     let source = r#"import java.util.function.BiFunction;
 class Bad {
