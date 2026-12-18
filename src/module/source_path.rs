@@ -501,7 +501,7 @@ pub fn publish(root: &Path, output: &Path, omitted: &HashSet<PathBuf>) -> Result
 }
 
 impl Selection {
-    // Signatures without code attributes live under classes/ for lookup.
+    // Signatures without code attributes live under signatures/ for lookup.
     // Never publish those files, even if body attribution fails partway.
     pub fn output(&self, root: &Path) -> PathBuf {
         root.join(if self.implicit { "implicit" } else { "classes" }).join(&self.name)

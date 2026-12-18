@@ -3406,3 +3406,30 @@ fn patched_siblings_supply_the_class_selected_in_their_own_build() {
         }
     }
 }
+
+#[test]
+fn a_later_client_can_request_another_type_from_an_already_compiled_module() {
+    let w = Workspace::new("reopen-explicit-module");
+    let root = &w.0;
+    write(root, "src/m/module-info.java", "module m { exports p; }");
+    write(root, "src/n/module-info.java", "module n { requires m; }");
+    write(root, "src/m/p/First.java",
+        "package p; public class First { public static int value() { return 2; } }");
+    write(root, "src/m/p/Later.java",
+        "package p; public class Later { public static final int X = 40; }");
+    write(root, "src/n/q/Main.java",
+        "package q; public class Main { public static void main(String[] a) { System.out.print(p.First.value() + p.Later.X); } }");
+    for compiler in [|| jdk("javac"), ravac] {
+        for (mode, emit) in [("-implicit:none", false), ("-implicit:class", true)] {
+            let mut command = compiler();
+            success(command.current_dir(root).env("RAVAC_JOBS", "4").env("RAVAC_DEFER", "1").args([
+                "--module-source-path", "src", "-d", "out", mode,
+                "src/m/module-info.java", "src/m/p/First.java", "src/n/module-info.java", "src/n/q/Main.java",
+            ]));
+            assert_eq!(root.join("out/m/p/Later.class").is_file(), emit);
+            let run = success(jdk("java").current_dir(root).args(["-Xverify:all", "-p", "out", "-m", "n/q.Main"]));
+            assert_eq!(run.stdout, b"42", "{command:?}");
+            fs::remove_dir_all(root.join("out")).unwrap();
+        }
+    }
+}

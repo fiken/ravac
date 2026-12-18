@@ -732,7 +732,7 @@ impl SearchPath {
                 for i in platform.system_count..self.binary_count {
                     let entry = &mut self.entries[i];
                     if entry.path == *path && entry.contains_class(class_file, jmod_file)? {
-                        return Ok((Some(i), patch.staged.as_ref() == Some(path)));
+                        return Ok((Some(i), patch.staged.contains(path)));
                     }
                 }
             }
@@ -1146,9 +1146,7 @@ impl Libraries {
                 if !modules.resolved(name) || !seen.insert(name) {
                     continue;
                 }
-                if let Some(path) = staged.as_ref().map(|root| root.join(name))
-                    && path.is_dir()
-                {
+                for path in staged.iter().map(|root| root.join(name)).filter(|path| path.is_dir()) {
                     let mut stage = Entry::of(path, true, versions.target);
                     stage.module_path_name = Some(name.clone());
                     entries.push(stage);

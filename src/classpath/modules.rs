@@ -19,7 +19,7 @@ pub(crate) struct ModuleOptions {
     pub module_source_path: Option<crate::module::source_path::ModuleSourcePath>,
     pub(super) siblings: Vec<Descriptor>,
     pub(super) forward_modules: HashSet<String>,
-    pub staged: Option<std::path::PathBuf>,
+    pub staged: Vec<std::path::PathBuf>,
     pub module_output: Option<std::path::PathBuf>,
     pub module_path: Vec<std::path::PathBuf>,
     pub upgrade_path: Vec<std::path::PathBuf>,
@@ -303,7 +303,7 @@ pub enum ModuleImport {
 pub(super) struct ModulePatch {
     pub roots: Vec<std::path::PathBuf>,
     pub packages: HashSet<String>,
-    pub staged: Option<std::path::PathBuf>,
+    pub staged: Vec<std::path::PathBuf>,
     pub output: Option<std::path::PathBuf>,
 }
 
@@ -701,7 +701,7 @@ impl SystemModules {
             Some(ModulePatch {
                 roots: std::env::split_paths(paths).collect(),
                 packages,
-                staged: options.staged.as_ref().filter(|_| sibling).map(|root| root.join(module)),
+                staged: options.staged.iter().filter(|_| sibling).map(|root| root.join(module)).collect(),
                 output: options.module_output.as_ref().filter(|_| sibling).map(|root| root.join(module)),
             })
         }).collect();

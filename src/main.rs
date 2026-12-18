@@ -259,7 +259,10 @@ fn compile_inputs(
         requested = Some(batch.requested);
         staged = Some(batch.output);
         generation_started = Some(batch.generation_started);
-        module_options.staged = Some(batch.output.join("classes"));
+        // A later module may request another type from a module whose
+        // explicit classes are ready. Keep signature-only files out of
+        // the directories used for publishing, even under -implicit:none.
+        module_options.staged = vec![batch.output.join("classes"), batch.output.join("signatures")];
         if header_dir.is_some() {
             header_dir = Some(batch.output.join("headers"));
         }
@@ -736,7 +739,7 @@ fn compile_inputs(
         }
         match selected {
             Ok(mut jobs) if jobs.len() > 1 => {
-                for job in jobs.iter_mut().filter(|job| job.implicit) {
+                for job in &mut jobs {
                     job.roots.extend(module_options.patches_for(&job.name));
                 }
                 if header_dir.is_none() {
@@ -746,7 +749,7 @@ fn compile_inputs(
                 let published = |item: &module::source_path::Selection| item.output(&output.0);
                 let mut failure = None;
                 let mut messages = module::source_path::BatchDiagnostics::default();
-                let capture = header_dir.is_some() || emit_implicit && jobs.iter().any(|job| job.implicit);
+                let capture = header_dir.is_some() || emit_implicit;
                 let mut queue = module::source_path::Queue::new(&jobs, emit_implicit);
                 let mut descriptors_only = false;
                 while let Some((index, signatures_only)) = queue.next(&jobs) {
@@ -761,7 +764,7 @@ fn compile_inputs(
                     }
                     // A newly discovered type can reopen a module already
                     // generated. Keep only its final headers and diagnostics.
-                    if item.implicit && !signatures_only {
+                    if queue.generating_implicit && !signatures_only {
                         headers.discard_module(&published(item));
                     }
                     let requests = std::cell::RefCell::new(Vec::new());
@@ -804,7 +807,14 @@ fn compile_inputs(
                             lint.print_counts();
                             return Ok(status);
                         }
-                        failure = Some(failure.map_or(item.first_class, |f: usize| f.min(item.first_class)));
+                        // A reopened explicit module already completed its
+                        // original inputs before the new source was found.
+                        let first = if queue.generating_implicit && !item.implicit {
+                            usize::MAX
+                        } else {
+                            item.first_class
+                        };
+                        failure = Some(failure.map_or(first, |f: usize| f.min(first)));
                     }
                 }
                 let mut omitted = crate::hash::HashSet::default();
@@ -855,6 +865,11 @@ fn compile_inputs(
                             module_options.add_sibling(unit, later);
                         } else if !job.implicit {
                             module_options.roots.push(job.name.clone());
+                        }
+                        // Earlier modules may have more sources than their
+                        // explicit inputs or previously requested types.
+                        if !later && !job.implicit {
+                            module_options.add_implicit(&job.name);
                         }
                     }
                     module_options.module_output = Some(dest.clone());
@@ -1265,7 +1280,7 @@ fn compile_inputs(
     }
     if let (Some(output), Some(selection)) = (staged, &selection) {
         dest = if signatures_only {
-            output.join("classes").join(&selection.name)
+            output.join("signatures").join(&selection.name)
         } else {
             jobs.iter().find(|j| j.name == selection.name).unwrap().output(output)
         };
@@ -1294,7 +1309,7 @@ fn compile_inputs(
     let mut source_names = crate::hash::HashSet::default();
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
-    let mut defer_allowed = header_names.is_none()
+    let mut defer_allowed = !signatures_only && header_names.is_none()
         && (header_dir.is_none() || cfg!(unix) && !full_headers);
     loop {
         lint.preview = Default::default();
@@ -1376,9 +1391,9 @@ fn compile_inputs(
         if let Some(requests) = requested && !pending.is_empty() {
             let mut more = requests.borrow_mut();
             for (path, _) in &pending {
-                if let Some(owner) = jobs.iter().position(|job| job.implicit
-                    && job.roots.iter().any(|root| path.starts_with(root))
-                    && !job.inputs.contains(path))
+                if let Some(owner) = jobs.iter().position(|job| {
+                    job.roots.iter().any(|root| path.starts_with(root)) && !job.inputs.contains(path)
+                })
                     && selection.as_ref().is_some_and(|s| s.name != jobs[owner].name)
                 {
                     more.push((owner, path.clone()));
