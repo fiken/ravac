@@ -13280,6 +13280,29 @@ class Bad {
 }
 
 #[test]
+fn recursive_lambda_inputs_keep_their_distinct_return_constraints_in_both_modes() {
+    let source = r#"import java.util.function.BiFunction;
+class Test {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static void pick(Object x) {}
+    static void pick(Number x) {}
+    void test() { pick(call(value(), (x,y) -> BODY)); }
+}"#;
+    let workspace = Workspace::new("recursive-lambda-return-constraints");
+    let file = workspace.0.join("Test.java");
+    for (body, status) in [("x", 1), ("new Object()", 1), ("new StringBuilder(x.toString())", 1), ("y", 0)] {
+        std::fs::write(&file, source.replace("BODY", body)).unwrap();
+        for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
+            for mut compiler in [common::jdk("javac"), ravac()] {
+                let output = compiler.args(flags).arg(&file).output().unwrap();
+                assert_eq!(output.status.code(), Some(status), "{body} {flags:?}: {output:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn recursive_input_cannot_hide_a_callback_failure_in_plain_mode() {
     let source = r#"import java.util.function.Function;
 class Bad {

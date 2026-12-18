@@ -2534,7 +2534,44 @@ pub(in crate::compile) fn nested_callback_bounds(
     solver.prepare_callback_result(ctx, &result, 0);
     solver.return_compatible(&result, target).ok()?;
     let nodes = std::mem::take(&mut solver.deferred);
-    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true)?;
+    // A recursive bound may prevent resolution of the lambda inputs
+    // before the solver records the incompatible result. Preserve the
+    // selected overload if the declared descriptor already exposes it.
+    let direct = match nodes.as_slice() {
+        [node] if ctx.diagnostics.is_none() && implicit_lambda(node.expr) => Some(node.clone()),
+        _ => None,
+    };
+    let Some(failed) = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true) else {
+        let node = direct?;
+        let Expr::Lambda(lambda) = node.expr else { return None };
+        let (_, inputs, output) = ctx.functional_signature(&node.formal).ok()?;
+        let r = ivar(&result)?;
+        let mid = solver.declared_parent(r)?;
+        if output != result || !inputs.contains(&output) || !inputs.iter().any(|p| ivar(p) == Some(mid)) {
+            return None;
+        }
+        ctx.inferred_lambda_mismatch(node.expr, &solver.named(&node.formal))?;
+        let results = specificity::lambda_results(lambda);
+        let [body] = results.as_slice() else { return None };
+        let ty;
+        let mismatch = match body {
+            Expr::Name(name, _) => {
+                let pos = lambda.params.iter().position(|p| p == name)?;
+                if ivar(inputs.get(pos)?) != Some(mid) { return None; }
+                LambdaMismatch::Forwarded(mid, r, false)
+            }
+            // Constructor arguments can refer to lambda parameters. Their
+            // enclosing scope is not the right place to type them again.
+            Expr::New(ty, _, false, _) => LambdaMismatch::Direct(ty, r, mid, object()),
+            Expr::String(_) | Expr::Boolean(_) | Expr::Char(_) | Expr::Int(_) | Expr::Long(_) | Expr::Double(_) | Expr::Float(_) => {
+                ty = ctx.evidence(body)?;
+                LambdaMismatch::Direct(&ty, r, mid, object())
+            }
+            _ => return None,
+        };
+        let (reason, suffix) = plain_lambda_failure(&mut solver, None, Some(mismatch))?;
+        return Some((actual, reason, suffix));
+    };
     if failed.is_empty() && solver.solve().is_some() {
         return None;
     }
