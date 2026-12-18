@@ -584,30 +584,39 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::This(args) => exprs.extend(args.values.iter()),
             _ => {}
         }
-        let mut roots = vec![];
         for expr in exprs {
-            let known = roots.len();
-            self.expression_roots(expr, &mut roots);
-            if roots.len() > known {
-                let site = value_site(expr).or(statement.offset);
-                self.pool.pattern_site = site.unwrap_or_default();
-            }
+            self.hoist_expression(expr, statement.offset);
         }
-        for mut decls in roots {
+    }
+
+    pub(super) fn hoist_expression(&mut self, expr: &Expr, offset: Option<usize>) {
+        let mut roots = vec![];
+        self.expression_roots(expr, &mut roots);
+        if !roots.is_empty() {
+            self.pool.pattern_site = value_site(expr).or(offset).unwrap_or_default();
+        }
+        for (question, mut decls) in roots {
             if decls.iter().any(|d| self.placeholder(d.key).is_some()) {
                 continue;
+            }
+            if let Some(site) = question {
+                self.binding_conditionals.push(site);
             }
             decls.reverse();
             self.register(decls);
         }
     }
 
-    fn expression_roots(&self, expr: &Expr, roots: &mut Vec<Vec<HoistDecl>>) {
+    fn expression_roots(&self, expr: &Expr, roots: &mut Vec<(Option<usize>, Vec<HoistDecl>)>) {
         if root_kind(expr) {
             let mut scan = self.scan();
             scan.expr(expr);
             if !scan.decls.is_empty() {
-                roots.push(scan.decls);
+                let question = match expr {
+                    Expr::Conditional(_, _, _, site) => Some(site.question),
+                    _ => None,
+                };
+                roots.push((question, scan.decls));
             }
             return;
         }

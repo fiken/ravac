@@ -2239,6 +2239,7 @@ impl<'a> Context<'a, '_> {
         match &lambda.body {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
+                inner.hoist_expression(expr, value.offset);
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
                         let unknown_receiver = match expr {

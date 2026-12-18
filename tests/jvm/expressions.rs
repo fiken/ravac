@@ -503,6 +503,28 @@ class Main {
 }
 
 #[test]
+fn conditional_rounding_follows_the_scope_of_pattern_bindings() {
+    let source = r#"package demo;
+import java.util.function.DoubleSupplier;
+class Main {
+    static double value(double d) { return d; }
+    public static void main(String[] args) {
+        Object o = 1;
+        int n = 16777217;
+        float f = 3.5f;
+        double a = o instanceof Integer x ? n : f;
+        double b = args.length == 0 ? value(o instanceof Integer x ? n : f) : 0;
+        DoubleSupplier s = () -> o instanceof Integer x ? n : f;
+        System.out.println((long) a + " " + (long) b + " " + (long) s.getAsDouble());
+    }
+}"#;
+    assert_eq!(
+        compare_program("binding-conditional-rounding", source),
+        b"16777216 16777217 16777216\n"
+    );
+}
+
+#[test]
 fn floating_point_promotions_and_nan_branches_match_javac() {
     let src = r#"package demo; public class Main {
         static double mixed(int n, float f) { return .5 + n * f + 1e-1D; }

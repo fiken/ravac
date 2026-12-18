@@ -921,6 +921,8 @@ struct Context<'a, 'p> {
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
+    /// Conditional expressions wrapped in a LetExpr for pattern bindings.
+    binding_conditionals: Vec<usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
     hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
     /// The slot the next `push_local` aliases.
@@ -1081,6 +1083,7 @@ impl<'a, 'p> Context<'a, 'p> {
             declared_bindings: HashMap::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
+            binding_conditionals: vec![],
             hoist_roots: HashMap::default(),
             pending_alias: None,
             hoist_aliases: HashMap::default(),
@@ -3159,11 +3162,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         // Gen normally widens each arm to the consumer's type. Parentheses
-        // make it generate the conditional at its own precision first, so
+        // and a LetExpr keep the conditional at its own precision first, so
         // a long or int must round to float before widening to double.
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
-            && !(ty == Type::Float && *pt == Type::Double && offsets.is_some_and(|s| s.grouped))
+            && !(ty == Type::Float && *pt == Type::Double
+                && offsets.is_some_and(|s| s.grouped || self.binding_conditionals.contains(&s.question)))
         {
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
