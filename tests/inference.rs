@@ -16194,3 +16194,25 @@ class Main {
         b"object\nsequence\n"
     );
 }
+
+#[test]
+fn forwarding_a_shared_callback_input_does_not_narrow_the_invocation_result() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X value() { return null; }
+    static <T, U extends T, V extends U> V call(T t, BiFunction<U,U,U> f) { f.apply(null, null); return null; }
+    static String pick(Object o) { return "object"; }
+    static String pick(String x) { return "string"; }
+    static String choose(Object o) { return "object"; }
+    static String choose(CharSequence x) { return "sequence"; }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> y)));
+        System.out.println(pick(call(value(), (x,y) -> x)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("shared-callback-input", source),
+        b"object\nobject\n"
+    );
+}

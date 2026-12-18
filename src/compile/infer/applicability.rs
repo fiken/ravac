@@ -3042,6 +3042,16 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && inputs.len() == 2
     {
         let unbounded = solver.vars[t].upper.iter().all(is_object);
+        // With (U, U) -> U, forwarding an input adds no bound on V.
+        // Resolve U with the recursive factory before checking a
+        // narrower overload target for V.
+        if mid < r && unbounded && ivar(&output) == Some(mid)
+            && inputs.iter().all(|p| p == &output)
+            && recursive_factory(ctx, &args[0]).is_some()
+            && forwarded_callback(ctx, lambda, &lambda.params)
+        {
+            return true;
+        }
         if r < mid && let ChainSite::Argument(Type::Object(name)) = mode
             && unbounded && plain_interface_target(ctx, name) && forwarded_callback(ctx, lambda, &lambda.params)
         {
