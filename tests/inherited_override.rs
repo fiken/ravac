@@ -1078,3 +1078,50 @@ class C extends A {
         &[],
     );
 }
+
+#[test]
+fn super_wildcard_at_the_formal_upper_bound_matches_the_exact_override() {
+    let source = r#"package demo;
+import java.util.List;
+class Main {
+    interface Source<T> { void subscribe(List<? super T> values); }
+    static class Box<T extends Number> {}
+    interface Handler { void accept(Box<Number> box); }
+    static class Impl implements Handler {
+        @Override public void accept(Box<? super Number> box) {
+            System.out.println("bounded");
+        }
+    }
+    public static void main(String[] args) {
+        Source<Object> source = new Source<Object>() {
+            @Override public void subscribe(List<Object> values) {
+                System.out.println(values.get(0));
+            }
+        };
+        source.subscribe(List.of("object"));
+        Handler handler = new Impl();
+        handler.accept(new Box<>());
+    }
+}"#;
+    assert_eq!(compare_program("super-bound-override", source), b"object\nbounded\n");
+
+    let bad = r#"import java.util.List;
+interface Source { void subscribe(List<? super String> values); }
+class Bad implements Source {
+    public void subscribe(List<String> values) {}
+}"#;
+    let errors = compare_diagnostics("super-bound-clash", &[("Bad.java", bad)], &[]);
+    assert!(errors.contains("compiler.err.name.clash"), "{errors}");
+}
+
+#[test]
+fn dependent_formal_bound_is_not_an_exact_wildcard_override() {
+    let source = r#"import java.util.List;
+class Box<U,T extends List<U>> {}
+interface Source { void accept(Box<?,List<?>> value); }
+class Bad implements Source {
+    public void accept(Box<?,? super List<?>> value) {}
+}"#;
+    let errors = compare_diagnostics("dependent-super-clash", &[("Bad.java", source)], &[]);
+    assert!(errors.contains("compiler.err.name.clash"), "{errors}");
+}

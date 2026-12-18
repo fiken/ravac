@@ -151,8 +151,8 @@ pub(crate) fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
                 .get(name)
                 .ok()
                 .and_then(|class| class.signature.as_deref())
-                // Only immediate extends arguments use this declaration's bounds.
-                .filter(|_| args.iter().any(|arg| matches!(arg, Type::Extends(_))))
+                // Only immediate bounded wildcards use this declaration's bounds.
+                .filter(|_| args.iter().any(|arg| matches!(arg, Type::Extends(_) | Type::Super(_))))
                 .and_then(formals)
                 .map(|(parameters, _)| parameters)
                 .unwrap_or_default();
@@ -175,6 +175,20 @@ pub(crate) fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
                         }) =>
                     {
                         Type::Wildcard
+                    }
+                    // For Box<T extends B>, the only argument admitted by
+                    // Box<? super B> is B itself. Normalize the comparison
+                    // key, keeping the declared signature for emission.
+                    // Parse without bindings so a dependent bound such as
+                    // List<U> cannot become List<?> during this check.
+                    Type::Super(bound)
+                        if formals.get(i).is_some_and(|(_, bounds)| {
+                            bounds.len() == 1
+                                && ty(&mut &*bounds[0], &crate::signature::Bindings::default())
+                                    .is_some_and(|declared| same_type(&declared, bound))
+                        }) =>
+                    {
+                        unbounded_wildcards(classes, bound)
                     }
                     other => unbounded_wildcards(classes, other),
                 })
