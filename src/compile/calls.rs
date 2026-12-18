@@ -399,9 +399,10 @@ impl Candidate<'_> {
         if let Some(signature) = self.binary_signature.as_deref()
             && signature.split_once(')')?.1.starts_with('T')
         {
-            // A receiver's type argument may substitute a wrapper. Leave it
-            // to attribution unless the variable belongs to the method itself.
-            return self.method_variable_result().then_some(false);
+            // A method variable is not a wrapper before inference. A
+            // receiver variable may already have a concrete substitution.
+            if self.method_variable_result() { return Some(false); }
+            return types::wrapper_primitive(&self.result).map(|_| true);
         }
         match &self.result {
             Type::Boolean => Some(true),
@@ -2406,7 +2407,18 @@ impl<'a> Context<'a, '_> {
             return None;
         };
         let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
-        let mut results = methods.iter().map(Candidate::boolean_or_numeric_result);
+        let mut results = methods.iter().map(|m| {
+            if let Some(result) = m.boolean_or_numeric_result() {
+                return Some(result);
+            }
+            // A generic method can also return its class's type variable.
+            // Attribute the member type independently of its arguments,
+            // which may mention pattern variables not yet in scope.
+            if !m.generic() { return None; }
+            let ty = self.known_expression_type(receiver.as_deref()?).ok()??;
+            let sig = types::shared_signature(self.classes, m.owner, m.method, &ty)?;
+            types::wrapper_primitive(&sig.result).map(|_| true)
+        });
         let first = results.next()??;
         if results.all(|result| result == Some(first)) { return Some(first); }
         infer::recursive_identity_call(self, expr, &methods).then_some(false)

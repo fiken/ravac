@@ -471,3 +471,29 @@ class Main {
         b"true\ntrue\n"
     );
 }
+
+#[test]
+fn pattern_conditional_distinguishes_receiver_and_method_type_variables() {
+    assert_eq!(
+        compare_program(
+            "pattern-receiver-result",
+            r#"package demo;
+class Main {
+    record Row<T>(T value) {
+        <U> T given(U unused) { return value; }
+        <U> U identity(U input) { return input; }
+    }
+    public static void main(String[] args) {
+        Object o = 102;
+        double d = 1;
+        Object a = o instanceof Integer b ? new Row<Integer>(b).value() : d;
+        Object c = o instanceof Integer b ? new Row<Integer>(b).given(b) : d;
+        Object e = o instanceof Integer b ? new Row<Integer>(b).identity(b) : d;
+        Object f = o instanceof Integer b ? b : d;
+        System.out.println(a + " " + c + " " + e + " " + f);
+    }
+}"#,
+        ),
+        b"102.0 102.0 102 102\n"
+    );
+}
