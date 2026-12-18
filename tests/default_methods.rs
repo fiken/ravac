@@ -318,6 +318,19 @@ class Main {
     assert!(errors.contains("compiler.err.does.not.override.abstract"));
 }
 
+/// javac takes the two types from a map ordered by identity hash codes.
+fn sort_incompatible_types(diagnostics: &str) -> String {
+    const ERROR: &str = "compiler.err.types.incompatible: ";
+    let line = |line: &str| {
+        let (head, rest) = line.split_once(ERROR)?;
+        let (types, detail) = rest.split_once(", (")?;
+        let mut types: Vec<_> = types.split(", ").collect();
+        types.sort_unstable();
+        Some(format!("{head}{ERROR}{}, ({detail}", types.join(", ")))
+    };
+    diagnostics.lines().map(|l| line(l).unwrap_or_else(|| l.into()) + "\n").collect()
+}
+
 #[test]
 fn specialization_can_expose_incompatible_returns_in_a_single_parent() {
     let source = r#"interface I<T> { Number get(T v); }
@@ -325,7 +338,7 @@ interface Base<X extends Number> extends I<Number> {
     default String get(X x) { return null; }
 }
 abstract class Child implements Base<Number> {}"#;
-    let errors = compare_diagnostics("specialized-returns", &[("Child.java", source)], &[]);
+    let errors = compare_diagnostics_by("specialized-returns", &[("Child.java", source)], &[], sort_incompatible_types);
     assert!(errors.contains("compiler.misc.incompatible.diff.ret"));
 }
 
@@ -343,10 +356,11 @@ abstract class B<X extends Number> implements I<Number> {
 }
 abstract class C<Y extends Number> extends B<Y> {}"#;
     for (name, source) in [("generic", generic), ("concrete", concrete)] {
-        let errors = compare_diagnostics(
+        let errors = compare_diagnostics_by(
             &format!("inherited-overload-{name}"),
             &[("Test.java", source)],
             &[],
+            sort_incompatible_types,
         );
         assert!(errors.contains("compiler.misc.incompatible.diff.ret"));
     }

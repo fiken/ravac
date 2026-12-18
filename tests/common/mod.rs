@@ -160,6 +160,16 @@ pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
 /// Compiles the sources with javac and ravac using `--release 21 -XDrawDiagnostics` and compares
 /// exit codes and raw diagnostics.
 pub fn compare_diagnostics(name: &str, sources: &[(&str, &str)], flags: &[&str]) -> String {
+    compare_diagnostics_by(name, sources, flags, str::to_owned)
+}
+
+/// Like `compare_diagnostics`, after `normalize` has removed what varies between javac runs.
+pub fn compare_diagnostics_by(
+    name: &str,
+    sources: &[(&str, &str)],
+    flags: &[&str],
+    normalize: fn(&str) -> String,
+) -> String {
     let workspace = Workspace::new(name);
     for (path, source) in sources {
         let file = workspace.0.join(path);
@@ -176,7 +186,7 @@ pub fn compare_diagnostics(name: &str, sources: &[(&str, &str)], flags: &[&str])
             .unwrap();
         (
             output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
+            normalize(&String::from_utf8_lossy(&output.stderr)),
         )
     };
     let reference = run(jdk("javac"), "reference");
