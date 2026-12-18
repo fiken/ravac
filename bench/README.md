@@ -147,6 +147,13 @@ python3 bench/verify_all.py
 
 This builds ravac and runs the Cargo, OpenJDK 21 and 25, ECJ and library checks. It finds the JDKs through `ECJ_JDK21` and `ECJ_JDK25`, and expects `openjdk-21`, `openjdk-25`, `jtreg-7.3.1` and `jtreg-7.5.1` in `target/`, or in the directory given with `--assets`. Use `--only` or `--skip` to select steps: `build`, `cargo`, `jtreg21`, `jtreg25`, `ecj`, `libraries`. Logs go to `work/verify-all/`.
 
+Use `--no-memo` for a fresh test run. Cargo and jtreg run the JDK tools
+without replay. ECJ uses a new `ecj-work/` under the output directory, which
+can take several gigabytes. Pass that path to `ecj.py show --work` to inspect
+a case. Library checks use `--full` to repeat JVM verification and tests.
+Cargo build artifacts and the libraries' reference javac classes can still be
+reused. Combine with `--archive-jtreg-work` to compress the jtreg work trees.
+
 ### Checking a refactor
 
 `same_output.py` checks that two ravac binaries give the same exit code, output and class files. Run `ecj.py fetch` and `capture.py` first, since it uses their sources.

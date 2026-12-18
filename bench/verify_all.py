@@ -17,23 +17,30 @@ JTREG = {21: "jtreg-7.3.1", 25: "jtreg-7.5.1"}
 LOST = r"lost against .*: (\d+)"
 
 
+def replay_options(args):
+    return ["--no-memo"] if args.no_memo else []
+
+
 def jtreg(jdk):
     def command(args, out):
         archive = ["--archive-jtreg-work"] if args.archive_jtreg_work else []
         return [sys.executable, HERE / "openjdk_jtreg.py", args.assets / f"openjdk-{jdk}", out / f"jtreg{jdk}",
-                "--jtreg", args.assets / JTREG[jdk] / "jtreg/lib/jtreg.jar", "--jobs", str(args.jobs), *archive]
+                "--jtreg", args.assets / JTREG[jdk] / "jtreg/lib/jtreg.jar", "--jobs", str(args.jobs),
+                *replay_options(args), *archive]
     return command
 
 
 # name → (JDK for JAVA_HOME, command, patterns whose last match goes into the summary)
 STEPS = {
     "build": (None, lambda args, out: ["cargo", "build", "--release"], []),
-    "cargo": (21, lambda args, out: [sys.executable, HERE / "cargo_test.py"], []),
+    "cargo": (21, lambda args, out: [sys.executable, HERE / "cargo_test.py", *replay_options(args)], []),
     "jtreg21": (21, jtreg(21), [r"Test results: .*", LOST]),
     "jtreg25": (25, jtreg(25), [r"Test results: .*", LOST]),
-    "ecj": (None, lambda args, out: [sys.executable, HERE / "ecj/ecj.py", "run", "--output", out / "ecj"],
+    "ecj": (None, lambda args, out: [sys.executable, HERE / "ecj/ecj.py", "run", "--output", out / "ecj",
+                                        *(["--work", out / "ecj-work"] if args.no_memo else [])],
             [r'"cases": \d+', r'"ok": \d+', LOST]),
-    "libraries": (25, lambda args, out: [sys.executable, HERE / "libraries/verify.py"], []),
+    "libraries": (25, lambda args, out: [sys.executable, HERE / "libraries/verify.py",
+                                              *(["--full"] if args.no_memo else [])], []),
 }
 
 
@@ -69,6 +76,8 @@ def main():
                         help="directory with openjdk-21, openjdk-25, jtreg-7.3.1 and jtreg-7.5.1")
     parser.add_argument("--output", type=Path, default=ROOT / "work/verify-all" / time.strftime("%Y%m%d-%H%M%S"),
                         help="fresh directory for logs and results")
+    parser.add_argument("--no-memo", action="store_true",
+                        help="rerun Cargo's JDK tools, jtreg JVMs, ECJ comparisons and library tests")
     parser.add_argument("--archive-jtreg-work", action="store_true",
                         help="compress each new jtreg work directory after reporting results")
     parser.add_argument("--jobs", type=int, default=8, help="concurrent jtreg tests")
