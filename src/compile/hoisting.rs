@@ -208,14 +208,12 @@ impl Scan<'_, '_, '_> {
             }
             _ => {}
         }
-        for child in children(expr) {
-            match child {
-                Child::E(e) => self.expr(e),
-                Child::P(p) => self.pattern(p),
-                Child::S(s) => self.switch(s),
-                Child::A(a) => self.args(a),
-            }
-        }
+        visit_children(expr, |child| match child {
+            Child::E(e) => self.expr(e),
+            Child::P(p) => self.pattern(p),
+            Child::S(s) => self.switch(s),
+            Child::A(a) => self.args(a),
+        });
     }
 }
 
@@ -227,54 +225,67 @@ enum Child<'e> {
 }
 
 /// Subtrees javac's `TreeTranslator` visits in order, without lambda and class bodies.
-fn children(expr: &Expr) -> Vec<Child<'_>> {
+fn visit_children(expr: &Expr, mut visit: impl FnMut(Child<'_>)) {
     use Child::{A, E, P, S};
     match expr {
-        Expr::Switch(switch) => vec![S(switch)],
-        Expr::ArrayInit(_, values, ..) => values.iter().map(E).collect(),
-        Expr::NewArray(_, dims, _) => dims.iter().map(|d| E(&d.expr)).collect(),
-        Expr::Anonymous(_, args) => vec![A(args)],
+        Expr::Switch(switch) => visit(S(switch)),
+        Expr::ArrayInit(_, values, ..) => values.iter().map(E).for_each(visit),
+        Expr::NewArray(_, dims, _) => dims.iter().map(|d| E(&d.expr)).for_each(visit),
+        Expr::Anonymous(_, args) => visit(A(args)),
         Expr::Index(a, b, _)
         | Expr::Compound(a, _, b, _)
         | Expr::And(a, b, _)
         | Expr::Or(a, b, _)
         | Expr::Compare(a, _, b, _)
-        | Expr::Binary(a, _, b, _) => vec![E(a), E(b)],
-        Expr::MemberNew(outer, new) => vec![E(outer), A(&new.args)],
-        Expr::MethodReference(receiver, ..) => vec![E(receiver)],
-        Expr::Conditional(c, y, n, _) => vec![E(c), E(y), E(n)],
+        | Expr::Binary(a, _, b, _) => {
+            visit(E(a));
+            visit(E(b));
+        }
+        Expr::MemberNew(outer, new) => {
+            visit(E(outer));
+            visit(A(&new.args));
+        }
+        Expr::MethodReference(receiver, ..) => visit(E(receiver)),
+        Expr::Conditional(c, y, n, _) => {
+            visit(E(c));
+            visit(E(y));
+            visit(E(n));
+        }
         Expr::InstanceOf(value, ..)
         | Expr::Increment(value, ..)
         | Expr::ReferenceCast(_, value, ..)
         | Expr::Unary(_, value, _)
-        | Expr::Field(value, ..) => vec![E(value)],
-        Expr::Matches(value, pattern, _) => vec![E(value), P(pattern)],
-        Expr::Assign(target, value, _) => vec![E(target), E(&value.expr)],
-        Expr::TemplateLiteral(_, values) => values.iter().map(E).collect(),
-        Expr::TemplateProcessor { receiver, .. } => vec![E(receiver)],
+        | Expr::Field(value, ..) => visit(E(value)),
+        Expr::Matches(value, pattern, _) => {
+            visit(E(value));
+            visit(P(pattern));
+        }
+        Expr::Assign(target, value, _) => {
+            visit(E(target));
+            visit(E(&value.expr));
+        }
+        Expr::TemplateLiteral(_, values) => values.iter().map(E).for_each(visit),
+        Expr::TemplateProcessor { receiver, .. } => visit(E(receiver)),
         Expr::ConstructorInvocation(receiver, args) => {
-            let mut out = vec![];
             if let ConstructorReceiver::Super(Some(outer)) = receiver {
-                out.push(E(outer));
+                visit(E(outer));
             }
-            out.push(A(args));
-            out
+            visit(A(args));
         }
-        Expr::Erroneous(_, values, _) => values.iter().map(E).collect(),
+        Expr::Erroneous(_, values, _) => values.iter().map(E).for_each(visit),
         Expr::InvalidWrite(a, b, _) => {
-            let mut out = vec![E(&**a)];
+            visit(E(a));
             if let Some(b) = b {
-                out.push(E(b));
+                visit(E(b));
             }
-            out
         }
-        Expr::New(_, args, ..) => vec![A(args)],
+        Expr::New(_, args, ..) => visit(A(args)),
         Expr::Call(receiver, _, args, ..) => receiver
             .iter()
             .map(|r| E(&**r))
             .chain(args.iter().map(E))
-            .collect(),
-        _ => vec![],
+            .for_each(visit),
+        _ => {}
     }
 }
 
@@ -597,18 +608,16 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return;
         }
-        for child in children(expr) {
-            match child {
-                Child::E(e) => self.expression_roots(e, roots),
-                Child::S(s) => self.expression_roots(&s.selector, roots),
-                Child::A(a) => {
-                    for value in &a.values {
-                        self.expression_roots(value, roots);
-                    }
+        visit_children(expr, |child| match child {
+            Child::E(e) => self.expression_roots(e, roots),
+            Child::S(s) => self.expression_roots(&s.selector, roots),
+            Child::A(a) => {
+                for value in &a.values {
+                    self.expression_roots(value, roots);
                 }
-                Child::P(_) => {}
             }
-        }
+            Child::P(_) => {}
+        });
     }
 
     /// Compiles a condition whose bindings javac declares around it. Gen loads the value of that
