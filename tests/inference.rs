@@ -15890,3 +15890,26 @@ class Test {
         }
     }
 }
+
+#[test]
+fn recursive_input_checks_fresh_bounds_before_forwarding_callback_results() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<U,V,V> f) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(Number x) { return "number"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(call(value(), (x,y) -> y)));
+        System.out.println(pick(call(value(), (x,y) -> flag ? null : id(y))));
+        System.out.println(pick(call(42, (x,y) -> y)));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-input-forwarded-result", source),
+        b"object\nobject\nnumber\n"
+    );
+}

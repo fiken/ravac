@@ -2985,6 +2985,29 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
     let mut solver = Solver::new(ctx.classes);
     let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
     let Some(r) = ivar(&sig.result) else { return false };
+    // For V <: U <: T, an implicit (U, V) -> V callback contributes
+    // no bounds during applicability. Check the recursive input against
+    // the candidate's upper bound before attributing the lambda.
+    if matches!(mode, ChainSite::Ordinary | ChainSite::Argument(_))
+        && solver.vars.len() == 3 && lambda.params.len() == 2 && lambda.explicit_types.is_empty()
+        && let [Expr::Call(_, _, a, None, _), _] = args.as_slice()
+        && a.is_empty()
+        && let [first, callback] = sig.params.as_slice()
+        && let Some(mid) = solver.declared_parent(r)
+        && let Some(t) = solver.declared_parent(mid)
+        && ivar(first) == Some(t)
+        && let Ok((_, inputs, output)) = ctx.functional_signature(callback)
+        && t < mid && mid < r
+        && output == sig.result && inputs.len() == 2
+        && inputs.iter().any(|p| ivar(p) == Some(mid))
+        && let Some(i) = inputs.iter().position(|p| p == &output)
+        && let LambdaBody::Value(body) = &lambda.body
+        && specificity::all_results(&body.expr, &mut |arm| {
+            forwarded_parameter(ctx, arm, &lambda.params[i]).is_some()
+        })
+    {
+        return true;
+    }
     if matches!(mode, ChainSite::ArrayTarget | ChainSite::FreeResult) {
         let [first, second @ Expr::Call(..), _] = args.as_slice() else { return false };
         let first = if matches!(mode, ChainSite::FreeResult) && second_parent_input(ctx, &solver, &sig, first) {
