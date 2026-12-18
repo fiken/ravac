@@ -2137,6 +2137,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    // For R extends F<R>, the target class is also an upper bound
+    // of the dependent return Y. If ordinary resolution fails, resolve
+    // R before Y in declaration order, keeping the lambda input fixed.
+    pub(super) fn solve_callback(&mut self, result: usize) -> Option<Vec<Type>> {
+        let retry = self.clone();
+        if let Some(values) = self.solve_all(true) {
+            return Some(values);
+        }
+        let bound = retry.vars[result].upper.first()?;
+        if self.classes.get(bound.declared_name()?).ok()?.flags & crate::syntax::INTERFACE == 0 {
+            return None;
+        }
+        let values: Vec<_> = retry.vars.iter()
+            .map(|v| v.eq.iter().find(|t| proper(t)).cloned()).collect();
+        let mut node = retry.merged_node(result, &(0..values.len()).collect::<Vec<_>>());
+        node.sort_unstable();
+        let (solved, fresh) = retry.uninferred_cycle(&node, values, true, CycleCheck::BoundsOnly).ok()?;
+        let values = fresh.into_iter().collect::<Option<_>>()?;
+        *self = solved;
+        Some(values)
+    }
+
     /// javac's `instantiateAsUninferredVars` for a cycle: a variable whose upper bounds mention
     /// the cycle becomes a fresh type variable, any other the glb of its upper bounds.
     fn uninferred_cycle(

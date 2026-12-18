@@ -6293,7 +6293,9 @@ pub(super) fn argument_target_uncached(
         x >= original_vars && solver.vars[x].upper.iter().all(is_object)
             && solver.vars[x].lower.iter().any(is_object)
     } else { false };
-    let values = if open_callback || method.competing_overload && interface_factory_overload(&solver, original_vars)
+    let values = if open_callback {
+        solver.solve_callback(ivar(&result_type)?)
+    } else if method.competing_overload && interface_factory_overload(&solver, original_vars)
         || open_argument || nullary && ctx.argument_call.is_some() && !prefix.is_empty()
         && target.is_some_and(|t| !is_object(t))
         && ivar(&result_type).and_then(|r| solver.declared_parent(r)).is_some()

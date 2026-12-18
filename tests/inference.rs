@@ -16072,13 +16072,18 @@ class Main {
         System.out.println(pick(call(null, x -> low(x))));
         System.out.println(pick(call(new Object(), x -> low(x))));
         System.out.println(branches(true));
+        System.out.println(choose(call(null, x -> low(x))));
+        System.out.println(choose(call(new Object(), x -> low(x))));
     }
 }"#;
-    assert_eq!(compare_program("object-callback-result", source), b"specific\nspecific\nnumber\n");
+    assert_eq!(
+        compare_program("object-callback-result", source),
+        b"specific\nspecific\nnumber\nnumber\nnumber\n"
+    );
 }
 
 #[test]
-fn other_arguments_can_constrain_the_dependent_callback_result() {
+fn other_arguments_and_class_bounds_constrain_the_dependent_callback_result() {
     let wildcard = r#"import java.util.List;
 import java.util.function.Function;
 class Main {
@@ -16096,9 +16101,22 @@ class Main {
     static void pick(CharSequence x) {}
     void test() { pick(call(null, x -> low(x, 1))); }
 }"#;
+    let class_bound = r#"package demo;
+import java.util.function.Function;
+class Main {
+    static <V,R extends V> R low(V v, R b) { return null; }
+    static <T,R extends Enum<R>> R call(T v, Function<T,? super R> f) {
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(Runnable x) { return "specific"; }
+    public static void main(String[] args) {
+        System.out.println(pick(call(new Object(), x -> args.length == 0 ? null : low(x, null))));
+    }
+}"#;
     let workspace = Workspace::new("bounded-callback-result");
     let file = workspace.0.join("Main.java");
-    for source in [wildcard, dependent] {
+    for source in [wildcard, dependent, class_bound] {
         std::fs::write(&file, source).unwrap();
         for flags in [&[][..], &["-XDrawDiagnostics"][..]] {
             for mut compiler in [common::jdk("javac"), ravac()] {
