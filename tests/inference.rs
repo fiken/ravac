@@ -7720,20 +7720,46 @@ class Bad {
 
 #[test]
 fn two_lambda_inputs_keep_distinct_bounds_when_the_first_is_the_return_variable() {
-    let diagnostics = compare_diagnostics(
+    let output = compare_program(
         "distinct-callback-inputs",
-        &[("Two.java", r#"import java.util.function.BiFunction;
-class Two {
+        r#"package demo;
+import java.util.function.BiFunction;
+class Main {
     static <X,Y extends X> Y low(X x) { return null; }
     static <X> X id(X x) { return x; }
-    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,U> f) { return null; }
+    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,U> f) {
+        System.out.println(f.apply(null, null));
+        return null;
+    }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length != 0;
+        System.out.println(pick(call(low(1), (x,y) -> flag ? x : id(1))));
+        System.out.println(pick(call(id(1), (x,y) -> flag ? x : id(1))));
+        String fixed = call(low(1), (x,y) -> flag ? x : id(1));
+    }
+}"#,
+    );
+    assert_eq!(output, b"1\nstring\n1\nobject\n1\n");
+}
+
+#[test]
+fn parent_input_is_not_narrowed_to_the_child_return_type() {
+    let source = r#"import java.util.function.BiFunction;
+class Bad {
+    static <T,U extends T,V extends U> V call(T t, BiFunction<V,U,V> f) { return null; }
     static void pick(Object x) {}
     static void pick(String x) {}
-    void test(boolean flag) { pick(call(low(1), (x,y) -> flag ? x : id(1))); }
-}"#)],
-        &[],
-    );
-    assert!(diagnostics.is_empty(), "{diagnostics}");
+    void test() { pick(call(null, (x,y) -> y)); }
+}"#;
+    let workspace = Workspace::new("independent-parent-lambda-input");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        let output = compiler.arg(&file).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
 }
 
 #[test]

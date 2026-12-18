@@ -1256,6 +1256,15 @@ impl<'e> Solver<'_, '_, 'e> {
         } else {
             vec![]
         };
+        // For (V, U) with V extends U extends T, resolving V first
+        // can turn its invocation target into a lower bound on U. Resolve
+        // the parent input first, just as for (U, V).
+        if let [child, parent] = input[..]
+            && self.declared_parent(child) == Some(parent)
+            && self.declared_parent(parent).is_some()
+        {
+            input.swap(0, 1);
+        }
         // The nested descriptor inputs can be determined by a sibling
         // argument. Resolve those before checking returned callbacks.
         if (implicit && lambda_returns(expr, |r| matches!(r, Expr::MethodReference(..)))

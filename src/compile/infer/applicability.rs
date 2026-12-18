@@ -64,7 +64,7 @@ fn applicability_solver<'c, 'l, 'e>(classes: &'c Classes<'l>) -> Solver<'c, 'l, 
 
 impl Solver<'_, '_, '_> {
     pub(super) fn declared_parent(&self, i: usize) -> Option<usize> {
-        let var = &self.vars[i];
+        let var = self.vars.get(i)?;
         var.upper.iter().take(var.declared_upper_count).find_map(ivar)
     }
 
