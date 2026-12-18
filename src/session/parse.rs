@@ -228,6 +228,9 @@ impl<'s> Parsed<'s> {
                             {
                                 message = message.with_raw(&issue.message(true));
                             }
+                            if matches!(issue, diagnostics::DeclarationError::Feature("pattern.switch", ..)) {
+                                message.source_feature = Some(diagnostics::keys::SourceFeature::PatternSwitchLabel);
+                            }
                             let order = if has_lexical_errors && !issue.semantic() {
                                 emitted = anchor.max(emitted);
                                 emitted

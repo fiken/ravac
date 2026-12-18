@@ -68,6 +68,8 @@ impl ExpectedKeys {
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 pub(crate) enum SourceFeature {
     PrimitivePatterns,
+    PatternSwitch,
+    PatternSwitchLabel,
     FlexibleConstructors,
 }
 

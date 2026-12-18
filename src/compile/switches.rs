@@ -865,10 +865,31 @@ impl Context<'_, '_> {
             _ => None,
         };
         let text = matches!(ty, Type::Object(n) if n == "java/lang/String");
+        // A type variable bounded by Integer also unboxes to a legacy selector.
+        // Keep its declared type for checking whether a case constant is assignable.
         let legacy_selector = enum_selector.is_some()
-            || matches!(ty, Type::Object(n) if n == "java/lang/String")
-            || primitive.is_some()
-            || matches!(ty, Type::Int | Type::Char | Type::Byte | Type::Short);
+            || text
+            || matches!(ty, Type::Int | Type::Char | Type::Byte | Type::Short)
+            || matches!(
+                types::unboxed(ty),
+                Some(Type::Int | Type::Char | Type::Byte | Type::Short)
+            );
+        let restricted = matches!(ty, Type::Long | Type::Float | Type::Double | Type::Boolean);
+        if restricted && self.classes.compiler_level >= 23 {
+            self.check_primitive_pattern_feature(switch.selector_offset, false);
+        } else if restricted
+            && self.classes.compiler_level == 21
+            && crate::messages::exists("compiler.err.selector.type.not.allowed")
+        {
+            // The selector check was backported to 21u alongside this diagnostic.
+            self.attribution_error(
+                switch.selector_offset,
+                BodyError::InvalidSelector(ty.clone()),
+            );
+        } else if !legacy_selector && self.classes.source_level < 21 && !unresolved && *ty != Type::Void
+        {
+            self.attribution_error(switch.selector_offset, BodyError::PatternSwitchDisabled);
+        }
         let enhanced = handles_null || patterns || !legacy_selector;
         let mut enum_cases = vec![];
         let mut ordinary = vec![];
@@ -2895,11 +2916,6 @@ impl Context<'_, '_> {
         }
         let typed = switch.type_unnamed_labels(&ty);
         let switch = typed.as_ref().unwrap_or(switch);
-        if self.classes.compiler_level >= 23
-            && matches!(ty, Type::Long | Type::Float | Type::Double | Type::Boolean)
-        {
-            self.check_primitive_pattern_feature(switch.selector_offset, false);
-        }
         // javac attributes a void selector's labels against `void` and reports only them.
         let void_selector = ty == Type::Void && self.diagnostics.is_some();
         if void_selector {
@@ -2920,11 +2936,7 @@ impl Context<'_, '_> {
                 )?;
             }
         }
-        if ty == Type::Void && !void_selector
-            || self.classes.source_level < 21
-                && !ty.reference()
-                && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char)
-        {
+        if ty == Type::Void && !void_selector {
             return Err("invalid switch selector".into());
         }
         // Without a result slot, a `yield` across cleanup stores into the selector's slot.

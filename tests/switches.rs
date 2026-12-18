@@ -1670,3 +1670,59 @@ class Test {
         }
     }
 }
+
+#[test]
+fn default_only_primitive_switch_matches_host_javac() {
+    // Some 21 updates reject selectors that javac 21 GA accepted.
+    compare_diagnostics(
+        "primitive-selector",
+        &[(
+            "T.java",
+            r#"class T {
+                int m(boolean x) { return switch (x) { default -> 1; }; }
+                void n(double x) { switch (x) { default: break; } }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn legacy_switch_checks_selector_even_without_case_labels() {
+    let errors = compare_diagnostics(
+        "legacy-selector",
+        &[(
+            "T.java",
+            r#"class T {
+                int m(Long x) { return switch (x) { default -> 1; }; }
+                void n(Object x) { switch (x) {} }
+            }"#,
+        )],
+        &["--release", "17"],
+    );
+    assert!(errors.contains("compiler.misc.feature.pattern.switch"));
+    let valid = compare_diagnostics(
+        "legacy-selector-unboxing",
+        &[(
+            "T.java",
+            "class T { <I extends Integer> void m(I x) { switch (x) {} } }",
+        )],
+        &["--release", "17"],
+    );
+    assert!(valid.is_empty());
+}
+
+#[test]
+fn pattern_label_error_precedes_selector_check_in_the_same_file() {
+    compare_diagnostics(
+        "legacy-selector-recovery",
+        &[(
+            "T.java",
+            r#"class T {
+                void a(Long v) { switch (v) { default: break; } }
+                void b(Object v) { switch (v) { case String s: break; default: break; } }
+            }"#,
+        )],
+        &["--release", "17", "-XDshould-stop.at=FLOW"],
+    );
+}

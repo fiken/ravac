@@ -1173,6 +1173,8 @@ pub enum BodyError {
     TypeTestOperand(Type),
     PrimitivePatternTarget(Type),
     PrimitivePatternsDisabled,
+    InvalidSelector(Type),
+    PatternSwitchDisabled,
     NonGenericDiamond(Type),
     AnonymousDiamondSource(Type),
     BadClass(String),
@@ -1282,6 +1284,7 @@ pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> Str
 impl BodyError {
     pub(crate) fn source_feature(&self) -> Option<keys::SourceFeature> {
         match self {
+            Self::PatternSwitchDisabled => Some(keys::SourceFeature::PatternSwitch),
             Self::PrimitivePatternsDisabled => Some(keys::SourceFeature::PrimitivePatterns),
             Self::FlexibleConstructorsDisabled => Some(keys::SourceFeature::FlexibleConstructors),
             _ => None,
@@ -1391,6 +1394,13 @@ impl BodyError {
             Self::TypeTestOperand(Type::Void) => {
                 DeclarationError::IllegalStartOfType.message(false)
             }
+            Self::PatternSwitchDisabled => {
+                DeclarationError::Feature("pattern.switch", classes.source_level, 21).message(false)
+            }
+            Self::InvalidSelector(ty) => msg!(
+                "compiler.err.selector.type.not.allowed",
+                printer().print(ty)
+            ),
             Self::PrimitivePatternsDisabled => msg!(
                 "compiler.err.preview.feature.disabled.plural",
                 msg!("compiler.misc.feature.primitive.patterns")
@@ -1636,6 +1646,10 @@ impl BodyError {
                 return format!("compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.diamond.non.generic: {owner})");
             }
             Self::TypeTestOperand(Type::Void) => return DeclarationError::IllegalStartOfType.message(true),
+            Self::PatternSwitchDisabled => return DeclarationError::Feature(
+                "pattern.switch", classes.source_level, 21
+            ).message(true),
+            Self::InvalidSelector(ty) => return format!("compiler.err.selector.type.not.allowed: {}", TypePrinter::new(classes).print(ty)),
             Self::PrimitivePatternsDisabled => return "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.primitive.patterns)".into(),
             Self::PrimitivePatternTarget(ty) => return DeclarationError::ReferenceTypeRequired(
                 TypePrinter::new(classes).print(ty)

@@ -162,7 +162,15 @@ pub(crate) fn retain_first_source_features(
         let entry = first.entry((file, feature)).or_insert(key);
         *entry = (*entry).min(key);
     }
+    use crate::diagnostics::keys::SourceFeature;
     diagnostics.retain(|(file, pos, msg)| {
+        // The parser may have already disabled pattern switches for this file at
+        // a case label, before attribution sees even the first selector.
+        if msg.source_feature == Some(SourceFeature::PatternSwitch)
+            && first.contains_key(&(*file, SourceFeature::PatternSwitchLabel))
+        {
+            return false;
+        }
         msg.source_feature
             .is_none_or(|f| first[&(*file, f)].1 == *pos)
     });
