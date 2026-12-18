@@ -412,6 +412,9 @@ impl Context<'_, '_> {
         };
         // javac 22+ checks Flow's completion, which ignores the `break` after a rule.
         let javac22 = self.classes.compiler_level >= 22;
+        // From 21.0.5 the next case must also reject null to share a component read.
+        let separate_nullable =
+            javac22 || crate::versions::jdk21_update(self.classes.compiler_level, 5);
         // The case's synthetic guard starts with a binding test. An unconditional last case of a
         // nested switch gets a `null` label too, so it merges no further.
         let candidate = |g: usize| -> Option<&MergeCheck> {
@@ -468,7 +471,7 @@ impl Context<'_, '_> {
                             || plan.checks[&common][level - 1].unnamed
                                 == plan.checks[&g][level - 1].unnamed)
                         && !previous_nullable
-                        && (!javac22 || !current_nullable)
+                        && (!separate_nullable || !current_nullable)
                         && first.source == current.source
                         && first.component == current.component
                         && first.cast == current.cast

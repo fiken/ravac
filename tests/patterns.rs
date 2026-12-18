@@ -3073,3 +3073,26 @@ class Main {
         assert_eq!(instructions(&ours, "demo.Main"), instructions(&reference, "demo.Main"));
     }
 }
+
+#[test]
+fn nullable_record_fallback_reads_the_component_as_often_as_host_javac() {
+    compare_program(
+        "nullable-record-fallback",
+        r#"package demo;
+        class Main {
+            record Box(Object value) {
+                static int reads;
+                public Object value() { reads++; return value; }
+            }
+            static String pick(Box b) {
+                return switch (b) {
+                    case Box(String s) -> s;
+                    case Box(var x) -> "other";
+                };
+            }
+            public static void main(String[] args) {
+                System.out.println(pick(new Box(42)) + Box.reads);
+            }
+        }"#,
+    );
+}
