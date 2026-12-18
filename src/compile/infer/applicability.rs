@@ -2811,6 +2811,23 @@ fn forwarded_parameter<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -
     (forwarded(arg) && identity_method(ctx, expr)).then_some(arg)
 }
 
+// A call of <A, B extends A> B f(A) can use either callback input.
+// Its result is a new variable, so it must not be folded as an identity.
+fn dependent_callback_result(ctx: &Context<'_, '_>, expr: &Expr, lambda: &Lambda) -> bool {
+    let Expr::Call(None, name, args, None, _) = expr else { return false };
+    let [Expr::Name(n, _)] = args.as_slice() else { return false };
+    if !lambda.params.contains(n) { return false; }
+    let Some((site, methods)) = invoked_methods(ctx, None, name, args) else { return false };
+    let [method] = methods.as_slice() else { return false };
+    if method.raw_receiver || method.fixed_parameters || method.flags & VARARGS != 0 { return false; }
+    let mut solver = Solver::new(ctx.classes);
+    let Some(sig) = solver.method_type(method.owner, site.as_ref(), method) else { return false };
+    let [input] = sig.params.as_slice() else { return false };
+    let (Some(a), Some(b)) = (ivar(input), ivar(&sig.result)) else { return false };
+    solver.vars.len() == 2 && solver.declared_parent(b) == Some(a)
+        && solver.vars[a].upper.iter().all(is_object)
+}
+
 // Fold only the constraints of a simple identity, never the actual
 // invocation. Two independent factories can constrain one another.
 pub(super) fn forwarded_arms<'e>(ctx: &Context<'_, '_>, expr: &'e Expr, param: &str) -> Option<Vec<&'e Expr>> {
@@ -3004,6 +3021,7 @@ fn chain_argument(ctx: &Context<'_, '_>, arg: &Expr, mode: ChainSite<'_>) -> boo
         && let LambdaBody::Value(body) = &lambda.body
         && specificity::all_results(&body.expr, &mut |arm| {
             forwarded_parameter(ctx, arm, &lambda.params[i]).is_some()
+                || dependent_callback_result(ctx, arm, lambda)
         })
     {
         return true;

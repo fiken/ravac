@@ -15913,3 +15913,29 @@ class Main {
         b"object\nobject\nnumber\n"
     );
 }
+
+#[test]
+fn recursive_input_checks_fresh_bounds_for_dependent_callback_calls() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Comparable<? super X>> X source() { return null; }
+    static <A, B extends A> B low(A a) { return null; }
+    static <T, U extends T, V extends U> V apply(T t, BiFunction<U,V,V> fn) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(CharSequence x) { return "sequence"; }
+    static String choose(Object x) { return "object"; }
+    static String choose(String x) { return "string"; }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(pick(apply(source(), (x,y) -> low(x))));
+        System.out.println(choose(apply(source(), (x,y) -> low(x))));
+        System.out.println(pick(apply(source(), (x,y) -> flag ? low(y) : null)));
+        System.out.println(choose(apply("abc", (x,y) -> low(y))));
+    }
+}"#;
+    assert_eq!(
+        compare_program("recursive-input-dependent-result", source),
+        b"object\nobject\nobject\nstring\n"
+    );
+}
