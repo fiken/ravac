@@ -13081,6 +13081,44 @@ class Main {
 }
 
 #[test]
+fn recursive_factory_input_allows_a_wider_parent_in_both_declaration_orders() {
+    let source = r#"package demo;
+class Main {
+    static <X extends Enum<X>> X value() { return null; }
+    static <T,V extends T> V forward(T t) { return null; }
+    static <V extends T,T> V reverse(T t) { return null; }
+    static <V extends T,T> V shared(T t, T other) { return null; }
+    static String pick(Object x) { return "object"; }
+    static String pick(String x) { return "string"; }
+    public static void main(String[] args) {
+        System.out.println(pick(forward(value())));
+        System.out.println(pick(reverse(value())));
+        System.out.println(pick(shared(value(), 1)));
+    }
+}"#;
+    let output = compare_program("recursive-factory-wider-parent", source);
+    assert_eq!(output, b"string\nstring\nstring\n");
+}
+
+#[test]
+fn a_second_argument_with_a_nested_parent_bound_still_compiles_in_diagnostic_mode() {
+    let source = r#"class Main {
+    static <X extends Enum<X>> X value() { return null; }
+    static <X> X id(X x) { return x; }
+    static <V extends T,T> V one(T t, java.util.List<T> list) { return null; }
+    static void pick(Object x) {}
+    static void pick(String x) {}
+    void test() { pick(one(value(), id(null))); }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "recursive-factory-shared-list",
+        &[("Main.java", source)],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics}");
+}
+
+#[test]
 fn recursive_input_constrains_an_overload_even_without_a_lambda() {
     let source = r#"package demo;
 import java.util.function.Function;

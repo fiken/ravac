@@ -3760,7 +3760,7 @@ pub(super) fn arguments_applicable<'e>(
         }
     }
     // In pick(call(factory(), ...)) the target only constrains V
-    // in V <: U <: T. A lifted Y can flow to T without fixing T to
+    // in V <: T or V <: U <: T. A lifted Y can flow to T without fixing T to
     // its upper bound. Check all bounds with a wider T before
     // discarding the overload, independent of declaration order.
     if reduced && resolve && own == 0
@@ -3768,14 +3768,25 @@ pub(super) fn arguments_applicable<'e>(
         && matches!(inner.first(), Some(Expr::Call(..)))
         && let Some(r) = nested_result
         && let Some(mid) = solver.declared_parent(r)
-        && let Some(t) = solver.declared_parent(mid)
+        && let t = solver.declared_parent(mid).unwrap_or(mid)
         && matches!(params, [target] if target.reference() && !is_object(target))
         && solver.vars[t].lower.iter().filter_map(ivar).any(|y| {
             let lifted = &solver.vars[y];
             if y == mid || y == r || !lifted.lower.is_empty() || !lifted.eq.is_empty() {
                 return false;
             }
-            if matches!(inner.as_slice(), [_, callback] if implicit_lambda(callback)) {
+            if mid == t {
+                // With a direct V <: T, a recursive factory is the only
+                // other lower bound. Do not widen a shared input.
+                lifted.recursive_upper(y)
+                    && solver.vars[t].lower.iter().all(|b| matches!(ivar(b), Some(i) if i == r || i == y))
+                    && solver.vars[t].eq.is_empty()
+                    && !(0..solver.vars.len()).any(|i| {
+                        i != r && i != t && i != y
+                            && solver.depends(i).iter().any(|&j| j == r || j == t)
+                    })
+                    && !ctx.has_nested_callback(call)
+            } else if matches!(inner.as_slice(), [_, callback] if implicit_lambda(callback)) {
                 solver.declared_parent(y).is_some()
             } else {
                 let declared = || lifted.upper.iter().take(lifted.declared_upper_count);
