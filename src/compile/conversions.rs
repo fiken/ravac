@@ -249,6 +249,20 @@ impl Context<'_, '_> {
         Ok(false)
     }
 
+    /// What `TransTypes` converts an arm of a standalone conditional or switch to. A `lub` takes
+    /// the first type's enclosing type, so only its erasure is a supertype of every arm.
+    pub(super) fn joined_target(&self, from: &Type, joined: &Type) -> Result<Type> {
+        Ok(if from.reference()
+            && joined.reference()
+            && !self.convertible(from, joined, false)?
+            && types::assignable(self.classes, &from.erased(), &joined.erased())?
+        {
+            joined.erased()
+        } else {
+            joined.clone()
+        })
+    }
+
     pub(super) fn convert(&mut self, from: &Type, to: &Type) -> Result<()> {
         self.convert_at(from, to, None, None)
     }

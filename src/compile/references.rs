@@ -1696,7 +1696,16 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
-        let invalid_params = wrong_arity || wrong_types;
+        let mut invalid_params = wrong_arity || wrong_types;
+        if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
+            for (ty, &site) in params.iter().zip(&lambda.parameter_type_offsets) {
+                if types::variable_enclosed(ty) {
+                    let error = DeclarationError::RawEnclosingType.message(self.diagnostics.is_some());
+                    self.attribution_error(site, BodyError::Invocation(error));
+                    invalid_params = true;
+                }
+            }
+        }
         if invalid_params {
             if self.probing_types || (!self.pool.emitting && self.diagnostics.is_none()) {
                 return Err(msg!("compiler.misc.incompatible.arg.types.in.lambda"));
@@ -2013,7 +2022,7 @@ impl<'a> Context<'a, '_> {
             method.exceptions = names.into();
         }
         let capture_count = method_params.len();
-        let parameter_types = if invalid_params {
+        let parameter_types = if invalid_params && !lambda.explicit_types.is_empty() {
             &lambda.explicit_types
         } else {
             &params

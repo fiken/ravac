@@ -102,7 +102,11 @@ fn wildcard(t: &Type) -> bool {
 }
 
 fn wildcarded(t: &Type) -> bool {
-    matches!(t, Type::Parameterized(_, args) if args.iter().any(wildcard))
+    match t {
+        Type::Parameterized(_, args) => args.iter().any(wildcard),
+        Type::Member(outer, inner) => wildcarded(outer) || wildcarded(inner),
+        _ => false,
+    }
 }
 
 /// A class or interface type other than `Object`.
@@ -194,6 +198,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
     /// Reducing a type argument containment, where javac allows no unchecked conversion.
     containment: bool,
+    /// Types of typed arguments that stand for an inference variable of a nested call.
+    nested_results: Vec<Type>,
     /// The methods whose type parameters the variables stand for, when a diagnostic names them.
     origins: Option<Vec<(std::ops::Range<usize>, Declaration<'c>)>>,
 }
@@ -250,6 +256,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             check_array_rank: false,
             jls: false,
             remapped_end: 0,
+            nested_results: vec![],
             lifted_calls: None,
             containment: false,
             origins: None,

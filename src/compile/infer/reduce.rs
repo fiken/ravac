@@ -23,6 +23,10 @@ pub(super) struct Deferred<'e> {
     pub(super) varargs: bool,
 }
 
+fn generic_class(class: &crate::syntax::Class) -> bool {
+    class.signature.as_deref().is_some_and(|s| s.starts_with('<'))
+}
+
 // Follow only nested conditionals with a single non-null arm at each
 // level. Switch expressions and other operands need their own checks.
 fn nested_conditional_call(mut value: &Expr) -> Option<&Expr> {
@@ -282,6 +286,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
     }
 
+    /// Like `supertype`, but an inner class keeps its enclosing type.
+    fn enclosed_supertype(&self, s: &Type, name: &str) -> Option<Type> {
+        match s {
+            Type::Member(_, inner) if inner.class_name().as_deref() == Some(name) => Some(s.clone()),
+            _ => self.supertype(s, name),
+        }
+    }
+
     /// ‹S <= T›: type argument containment (JLS 18.2.3).
     fn contained(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
@@ -509,11 +521,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let mut lower = var.lower.iter().filter(|t| proper(t));
                 while let Some(x) = lower.next() {
                     for y in lower.clone() {
-                        for name in self.generic_supertypes(x) {
+                        let inner = |c: &crate::syntax::Class| generic_class(c) || c.outer_instance().is_some();
+                        for name in self.supertypes_where(x, inner) {
                             if let (Some(p), Some(q)) =
-                                (self.supertype(x, &name), self.supertype(y, &name))
-                                && matches!(p, Type::Parameterized(..))
-                                && matches!(q, Type::Parameterized(..))
+                                (self.enclosed_supertype(x, &name), self.enclosed_supertype(y, &name))
+                                && matches!(p, Type::Parameterized(..) | Type::Member(..))
+                                && matches!(q, Type::Parameterized(..) | Type::Member(..))
                                 && p != q
                             {
                                 eager = true;
@@ -522,8 +535,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                 }
             }
-            if let Type::Parameterized(name, _) = t {
-                eager |= sources().any(|s| matches!(self.supertype(s, name), Some(Type::Object(_))));
+            if matches!(t, Type::Parameterized(..) | Type::Member(..))
+                && let Some(name) = t.class_name()
+            {
+                eager |= sources()
+                    .any(|s| matches!(self.enclosed_supertype(s, &name), Some(Type::Object(_))));
             }
             if !t.reference() {
                 eager |= var
@@ -588,6 +604,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn generic_supertypes(&self, t: &Type) -> Vec<String> {
+        self.supertypes_where(t, generic_class)
+    }
+
+    fn supertypes_where(&self, t: &Type, keep: impl Fn(&crate::syntax::Class) -> bool) -> Vec<String> {
         let Some(name) = t.class_name() else {
             return vec![];
         };
@@ -603,7 +623,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         std::iter::once(class)
             .chain(supers)
             .chain(interfaces)
-            .filter(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<')))
+            .filter(|c| keep(c))
             .map(|c| c.name.clone())
             .collect()
     }

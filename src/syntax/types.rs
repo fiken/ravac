@@ -476,9 +476,18 @@ pub enum CaptureSite {
     Offset(usize),
     /// A bound of an intersection-typed receiver, by the receiver's address.
     Receiver(usize),
+    /// The bound of a type variable, by a hash of its name.
+    Variable(u64),
 }
 
 impl CaptureSite {
+    pub fn variable(name: &str) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        name.hash(&mut hasher);
+        Self::Variable(hasher.finish())
+    }
+
     pub fn of<T>(node: &T) -> Self {
         Self::Node(std::ptr::from_ref(node) as usize)
     }

@@ -3219,6 +3219,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(arm) if self.needless_checkcast(arm, &ty)? => Some(arm.erased()),
             _ => None,
         };
+        let joins = !matches!(context, ConditionalContext::Assignment(_) | ConditionalContext::Argument(_));
         let arm_site = |index| {
             offsets
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
@@ -3226,7 +3227,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.within_code(&mut right_code, |s| {
             let read = s.take_erased_read(no);
-            s.convert_arm(read, &right, &ty, no, arm_site(!reverse))
+            s.convert_arm(read, &right, &ty, no, joins, arm_site(!reverse))
         })?;
         self.finals.merge(yes_state);
         if left_erased.is_some()
@@ -3238,7 +3239,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {
-                s.convert_arm(left_erased, &left, &ty, yes, arm_site(reverse))
+                s.convert_arm(left_erased, &left, &ty, yes, joins, arm_site(reverse))
             })?;
         }
         self.code.append_expression(left_code)?;
@@ -3260,12 +3261,17 @@ impl<'a, 'p> Context<'a, 'p> {
         actual: &Type,
         ty: &Type,
         expr: &Expr,
+        joins: bool,
         site: Option<usize>,
     ) -> Result<()> {
         if let Some(read) = read {
             self.coerce_read(&read, ty)?;
         }
         let actual = types::capture_conversion(self.classes, actual.clone(), expr);
+        if joins {
+            let target = self.joined_target(&actual, ty)?;
+            return self.convert_assignment_at(&actual, &target, expr, site);
+        }
         self.convert_assignment_at(&actual, ty, expr, site)
     }
 
@@ -5211,8 +5217,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 };
                 let target = parameters.forwarded_target.as_deref().unwrap_or(ty);
-                let (actual, unchecked) =
-                    ctx.track_unchecked(|ctx| ctx.checked_argument(arg, target, None));
+                let (actual, unchecked) = ctx.track_unchecked(|ctx| {
+                    // The conversion to a primitive type needs the read's own type.
+                    if target.reference() {
+                        ctx.deferring_read(arg, |ctx| ctx.checked_argument(arg, target, None))
+                    } else {
+                        ctx.checked_argument(arg, target, None)
+                    }
+                });
                 ctx.array_target = previous;
                 let actual = actual.and_then(|actual| {
                     ctx.coerce_erased_read(arg, ty)?;
@@ -7167,8 +7179,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let captures_outer = args.diamond.is_some() && anonymous.is_none();
         let parent = if captures_outer {
-            let captured = types::capture_qualifier(self.classes, receiver.clone(), base, site);
-            types::as_super(self.classes, &captured, inner.outer_instance().unwrap())?
+            types::capture_qualifier(self.classes, &receiver, inner.outer_instance().unwrap(), base, site)?
         } else {
             types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?
         };
@@ -7218,6 +7229,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let anonymous_diamond = diamond && anonymous.is_some();
+        let mut failed_diamond = false;
         let (leaf, constructor) = if diamond {
             let inference_target = match (&parent, target) {
                 (Some(outer), Some(Type::Member(expected, _)))
@@ -7244,9 +7256,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(inferred) => inferred,
                 Err(message) => {
                     self.truncate_locals(scope);
-                    return self.rejected_diamond(inner, target, args, message);
+                    let rejected = self.rejected_diamond(inner, target, args, message);
+                    self.failed_value_site = Some(*type_site);
+                    return rejected;
                 }
             };
+            failed_diamond = inferred.is_none();
             let constructor = inferred.as_ref().and_then(|d| d.constructor.clone());
             let leaf = inferred
                 .map(|d| d.ty)
@@ -7412,7 +7427,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             let qualifier = Some((base_code, receiver.clone()));
             let unchecked = constructor.as_ref().is_some_and(|c| c.unchecked);
+            let before = self.diagnostic_count();
             let ty = self.construct(&binary, args, false, expected, qualifier, constructor)?;
+            if failed_diamond && self.diagnostic_count() > before {
+                self.failed_value_site = Some(*type_site);
+            }
             if unchecked { ty.erased() } else { ty }
         };
         self.truncate_locals(scope);

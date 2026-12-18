@@ -2512,3 +2512,74 @@ fn large_nests_keep_member_order_with_local_classes() {
         &["demo.Main", "demo.Main$N2"],
     );
 }
+
+#[test]
+fn unmergeable_inner_types_are_rejected() {
+    common::compare_diagnostics(
+        "unmergeable-enclosing-types",
+        &[("Main.java", &common::enclosing_types(r#"
+    static void m(boolean b, Out<Integer>.Plain x, Out<String>.Plain y, Out<Integer>.Plain[] xs, Out<?>.Plain[] ws) {
+        String s = (b ? x : y).p;
+        Integer i = last(x, y).p;
+        Out<String>.Plain j = last(y, x);
+        var first = last(ws, xs)[0];
+        var second = last(xs, ws)[0];
+    }"#))],
+        &[],
+    );
+}
+
+#[test]
+fn unchecked_lambda_results_drop_the_enclosing_type() {
+    let body = |target: &str| common::enclosing_types(&format!(r#"
+    @SuppressWarnings("unchecked")
+    static void m(boolean b, Out.In raw, Out<Integer[]>.In<Integer> x) {{
+        {target} v = run(() -> {{ if (b) return raw; return x; }});
+        System.out.println(v.a);
+    }}
+    public static void main(String[] args) {{
+        m(true, new Out<>("s").new In<>(2), null);
+    }}"#));
+    common::compare_program("unchecked-enclosing-type", &body("Out<String>.In<Integer>"));
+    let source = body("Out<String>.Plain").replace("v.a", "v.p");
+    common::compare_diagnostics("unchecked-enclosing-type-other-class", &[("Main.java", &source)], &[]);
+}
+
+#[test]
+fn creations_from_a_type_variable_share_their_enclosing_type() {
+    common::compare_program(
+        "variable-enclosing-type",
+        &common::enclosing_types(r#"
+    static <V extends Out<? extends Number>> void m(V v) {
+        var list = List.of(v.new In<>(1), v.new In<>(2));
+        int sum = list.get(0).a + list.get(1).a;
+        System.out.println(sum);
+    }
+    public static void main(String[] args) { m(new Out<>(1)); }"#),
+    );
+    let workspace = Workspace::new("variable-enclosing-type-implicit-lambda");
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, common::enclosing_types(r#"
+    static <V extends Out<? extends Number>> void m(V v) {
+        List.of(v.new In<>(1)).forEach(x -> x.hashCode());
+    }"#)).unwrap();
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler.arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains("compiler.err.improperly.formed.type.inner.raw.param"), "{errors}");
+    }
+}
+
+#[test]
+fn rejected_inner_diamonds_have_no_member_errors() {
+    common::compare_diagnostics(
+        "rejected-inner-diamond-argument",
+        &[("Main.java", &common::enclosing_types(r#"
+    static class Bound<O> { class Dep<A extends O> { A a; Dep(A a) { } } }
+    static void m(Bound<Integer> b) {
+        List.of(b.new Dep<>("")).get(0).a.missing();
+        List.of(b.new Dep<>(""), b.new Dep<>("")).get(0).a.missing();
+    }"#))],
+        &[],
+    );
+}

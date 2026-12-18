@@ -10,12 +10,41 @@ pub(crate) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) ->
     capture_conversion(classes, actual, expr)
 }
 
-/// The qualifier type of an inner class creation, captured by its identifier, selection or call.
-pub(crate) fn capture_qualifier(classes: &Classes<'_>, outer: Type, base: &Expr, site: CaptureSite) -> Type {
-    if matches!(base, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_)) {
-        return outer;
+/// The enclosing type `owner` of an inner class creation, from its captured qualifier.
+pub(crate) fn capture_qualifier(
+    classes: &Classes<'_>,
+    qualifier: &Type,
+    owner: &str,
+    base: &Expr,
+    site: CaptureSite,
+) -> Result<Option<Type>> {
+    // javac keeps a type variable as the enclosing type, so its creations share that type.
+    if let Type::Variable(name, _) = qualifier {
+        let shared = CaptureSite::variable(name);
+        return Ok(as_super(classes, qualifier, owner)?.map(|outer| capture_at(classes, outer, shared)));
     }
-    capture_at(classes, outer, site)
+    if matches!(base, Expr::Index(..) | Expr::Conditional(..) | Expr::Switch(_)) {
+        return as_super(classes, qualifier, owner);
+    }
+    as_super(classes, &capture_at(classes, qualifier.clone(), site), owner)
+}
+
+/// A parameterized inner class created from a type variable. javac names such a type without its
+/// enclosing type.
+pub(crate) fn variable_enclosed(ty: &Type) -> bool {
+    match ty {
+        Type::Member(outer, inner) => {
+            !inner.direct_arguments().is_empty()
+                && outer.direct_arguments().iter().any(|a| {
+                    matches!(a, Type::Capture(c) if matches!(c.site, CaptureSite::Variable(_)))
+                })
+                || variable_enclosed(outer)
+                || variable_enclosed(inner)
+        }
+        Type::Parameterized(_, args) => args.iter().any(variable_enclosed),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => variable_enclosed(t),
+        _ => false,
+    }
 }
 
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {

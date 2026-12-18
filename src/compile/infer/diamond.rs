@@ -1141,14 +1141,16 @@ impl Context<'_, '_> {
             }
             Expr::MemberNew(base, new) => {
                 new.args.diamond?;
-                let receiver = types::capture_qualifier(self.classes, self.evidence(base)?, base, CaptureSite::of(expr));
+                let receiver = self.evidence(base)?;
                 let name = self
                     .classes
                     .member_type(&receiver.class_name()?, &new.member)
                     .ok()??;
                 let owner = self.classes.get(&name).ok()?;
-                let outer =
-                    types::as_super(self.classes, &receiver, owner.outer_instance()?).ok()??;
+                let site = CaptureSite::of(expr);
+                let outer = types::capture_qualifier(
+                    self.classes, &receiver, owner.outer_instance()?, base, site,
+                ).ok()??;
                 (owner, &new.args, new.anonymous.is_some(), Some(outer))
             }
             Expr::Anonymous(name, args) => {

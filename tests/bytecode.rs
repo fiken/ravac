@@ -2409,3 +2409,86 @@ class Main {{
 }}"#);
     assert_eq!(compare_program("guarded-record-locals", &source), b"7.5\n67.5\n-1.0\n");
 }
+
+#[test]
+fn conditionals_join_inner_types_with_the_first_enclosing_type() {
+    compare_methods(
+        "conditional-enclosing-types",
+        &common::enclosing_types(r#"
+    static void m(boolean b, int n, Out<Integer> i, Out<String> s, Out<Integer>.Plain[] xs, Out<String>.Plain[] ys) {
+        Out<Integer>.Plain x = i.new Plain();
+        Out<String>.Plain y = s.new Plain();
+        Integer first = (b ? x : y).p;
+        String second = (b ? y : y != null ? x == null ? null : y : y).p;
+        Integer third = (switch (n) { case 0 -> x; case 1 -> y; default -> null; }).p;
+        Out<Integer>.In<Integer> v = i.new In<>(1);
+        Out<String>.In<String> w = s.new In<>("a");
+        System.out.println(first + second + third + (b ? v : w).p.intValue() + (b ? v : w).a.hashCode());
+        System.out.println((b ? xs : ys)[0].p.intValue());
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<Integer> i = new Out<>(1);
+        m(true, 0, i, new Out<>("s"), new Out.Plain[] { i.new Plain() }, null);
+    }"#),
+        &["m"],
+    );
+}
+
+#[test]
+fn conditionals_capture_arms_before_choosing_one() {
+    compare_methods(
+        "conditional-captured-enclosing-type",
+        &common::enclosing_types(r#"
+    static void m(boolean b, int n, Out<?>.Plain w, Out<Integer>.Plain x) {
+        Integer second = (b ? x : w).p;
+        Integer third = (switch (n) { case 0 -> x; default -> w; }).p;
+        System.out.println(second + third + (b ? w : x).p.hashCode());
+    }
+    public static void main(String[] args) {
+        Out<Integer> i = new Out<>(1);
+        m(true, 0, i.new Plain(), i.new Plain());
+    }"#),
+        &["m"],
+    );
+}
+
+#[test]
+fn inferred_inner_types_have_the_newest_enclosing_type() {
+    compare_methods(
+        "inferred-enclosing-types",
+        &common::enclosing_types(r#"
+    static void m(Out<Integer>.Plain[] x, Out<?>.Plain[] w) {
+        System.out.println(last(x, w)[0].p);
+        System.out.println(List.of(x, x, w).get(0)[0].p);
+        System.out.println(last(id(w), x)[0].p);
+        System.out.println(last(run(() -> w), x)[0].p);
+        System.out.println(last(w, x).hashCode() == x.hashCode());
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<Integer>.Plain[] x = new Out.Plain[] { new Out<>(1).new Plain() };
+        m(x, x);
+    }"#),
+        &["m"],
+    );
+}
+
+#[test]
+fn field_reads_beside_branching_arguments_use_the_parameter_type() {
+    compare_methods(
+        "field-read-beside-branch",
+        &common::enclosing_types(r#"
+    static void two(Object o, int i) { System.out.println(o + " " + i); }
+    static void text(CharSequence o, int i) { System.out.println(o.length() + i); }
+    static <T extends CharSequence> void bounded(T o, int i) { System.out.println(o.length() + i); }
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        Out<String> x = new Out<>("s");
+        two(x.o, b ? 1 : 2);
+        text(x.o, b ? 1 : 2);
+        bounded(x.o, b ? 1 : 2);
+    }"#),
+        &["two", "text", "bounded", "main"],
+    );
+}

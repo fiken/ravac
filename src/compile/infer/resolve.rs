@@ -357,9 +357,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
+            // A `lub` with the enclosing type of another bound need not be the widest bound.
             if let Some(top) = lower
                 .iter()
                 .find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)))
+                && !matches!(infer::array_leaf(top), Type::Member(..))
                 // javac's `lub` of different types orders the bounds of an intersection.
                 && (!matches!(top, Type::Intersection(_))
                     || lower.iter().all(|o| self.assignable(top, o)))
@@ -372,7 +374,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if bounds.all(|t| t == first) {
                 return Some(first);
             }
-            return types::common_reference_type(self.classes, &lower);
+            // javac prepends each new bound, and propagates those of a nested call's variable
+            // after it has added those of all arguments.
+            let (propagated, own): (Vec<_>, Vec<_>) = lower.into_iter().rev().partition(|t| {
+                self.nested_results.contains(t)
+                    || var.lower.iter().filter_map(ivar).any(|i| self.vars[i].lower.contains(t))
+            });
+            let newest_first: Vec<_> = propagated.into_iter().chain(own).collect();
+            return types::common_reference_type(self.classes, &newest_first);
         }
         let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();
         if var.throws

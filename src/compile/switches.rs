@@ -75,12 +75,16 @@ pub(super) fn accepting_type<'t>(
     classes: &Classes<'_>,
     arms: &'t [Type],
 ) -> Result<Option<&'t Type>> {
-    for ty in arms {
+    for (index, ty) in arms.iter().enumerate() {
         // javac unboxes an erroneous type to a number.
         let mut takes_all = !ty.is_error() || !arms.iter().any(|t| types::unboxed(t).is_some());
-        for other in arms {
-            takes_all &= types::assignable(classes, other, ty)?
-                || types::unchecked_conversion(classes, other, ty)?;
+        // javac has captured every arm, so a wildcard in an enclosing type takes no other type.
+        let captured = matches!(ty, Type::Member(..))
+            .then(|| types::capture_at(classes, ty.clone(), CaptureSite::None));
+        let target = captured.as_ref().unwrap_or(ty);
+        for (_, other) in arms.iter().enumerate().filter(|&(i, _)| i != index) {
+            takes_all &= types::assignable(classes, other, target)?
+                || types::unchecked_conversion(classes, other, target)?;
         }
         if takes_all {
             return Ok(Some(ty));
@@ -1707,7 +1711,8 @@ impl Context<'_, '_> {
         let ty = match result {
             _ if ty == Type::Void => ty,
             Some(result) => {
-                self.convert_assignment(&ty, &result, expr)?;
+                let target = self.joined_target(&ty, &result)?;
+                self.convert_assignment(&ty, &target, expr)?;
                 result
             }
             None => ty,
@@ -1728,7 +1733,8 @@ impl Context<'_, '_> {
             && let Some(expected) = &expected
             && !self.same_switch_value(&ty, expected)?
         {
-            self.convert(&ty, expected)?;
+            let target = self.joined_target(&ty, expected)?;
+            self.convert(&ty, &target)?;
         }
         let index = self.yields.len() - 1;
         let entry = self.yields.last_mut().unwrap();

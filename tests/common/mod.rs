@@ -184,3 +184,20 @@ pub fn compare_diagnostics(name: &str, sources: &[(&str, &str)], flags: &[&str])
     assert_eq!(ours, reference);
     ours.1
 }
+
+const ENCLOSING_TYPES: &str = r#"
+    static class Out<O> {
+        O o;
+        Out(O o) { this.o = o; }
+        class Plain { O p = o; }
+        class In<A> { O p = o; A a; In(A a) { this.a = a; } }
+    }
+    static <T> T last(T a, T b) { return b; }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+"#;
+
+/// `demo.Main` with a generic class `Out` that has inner classes, and the given members.
+pub fn enclosing_types(main: &str) -> String {
+    format!("package demo;\nimport java.util.*;\nimport java.util.function.*;\npublic class Main {{{ENCLOSING_TYPES}{main}\n}}")
+}

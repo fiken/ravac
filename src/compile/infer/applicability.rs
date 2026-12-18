@@ -975,6 +975,15 @@ fn invocation(
     }
     let declarations = solver;
     let (mut solver, expanded) = applicable?;
+    if let Some((ctx, args)) = sources
+        && args.len() > 1
+        && actual.iter().any(|t| matches!(array_leaf(t), Type::Member(..)))
+    {
+        solver.nested_results = std::iter::zip(args, actual)
+            .filter(|(arg, _)| ctx.method_variable_result(arg))
+            .map(|(_, ty)| ty.clone())
+            .collect();
+    }
     let unchecked = solver.unchecked;
     let mut unchecked_bounds = solver.unchecked_bounds;
     let mut target_error = None;
@@ -5983,6 +5992,8 @@ pub(super) fn argument_target_uncached(
             solver.argument_compatible(actual, &param).ok()?;
         }
     }
+    let lower_count = |solver: &Solver<'_, '_, '_>| ivar(&f).map_or(0, |i| solver.vars[i].lower.len());
+    let before = lower_count(&solver);
     // Arguments that are pertinent to applicability first, then the target type,
     // then the remaining (functional) arguments.
     for (k, later) in args.iter().enumerate().skip(1) {
@@ -6009,6 +6020,7 @@ pub(super) fn argument_target_uncached(
             }
         }
     }
+    let after = lower_count(&solver);
     let lifted_start = solver.vars.len();
     let mut lifted = None;
     if !poly(arg) && !branch_lambda && !bare_branch {
@@ -6019,6 +6031,15 @@ pub(super) fn argument_target_uncached(
         }
     }
     let lifted_end = solver.vars.len();
+    // The enclosing type of a `lub` depends on the order of the arguments.
+    if before < after
+        && let Some(i) = ivar(&f)
+        && solver.vars[i].lower.iter().any(|t| matches!(array_leaf(t), Type::Member(..)))
+    {
+        let mut lower: Vec<_> = solver.vars[i].lower.iter().cloned().collect();
+        lower[before..].rotate_left(after - before);
+        solver.vars[i].lower = lower.into();
+    }
     // An exact method reference is pertinent to applicability: it is reduced before the
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
