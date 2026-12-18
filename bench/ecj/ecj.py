@@ -22,7 +22,9 @@ JDKS = {
     21: Path(os.environ.get("ECJ_JDK21", "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home")),
     25: Path(os.environ.get("ECJ_JDK25", "/Library/Java/JavaVirtualMachines/openjdk-25.jdk/Contents/Home")),
 }
-JAVA_OPTS = ["-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8"]
+# Both the javac server's numeric replies and program output use stdout.
+# Avoid hsperfdata lock warnings there without filtering either stream.
+JAVA_OPTS = ["-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8", "-XX:-UsePerfData"]
 # Cases left out of runs. Both javac and ravac overflow the stack on undecidable subtyping (disabled in ECJ too).
 # MethodVerifyTest.test140: javac's Check.firstIncompatibility iterates a HashMap keyed on
 # identity hash codes, so the reported interface pair varies between runs.
@@ -168,11 +170,9 @@ def disassemble(javac, jdk, out, target):
 
 
 def run_java(jdk, out, main, vm, timeout=20):
-    # Concurrent short-lived VMs can print hsperfdata lock warnings to stdout.
-    # Keep the program output comparable without filtering either stream.
     try:
-        r = subprocess.run([JDKS[jdk] / "bin/java", *JAVA_OPTS, "-XX:-UsePerfData",
-                            "-Xshare:auto", *vm, "-cp", out, main],
+        r = subprocess.run([JDKS[jdk] / "bin/java", *JAVA_OPTS, "-Xshare:auto",
+                            *vm, "-cp", out, main],
                            capture_output=True, timeout=timeout, cwd=out, stdin=subprocess.DEVNULL)
         return {"rc": r.returncode, "out": r.stdout.decode(errors="replace")[:20000],
                 "err": r.stderr.decode(errors="replace")[:20000]}

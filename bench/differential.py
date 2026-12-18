@@ -107,6 +107,12 @@ class Case {{
 """
 
 
+def jdk_command(jdk, name):
+    # Keep JVM performance data warnings out of tool and program output.
+    prefix = "" if name == "java" else "-J"
+    return [jdk / "bin" / name, prefix + "-XX:-UsePerfData"]
+
+
 def check(args, index):
     family, source = generate(args.seed, index)
     env = dict(os.environ, JAVA_HOME=str(args.jdk), RAVAC_JOBS="1")
@@ -123,11 +129,11 @@ def check(args, index):
             return p
 
         def test():
-            compilers = {"javac": args.jdk / "bin/javac", "ravac": args.ravac}
+            compilers = {"javac": jdk_command(args.jdk, "javac"), "ravac": [args.ravac]}
             codes = []
-            for name, exe in compilers.items():
+            for name, command in compilers.items():
                 (root / name).mkdir()
-                p = run(name, [exe, "-proc:none", "-classpath", name, "-d", name, "Case.java"])
+                p = run(name, [*command, "-proc:none", "-classpath", name, "-d", name, "Case.java"])
                 if p.returncode not in (0, 1):
                     return name + "-error"
                 codes.append(p.returncode)
@@ -138,12 +144,12 @@ def check(args, index):
             results = []
             descriptors = []
             for name in compilers:
-                p = run(name + "-run", [args.jdk / "bin/java", "-XX:-UsePerfData", "-Xverify:all", "-cp", name, "Case"])
+                p = run(name + "-run", [*jdk_command(args.jdk, "java"), "-Xverify:all", "-cp", name, "Case"])
                 if p.returncode:
                     return name + "-runtime-error"
                 results.append(p.stdout)
                 if family == "calls":
-                    p = run(name + "-bytecode", [args.jdk / "bin/javap", "-c", "-p",
+                    p = run(name + "-bytecode", [*jdk_command(args.jdk, "javap"), "-c", "-p",
                                                 "-classpath", name, "Case"])
                     matches = re.findall(r"// Method (?:Case\.)?pick:(\S+)", p.stdout)
                     if p.returncode or len(matches) != 1:
@@ -187,7 +193,7 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         counts = Counter(pool.map(lambda i: check(args, i), indices))
     summary = dict(options=vars(args), counts=counts, python=platform.python_version(),
-                   jdk=subprocess.check_output([args.jdk / "bin/javac", "-version"], text=True).strip(),
+                   jdk=subprocess.check_output([*jdk_command(args.jdk, "javac"), "-version"], text=True).strip(),
                    ravac_sha256=hashlib.sha256(args.ravac.read_bytes()).hexdigest())
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
     print(dict(counts))
