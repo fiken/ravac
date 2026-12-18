@@ -5119,7 +5119,7 @@ fn invocation_issue_for_target(
     {
         for node in &mut nodes {
             if std::ptr::eq(node.expr, callback) {
-                node.formal = formal.clone();
+                node.formal = formal.clone().into();
             }
         }
     }
@@ -5489,7 +5489,7 @@ pub(in crate::compile) fn array_argument_conflict(
         solver.argument(ctx, arg, param)?;
     }
     let deferred_expr = match solver.deferred.as_slice() {
-        [node] => Some((node.expr, node.formal.clone())),
+        [node] => Some((node.expr, (*node.formal).clone())),
         _ => None,
     };
     let deferred = !solver.deferred.is_empty();

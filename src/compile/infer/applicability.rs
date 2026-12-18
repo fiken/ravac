@@ -3849,7 +3849,7 @@ pub(in crate::compile) fn nested_callback_applicability(
         })
         .collect::<Vec<_>>();
     let mut required = Vec::new();
-    for ty in std::iter::once(&result).chain(switches.iter().map(|arg| &arg.formal)) {
+    for ty in std::iter::once(&result).chain(switches.iter().map(|arg| arg.formal.as_ref())) {
         visit(ty, &mut |i| {
             if !required.contains(&i) {
                 required.push(i);

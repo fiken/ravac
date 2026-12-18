@@ -16,7 +16,8 @@ pub(super) enum LiftSite {
 pub(super) struct Deferred<'e> {
     pub(super) expr: &'e Expr,
     pub(super) scopes: BranchScopes,
-    pub(super) formal: Type,
+    // Probing a nested call copies the pending queue, including parameterized targets.
+    pub(super) formal: std::rc::Rc<Type>,
     pub(super) variables: std::ops::Range<usize>,
     pub(super) varargs: bool,
 }
@@ -40,7 +41,7 @@ impl<'e> Deferred<'e> {
         Self {
             expr,
             scopes: BranchScopes::Outer,
-            formal: formal.clone(),
+            formal: formal.clone().into(),
             variables: 0..0,
             varargs: false,
         }
@@ -1089,16 +1090,18 @@ impl<'e> Solver<'_, '_, 'e> {
             // reports it.
             // The remaining constraints see the resolved instantiations (JLS 18.5.2.2). A
             // lambda is typed against its resolved inputs and constrains its result itself.
+            let instantiated;
             let formal = if matches!(node.expr, Expr::Lambda(_)) {
-                node.formal.clone()
+                node.formal.as_ref()
             } else {
-                self.instantiate(&node.formal)
+                instantiated = self.instantiate(&node.formal);
+                &instantiated
             };
             let mut attempt = self.clone();
             if scopes
                 .with_scope(ctx, node.expr, |ctx| {
                     if poly(node.expr) {
-                        attempt.functional(ctx, node.expr, &formal).or_else(|| {
+                        attempt.functional(ctx, node.expr, formal).or_else(|| {
                             if !nodes.is_empty() || !failed.is_empty() || !self.uninferred_nodes {
                                 return None;
                             }
@@ -1108,7 +1111,7 @@ impl<'e> Solver<'_, '_, 'e> {
                             let Expr::MethodReference(base, name, _, _) = node.expr else {
                                 return None;
                             };
-                            let (_, params, result) = ctx.functional_signature(&formal).ok()?;
+                            let (_, params, result) = ctx.functional_signature(formal).ok()?;
                             let i = ivar(&result)?;
                             if !input_variables(&params).contains(&i)
                                 || !self.vars[i].lower.iter().filter_map(ivar)
@@ -1119,12 +1122,12 @@ impl<'e> Solver<'_, '_, 'e> {
                             let out = ctx.exact_reference_result(base, name)?;
                             let mut retry = self.clone();
                             retry.compatible(&out, &result).ok()?;
-                            retry.functional(ctx, node.expr, &formal)?;
+                            retry.functional(ctx, node.expr, formal)?;
                             attempt = retry;
                             Some(())
                         })
                     } else {
-                        attempt.argument(ctx, node.expr, &formal)
+                        attempt.argument(ctx, node.expr, formal)
                     }
                 })
                 .is_some()

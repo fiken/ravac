@@ -33,7 +33,7 @@ pub(in crate::compile) struct LiftRecord {
 struct DeferredRecord {
     expr: *const Expr,
     scopes: BranchScopes,
-    formal: Type,
+    formal: std::rc::Rc<Type>,
     variables: std::ops::Range<usize>,
     varargs: bool,
 }
@@ -385,7 +385,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 // the nested expressions and outlives this solver.
                 expr: unsafe { &*d.expr },
                 scopes: d.scopes.clone(),
-                formal: map(&d.formal),
+                formal: if moved { map(&d.formal).into() } else { d.formal.clone() },
                 variables: if d.variables.is_empty() {
                     d.variables.clone()
                 } else {
