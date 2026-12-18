@@ -297,13 +297,24 @@ def judge(case, base, j, r, javac):
     return "ok" if same else "code"
 
 
+def lost_tests(before, results, selected):
+    """Missing entries count as regressions, except outside the requested filter."""
+    lost = []
+    for name in before:
+        if selected(name):
+            status = results[name]["status"] if name in results else "not run"
+            if status != "ok":
+                lost.append((name, status))
+    return sorted(lost)
+
+
 def run(args):
     if not args.plain:
         RAW.append("-XDrawDiagnostics")
     cases = [json.loads(line) for line in args.cases.read_text().splitlines()]
     cases = [c for c in cases if "error" not in c and c["files"] and c["id"] not in DISABLED]
-    if args.filter:
-        cases = [c for c in cases if re.search(args.filter, c["id"])]
+    selected = re.compile(args.filter or "").search
+    cases = [c for c in cases if selected(c["id"])]
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     out = args.output.resolve()
@@ -357,10 +368,10 @@ def run(args):
     print(json.dumps(summary, indent=2))
     if args.baseline and args.baseline.is_file():
         before = set(args.baseline.read_text().split())
-        lost = sorted(i for i in before if i in results and results[i]["status"] != "ok")
+        lost = lost_tests(before, results, selected)
         print(f"lost against {args.baseline}: {len(lost)}")
-        for i in lost:
-            print("  LOST", i, results[i]["status"])
+        for name, status in lost:
+            print("  LOST", name, status)
         return 1 if lost else 0
     return 0
 

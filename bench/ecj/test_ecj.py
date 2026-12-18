@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,13 @@ import ecj
 
 
 class Comparison(unittest.TestCase):
+    def test_baseline_counts_missing_cases_inside_filter(self):
+        before = {"A.pass", "A.fail", "A.missing", "B.other"}
+        results = {"A.pass": {"status": "ok"}, "A.fail": {"status": "code"}}
+        self.assertEqual(ecj.lost_tests(before, results, re.compile(r"^A\.").search),
+                         [("A.fail", "code"), ("A.missing", "not run")])
+        self.assertEqual(len(ecj.lost_tests(before, {}, re.compile("").search)), len(before))
+
     def test_null_record_retries_use_fixed_javac_with_java_21_target(self):
         case = dict(kind="runConformTest", expected="42", files=["X.java", ""],
                     suite="F_21", hints=[], options=[])
