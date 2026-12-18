@@ -16302,3 +16302,29 @@ class Main {
         b"wide\nsequence\n"
     );
 }
+
+#[test]
+fn forwarding_across_callback_returns_keeps_the_parent_parameter_wide() {
+    let source = r#"package demo;
+import java.util.function.BiFunction;
+class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <V extends U, U extends T, T> V call(T t, BiFunction<V,U,U> f) {
+        f.apply(null, null);
+        return null;
+    }
+    static <T> T id(T x) { return x; }
+    static String choose(Object o) { return "object"; }
+    static String choose(java.io.Serializable x) { return "serializable"; }
+    static boolean show(Object o) { System.out.println("wide"); return true; }
+    static boolean show(Number c) { System.out.println("number"); return true; }
+    public static void main(String[] args) {
+        System.out.println(choose(call(value(), (x,y) -> { if (show(y)) return x; return null; })));
+        System.out.println(choose(call(value(), (x,y) -> { show(y); return switch (1) { default -> id(x); }; })));
+    }
+}"#;
+    assert_eq!(
+        compare_program("callback-parent-return-paths", source),
+        b"wide\nserializable\nwide\nserializable\n"
+    );
+}

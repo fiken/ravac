@@ -2853,16 +2853,19 @@ fn forwards_to_parent(
     if ivar(output) != Some(parent) || !inputs.iter().all(|p| p == output || p == result) {
         return false;
     }
-    match &lambda.body {
-        LambdaBody::Value(_) => forwarded_callback(ctx, lambda, &lambda.params),
-        LambdaBody::Block(_) => matches!(specificity::lambda_results(lambda).as_slice(), [part]
-            if matches!(part, Expr::Null) || matches!(part, Expr::Name(n, _) if lambda.params.contains(n))),
-    }
+    let results = specificity::lambda_results(lambda);
+    !results.is_empty() && results.into_iter().all(|expr| {
+        forwarded_result(ctx, lambda, &lambda.params, expr)
+    })
 }
 
 fn forwarded_callback(ctx: &Context<'_, '_>, lambda: &Lambda, params: &[String]) -> bool {
     let LambdaBody::Value(body) = &lambda.body else { return false };
-    specificity::all_results(&body.expr, &mut |arm| {
+    forwarded_result(ctx, lambda, params, &body.expr)
+}
+
+fn forwarded_result(ctx: &Context<'_, '_>, lambda: &Lambda, params: &[String], expr: &Expr) -> bool {
+    specificity::all_results(expr, &mut |arm| {
         params.iter().any(|p| forwarded_parameter(ctx, arm, p).is_some())
             || dependent_callback_result(ctx, arm, lambda)
     })
