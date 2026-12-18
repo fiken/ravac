@@ -1678,8 +1678,9 @@ fn inner_class_list<'c>(
         order.extend(class.outer_instance().map(Cow::Borrowed));
     }
     pool.referenced_classes(split..header_end, false, &mut order);
+    let children = directly_nested(class, classes);
     for member in [true, false] {
-        for c in directly_nested(class, classes) {
+        for &c in &children {
             if c.member_name.is_some() == member {
                 order.push(c.name.as_str().into());
             }
@@ -1706,6 +1707,15 @@ fn directly_nested<'c>(class: &Class, classes: &'c Classes<'_>) -> Vec<&'c Class
     let Ok(host) = classes.nest_host(class) else {
         return vec![];
     };
+    if let Some(children) = classes.nest_children.get(host.name.as_str()) {
+        return children
+            .get(class.name.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|c| !classes.omitted(c))
+            .collect();
+    }
     host.nested
         .iter()
         .rev()

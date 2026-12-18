@@ -1802,6 +1802,8 @@ pub struct Classes<'a> {
     pub lambda_accesses: RefCell<HashMap<String, Vec<Vec<(String, String, usize)>>>>,
     /// Each local or anonymous class with its member classes, which compile with it, itself last.
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
+    /// Large source nests in reverse declaration order, grouped by direct owner.
+    pub nest_children: HashMap<&'a str, HashMap<&'a str, Vec<&'a Class>>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
     pub track_keys: bool,
@@ -1966,6 +1968,7 @@ impl<'a> Classes<'a> {
             relaxed_constructors: _,
             lambda_accesses: _,
             local_groups: _,
+            nest_children: _,
             local_hosts: _,
             local_outputs: _,
             track_keys: _,
@@ -2087,6 +2090,7 @@ impl<'a> Classes<'a> {
             relaxed_constructors: Default::default(),
             lambda_accesses: Default::default(),
             local_groups: Default::default(),
+            nest_children: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),
             rawtypes: false,
@@ -2671,6 +2675,19 @@ impl<'a> Classes<'a> {
         self.functional_cache.clear();
         self.bridge_cache.clear();
         self.member_names.get_mut().clear();
+        // Each class writer visits its direct children, and the host walks
+        // the entire nest again. Leave incomplete nests to normal lookup.
+        for host in units.iter().filter(|c| c.nested.len() > 16) {
+            if host.nested.iter().all(|name| source.contains_key(name.as_str())) {
+                let children = self.nest_children.entry(&host.name).or_default();
+                for name in host.nested.iter().rev() {
+                    let c = source[name.as_str()];
+                    if let Some(owner) = c.enclosing.as_deref() {
+                        children.entry(owner).or_default().push(c);
+                    }
+                }
+            }
+        }
         self.source = source;
         Ok(self)
     }

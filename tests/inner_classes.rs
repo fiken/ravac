@@ -2485,3 +2485,30 @@ public class Main {
     );
     assert!(errors.contains("compiler.err.report.access"), "{errors}");
 }
+
+#[test]
+fn large_nests_keep_member_order_with_local_classes() {
+    let members: String = (0..9)
+        .map(|i| format!("static class N{i} {{ class Child {{}} }}\n"))
+        .collect();
+    let source = format!(
+        r#"package demo;
+        public class Main {{
+            {members}
+            static Object make() {{
+                if (false) {{ class Hidden {{ class Inner {{}} }} }}
+                class Local {{ class Inner {{}} }}
+                return new Local();
+            }}
+            public static void main(String[] args) {{
+                System.out.println(make().getClass().getName());
+                System.out.println(java.util.Arrays.toString(Main.class.getNestMembers()));
+            }}
+        }}"#
+    );
+    common::compare_class_files(
+        "large-nest-members",
+        &[("Main.java", &source)],
+        &["demo.Main", "demo.Main$N2"],
+    );
+}
