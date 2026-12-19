@@ -66,7 +66,7 @@ pub(super) fn cached_argument_target(
     let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
     types.extend(prefix.iter().map(Some));
     let site = ctx.invocation_site(false, None);
-    let retry = method.generic() && poly(&args[0]) && !ctx.unsolved(site)
+    let retry = method.generic() && (poly(&args[0]) || args[0].branches()) && !ctx.unsolved(site)
         && (target.is_some() || !ctx.propagated_to_call(site));
     let salt = (
         if fixed { "fixed target" } else { "target" },

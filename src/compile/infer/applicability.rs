@@ -7347,7 +7347,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 node.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let clean = node.failure.is_none();
+            // javac instantiates the whole node of a recursive bound that has no solution.
+            let mut strict = node.clone();
+            strict.strict_nodes = true;
             let failed_solve = node.solve().is_none();
+            let solvable = clean && (!failed_solve || strict.solve().is_some());
             let lifted = clean && failed_solve
                 && matches!(node.failure, Some((i, Bound::Upper, Bound::Upper)) if linked.contains(&i));
             let failed = if node.uninferred_upper || lifted { &node } else { &solved };
@@ -7358,7 +7362,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             }
             rejection = Rejection {
-                reason: failed.failure_message(),
+                reason: if solvable { None } else { failed.failure_message() },
                 plain: None,
                 unsolvable: node.uninferred_upper || lifted || node.uninferred_failure.is_some(),
             };

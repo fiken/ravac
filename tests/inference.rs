@@ -17476,3 +17476,41 @@ public class Main {{
         assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
     }
 }
+
+#[test]
+fn an_array_branch_does_not_bound_the_sibling_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <A extends Comparable<? super A>> A none() { return null; }
+    @SuppressWarnings("unchecked") static <A> A[] array(Function<String, List<A>> f) { return (A[]) f.apply("a").toArray(); }
+    static <T> void show(T t) { System.out.println(t == null ? "null" : t.getClass().getSimpleName()); }
+    static <T extends java.io.Serializable> void serial(T t) { show(t); }
+    public static void main(String[] args) {
+        boolean b = args.length > 0;
+        show(b ? none() : new String[0]);
+        show(b ? max(k -> List.of(k)) : array(k -> List.of(k)));
+        serial(b ? none() : new String[0]);
+        System.out.println(Optional.ofNullable(b ? max(k -> List.of("s")) : array(k -> List.of(k))).get().getClass());
+        System.out.println(Map.of(1, b ? array(k -> null) : none() == null ? 1 : 2));
+    }
+}"#;
+    compare_program("array-branch-recursive-sibling", source);
+    both_reject("array-branch-recursive-sibling-errors", r#"class Bad {
+    static <A extends Comparable<? super A>> A none() { return null; }
+    static <T extends Number> void number(T t) { }
+    void test(boolean b) { number(b ? none() : new String[0]); }
+}"#);
+}
+
+/// Both compilers reject the class `Bad`, possibly with different diagnostics.
+fn both_reject(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, source).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
+    }
+}
