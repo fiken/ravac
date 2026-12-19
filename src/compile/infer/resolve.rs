@@ -423,8 +423,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let accepts = |lub: &Type| lower.iter().all(|t| takes(lub, t));
         // javac rejects the call if the `lub` does not take the bounds of a nested call, so an
         // accepted one has the enclosing type that does.
+        let rebuilt = |t: &Type| position(t).is_some_and(|(p, _)| (REBUILT..STUCK).contains(&p));
         let propagated = var.lower.iter().any(|t| {
-            self.nested_results.contains(t)
+            !rebuilt(t) && self.nested_results.contains(t)
                 || ivar(t).is_some_and(|i| self.vars[i].eq.iter().chain(&self.vars[i].lower).any(proper))
         });
         let taken = lub.as_ref().is_some_and(accepts);
@@ -434,6 +435,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if !taken && !propagated && open.peek().is_some() && open.all(|i| self.vars[i].eq.is_empty())
             && var.upper.iter().all(proper)
         {
+            return types::glb(self.classes, var.upper.to_vec()).non_error();
+        }
+        if !taken && !propagated && lower.iter().any(rebuilt) && var.upper.iter().all(proper) {
             return types::glb(self.classes, var.upper.to_vec()).non_error();
         }
         if taken || !propagated && lower.iter().all(|t| position(t).is_some()) {
@@ -1760,6 +1764,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let var = var.clone();
+            let newest = var.positions.iter().map(|p| p.1).max().unwrap_or(0).max(REBUILT);
             for (kind, bounds) in [
                 (Bound::Eq, &var.eq),
                 (Bound::Upper, &var.upper),
@@ -1769,7 +1774,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // direct replacements and incorporate each run only once.
                 // Count even a redundant reduction against the step limit.
                 let mut previous = None;
-                for t in bounds {
+                for (index, t) in bounds.iter().enumerate() {
                     let nested;
                     let value = if let Some(i) = ivar(t) {
                         let Some(Some(value)) = values.get(i) else { continue };
@@ -1792,11 +1797,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     };
                     if value != t {
                         let me = inference(r);
-                        match kind {
+                        let outer = self.position;
+                        if kind == Bound::Lower && ivar(t).is_none() {
+                            self.position = Some(newest + 1 + index as u32);
+                        }
+                        let outcome = match kind {
                             Bound::Eq => self.equal(&me, value),
                             Bound::Upper => self.subtype(&me, value),
                             Bound::Lower => self.subtype(value, &me),
-                        }.ok()?;
+                        };
+                        self.position = outer;
+                        outcome.ok()?;
                     }
                 }
             }

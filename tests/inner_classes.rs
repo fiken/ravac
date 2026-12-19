@@ -3155,6 +3155,31 @@ fn raw_inner_classes_convert_in_nested_calls() {
 }
 
 #[test]
+fn nested_results_give_the_newest_bounds() {
+    let source = |line: &str| common::enclosing_types(&format!(r#"{NESTED_INNER}
+    static void m(boolean t, X<Integer>.P i, X<?>.P p, List<X<Integer>.P> li, List<X<?>.P> lp, List<? extends X<?>.P> lw) {{
+        {line}
+    }}
+    public static void main(String[] args) {{
+        m(true, null, null, List.of(), List.of(), List.of());
+    }}"#));
+    common::compare_program(
+        "nested-result-bounds",
+        &source(r#"
+        List<Object> a = Arrays.asList(one(i), lp).subList(0, 2), b = Arrays.asList(lp, one(i)).subList(0, 2);
+        List<Object> c = Arrays.asList(one(p), t ? lp : lw).subList(0, 2), d = Arrays.asList(t ? one(i) : one(i), lp).subList(0, 2);
+        System.out.println(a + "" + b + c + d);"#),
+    );
+    for line in [
+        "List<Object> a = Arrays.asList(li, lp).subList(0, 2);",
+        "int a = Arrays.asList(lp, one(i)).subList(0, 2);",
+        "int a = Arrays.asList(one(p), lp).subList(0, 2);",
+    ] {
+        common::compare_diagnostics("nested-result-bound-errors", &[("Main.java", &source(line))], &[]);
+    }
+}
+
+#[test]
 fn inner_class_bounds_of_captured_arguments_are_captured() {
     common::compare_class_files(
         "captured-inner-bound",

@@ -323,6 +323,8 @@ pub(super) struct Candidate<'a> {
     /// The types of typed arguments that stand for inference variables of nested calls, and their
     /// type arguments.
     pub(super) nested_results: Vec<Type>,
+    /// The arguments with such variables only in their type arguments.
+    pub(super) rebuilt_results: Vec<usize>,
     /// The types of the branches of typed arguments, by argument (see `infer::branch_types`).
     pub(super) branch_types: Vec<(usize, Vec<Type>)>,
     /// Object selected over a single, fixed class parameter for a poly branch.
@@ -1935,6 +1937,7 @@ impl<'a> Context<'a, '_> {
                         inference_target: None,
                         branch_arguments: false,
                         nested_results: vec![],
+                        rebuilt_results: vec![],
                         branch_types: vec![],
                         class_fallback: false,
                         target_error: None,
@@ -3382,7 +3385,9 @@ impl<'a> Context<'a, '_> {
             }
             errors.record(self, index, arg, &ty, first_error);
             if infer::nested_result(self, original.unwrap_or(arg), &ty) {
+                let rebuilt = infer::rebuilt_result(self, original.unwrap_or(arg), &ty);
                 methods.iter_mut().for_each(|m| {
+                    m.rebuilt_results.extend(rebuilt.then_some(actual.len()));
                     m.nested_results.extend(std::iter::once(&ty).chain(ty.direct_arguments()).cloned());
                 });
             } else if let Some(types) = infer::branch_types(self, original.unwrap_or(arg), &ty) {

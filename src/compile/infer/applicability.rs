@@ -893,12 +893,16 @@ fn invocation(
         Some(Some(types)) => types.clone(),
         _ => vec![actual.clone()],
     };
+    let place = |i: usize, actual: &Type| match sources {
+        Some((ctx, args)) if args.get(i).is_some_and(|arg| rebuilt_result(ctx, arg, actual)) => REBUILT + i as u32,
+        _ => i as u32,
+    };
     // Applicability by strict/loose invocation, then by variable arity.
     let mut applicable = None;
     if actual.len() == params.len() {
         let mut attempt = solver.clone();
         if actual.iter().zip(&params).enumerate().all(|(i, (a, p))| {
-            attempt.position = Some(i as u32);
+            attempt.position = Some(place(i, a));
             // The typed argument of low(x) may be a fresh Y whose upper
             // bound is already an array. Use its component for T[] only
             // when no other argument still depends on a fresh variable.
@@ -972,7 +976,7 @@ fn invocation(
         };
         let formals = fixed.iter().chain(std::iter::repeat(&**component));
         let ok = actual.iter().zip(formals).enumerate().all(|(i, (a, p))| {
-            attempt.position = Some(i as u32);
+            attempt.position = Some(place(i, a));
             inputs(i, a).iter().all(|a| attempt.argument_compatible(a, p).is_ok())
         });
         if ok {
@@ -1509,6 +1513,22 @@ pub(in crate::compile) enum Phase {
 /// join the enclosing inference.
 pub(in crate::compile) fn nested_result(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> bool {
     ty.mentions_member() && !specificity::all_results(arg, &mut |e| !poly_argument(ctx, e))
+}
+
+/// Whether the type of `arg` mentions inference variables that join the enclosing inference, but is
+/// none of them.
+pub(in crate::compile) fn rebuilt_result(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> bool {
+    matches!(ty, Type::Parameterized(..)) && nested_result(ctx, arg, ty)
+        && specificity::all_results(arg, &mut |e| match e {
+            Expr::Call(receiver, name, args, None, _) if poly_argument(ctx, e) => {
+                invoked_methods(ctx, receiver.as_deref(), name, args)
+                    .is_some_and(|(_, methods)| methods.iter().all(|m| {
+                        !m.method.binary_signature.as_deref().is_some_and(|s| s.contains(")T"))
+                    }))
+            }
+            Expr::New(_, _, true, _) => true,
+            _ => !poly_argument(ctx, e),
+        })
 }
 
 /// The types of the branches of `arg` in order, which javac checks against the formal one by one,
@@ -6117,7 +6137,8 @@ pub(super) fn argument_target_uncached(
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     solver.nested_results = method.nested_results.clone();
     for (j, actual) in prefix.iter().enumerate() {
-        solver.position = Some(j as u32);
+        let rebuilt = method.rebuilt_results.contains(&(j + hidden));
+        solver.position = Some(if rebuilt { REBUILT + j as u32 } else { j as u32 });
         let param = param_for(j)?;
         // Siblings can constrain a fresh result through a shared formal.
         // A dependent variable must retain its link to the original bound.

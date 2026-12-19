@@ -39,7 +39,11 @@ pub(super) struct Deferred<'e> {
 }
 
 /// javac reduces a stuck callback after the other arguments.
-const STUCK: u32 = u32::MAX;
+pub(super) const STUCK: u32 = u32::MAX;
+
+/// The first position of lower bounds that mentioned a variable of a nested call, which javac
+/// re-adds as the newest ones when that variable is solved (`UndetVar.substBounds`).
+pub(super) const REBUILT: u32 = 1 << 30;
 
 fn generic_class(class: &crate::syntax::Class) -> bool {
     class.signature.as_deref().is_some_and(|s| s.starts_with('<'))
