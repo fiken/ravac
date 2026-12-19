@@ -1049,7 +1049,7 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let key = ctx.memo_key(
             std::ptr::from_ref(call) as usize,
-            ("late", self.jls, self.infer_captures, self.proper_first, self.uninferred_nodes, self.fresh_prefix.as_deref()),
+            ("late", self.jls, self.infer_captures, self.proper_first, self.uninferred_nodes, self.target_first, self.fresh_prefix.as_deref()),
             &[],
         );
         let probes = ctx.probes.get_or_init(Default::default);
@@ -2159,7 +2159,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Captures a wildcard-parameterized return type, with fresh inference variables
     /// for the capture variables (JLS 18.5.2.1).
-    fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
+    pub(super) fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
         let Type::Parameterized(name, args) = types::capture_conversion(ctx.classes, result, call)
         else {
             return None;

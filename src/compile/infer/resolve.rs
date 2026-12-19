@@ -1878,7 +1878,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 || var.upper.iter().skip(var.declared_upper_count).any(|u| {
                     // Argument probes may have replaced a sibling call by its
                     // type already. Keep their constraints until joint inference.
-                    proper(u) && !is_object(u) && (self.uninferred_nodes
+                    proper(u) && !is_object(u) && !(self.target_first && self.interface_bound(u)) && (self.uninferred_nodes
                         || !var.upper.iter().filter_map(ivar).any(|j| {
                             if !node.contains(&j) {
                                 return false;
@@ -1906,6 +1906,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     })
                 })
         })
+    }
+
+    fn interface_bound(&self, t: &Type) -> bool {
+        matches!(t, Type::Object(_) | Type::Parameterized(..) | Type::Member(..))
+            && t.class_name()
+                .and_then(|n| self.classes.get(&n).ok())
+                .is_some_and(|c| c.flags & crate::syntax::INTERFACE != 0)
     }
 
     /// Records that a variable of a node has no instantiation as its upper bounds have no glb.
@@ -2636,6 +2643,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     supers.into_iter().any(|g| g != b && node.contains(&g))
                 })
                 .any(|b| {
+                    // Only the first of several variables is a superclass of `b`, and the pending
+                    // bound does not imply one that mentions a fresh variable.
+                    let mut others = self.vars[b].upper.iter().filter_map(ivar).filter(|g| *g != b);
+                    let split = others.next().is_some_and(|g| others.any(|h| h != g));
+                    if split && uppers.iter().any(|u| !is_object(u) && ivar(u).is_none() && !proper(u)) {
+                        return true;
+                    }
                     let fresh = substitute(&inference(b), values);
                     uppers.iter().any(|u| {
                         let u = substitute(u, values);
@@ -2911,17 +2925,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                 }
                 if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
-                    let inherited = classes.len() == 2 && self.declared_parent(a).is_some_and(|p| {
-                        set.contains(&p) && !complete.contains(&p)
-                            && classes.iter().any(|t| self.inherits_target_class(p, t))
-                    });
+                    let inherited = classes.len() == 2
+                        && self.vars[a].upper.iter().filter_map(ivar).any(|p| {
+                            p != a && set.contains(&p) && !complete.contains(&p)
+                                && classes.iter().any(|t| self.inherits_target_class(p, t))
+                        });
                     if !inherited { return Err(Some(a)); }
                 }
+                // Nor does it see that the pending bound implies the others, so the bound is an
+                // intersection that starts with a type variable.
+                let beside_pending = classes.len() > 1 && classes.iter().any(|t| pending(t));
+                let interfaces: Vec<Type> = upper.iter().filter(|t| {
+                    beside_pending && !is_object(t) && !classes.contains(t)
+                }).cloned().collect();
                 complete.push(a);
                 let upper = if upper.is_empty() {
                     object()
                 } else {
                     types::glb(self.classes, upper).non_error().ok_or(Some(a))?
+                };
+                let upper = if interfaces.is_empty() || !matches!(upper, Type::Variable(..)) {
+                    upper
+                } else {
+                    Type::Intersection(std::iter::once(upper).chain(interfaces).collect())
                 };
                 // Substitution can expose an older fresh variable of the
                 // same name inside the merged intersection. Completing the

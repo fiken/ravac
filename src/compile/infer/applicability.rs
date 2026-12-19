@@ -1,6 +1,7 @@
 //! Applicability and argument targets for method invocations (JLS 15.12.2, 18.5.1, 18.5.2).
 
 use super::*;
+use std::cell::Cell;
 
 /// JLS 18.5.4 uses a fresh instantiation of the second method for each comparison.
 pub(in crate::compile) fn more_specific(
@@ -5527,6 +5528,41 @@ pub(super) fn argument_target_uncached(
     force_expanded: Option<bool>,
     misfit: bool,
 ) -> Option<Type> {
+    let fresh = Cell::new(false);
+    let attempt = || {
+        fresh_argument_target(ctx, method, receiver, prefix, args, target, force_expanded, misfit, &fresh)
+    };
+    attempt().or_else(|| {
+        // javac rolls a failed dependency graph node back and instantiates it with fresh variables.
+        let recursive = || {
+            let mut solver = Solver::new(ctx.classes);
+            solver.method_type(method.owner, receiver, method).is_some()
+                && solver.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i))
+        };
+        let retry = !fresh.get() && matches!(args.first(), Some(Expr::Lambda(lambda)) if {
+            let results = specificity::lambda_results(lambda);
+            // A fresh variable is above no type of a standalone result.
+            results.iter().any(|e| ctx.has_nested_callback(e))
+                || results.iter().all(|e| specificity::all_results(e, &mut |part| {
+                    matches!(part, Expr::Null) || poly_argument(ctx, part)
+                })) && recursive()
+        });
+        fresh.set(true);
+        retry.then(attempt)?
+    })
+}
+
+fn fresh_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+    force_expanded: Option<bool>,
+    misfit: bool,
+    fresh: &Cell<bool>,
+) -> Option<Type> {
     let arg = args.first()?;
     let diamond = arg.uses_diamond();
     let branch_lambda = has_branch_lambda(arg);
@@ -6091,7 +6127,7 @@ pub(super) fn argument_target_uncached(
     } else { false };
     let open_result = || matches!(arg, Expr::Lambda(l)
         if specificity::lambda_results(l).iter().any(|e| forwards(ctx, &l.params, e)));
-    if standalone || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
+    if standalone || fresh.get() || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
         || independent_recursive_result
         || matches!(target, Some(Type::Array(..))) && implicit_lambda(arg)
             && ivar(&result_type).is_some_and(|r| {
@@ -6101,6 +6137,7 @@ pub(super) fn argument_target_uncached(
                 })
             })
     {
+        fresh.set(true);
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
     } else {
@@ -6332,6 +6369,7 @@ pub(super) fn argument_target_uncached(
         attempt.fresh_prefix = Some(super::fresh_prefix(""));
         attempt.uninferred_nodes = true;
     }
+    attempt.target_first = fresh.get() && functional::waits_for_inputs(ctx, arg, &f);
     let mut failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
     if let Some(target) = dependent
         && (failed.as_ref().is_none_or(|failures| !failures.is_empty())

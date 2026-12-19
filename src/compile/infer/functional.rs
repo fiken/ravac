@@ -12,7 +12,7 @@ pub(super) fn implicit_lambda(arg: &Expr) -> bool {
 
 /// Whether javac keeps `arg` for after the return constraint (`CheckStuckPolicy`). Bounds on the
 /// input variables do not matter: none is instantiated that early.
-fn waits_for_inputs(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
+pub(super) fn waits_for_inputs(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
     !specificity::all_results(arg, &mut |part| {
         if !poly(part) {
             return true;
@@ -740,6 +740,8 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                     _ => output,
                 }
+            } else if wildcarded(&output) && matches!(arg, Expr::MethodReference(..)) && ivar(&result).is_none() {
+                self.capture(ctx, output, arg)?
             } else {
                 output
             };

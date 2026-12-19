@@ -5971,6 +5971,22 @@ class Main {
 }
 
 #[test]
+fn targets_that_fresh_variables_do_not_reach_are_rejected() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> {}
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <Z> List<? extends Z> wild(String s) { return null; }
+    static void m() {
+        Box<Integer> a = max(Main::wild);
+    }
+}"#;
+    let errors = compare_diagnostics("fresh-recursive-argument-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 1, "{errors}");
+}
+
+#[test]
 fn null_arms_do_not_change_what_a_capture_fits() {
     let source = r#"import java.util.*;
 import java.util.function.*;

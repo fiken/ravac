@@ -16880,6 +16880,29 @@ public class Main {
 }
 
 #[test]
+fn a_nested_call_with_a_recursive_bound_gets_fresh_variables_from_its_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> {}
+    interface I {}
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <A extends Comparable<? super A>> A of(Supplier<List<? extends A>> f) { return null; }
+    static void m() {
+        Box<Integer> a = max(k -> List.of());
+        Box<Integer> b = max(k -> new ArrayList<>());
+        I c = max(k -> List.of());
+        Comparable<?> d = max(k -> List.of());
+        Box<Integer> e = of(() -> List.of());
+        System.out.println(a + " " + b + " " + c + " " + d + " " + e);
+    }
+    public static void main(String[] args) { m(); }
+}"#;
+    assert_eq!(compare_program("fresh-recursive-argument", source), b"null null null null null\n");
+}
+
+#[test]
 fn a_null_arm_keeps_the_captures_of_the_other_arm() {
     let source = r#"package demo;
 import java.util.*;
