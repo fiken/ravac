@@ -6777,6 +6777,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     allocation_args.offset
                 },
+                None,
             );
             // A diamond checks its arguments against the uninstantiated formals.
             let positions = match allocation_args.diamond {

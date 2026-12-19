@@ -1488,6 +1488,52 @@ class Item {
     compare_plain_reference_errors("mref-lambda-inference", source);
 }
 
+const RAW_INNER: &str = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static class X<A> {
+        class J { A a; J(A a) { this.a = a; } J(A a, List<A> l) { } A get() { return a; } }
+        class K<B> { <T> K(A a, T t) { } }
+    }
+    static class Typed extends X<String> { }
+"#;
+
+#[test]
+fn constructor_references_to_raw_inner_classes_are_raw() {
+    let source = format!(r#"package demo;
+{}
+    static class S extends X {{
+        Function<Object, J> inherited = J::new;
+        Function<Integer, X.J> raw = X.J::new;
+        BiFunction<Integer, List<Integer>, J> list = J::new;
+        IntFunction<J[]> array = J[]::new;
+        BiFunction<Integer, Integer, K> generic = K::new;
+    }}
+    static class P extends X<String> {{
+        Function<String, J> inherited = J::new;
+        Function<Integer, X.J> raw = X.J::new;
+        Function<J, String> get = J::get;
+    }}
+    public static void main(String[] args) {{
+        S s = new S();
+        P p = new P();
+        System.out.println(s.inherited.apply(1).get() + " " + s.raw.apply(2).get() + s.array.apply(3).length
+            + p.raw.apply(4).get() + p.get.apply(p.inherited.apply("5")) + s.list.apply(1, null).a
+            + s.generic.apply(1, 2).getClass());
+    }}
+}}"#, RAW_INNER.replace("class Main", "public class Main"));
+    compare_program("mref-raw-inner", &source);
+    for member in [
+        "static class S extends X { Function<Object, J> f = J::new; BiFunction<Integer, Integer, K> g = K::new; }",
+        "static class S extends X { Function<Object, J> f = J::<Integer>new; }",
+        "static class S extends X<String> { Function<Integer, J> f = J::new; }",
+        "static class S extends X { Function<Integer, Typed.J> f = Typed.J::new; }",
+    ] {
+        let source = format!("{RAW_INNER}{member}\n}}");
+        compare_diagnostics("mref-raw-inner-diagnostics", &[("Main.java", &source)], &["-Xlint:unchecked"]);
+    }
+}
+
 fn compare_plain_reference_errors(name: &str, source: &str) {
     let workspace = Workspace::new(name);
     fs::write(workspace.0.join("Plain.java"), source).unwrap();

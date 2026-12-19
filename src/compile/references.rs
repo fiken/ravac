@@ -4774,46 +4774,18 @@ impl<'a> Context<'a, '_> {
             self.materialized_qualifier(base, CallContext::standalone(base), reference_site)?
         };
         match qualifier {
-            // javac types a simple inner class name as a member of the enclosing class or supertype
-            // that declares it, like `Outer<T>.Inner`.
-            Qualifier::Class(owner)
-                if name == "<init>"
-                    && matches!(base, Expr::Name(..))
-                    && !owner
-                        .signature
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with('<'))
-                    && let Some(outer) = owner.outer_instance()
-                    && let Some(site) = self.implicit_member_site(outer)? =>
-            {
-                Ok((
-                    Type::Member(Box::new(site), Box::new(owner.declaration_type())),
-                    true,
-                    None,
-                ))
-            }
-            Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone().into()), true, None)),
+            // javac types an inner class name as a member of its qualifier, or of the enclosing class
+            // or supertype that declares it, like `Outer<T>.Inner`.
+            Qualifier::Class(owner) => Ok((
+                self.reference_class_site(base, owner)
+                    .unwrap_or_else(|| Type::Object(owner.name.clone().into())),
+                true,
+                None,
+            )),
             Qualifier::Value(ty) => Ok((ty, false, None)),
             Qualifier::Missing(offset, kind) => {
                 Err(ReceiverError::Qualifier(BodyDiagnostic { offset, kind }))
             }
-        }
-    }
-    fn implicit_member_site(&self, outer: &str) -> Result<Option<Type>> {
-        let mut scope = self.class;
-        loop {
-            let site = types::as_super(
-                self.classes,
-                &types::instance_type(self.classes, scope)?,
-                outer,
-            )?;
-            if let Some(site) = site {
-                return Ok((!matches!(site, Type::Object(_))).then_some(site));
-            }
-            let Some(enclosing) = &scope.enclosing else {
-                return Ok(None);
-            };
-            scope = self.classes.get(enclosing)?;
         }
     }
     fn reference_receiver_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
@@ -4826,21 +4798,27 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn raw_constructor(&self, receiver: &Type, owner: &Class) -> Option<RawConstructor> {
-        if !raw_use(receiver, owner) {
+        if !matches!(receiver, Type::Object(_)) {
             return None;
         }
-        let mut enclosing = owner.outer_instance();
-        while let Some(outer) = enclosing.and_then(|name| self.classes.get(name).ok()) {
-            if outer
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-            {
-                return Some(RawConstructor::Erase);
+        match self.classes.class_parameters(&owner.name).ok()? {
+            ClassParameters::None => None,
+            ClassParameters::Enclosing => Some(RawConstructor::Erase),
+            ClassParameters::Declared => {
+                let mut enclosing = owner.outer_instance();
+                while let Some(outer) = enclosing.and_then(|name| self.classes.get(name).ok()) {
+                    if outer
+                        .signature
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with('<'))
+                    {
+                        return Some(RawConstructor::Erase);
+                    }
+                    enclosing = outer.outer_instance();
+                }
+                Some(RawConstructor::Infer)
             }
-            enclosing = outer.outer_instance();
         }
-        Some(RawConstructor::Infer)
     }
 
     /// Use the same receiver and capture sites as the unbound lookup (JLS 15.13.1).
@@ -5114,14 +5092,7 @@ impl<'a> Context<'a, '_> {
         let receiver = self.reference_class(&owner_type)?;
         if name == "<init>"
             && types.and_then(InvocationTypes::explicit).is_some()
-            && !matches!(
-                base,
-                Expr::TypeQualifier(Type::Parameterized(..) | Type::Member(..), _)
-            )
-            && receiver
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
+            && self.raw_constructor(&owner_type, receiver).is_some()
         {
             return self.reference_diagnostic(
                 offset,
@@ -5293,7 +5264,13 @@ impl<'a> Context<'a, '_> {
                 Expr::ReferenceCast(_, _, site, _) => site.end + 1,
                 _ => base.member_offset().unwrap_or(offset),
             };
-            method.report_raw_call_at(self.classes, offset, order);
+            // javac looks up the constructors of a raw class as for a diamond, with the class's
+            // type parameters.
+            let parameters = (name == "<init>").then(|| {
+                let signature = receiver.signature.as_deref().unwrap_or_default();
+                crate::signature::formals(signature).map_or(vec![], |(formals, _)| formals)
+            });
+            method.report_raw_call_at(self.classes, offset, order, parameters);
         }
         let actual = &params[usize::from(unbound)..];
         // For a signature-polymorphic method javac uses the functional descriptor as the method

@@ -532,6 +532,7 @@ impl SelectedCall<'_, '_> {
             } else {
                 offset
             },
+            None,
         );
         // An enclosing invocation owns the warning for a poly argument.
         if !lifted && self.unchecked.is_none()
@@ -984,16 +985,28 @@ impl<'a> Candidate<'a> {
     }
 
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
-        self.report_raw_call_at(classes, offset, offset);
+        self.report_raw_call_at(classes, offset, offset, None);
     }
 
-    pub(super) fn report_raw_call_at(&self, classes: &Classes<'_>, offset: usize, order: usize) {
+    /// `class_parameters` are the class type parameters that a constructor reference adds.
+    pub(super) fn report_raw_call_at(
+        &self,
+        classes: &Classes<'_>,
+        offset: usize,
+        order: usize,
+        class_parameters: Option<Vec<(&str, Vec<&str>)>>,
+    ) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
             && let Some(sig) = &self.binary_signature
-            && let Some((formals, params)) = crate::signature::warning_parameters(sig)
+            && let Some((mut formals, params)) = crate::signature::warning_parameters(sig)
             && params.iter().any(|t| t.signature() != t.descriptor())
         {
+            if let Some(class) = class_parameters {
+                let own = formals.trim_matches(['<', '>']).split(',').filter(|n| !n.is_empty());
+                let names: Vec<_> = class.iter().map(|(name, _)| *name).chain(own).collect();
+                formals = format!("<{}>", names.join(","));
+            }
             classes.warnings.borrow_mut().push(Warning {
                 offset,
                 kind: WarningKind::RawCall {
