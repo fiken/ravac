@@ -1785,3 +1785,43 @@ fn lub_uses_every_bound_of_a_captured_intersection() {
     "#))], &["-Xlint:unchecked"]);
     assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
 }
+
+#[test]
+fn array_parameter_rejects_a_result_passed_on_by_two_calls() {
+    let diagnostics = compare_callbacks("passed-on-array", "
+        java.util.Arrays.asList(id(run(() -> upper(\"s\", k -> b ? raw : ls))));
+        List.of(id(id(upper(\"s\", k -> raw))));
+        List.of(run(() -> run(() -> upper(\"s\", k -> ls))));
+        String.valueOf(id(id(upper(1, k -> raw))));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+    assert_rejected("passed-on-fixed-arity", &callback_source("Objects.hash(id(upper(1, k -> b ? ls : raw)));"),
+        "compiler.misc.no.conforming.assignment.exists");
+}
+
+#[test]
+fn ambiguous_argument_reports_no_further_errors() {
+    let source = |statement: &str| format!("import java.util.*; import java.util.concurrent.*; import java.util.function.*;
+class Test {{
+    static <A> A outer(Supplier<A> s) {{ return null; }}
+    static <A> A outer(Callable<List<A>> s) {{ return null; }}
+    static <A> List<A> lists(Function<String, List<A>> f) {{ return null; }}
+    static <A extends Comparable<A>> Set<A> lists(UnaryOperator<A> f) {{ return null; }}
+    static long lists(ToLongFunction<String> f) {{ return 1; }}
+    static <A> A any(Supplier<A> s) {{ return null; }}
+    static <A> A any(A a) {{ return a; }}
+    static <A> A any(A... a) {{ return null; }}
+    static <A> A ints(IntFunction<A> f) {{ return null; }}
+    static int ints(IntUnaryOperator f) {{ return 1; }}
+    static double ints(IntToDoubleFunction f) {{ return 1; }}
+    static void test() {{ {statement} }}
+}}
+");
+    for (name, statement) in [
+        ("ambiguous-lambda-result", "outer(() -> lists(k -> k));"),
+        ("ambiguous-argument", "any(ints(k -> k));"),
+    ] {
+        let diagnostics = compare_diagnostics(name, &[("Test.java", &source(statement))], &[]);
+        assert_eq!(diagnostics.matches("compiler.err").count(), 1, "{diagnostics}");
+    }
+}

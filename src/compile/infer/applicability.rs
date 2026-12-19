@@ -3638,7 +3638,9 @@ pub(super) fn arguments_applicable<'e>(
         if ctx.classes.erroneous_type(formal).unwrap_or(false) {
             continue;
         }
-        let fits = if !pertinent(ctx, arg, formal) {
+        let fits = if phase != Phase::Varargs && solver.rules_out_array(ctx, arg, formal) {
+            false
+        } else if !pertinent(ctx, arg, formal) {
             potentially_compatible(ctx, arg, formal)
         } else if poly(arg) {
             potentially_compatible(ctx, arg, formal)
@@ -4062,15 +4064,7 @@ pub(in crate::compile) fn late_mismatch(
 ) -> Option<String> {
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
-    // While javac selects a method, it can solve a variable that only bounds the result of a call
-    // passed on to another one before the formal parameter, which then rules out fixed arity.
-    let mut selection = solver.clone();
-    selection.overload_phase = true;
-    selection.lifted_input(ctx, arg, formal, LiftSite::Argument)?;
-    let solved_early = |i: usize| selection.vars[i].lower.iter().any(|t| proper(t) && !selection.assignable(t, formal));
-    if selection.vars.iter().any(|v| v.upper.iter().filter_map(ivar).nth(1).is_some()
-        && v.upper.iter().filter_map(ivar).any(solved_early))
-    {
+    if solver.rules_out_array(ctx, arg, formal) {
         return None;
     }
     let reduced = solver.lifted_input(ctx, arg, formal, LiftSite::Argument).is_some() && {
@@ -6863,6 +6857,39 @@ impl<'e> Solver<'_, '_, 'e> {
         None
     }
 
+    /// While javac selects a method, it solves a variable that only bounds the result of a call
+    /// passed on through two others before it checks the array parameter.
+    fn rules_out_array(&self, ctx: &Context<'_, '_>, arg: &'e Expr, formal: &Type) -> bool {
+        if !matches!((arg, formal), (Expr::Call(..), Type::Array(..))) || !ctx.has_nested_callback(arg) {
+            return false;
+        }
+        let mut node = self.clone();
+        node.overload_phase = true;
+        // Keep a variable for each call of an identity chain.
+        node.trace = Some(Box::default());
+        if node.lifted_input(ctx, arg, formal, LiftSite::Argument).is_none() {
+            return false;
+        }
+        let array = if proper(formal) { formal.clone() } else { object().array_of(1) };
+        let misfit = |t: &Type| proper(t) && !node.assignable(t, &array) && !node.assignable(&array, t);
+        node.vars.iter().any(|v| {
+            let mut above: Vec<usize> = v.upper.iter().filter_map(ivar).collect();
+            if !above.iter().any(|&i| node.vars[i].lower.iter().any(misfit)) {
+                return false;
+            }
+            let mut next = 0;
+            while above.len() < 3 && let Some(&i) = above.get(next) {
+                for j in node.vars[i].upper.iter().filter_map(ivar) {
+                    if !above.contains(&j) {
+                        above.push(j);
+                    }
+                }
+                next += 1;
+            }
+            above.len() > 2
+        })
+    }
+
     /// JLS 18.5.1 for the driver: the bounds of the first applicable arity, or why the last
     /// one fails. `None` when the arity cannot be expanded.
     pub(super) fn applicability(
@@ -6900,6 +6927,11 @@ impl<'e> Solver<'_, '_, 'e> {
                         && matches!(attempt.failure, Some((i, Bound::Upper, Bound::Upper))
                             if i >= self.vars.len()),
                 };
+                continue;
+            }
+            if !expand && method.flags & VARARGS != 0
+                && args.last().zip(params.last()).is_some_and(|(arg, param)| self.rules_out_array(ctx, arg, param))
+            {
                 continue;
             }
             // Calls further out than the one around the call that takes the erased result are fine.

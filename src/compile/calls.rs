@@ -6842,7 +6842,11 @@ impl<'a> Context<'a, '_> {
             }
             _ => {}
         }
-        if reported_ambiguity && !self.probing_types
+        // An argument that is ambiguous by itself is erroneous for every method.
+        let erroneous_argument = self.diagnostics.as_deref().and_then(|d| d.get(reported..)).is_some_and(|d| {
+            d.iter().any(|e| matches!(&e.kind, BodyError::Invocation(m) if m.starts_with("compiler.err.ref.ambiguous")))
+        });
+        if reported_ambiguity && !self.probing_types && !erroneous_argument
             && args.iter().any(|arg| matches!(arg, Expr::Call(..)) && self.has_nested_callback(arg))
         {
             return Ok(ControlFlow::Break(None));
@@ -6857,6 +6861,7 @@ impl<'a> Context<'a, '_> {
         let mut errors = self.diagnostics.as_deref_mut().map_or_else(Vec::new, |d| d.split_off(first));
         // Once selected, a method is not reconsidered for the results of a lambda without parameters.
         if !errors.is_empty()
+            && !erroneous_argument
             && !matches!(selected, Ok(Some(_)))
             && ambiguous.is_none()
             && applicable.len() > 1
