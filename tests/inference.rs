@@ -16734,3 +16734,31 @@ class Main {
 }"#;
     assert_eq!(compare_program("nested-branch-wildcard-target", source), b"[1] [1] []\n");
 }
+
+#[test]
+fn ready_callbacks_resolve_a_boxed_result_before_a_primitive_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T use(T t, Consumer<T> c) { c.accept(t); return t; }
+    static <A> A result(Function<String, List<A>> f) { return f.apply("k").get(0); }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return Collections.max(f.apply("k")); }
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return f.apply("k").get(0); }
+    static <A> A after(Function<String, List<A>> f, ToIntFunction<A> g) { return f.apply("k").get(g.applyAsInt(null)); }
+    static long widened(long l) { return l; }
+    static void m(boolean b, List<Integer> li) {
+        long r = result(k -> li), m = max(k -> li), p = pick(1, k -> li), n = run(() -> result(k -> li));
+        long u = use(result(k -> li), w -> System.out.print(w.intValue() + " ")), a = after(k -> li, x -> 1);
+        long c = b ? id(1) : pick(1, k -> Arrays.asList(Integer.valueOf(3), 1));
+        long l = result(b ? k -> li : k -> null);
+        int i = result(k -> List.of('c'));
+        double d = id(result(k -> li));
+        System.out.println(r + m + p + n + u + a + c + l + i + d + widened(result(k -> li)));
+    }
+    public static void main(String[] args) { m(true, List.of(1, 5)); }
+}"#;
+    assert_eq!(compare_program("primitive-callback-target", source), b"1 117.0\n");
+}

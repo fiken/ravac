@@ -5949,3 +5949,23 @@ class Main {
     assert_eq!(errors.matches("compiler.misc.incompatible.bounds").count(), 3, "{errors}");
     assert_eq!(errors.matches("compiler.misc.inferred.do.not.conform.to.upper.bounds").count(), 1, "{errors}");
 }
+
+#[test]
+fn primitive_targets_reject_boxed_results_that_do_not_widen() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> A result(Function<String, List<A>> f) { return null; }
+    static <A, B> B chain(Function<String, List<A>> f, Function<A, B> g) { return null; }
+    static void m(List<Integer> li, List<Long> ll, List<String> ls, Optional<Integer> oi) {
+        int a = result(k -> ll);
+        char b = result(k -> li);
+        long c = result(k -> ls);
+        // The second callback waits for A, so B has no boxed bound yet.
+        long d = chain(k -> li, x -> x);
+        int e = oi.orElseGet(() -> 1L);
+    }
+}"#;
+    let errors = compare_diagnostics("primitive-callback-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 5, "{errors}");
+}

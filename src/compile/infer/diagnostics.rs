@@ -5233,12 +5233,13 @@ fn invocation_issue_for_target(
         return Ok(None);
     }
     solver.prepare_callback_result(ctx, &result, 0);
-    let mut nodes = std::mem::take(&mut solver.deferred);
     for (arg, param) in args.iter().zip(&expanded_params) {
         if poly(arg) && !pertinent(ctx, arg, param) {
-            nodes.push(Deferred::outer(arg, param));
+            solver.deferred.push(Deferred::outer(arg, param));
         }
     }
+    solver.settle_primitive_result(ctx, &result, target, 0);
+    let mut nodes = std::mem::take(&mut solver.deferred);
     if matches!(mode, InvocationMode::BeforeDeferred) {
         // A ready callback may already cause an unchecked invocation.
         // Only a callback waiting for input inference needs the target first.

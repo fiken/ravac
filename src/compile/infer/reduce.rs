@@ -867,6 +867,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
                 if !self.applicability_only {
                     attempt.prepare_callback_result(ctx, &result, self.deferred.len());
+                    attempt.settle_primitive_result(ctx, &result, f, self.deferred.len());
                 }
                 *self = attempt;
                 if matches!(site, LiftSite::Argument | LiftSite::MethodApplicability) {

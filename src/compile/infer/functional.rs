@@ -10,6 +10,25 @@ pub(super) fn implicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
 }
 
+/// Whether javac keeps `arg` for after the return constraint (`CheckStuckPolicy`). Bounds on the
+/// input variables do not matter: none is instantiated that early.
+fn waits_for_inputs(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
+    !specificity::all_results(arg, &mut |part| {
+        if !poly(part) {
+            return true;
+        }
+        let Ok((_, inputs, result)) = ctx.functional_signature(formal) else {
+            return ivar(formal).is_none();
+        };
+        match part {
+            Expr::Lambda(lambda) => (!implicit_lambda(part) || inputs.iter().all(proper))
+                && specificity::lambda_results(lambda).into_iter().all(|r| !poly(r) || !waits_for_inputs(ctx, r, &result)),
+            Expr::MethodReference(base, name, ..) => ctx.exact_reference(base, name) || inputs.iter().all(proper),
+            _ => true,
+        }
+    })
+}
+
 impl<'e> Solver<'_, '_, 'e> {
     pub(super) fn proper_callback_inputs(&self, ctx: &Context<'_, '_>, formal: &Type) -> bool {
         ctx.functional_signature(formal)
@@ -25,6 +44,43 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             self.reduce_ready_callbacks(ctx, first);
         }
+    }
+
+    /// javac reduces every callback that waits for no inputs before the return constraint. A boxed
+    /// bound from one of them resolves the result before it meets a primitive target.
+    pub(super) fn settle_primitive_result(
+        &mut self, ctx: &Context<'_, '_>, result: &Type, target: &Type, first: usize,
+    ) -> bool {
+        if target.reference() || *target == Type::Void || self.deferred.len() <= first {
+            return false;
+        }
+        let Some(r) = ivar(result) else { return false };
+        if self.needs_instantiation(r, target) {
+            return false;
+        }
+        let mut attempt = self.clone();
+        let outer = attempt.position;
+        while let Some(i) = attempt.deferred.iter().skip(first)
+            .position(|node| !waits_for_inputs(ctx, node.expr, &node.formal))
+        {
+            let node = attempt.deferred.remove(first + i);
+            attempt.position = node.position;
+            if node.scopes.with_scope(ctx, node.expr, |ctx| {
+                if poly(node.expr) {
+                    attempt.functional(ctx, node.expr, &node.formal)
+                } else {
+                    attempt.argument(ctx, node.expr, &node.formal)
+                }
+            }).is_none() {
+                return false;
+            }
+        }
+        if attempt.unchecked != self.unchecked || !attempt.needs_instantiation(r, target) {
+            return false;
+        }
+        attempt.position = outer;
+        *self = attempt;
+        true
     }
 
     // A nested lambda with proper parameter types can contribute its return

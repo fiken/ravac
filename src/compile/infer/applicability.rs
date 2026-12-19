@@ -6232,6 +6232,19 @@ pub(super) fn argument_target_uncached(
             solver = attempt;
         }
     }
+    let mut settled = false;
+    if !unchecked_input && !bare_branch && !reduced
+        && let Some(target) = method.inference_target.as_ref().or(target).filter(|t| !t.reference())
+    {
+        let mut attempt = solver.clone();
+        for (k, value) in args.iter().enumerate().filter(|(_, value)| poly(value) || has_branch_lambda(value)) {
+            attempt.deferred.push(Deferred::outer(value, &param_for(index + k)?).at(index + k));
+        }
+        settled = attempt.settle_primitive_result(ctx, &result_type, target, 0);
+        if settled {
+            solver = attempt;
+        }
+    }
     let mut conflict = false;
     if let Some(target) = method.inference_target.as_ref().or(target)
         && !unchecked_input
@@ -6261,11 +6274,11 @@ pub(super) fn argument_target_uncached(
     // callback. Reduce them together before fixing either descriptor.
     let grouped = branch_lambda && !bare_branch
         && args[1..].iter().any(|e| poly(e) || has_branch_lambda(e));
-    if (poly(arg) || grouped) && !(reduced && early(arg)) {
+    if (poly(arg) || grouped) && !settled && !(reduced && early(arg)) {
         nodes.push(Deferred::outer(arg, &f).at(index));
     }
     for (k, later) in args.iter().enumerate().skip(1) {
-        if (poly(later) || grouped && has_branch_lambda(later)) && !(reduced && early(later)) {
+        if (poly(later) || grouped && has_branch_lambda(later)) && !settled && !(reduced && early(later)) {
             nodes.push(Deferred::outer(later, &param_for(index + k)?).at(index + k));
         }
     }
@@ -6318,7 +6331,7 @@ pub(super) fn argument_target_uncached(
     }
     failed?;
     solver = attempt;
-    if bare_branch || branch_lambda && !grouped {
+    if bare_branch || branch_lambda && !grouped && !settled {
         let formal = solver.resolve_function_inputs(ctx, &f, false)?;
         if bare_branch {
             return Some(formal);
@@ -8119,17 +8132,19 @@ fn joint_target(
     let unchecked = || solver.unchecked || args.iter().zip(&params).any(|(arg, param)| {
         poly(arg) && !pertinent(ctx, arg, param) && solver.ready_unchecked_callback(ctx, arg, param)
     });
-    if let Some(target) = target.filter(|_| raw == RawArguments::Rejected || !unchecked())
-        && solver.return_compatible(&result, target).is_err()
-    {
-        return partial(&solver);
-    }
-    let mut nodes = std::mem::take(&mut solver.deferred);
+    let target = target.filter(|_| raw == RawArguments::Rejected || !unchecked());
     for (arg, param) in args.iter().zip(&params) {
         if poly(arg) && !pertinent(ctx, arg, param) {
-            nodes.push(Deferred::outer(arg, param));
+            solver.deferred.push(Deferred::outer(arg, param));
         }
     }
+    if let Some(target) = target {
+        solver.settle_primitive_result(ctx, &result, target, 0);
+        if solver.return_compatible(&result, target).is_err() {
+            return partial(&solver);
+        }
+    }
+    let nodes = std::mem::take(&mut solver.deferred);
     if !solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())
