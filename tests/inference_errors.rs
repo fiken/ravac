@@ -6039,6 +6039,45 @@ class Main {
 }
 
 #[test]
+fn nested_calls_in_callbacks_keep_the_bounds_of_their_results() {
+    for (name, statement) in [
+        // The raw callback result erases the nested call.
+        ("erased", "List<String> s = elements(k -> set(x -> raw, y -> null));"),
+        ("erased-map", "List<? extends String> s = keys(k -> map((String x) -> raw, y -> 1));"),
+        // The target joins before the nested callback gives B its bound.
+        ("primitive", "double d = result((String x) -> each(li, y -> 1));"),
+        // A captured argument does not fit the fixed one.
+        ("captured", "List<String> s = copy(k -> source(() -> new Object(), y -> raw), \"\");"),
+    ] {
+        let source = format!(
+            r#"import java.util.*;
+import java.util.function.*;
+class Main {{
+    static <A> Set<? extends A> set(Function<? super String, ? extends List<? extends A>> f, Function<A, Collection> g) {{ return null; }}
+    static <A, B> Map<? extends A, B> map(Function<? super String, ? extends List<? extends A>> f, Function<? super A, ? extends B> g) {{ return null; }}
+    static <A> A elements(IntFunction<? extends Set<? extends A>> f) {{ return null; }}
+    static <A> A keys(IntFunction<Map<? extends A, ?>> f) {{ return null; }}
+    static <A> A result(Function<String, A> f) {{ return null; }}
+    static <A, B> B each(List<A> l, Function<A, B> f) {{ return null; }}
+    static <A> List<? extends A> source(Supplier<? extends A> f, Function<A, List> g) {{ return null; }}
+    static <A> List<A> copy(IntFunction<? extends List<? extends A>> f, A a) {{ return null; }}
+    static void m(List raw, List<Integer> li) {{
+        {statement}
+    }}
+}}"#
+        );
+        let workspace = common::Workspace::new(&format!("nested-callback-{name}"));
+        std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Main.java"]).output().unwrap();
+            let errors = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{name}");
+            assert!(errors.contains("Main.java:13:") && errors.contains("compiler.err.prob.found.req"), "{errors}");
+        }
+    }
+}
+
+#[test]
 fn null_arms_do_not_change_what_a_capture_fits() {
     let source = r#"import java.util.*;
 import java.util.function.*;
@@ -6100,4 +6139,44 @@ class Main {
 }"#;
     let errors = compare_diagnostics("super-object-capture-errors", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err").count(), 1, "{errors}");
+}
+
+#[test]
+fn nested_calls_are_applicable_apart_from_the_enclosing_call() {
+    compare_diagnostics(
+        "nested-applicability",
+        &[("Bad.java", r#"import java.util.function.*;
+class Bad {
+    static <A> A id(A a) { return a; }
+    static <X extends Comparable<? super X>> X least(Object x) { return null; }
+    static <T, U extends T> U both(T t, Supplier<? extends U> f, Consumer<? super U> g) { return f.get(); }
+    static String text(String o) { return o; }
+    String direct() { return text(both(null, () -> least(1), (Object x) -> {})); }
+    String nested() { return text(id(both(null, () -> least(1), (Object x) -> {}))); }
+    String valid() { return text(id(both(null, () -> least(1), (String x) -> {}))); }
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn nested_calls_with_a_known_target_are_captured_again() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A, B> Map<? super A, B> map(Function<String, List<A>> f, Function<A, B> g) { return null; }
+    static <A> A after(Supplier<A> s, Function<A, ? extends A> f) { return null; }
+    static <A> A with(Supplier<A> s, Function<String, ? extends A> f) { return null; }
+    static void m(Map<Object, Object> m) {
+        var a = with(() -> m, k -> map(j -> List.of("a"), y -> null));
+        var b = after(() -> m, k -> map(j -> List.of("a"), y -> null));
+    }
+}"#;
+    let workspace = common::Workspace::new("nested-known-target");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Main.java"]).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.starts_with("Main.java:9:") && errors.ends_with("1 error\n"), "{errors}");
+    }
 }

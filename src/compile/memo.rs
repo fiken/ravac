@@ -134,7 +134,7 @@ impl Context<'_, '_> {
             self.initializing_field.is_some(),
             self.code.empty_stack(),
             self.constants_in_scope(),
-            (self.fixed_generic_argument, self.generic_overload, self.array_target),
+            (self.fixed_generic_argument, self.generic_overload, self.array_target, self.nested_inference()),
         )
             .hash(&mut hasher);
         for (name, ty) in self.locals.iter() {

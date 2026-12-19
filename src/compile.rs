@@ -21,6 +21,8 @@ mod hierarchy;
 mod infer;
 mod inferred_locals;
 mod inner_statics;
+mod joint;
+use joint::Joint;
 mod jumps;
 pub(crate) use hierarchy::{
     check_inheritance, check_interface_bounds, object_completion_site, resolve_enum_modifiers,
@@ -51,6 +53,11 @@ mod type_access;
 use type_access::TypeAccess;
 mod updates;
 pub(crate) mod wide;
+
+/// Grows when the round has to run again to generate some code differently.
+pub(crate) fn regenerated() -> usize {
+    wide::count() + joint::count()
+}
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch, LowerStep};
 use crate::diagnostics::{
@@ -822,6 +829,7 @@ struct Context<'a, 'p> {
     free_callback_site: Option<usize>,
     /// The enclosing generic invocation may still constrain this argument.
     generic_parent: bool,
+    joint: Joint,
     generic_arguments: bool,
     /// Parenthesis of a nullary factory supplying the first input to a callback call.
     callback_input_site: Option<std::num::NonZeroUsize>,
@@ -1023,6 +1031,7 @@ impl<'a, 'p> Context<'a, 'p> {
             factory_callback_site: None,
             free_callback_site: None,
             generic_parent: false,
+            joint: Joint::default(),
             generic_arguments: false,
             fresh_array_site: None,
             outermost_lambda: None,
@@ -2634,7 +2643,9 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         crate::check_stack();
-        if let Some(target) = infer::own_capture_target(self, expr, ty) {
+        if !self.solved()
+            && let Some(target) = infer::own_capture_target(self, expr, ty)
+        {
             // The call on its own has `Object` where the inferred type keeps a capture of it.
             let fitted = types::without_object_captures(ty);
             if self.fits_typed_against(expr, &target, &fitted) || !self.fits_typed_against(expr, ty, ty) {
@@ -2690,7 +2701,7 @@ impl<'a, 'p> Context<'a, 'p> {
         ty.hash(&mut hasher);
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
-        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target, self.nested_inference()).hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
@@ -2780,7 +2791,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Expr::ReferenceCast(Type::Intersection(_), ..) = expr {
                     self.cast_target = Some(ty.erased());
                 }
-                let actual = self.expr(expr)?;
+                let actual = self.outermost(|s| s.expr(expr))?;
                 if self.failed_value_site.is_some() && self.discard_failed_value(expr, &actual) {
                     self.code.default_value(ty);
                     Ok(ty.clone())
@@ -5594,7 +5605,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    fn target_call(
+    fn resolved_call(
         &mut self,
         receiver: Option<&Expr>,
         name: &str,
@@ -5707,7 +5718,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
                 let outer_depth = self.receiver_depth;
                 self.receiver_depth = self.argument_frames.len();
-                let qualifier = self.receiver_qualifier(expr, site.map(|s| s.selector));
+                let qualifier = self.outermost(|s| s.receiver_qualifier(expr, site.map(|s| s.selector)));
                 self.receiver_depth = outer_depth;
                 self.super_leak = outer;
                 if qualifier.is_err() && matches!(expr, Expr::Call(..)) && self.classes.discovering() {
@@ -6070,10 +6081,13 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(self.failed_call_value(context, &Type::Null, site, has_instance));
         }
+        self.retain_solved_overload(&mut candidates, site);
         self.prune_overloads(&mut candidates, args);
         if let Some(types) = types {
-            for arg in &types.args {
-                check_type(arg, self.classes)?;
+            if !matches!(self.joint, Joint::Solved(_)) {
+                for arg in &types.args {
+                    check_type(arg, self.classes)?;
+                }
             }
             let rejected = candidates
                 .extract_if(.., |m| {
@@ -10708,6 +10722,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.joint = self.joint.clone();
         probe.lexical_method = self.lexical_method;
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;

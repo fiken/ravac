@@ -653,6 +653,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         self.vars[a].capture.as_ref()?;
         let Some(b) = ivar(t).filter(|&b| self.vars[b].capture.is_none()) else {
+            if let Some(recorded) = self.recorded.as_mut().filter(|_| ivar(t) != Some(a)) {
+                recorded.dropped.push((a, kind, t.clone()));
+            }
             return Some(Ok(()));
         };
         let captured = inference(a);

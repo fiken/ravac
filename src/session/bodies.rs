@@ -345,7 +345,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     member_errors: member_errors.len(),
                     schedule: schedule.is_some(),
                     printed: console::printed(),
-                    wide_methods: compile::wide::count(),
+                    regenerated: compile::regenerated(),
                     warning_count: lint.warning_count,
                     error_count: lint.error_count,
                     type_name_parens: grouped_names
@@ -403,7 +403,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let lookups = compile::SharedLookups::default();
-        let wide_methods = compile::wide::count();
+        let regenerated = compile::regenerated();
         // The file has been encoded. Its bodies will no longer be read.
         macro_rules! release_bodies {
             ($file:expr) => {
@@ -1056,9 +1056,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
             let reason = if binary.discovering() { Reason::Sources } else { Reason::CompleteBodies };
             return Ok(ControlFlow::Break(Outcome::Restart(reason)));
         }
-        if compile::wide::count() > wide_methods {
+        if compile::regenerated() > regenerated {
             split.abort();
-            return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Regenerate)));
         }
         // On an unsuccessful compilation replay in phase order to
         // preserve the classes and headers preceding the first error.
@@ -1247,7 +1247,7 @@ pub struct Noise {
     pub member_errors: usize,
     pub schedule: bool,
     pub printed: usize,
-    pub wide_methods: usize,
+    pub regenerated: usize,
     pub warning_count: usize,
     pub error_count: usize,
     pub type_name_parens: usize,

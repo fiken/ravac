@@ -900,6 +900,17 @@ impl Code {
         }
     }
 
+    /// The stack depth and the number of held operands, for `reset_operands`.
+    pub fn operands(&self) -> (i32, usize) {
+        (self.depth, self.held.len())
+    }
+
+    /// Forgets the operands that abandoned code left behind.
+    pub fn reset_operands(&mut self, (depth, held): (i32, usize)) {
+        self.release(self.held.len().saturating_sub(held));
+        self.depth = depth;
+    }
+
     /// A nested buffer expected to start `ahead` bytes after the current position.
     pub fn nested_ahead(&self, ahead: usize) -> Code {
         Code {

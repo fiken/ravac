@@ -1203,6 +1203,11 @@ impl<'a> Candidate<'a> {
         self.declared_parameters(classes, receiver)
     }
 
+    /// Limits the candidate to applicability by fixed or by variable arity.
+    pub(super) fn fix_arity(&mut self, expanded: bool) {
+        self.abstract_arity = if expanded { AbstractArity::Variable } else { AbstractArity::Fixed };
+    }
+
     pub(super) fn accepts_arity(&self, arity: usize) -> bool {
         self.params.len() == arity || self.flags & VARARGS != 0 && self.params.len() <= arity + 1
     }
@@ -3263,7 +3268,7 @@ impl<'a> Context<'a, '_> {
                 // Checking this argument can already reduce the later ones.
                 let end = if std::mem::replace(&mut propagated, true) { index + 1 } else { args.len() };
                 for arg in &args[index..end] {
-                    self.propagate_calls(arg, method.generic() && !method.fixed_parameters);
+                    self.propagate_calls(arg, method.generic() && (!method.fixed_parameters || self.solved()));
                 }
             }
             let original = match check {

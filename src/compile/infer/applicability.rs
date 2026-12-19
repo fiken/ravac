@@ -4534,7 +4534,7 @@ pub(in crate::compile) fn stuck_callback(
     index: usize,
     arg: &Expr,
 ) -> bool {
-    if !diamond && !method.generic() || method.fixed_parameters && !diamond || !(implicit_lambda(arg)
+    if !diamond && (!method.generic() || method.fixed_parameters && !ctx.solved()) || !(implicit_lambda(arg)
         || matches!(arg, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name)))
     {
         return false;

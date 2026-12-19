@@ -2162,6 +2162,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.lexical_method = self.lexical_method;
+        inner.joint = self.joint.clone();
         inner.lambda_receivers = receiver_uses;
         inner.attribution_site = Some(lambda.offset);
         inner.probes = self.probes.clone();

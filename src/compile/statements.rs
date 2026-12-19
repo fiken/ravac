@@ -101,7 +101,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.labeled_statement(stmt, name, *loop_label, body);
             }
             Stmt::Break(label) => return self.break_statement(stmt, label),
-            Stmt::Local(local, init) => return self.local_statement(local, init),
+            Stmt::Local(local, init) => return self.outermost(|s| s.local_statement(local, init)),
             Stmt::InitStatic(index, expr) => {
                 let falls = self.init_static(*index, expr)?;
                 let field = &self.class.fields[*index];
@@ -111,7 +111,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(falls);
             }
             Stmt::Assign(lhs, rhs) => {
-                self.assignment(lhs, rhs, None)?;
+                self.outermost(|s| s.assignment(lhs, rhs, None))?;
             }
             Stmt::Continue(label) => {
                 let target = match self.jump_destination(true, label.as_deref()) {
@@ -128,7 +128,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Expr::Compound(place, op, rhs, offset) => {
                     self.compound(place, *op, rhs, *offset, true)?
                 }
-                _ => self.invocation_expr(expr, CallContext::Discard)?,
+                _ => self.outermost(|s| s.invocation_expr(expr, CallContext::Discard))?,
             }
             .width()
             {

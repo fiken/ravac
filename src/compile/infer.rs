@@ -16,6 +16,8 @@ pub(super) use diamond::*;
 mod fresh;
 mod functional;
 pub(super) use functional::*;
+mod joint;
+pub(super) use joint::*;
 mod memo;
 pub(super) use memo::*;
 mod pattern;
@@ -207,6 +209,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
     /// The variables that `minimize` drops, when their instantiations are needed.
     merges: Option<Box<Merges>>,
+    /// The inference of nested calls with the outermost one, when their type arguments are wanted.
+    recorded: Option<Box<joint::Recorded>>,
     /// Reducing a type argument containment, where javac allows no unchecked conversion.
     containment: bool,
     /// Types of typed arguments that stand for an inference variable of a nested call.
@@ -289,6 +293,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             position: None,
             lifted_calls: None,
             merges: None,
+            recorded: None,
             containment: false,
             origins: None,
         }

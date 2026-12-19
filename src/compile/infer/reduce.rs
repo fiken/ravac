@@ -910,6 +910,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 if matches!(site, LiftSite::Argument | LiftSite::MethodApplicability) {
                     self.fix_recursive_capture(&result, f)?;
                 }
+                self.record_result(&result, f);
                 self.return_compatible_at(&result, f, Some((arg, site))).ok()?;
                 return Some(Some(result));
             }
@@ -997,6 +998,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
                 attempt.unchecked |= self.unchecked;
                 *self = attempt;
+                self.record_result(&result, f);
                 self.compatible(&result, f).ok()?;
                 return Some((!allocation.anonymous).then_some(result));
             }
@@ -1264,6 +1266,10 @@ impl<'e> Solver<'_, '_, 'e> {
                     .collect();
                 self.pick_stuck_node(&stuck, &outputs)
             });
+            if !stuck[pick].is_empty() && self.recorded.is_some() {
+                self.solve_any(&stuck[pick])?;
+                continue;
+            }
             if !stuck[pick].is_empty() {
                 let inputs = stuck[pick].as_slice();
                 // In a callback V -> U, resolve the parent first when T
@@ -1286,75 +1292,126 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             let signature = signatures.remove(pick);
             let node = nodes.remove(pick);
-            let waits = implicit_lambda(node.expr)
-                || matches!(node.expr, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name));
-            let stuck = waits && signature.is_some_and(|(inputs, _)| !inputs.iter().all(proper));
-            self.position = if stuck { Some(STUCK) } else { node.position };
-            let scopes = match node.scopes {
-                BranchScopes::Arms(_) => &node.scopes,
-                BranchScopes::Outer => scopes,
-            };
-            // A node that does not fit proposes no bounds; the invocation's final check
-            // reports it.
-            // The remaining constraints see the resolved instantiations (JLS 18.5.2.2). A
-            // lambda is typed against its resolved inputs and constrains its result itself.
-            let instantiated;
-            let formal = if matches!(node.expr, Expr::Lambda(_)) {
-                node.formal.as_ref()
-            } else {
-                instantiated = self.instantiate(&node.formal);
-                &instantiated
-            };
-            let mut attempt = self.clone();
-            if scopes
-                .with_scope(ctx, node.expr, |ctx| {
-                    if poly(node.expr) {
-                        attempt.functional(ctx, node.expr, formal).or_else(|| {
-                            if !nodes.is_empty() || !failed.is_empty() || !self.uninferred_nodes {
-                                return None;
-                            }
-                            // A return constraint on the input itself may resolve
-                            // a recursive lower bound. Retry only after the other
-                            // callbacks have contributed their constraints.
-                            let Expr::MethodReference(base, name, _, _) = node.expr else {
-                                return None;
-                            };
-                            let (_, params, result) = ctx.functional_signature(formal).ok()?;
-                            let i = ivar(&result)?;
-                            if !input_variables(&params).contains(&i)
-                                || !self.vars[i].lower.iter().filter_map(ivar)
-                                    .any(|a| self.vars[a].recursive_upper(a))
-                            {
-                                return None;
-                            }
-                            let out = ctx.exact_reference_result(base, name)?;
-                            let mut retry = self.clone();
-                            retry.compatible(&out, &result).ok()?;
-                            retry.functional(ctx, node.expr, formal)?;
-                            attempt = retry;
-                            Some(())
-                        })
-                    } else {
-                        attempt.argument(ctx, node.expr, formal)
+            let alone = nodes.is_empty() && failed.is_empty();
+            match self.reduce_node(ctx, &node, signature, scopes, alone) {
+                Ok(()) if self.recorded.is_some() => {
+                    let nested = std::mem::take(&mut self.deferred);
+                    nodes.extend(self.complete_nested(ctx, nested, scopes)?);
+                }
+                Ok(()) => {}
+                Err(attempt) => {
+                    if stop && attempt.failure.is_some() {
+                        *self = *attempt;
+                        failed.push(std::ptr::from_ref(node.expr));
+                        return Some(failed);
                     }
-                })
-                .is_some()
-            {
-                *self = attempt;
-            } else {
-                if stop && attempt.failure.is_some() {
-                    *self = attempt;
+                    if self.node_failure.is_none() {
+                        self.node_failure = attempt.failure_message();
+                    }
+                    if pertinent(ctx, node.expr, &node.formal) {
+                        return None;
+                    }
                     failed.push(std::ptr::from_ref(node.expr));
-                    return Some(failed);
                 }
-                if self.node_failure.is_none() {
-                    self.node_failure = attempt.failure_message();
-                }
-                if pertinent(ctx, node.expr, &node.formal) {
-                    return None;
-                }
-                failed.push(std::ptr::from_ref(node.expr));
             }
+        }
+    }
+
+    /// javac's `DeferredAttrContext.complete` for a call returned from a lambda body. The inference
+    /// variables of that call join the enclosing context before its callbacks are attributed, so
+    /// those stuck on them are left to the enclosing context. The variables of calls in the bodies
+    /// of its own callbacks do not, so it resolves them itself.
+    pub(super) fn complete_nested(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        pending: Vec<Deferred<'e>>,
+        scopes: &BranchScopes,
+    ) -> Option<Vec<Deferred<'e>>> {
+        let mut left = vec![];
+        let mut local = vec![];
+        for node in pending {
+            let mut signature = None;
+            let stuck = self.node_variables_by(ctx, node.expr, &node.formal, true, &mut signature, &input_variables);
+            if !stuck.is_empty() {
+                left.push(node);
+                continue;
+            }
+            self.reduce_node(ctx, &node, signature, scopes, false).ok()?;
+            let nested = std::mem::take(&mut self.deferred);
+            local.extend(self.complete_nested(ctx, nested, scopes)?);
+        }
+        if !local.is_empty() && !self.reduce_nodes(ctx, local, scopes)?.is_empty() {
+            return None;
+        }
+        Some(left)
+    }
+
+    fn reduce_node(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        node: &Deferred<'e>,
+        signature: Option<NodeSignature>,
+        scopes: &BranchScopes,
+        alone: bool,
+    ) -> std::result::Result<(), Box<Self>> {
+        let waits = implicit_lambda(node.expr)
+            || matches!(node.expr, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name));
+        let stuck = waits && signature.is_some_and(|(inputs, _)| !inputs.iter().all(proper));
+        self.position = if stuck { Some(STUCK) } else { node.position };
+        let scopes = match node.scopes {
+            BranchScopes::Arms(_) => &node.scopes,
+            BranchScopes::Outer => scopes,
+        };
+        // A node that does not fit proposes no bounds; the invocation's final check
+        // reports it.
+        // The remaining constraints see the resolved instantiations (JLS 18.5.2.2). A
+        // lambda is typed against its resolved inputs and constrains its result itself.
+        let instantiated;
+        let formal = if matches!(node.expr, Expr::Lambda(_)) {
+            node.formal.as_ref()
+        } else {
+            instantiated = self.instantiate(&node.formal);
+            &instantiated
+        };
+        let mut attempt = self.clone();
+        if scopes
+            .with_scope(ctx, node.expr, |ctx| {
+                if poly(node.expr) {
+                    attempt.functional(ctx, node.expr, formal).or_else(|| {
+                        if !alone || !self.uninferred_nodes {
+                            return None;
+                        }
+                        // A return constraint on the input itself may resolve
+                        // a recursive lower bound. Retry only after the other
+                        // callbacks have contributed their constraints.
+                        let Expr::MethodReference(base, name, _, _) = node.expr else {
+                            return None;
+                        };
+                        let (_, params, result) = ctx.functional_signature(formal).ok()?;
+                        let i = ivar(&result)?;
+                        if !input_variables(&params).contains(&i)
+                            || !self.vars[i].lower.iter().filter_map(ivar)
+                                .any(|a| self.vars[a].recursive_upper(a))
+                        {
+                            return None;
+                        }
+                        let out = ctx.exact_reference_result(base, name)?;
+                        let mut retry = self.clone();
+                        retry.compatible(&out, &result).ok()?;
+                        retry.functional(ctx, node.expr, formal)?;
+                        attempt = retry;
+                        Some(())
+                    })
+                } else {
+                    attempt.argument(ctx, node.expr, formal)
+                }
+            })
+            .is_some()
+        {
+            *self = attempt;
+            Ok(())
+        } else {
+            Err(Box::new(attempt))
         }
     }
 
@@ -1398,7 +1455,10 @@ impl<'e> Solver<'_, '_, 'e> {
         inputs: bool,
         signature: &mut Option<NodeSignature>,
     ) -> Vec<usize> {
-        let unresolved = |types: &[Type]| {
+        self.node_variables_by(ctx, expr, formal, inputs, signature, &|types| {
+            if self.recorded.is_some() {
+                return input_variables(types).into_iter().filter(|&a| !self.settled(a)).collect();
+            }
             // A direct variable disappears on instantiation exactly when
             // it has a proper equality bound. Avoid cloning its replacement.
             if let [Type::Inference(i)] = types {
@@ -1411,11 +1471,22 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             let instantiated: Vec<_> = types.iter().map(|t| self.instantiate(t)).collect();
             input_variables(&instantiated)
-        };
+        })
+    }
+
+    fn node_variables_by(
+        &self,
+        ctx: &Context<'_, '_>,
+        expr: &Expr,
+        formal: &Type,
+        inputs: bool,
+        signature: &mut Option<NodeSignature>,
+        unresolved: &dyn Fn(&[Type]) -> Vec<usize>,
+    ) -> Vec<usize> {
         match expr {
             Expr::Conditional(_, yes, no, _) => {
-                let mut all = self.node_variables(ctx, yes, formal, inputs, signature);
-                for v in self.node_variables(ctx, no, formal, inputs, signature) {
+                let mut all = self.node_variables_by(ctx, yes, formal, inputs, signature, unresolved);
+                for v in self.node_variables_by(ctx, no, formal, inputs, signature, unresolved) {
                     if !all.contains(&v) {
                         all.push(v);
                     }
@@ -1425,7 +1496,7 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::Switch(switch) => {
                 let mut all = vec![];
                 for r in specificity::switch_results(switch) {
-                    for v in self.node_variables(ctx, r, formal, inputs, signature) {
+                    for v in self.node_variables_by(ctx, r, formal, inputs, signature, unresolved) {
                         if !all.contains(&v) {
                             all.push(v);
                         }
@@ -1439,7 +1510,7 @@ impl<'e> Solver<'_, '_, 'e> {
             return vec![];
         }
         if let Some(a) = ivar(formal) {
-            return if inputs && !proper(&self.instantiate(formal)) {
+            return if inputs && !unresolved(std::slice::from_ref(formal)).is_empty() {
                 vec![a]
             } else {
                 vec![]
@@ -1504,6 +1575,7 @@ impl<'e> Solver<'_, '_, 'e> {
         mut on_result: impl FnMut(Type, &Type, bool),
     ) -> Option<()> {
         let outer = self.position;
+        let recorded = self.last_recorded(&variables);
         let mut lift = |solver: &mut Self, index: usize, arg, param: &Type, expanded| {
             let first = solver.deferred.len();
             solver.position = Some(index as u32);
@@ -1538,13 +1610,16 @@ impl<'e> Solver<'_, '_, 'e> {
             return None;
         };
         if let [last] = tail
-            && !poly(last)
+            && (!poly(last) || recorded.is_some() && !matches!(last, Expr::Lambda(_) | Expr::MethodReference(..)))
         {
             let mut fixed = self.clone();
             if lift(&mut fixed, prefix.len(), last, array, false).is_some() {
                 *self = fixed;
                 return Some(());
             }
+        }
+        if let Some(index) = recorded {
+            self.record_expansion(index);
         }
         tail.iter()
             .enumerate()
@@ -1671,7 +1746,7 @@ impl<'e> Solver<'_, '_, 'e> {
         call: &'e Expr,
         accepts: impl FnOnce(&Type) -> bool,
     ) -> Option<(Type, usize, Box<[Type]>)> {
-        let Expr::Call(receiver, name, args, None, _) = call else {
+        let Expr::Call(receiver, name, args, None, site) = call else {
             return None;
         };
         let (receiver_type, mut methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
@@ -1725,7 +1800,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // distinct bounds even when their signatures are identical.
         if let [inner @ Expr::Call(_, _, nested, None, _)] = args.as_slice()
             && matches!(nested.as_slice(), [Expr::Call(..)])
-            && self.trace.is_none() && self.origins.is_none() && self.merges.is_none()
+            && self.trace.is_none() && self.origins.is_none() && self.merges.is_none() && self.recorded.is_none()
             && methods.len() == 1 && !method.raw_receiver && method.flags & VARARGS == 0
             && method.generic() && matches!(method.params.as_slice(), [p] if p == &method.result)
         {
@@ -1745,6 +1820,10 @@ impl<'e> Solver<'_, '_, 'e> {
         let MethodType { params, result, thrown } =
             self.method_type(method.owner, receiver_type.as_ref(), method)?;
         let end = self.vars.len();
+        if let Some(site) = site {
+            self.record_call(site.arguments, method, first..end);
+        }
+        let recorded = self.last_recorded(&(first..end));
         if !accepts(&result) {
             return None;
         }
@@ -1762,6 +1841,11 @@ impl<'e> Solver<'_, '_, 'e> {
             |_, _, _| {},
         )?;
         self.reduce_ready(ctx, deferred);
+        if let Some(index) = recorded
+            && self.check_applicable(ctx, index, method, receiver_type.as_ref(), args).is_none()
+        {
+            self.recorded = None;
+        }
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
@@ -2217,6 +2301,14 @@ impl<'e> Solver<'_, '_, 'e> {
     /// their instantiations as equality bounds.
     pub(super) fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
         if wanted.is_empty() {
+            return Some(());
+        }
+        if self.recorded.is_some() {
+            for &a in wanted {
+                if !self.settled(a) {
+                    self.solve_any(&[a])?;
+                }
+            }
             return Some(());
         }
         // A later callback may request the same input through a fixed

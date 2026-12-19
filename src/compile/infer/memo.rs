@@ -138,7 +138,7 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
-        (self.fixed_generic_argument, self.generic_overload, self.array_target).hash(&mut hasher);
+        (self.fixed_generic_argument, self.generic_overload, self.array_target, self.nested_inference()).hash(&mut hasher);
         if let Some(callback) = self.factory_callback_site {
             callback.hash(&mut hasher);
         }
@@ -174,8 +174,8 @@ impl<'e> Solver<'_, '_, 'e> {
     /// same call in the same scope; renumbered when other variables precede them.
     pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr, speculative: bool) -> Option<(Type, usize, Box<[Type]>)> {
         let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
-        // A replayed lift does not record the origins of its variables.
-        if scoped_variables || self.origins.is_some() {
+        // A replayed lift records neither the origins of its variables nor its calls.
+        if scoped_variables || self.origins.is_some() || self.recorded.is_some() {
             return self.lift_call_method(ctx, call, |_| true);
         }
         let key = ctx.memo_key(

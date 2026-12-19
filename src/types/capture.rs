@@ -252,12 +252,12 @@ pub(crate) fn capture_arguments(
         }
     }
     // javac's `Types.capture` keeps the bound itself when both bounds are the same type.
-    for arg in args.iter_mut() {
-        if let Type::Capture(c) = arg
+    for &(_, index) in &order {
+        if let Type::Capture(c) = &args[index]
             && let Type::Super(lower) = &c.wildcard
             && **lower == c.upper
         {
-            *arg = c.upper.clone();
+            args[index] = c.upper.clone();
         }
     }
 }

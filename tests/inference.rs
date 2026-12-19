@@ -17115,3 +17115,88 @@ class Main {
 }"#;
     assert_eq!(compare_program("super-object-capture", source), b"[0][]null\n");
 }
+
+#[test]
+fn nested_calls_in_callbacks_are_inferred_with_the_outermost_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static <A> A first(IntFunction<Collection<? super A>> f) { return (A) f.apply(0).iterator().next(); }
+    static <A> List<A> same(IntFunction<? extends List<A>> f) { return f.apply(0); }
+    static <A> List<A> copy(IntFunction<? extends List<? extends A>> f, A a) { return new ArrayList<>(f.apply(0)); }
+    static <A> List<? super A> sink(Function<? super String, ? extends A> f, Function<A, Object> g, A a) {
+        return new ArrayList<Object>(List.of(g.apply(f.apply("s")), a));
+    }
+    static <A> List<? extends A> source(Supplier<? extends A> f, Function<A, List> g) { return g.apply(f.get()); }
+    static <A, B> List<? extends B> stage(Supplier<A> a, Function<? super A, ? extends B> f) { return List.of(f.apply(a.get())); }
+    static <A, B> Map<? super A, B> both(Function<String, List<A>> f, Function<? super A, ? extends B> g) {
+        return new HashMap<Object, B>(Map.of("k", g.apply(f.apply("c").get(0))));
+    }
+    static <A, B> List<A> keys(IntFunction<Map<A, ? extends B>> f) { return new ArrayList<>(f.apply(0).keySet()); }
+    public static void main(String[] args) {
+        List raw = List.of(1);
+        System.out.println(same(k -> sink(x -> new Object[0].length, y -> y, "a")));
+        System.out.println(copy(k -> source(() -> new Object(), y -> raw), ""));
+        List<?> t = stage(() -> first(k -> Stream.of("b").collect(Collectors.collectingAndThen(Collectors.toList(), l -> l))), z -> z);
+        System.out.println(t);
+        List<? super String> keys = keys(k -> both((String x) -> { return List.of(1); }, y -> ""));
+        System.out.println(keys);
+    }
+}"#;
+    assert_eq!(compare_program("nested-callback-calls", source), b"[0, a]\n[1]\n[b]\n[k]\n");
+}
+
+#[test]
+fn fresh_variables_of_nested_calls_reach_the_other_bounds() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static <A> List<A> wide(IntFunction<? extends List<? extends A>> f) { return new ArrayList<>(f.apply(0)); }
+    static <A> A lower(IntFunction<Collection<? super A>> f) { return null; }
+    static <A> List<? extends List<? extends A>> nest(Supplier<List<A>> f) { return List.of(); }
+    static void m(List<String> l) {
+        System.out.println(wide(c -> nest(() -> List.of(lower(k -> l.stream().collect(Collectors.toList()))))));
+    }
+    public static void main(String[] args) { m(List.of("a")); }
+}"#;
+    assert_eq!(compare_program("fresh-nested-bounds", source), b"[]\n");
+}
+
+#[test]
+fn nested_calls_select_a_fixed_arity_method_over_an_array() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return f.apply("b").get(0); }
+    static void m(String s) {
+        var x = List.of(pick(Stream.of(s).collect(Collectors.toList()), k -> List.of(List.of(k))));
+        System.out.println(x.size() + " " + x);
+    }
+    public static void main(String[] args) { m("a"); }
+}"#;
+    assert_eq!(compare_program("nested-fixed-arity", source), b"1 [[b]]\n");
+}
+
+#[test]
+fn a_fresh_variable_of_a_nested_call_keeps_its_recursive_bound() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    record Box<A>(A a) {}
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <A, B> B conv(A a, Function<A, B> f) { return f.apply(a); }
+    static <A extends Comparable<A>> Box<A> make() { return new Box<>(null); }
+    static void m(boolean b) {
+        var x = run(() -> b ? new Box<>("a") : conv("", k -> make()));
+        System.out.print(x);
+    }
+    public static void main(String[] args) { m(true); m(false); }
+}"#;
+    assert_eq!(compare_program("nested-recursive-fresh", source), b"Box[a=a]Box[a=null]");
+}

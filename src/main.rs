@@ -1267,7 +1267,7 @@ fn compile_inputs(
                 debug_assert_ne!(qualified_parents.len(), resolved);
                 continue;
             }
-            Ok(Outcome::Restart(Reason::WideJumps)) => {
+            Ok(Outcome::Restart(Reason::Regenerate)) => {
                 console::skip(console::printed() - printed);
                 continue;
             }

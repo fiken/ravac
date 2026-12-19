@@ -38,6 +38,12 @@ fn discover(v: usize, edges: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<u
     }
 }
 
+fn mentions_any(t: &Type, variables: &[usize]) -> bool {
+    let mut found = false;
+    visit(t, &mut |i| found |= variables.contains(&i));
+    found
+}
+
 impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn depends(&self, a: usize) -> Vec<usize> {
         let mut out = vec![];
@@ -302,26 +308,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         determined
     }
 
+    fn captured(&self, c: &CapturedType, values: &[Option<Type>]) -> Option<Type> {
+        let upper = substitute(&c.upper, values);
+        let wildcard = substitute(&c.wildcard, values);
+        (proper(&upper) && proper(&wildcard)).then(|| {
+            Type::Capture(std::rc::Rc::new(CapturedType {
+                pass: c.pass,
+                upper,
+                wildcard,
+                owner: c.owner.clone(),
+                site: c.site,
+                index: c.index,
+                link: c.link.clone(),
+            }))
+        })
+    }
+
     pub(super) fn candidate(&self, a: usize, values: &[Option<Type>]) -> Option<Type> {
         let var = &self.vars[a];
         if let Some(e) = var.eq.iter().find(|t| proper(t)) {
             return Some(e.clone());
         }
         if let Some(c) = &var.capture {
-            let upper = substitute(&c.upper, values);
-            let wildcard = substitute(&c.wildcard, values);
-            if !proper(&upper) || !proper(&wildcard) {
-                return None;
-            }
-            let captured = Type::Capture(std::rc::Rc::new(CapturedType {
-                pass: c.pass,
-                upper: upper.clone(),
-                wildcard,
-                owner: c.owner.clone(),
-                site: c.site,
-                index: c.index,
-                link: c.link.clone(),
-            }));
+            let captured = self.captured(c, values)?;
             if !self.infer_captures || self.dependent_declarations() {
                 return Some(captured);
             }
@@ -364,7 +373,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     || (equal || depends(&v.lower))
                         && (rejects(&v.upper, false) || rejects(&v.eq, false))
             });
-            return Some(if projected { upper } else { captured });
+            return Some(if projected { substitute(&c.upper, values) } else { captured });
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
@@ -1332,6 +1341,172 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Some(ThrowsCycle { set, exception: i, check, coupled });
         }
         None
+    }
+
+    /// javac's `GraphSolver`, which solves the nodes of the dependency graph from the leaves.
+    pub(super) fn solve_nodes(&mut self) -> Option<Vec<Type>> {
+        let mut values = vec![None; self.vars.len()];
+        let mut remaining: Vec<_> = (0..self.vars.len()).collect();
+        while !remaining.is_empty() {
+            self.solve_leaf(&remaining, &mut values)?;
+            remaining.retain(|&a| values[a].is_none());
+        }
+        values.into_iter().collect()
+    }
+
+    /// javac's `solveAny`: solves nodes until one of the `wanted` variables is instantiated.
+    pub(super) fn solve_any(&mut self, wanted: &[usize]) -> Option<()> {
+        // An equality alone does not instantiate a variable, whose node is still solved.
+        let mut values: Vec<_> = self.vars.iter().enumerate().map(|(a, var)| {
+            var.eq.iter().find(|t| proper(t)).filter(|_| self.settled(a)).cloned()
+        }).collect();
+        let open = |values: &[Option<Type>]| (0..values.len()).filter(|&a| values[a].is_none()).collect::<Vec<_>>();
+        let from = |a: usize, open: &[usize]| {
+            std::iter::once(a).chain(open.iter().copied().filter(|&b| b != a)).collect::<Vec<_>>()
+        };
+        self.substitute_resolved(&values, &open(&values), &[])?;
+        let start = match wanted {
+            [a] => *a,
+            // The cheapest one, counting the variables to solve before it.
+            _ => {
+                let open = open(&values);
+                *wanted.iter().min_by_key(|&&a| self.dependencies(a, &open))?
+            }
+        };
+        while wanted.iter().all(|&a| values[a].is_none()) {
+            self.solve_leaf(&from(start, &open(&values)), &mut values)?;
+        }
+        if let Some(recorded) = &mut self.recorded {
+            recorded.settled = (0..values.len()).filter(|&a| values[a].is_some()).collect();
+        }
+        Some(())
+    }
+
+    fn dependencies(&self, a: usize, open: &[usize]) -> usize {
+        let mut seen = vec![a];
+        let mut i = 0;
+        while i < seen.len() {
+            let from = seen[i];
+            i += 1;
+            for &b in open {
+                if !seen.contains(&b) && self.graph_edge(from, b) {
+                    seen.push(b);
+                }
+            }
+        }
+        seen.len()
+    }
+
+    fn graph_edge(&self, v: usize, n: usize) -> bool {
+        let (from, to) = (&self.vars[v], &self.vars[n]);
+        if from.capture.is_none() && to.capture.is_none() {
+            return self.node_edge(v, n);
+        }
+        let mut depends = false;
+        for t in from.eq.iter().chain(&from.upper).chain(&from.lower) {
+            visit(t, &mut |i| depends |= i == n);
+        }
+        depends
+    }
+
+    /// Solves the first node that the first of the `remaining` variables depends on.
+    fn solve_leaf(&mut self, remaining: &[usize], values: &mut Vec<Option<Type>>) -> Option<()> {
+        let node = self.first_leaf_by(remaining, |var| var.capture.is_none());
+        let (saved, solved) = (self.clone(), values.clone());
+        if self.solve_node(&node, values, remaining).is_none() {
+            *self = saved;
+            *values = solved;
+            self.solve_uninferred(&node, values, remaining)?;
+        }
+        Some(())
+    }
+
+    /// The variables with a proper equality are solved first, then those with a proper lower bound
+    /// and last those with other bounds.
+    fn solve_node(&mut self, node: &[usize], values: &mut [Option<Type>], remaining: &[usize]) -> Option<()> {
+        loop {
+            let open: Vec<_> = node.iter().copied().filter(|&a| values[a].is_none()).collect();
+            if open.is_empty() {
+                return Some(());
+            }
+            let known = |a: &usize| self.vars[*a].eq.iter().any(proper);
+            let bounded = |a: &usize| self.vars[*a].capture.is_none() && self.vars[*a].lower.iter().any(proper);
+            let mut ready: Vec<_> = open.iter().copied().filter(known).collect();
+            if ready.is_empty() {
+                ready = open.iter().copied().filter(bounded).collect();
+            }
+            if ready.is_empty() {
+                ready = open;
+            }
+            let chosen: Vec<_> = ready.iter().filter_map(|&a| {
+                let var = &self.vars[a];
+                let value = match &var.capture {
+                    Some(c) if !var.eq.iter().any(proper) => self.captured(c, values),
+                    _ => self.candidate(a, values),
+                };
+                Some((a, value?))
+            }).collect();
+            if chosen.is_empty() {
+                return None;
+            }
+            self.instantiate_all(chosen, values, remaining)?;
+        }
+    }
+
+    /// javac's `instantiateAsUninferredVars`.
+    fn solve_uninferred(&mut self, node: &[usize], values: &mut Vec<Option<Type>>, remaining: &[usize]) -> Option<()> {
+        let recursive = node.iter().any(|&a| self.vars[a].upper.iter().any(|t| mentions_any(t, node)));
+        if recursive {
+            (*self, *values) = self.clone().uninferred_cycle(node, values.clone(), true, CycleCheck::Merged).ok()?;
+            let remaining: Vec<_> = remaining.iter().copied().filter(|&a| values[a].is_none()).collect();
+            return self.substitute_resolved(values, &remaining, &[]);
+        }
+        let chosen: Vec<_> = node.iter().map(|&a| {
+            let upper: Vec<_> = self.vars[a].upper.iter().map(|t| substitute(t, values)).collect();
+            upper.iter().all(proper).then(|| types::glb(self.classes, upper).non_error()).flatten().map(|t| (a, t))
+        }).collect::<Option<_>>()?;
+        self.instantiate_all(chosen, values, remaining)
+    }
+
+    fn instantiate_all(
+        &mut self, chosen: Vec<(usize, Type)>, values: &mut [Option<Type>], remaining: &[usize],
+    ) -> Option<()> {
+        let mut solved = vec![false; values.len()];
+        for (a, value) in &chosen {
+            values[*a] = Some(value.clone());
+            solved[*a] = true;
+        }
+        for (a, value) in chosen {
+            if self.vars[a].capture.is_some() {
+                self.vars[a].eq.push(value);
+            } else {
+                self.add_eq(a, value).ok()?;
+            }
+        }
+        let remaining: Vec<_> = remaining.iter().copied().filter(|&a| values[a].is_none()).collect();
+        self.substitute_resolved(values, &remaining, &[])?;
+        let mentions = |t: &Type| {
+            let mut found = false;
+            visit(t, &mut |i| found |= solved[i]);
+            found
+        };
+        // javac's `checkCompatibleUpperBounds`.
+        let compatible = self.vars.iter().filter(|var| var.upper.iter().any(mentions)).all(|var| {
+            let upper = var.upper.iter().map(|t| substitute(t, values)).filter(proper).collect();
+            types::glb(self.classes, upper).non_error().is_some()
+        });
+        let fits = compatible && self.vars.iter().zip(&*values).all(|(var, value)| {
+            let Some(value) = value.as_ref().filter(|_| var.capture.is_none()) else { return true };
+            let fits = |t: &Type, check: &dyn Fn(&Type) -> bool| {
+                if !mentions(t) { return true; }
+                let bound = substitute(t, values);
+                !proper(&bound) || check(&bound)
+            };
+            var.eq.iter().all(|t| fits(t, &|b| b == value))
+                && var.upper.iter().all(|t| fits(t, &|b| self.assignable(value, b)))
+                && var.lower.iter().all(|t| fits(t, &|b| self.assignable(b, value)))
+        });
+        fits.then_some(())
     }
 
     /// Resolves the given variables, which must be closed under dependency.
@@ -2787,12 +2962,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// The node javac solves first: the first strongly connected component Tarjan's algorithm
     /// completes from the first variable of `set`, which depends on no other.
     fn first_leaf(&self, set: &[usize]) -> Vec<usize> {
+        self.first_leaf_by(set, |_| true)
+    }
+
+    /// `symmetric`: whether javac records the bounds of a variable on the variables they name.
+    fn first_leaf_by(&self, set: &[usize], symmetric: impl Fn(&Var) -> bool) -> Vec<usize> {
         let mut edges = vec![vec![]; self.vars.len()];
         for &v in set {
             let var = &self.vars[v];
             for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
                 visit(t, &mut |i| edges[v].push(i));
-                if let Some(i) = ivar(t) && i < edges.len() {
+                if let Some(i) = ivar(t) && i < edges.len() && symmetric(var) && symmetric(&self.vars[i]) {
                     edges[i].push(v);
                 }
             }
