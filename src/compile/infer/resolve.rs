@@ -1585,7 +1585,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             for (a, value) in chosen {
                 values[a] = Some(value.clone());
-                if self.infer_captures && self.vars[a].capture.is_some() {
+                // The bound of a diamond below a qualifier that javac does not capture.
+                let sole_wildcard = wildcard(&value) && self.vars[a].eq.is_empty() && self.vars[a].lower.is_empty();
+                if self.infer_captures && self.vars[a].capture.is_some() || sole_wildcard {
                     self.vars[a].eq.push(value);
                 } else {
                     let mut attempt = self.clone();

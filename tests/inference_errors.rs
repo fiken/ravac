@@ -5989,6 +5989,21 @@ class Main {
 }
 
 #[test]
+fn the_wildcard_of_an_array_element_bounds_a_diamond() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Out<O> { class Dep<A extends O> { A a; } }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static void m(Out<?>[] r) {
+        run(() -> r[0].new Dep<>()).foo();
+    }
+}"#;
+    let errors = compare_diagnostics("array-element-diamond-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 1, "{errors}");
+}
+
+#[test]
 fn branch_captures_do_not_fit_an_object_list() {
     let source = r#"import java.util.*;
 import java.util.function.*;

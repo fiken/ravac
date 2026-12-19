@@ -16901,6 +16901,25 @@ class Main {
 }
 
 #[test]
+fn a_diamond_below_an_array_element_takes_its_wildcard() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Out<O> { class Dep<A extends O> { A a; } }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static void m(Out<?>[] r, Out<? extends Number>[] n) {
+        Object a = run(() -> r[0].new Dep<>()).a;
+        Number b = run(() -> n[0].new Dep<>()).a;
+        System.out.println(a + " " + b);
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) { m(new Out<?>[] { new Out<String>() }, new Out[] { new Out<Integer>() }); }
+}"#;
+    assert_eq!(compare_program("array-element-diamond", source), b"null null\n");
+}
+
+#[test]
 fn a_branch_argument_is_inferred_again_for_the_type_of_the_nested_call() {
     let source = r#"package demo;
 import java.util.*;
