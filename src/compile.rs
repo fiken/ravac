@@ -5399,7 +5399,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 (evaluate(self), None)
             };
             let actual = actual?;
-            saved.unchecked |= unchecked;
+            let selected = match candidates {
+                [method] => Some(method),
+                _ => parameters.selected.and_then(|i| candidates.get(i)),
+            };
+            saved.unchecked |= unchecked
+                || selected.is_some_and(|m| self.unchecked_branch(m, index, arg, ty));
             saved.errors.record(self, index, arg, &actual, first_error);
             // A target with the wildcards of the argument's own captures names the saved value by
             // those captures, as the enclosing inference saw them.

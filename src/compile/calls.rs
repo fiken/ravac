@@ -3612,6 +3612,15 @@ impl<'a> Context<'a, '_> {
         Some(Type::Parameterized(sam.clone(), vec![Type::Parameterized(owner.clone(), projected)]))
     }
 
+    /// Whether a result of `arg` is raw, which javac converts to the formal parameter even where
+    /// `target`, inferred from the other results, has unbounded wildcards.
+    pub(super) fn unchecked_branch(&self, method: &Candidate<'_>, index: usize, arg: &Expr, target: &Type) -> bool {
+        matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            && matches!(method.generic_formal(index),
+                Some(Type::Parameterized(_, args)) if !args.iter().all(Type::unbounded_wildcard))
+            && !specificity::all_results(arg, &mut |part| !self.raw_branch(part, target))
+    }
+
     /// Records the calls and diamonds that yield `arg`, whose inference variables join those of the invocation it
     /// is passed to if that is `generic` (JLS 18.5.2.1).
     pub(super) fn propagate_calls(&self, arg: &Expr, generic: bool, diamond: bool) {
@@ -4733,6 +4742,8 @@ impl<'a> Context<'a, '_> {
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;
             self.own_result = false;
+            self.unchecked_argument |= typed.is_ok()
+                && matches!(&*methods, [method] if self.unchecked_branch(method, index, arg, target));
             // A deferred callback can fail against a fixed parameter even
             // when the standalone argument type happens to fit it.
             let forced_error = matches!(arg, Expr::Call(_, _, _, None, Some(site))

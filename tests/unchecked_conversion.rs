@@ -1945,3 +1945,26 @@ fn erased_invocation_ignores_its_target() {
     assert_rejected("typed-invocation-target", &branch_source("Box<String> a = apply(k -> li, k -> null);"),
         "compiler.err.prob.found.req");
 }
+
+#[test]
+fn a_raw_branch_beside_a_wildcard_erases_the_result_of_the_call() {
+    for call in [
+        "Box<? extends Number> x = same(b ? wild : raw);",
+        "Box<Integer> x = same(b ? raw : wild);",
+        "Box<?> x = same(b ? wild : raw);",
+        "Box<Integer> x = same(switch (i) { case 1 -> wild; default -> raw; });",
+        "Box<Integer> x = all(b ? wild : raw);",
+        "Box<Integer> x = same(b ? wild : null);",
+    ] {
+        let errors = compare_diagnostics("raw-wildcard-branch", &[("Main.java", &format!(r#"class Main {{
+    static class Box<T> {{ }}
+    static <Q> Box<Q> same(Box<Q> x) {{ return x; }}
+    @SafeVarargs static <Q> Box<Q> all(Box<Q>... x) {{ return null; }}
+    void test(boolean b, int i, Box<?> wild, Box raw) {{
+        {call}
+    }}
+}}"#))], &["-Xlint:unchecked"]);
+        assert_eq!(errors.contains("compiler.err"), call.contains("null"), "{errors}");
+        assert_eq!(errors.contains("unchecked.meth.invocation"), call.contains("raw"), "{errors}");
+    }
+}
