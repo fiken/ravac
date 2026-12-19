@@ -269,12 +269,7 @@ impl<'a> Member<'a> {
         };
         let projected = projected(classes, receiver, self.owner)?;
         if self.method.flags & STATIC == 0
-            && self
-                .owner
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-            && matches!(projected, Type::Object(_))
+            && has_erased_supertypes(classes, self.owner, &projected).ok()?
         {
             return Some(plain(true));
         }

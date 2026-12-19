@@ -3003,6 +3003,32 @@ fn inner_classes_inherited_from_a_raw_type_are_raw() {
     );
 }
 
+#[test]
+fn members_of_raw_inner_classes_are_erased_for_overriding() {
+    const GETTER: &str = "static class X<A> { class J { A get() { return null; } } }";
+    common::compare_class_files(
+        "raw-inner-override",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{GETTER}
+    static class S extends X {{
+        J a = new J() {{ Object get() {{ return 1; }} }};
+        class M extends J {{ Object get() {{ return 2; }} }}
+    }}
+    static X.J create(X x) {{ return x.new J() {{ Object get() {{ return 3; }} }}; }}
+    public static void main(String[] args) {{
+        S s = new S();
+        System.out.println(s.a.get() + " " + s.new M().get() + " " + create(new X()).get());
+    }}"#)))],
+        &["demo.Main$S$1", "demo.Main$S$M", "demo.Main$1"],
+    );
+    common::compare_diagnostics(
+        "parameterized-inner-override",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{GETTER}
+    static class S extends X<String> {{ class M extends J {{ Object get() {{ return 1; }} }} }}
+    static Object f(X<String> x) {{ return x.new J() {{ Object get() {{ return 1; }} }}; }}"#)))],
+        &[],
+    );
+}
+
 const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
 
 #[test]
