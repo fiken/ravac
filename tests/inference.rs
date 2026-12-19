@@ -17296,3 +17296,97 @@ class Main {
 }"#;
     assert_eq!(compare_program("call-beside-conditional", source), b"[a, [b]] [a, [b]] [a, [1]]");
 }
+
+#[test]
+fn nullary_lambdas_returning_a_call_with_a_callback_take_the_joint_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    @SafeVarargs static <T> List<T> all(Supplier<T>... s) {
+        List<T> r = new ArrayList<>();
+        for (var x : s) r.add(x.get());
+        return r;
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T or(Supplier<T> s, T t) { return t; }
+    public static void main(String[] args) {
+        Box<String> box = new Box<>();
+        System.out.println(all(() -> max(k -> List.of()), () -> box).size());
+        System.out.println(all(() -> max(k -> new ArrayList<>()), () -> 1));
+        System.out.println(all(() -> max(k -> List.of("a")), () -> max(k -> List.of(1))));
+        run(() -> max(k -> List.of()));
+        or(() -> max(k -> List.of()), box);
+    }
+}"#;
+    compare_class_files("nullary-lambda-joint-target", &[("demo/Main.java", source)], &["demo.Main"]);
+    // An inner conversion failure stays an error.
+    compare_diagnostics(
+        "nullary-lambda-joint-target-errors",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <A> List<A> list(Function<String, List<A>> f) { return null; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static List<Integer> li;
+    List<String> a = run(() -> list(k -> li));
+}"#)],
+        &[],
+    );
+}
+
+#[test]
+fn a_supplier_result_with_a_recursive_bound_is_solved_with_its_siblings() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { }
+    static <A extends Comparable<A>> Box<A> make() { return new Box<>(); }
+    static <X extends Comparable<X>> X value() { return null; }
+    static <A extends Comparable<? super A>> List<A> sorted(Function<String, List<A>> f) { return null; }
+    @SafeVarargs static <T> List<T> all(Supplier<T>... s) {
+        List<T> r = new ArrayList<>();
+        for (var x : s) r.add(x.get());
+        return r;
+    }
+    static <T> T id(T t) { return t; }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    static <T> T either(Callable<T> s) { return null; }
+    static <T> T either(Supplier<List<T>> s) { return null; }
+    static void take(Comparable<? extends Comparable<?>> c) { System.out.println(c); }
+    static void nested() { Object x = either(() -> sorted(k -> null).get(0)); }
+    public static void main(String[] args) {
+        Box<String> box = new Box<>();
+        System.out.println(id(all(() -> make(), () -> box)).size());
+        System.out.println(id(all(() -> make(), () -> 1)).get(1));
+        var x = id(all(() -> make(), () -> make()));
+        System.out.println(x.size());
+        take(get(() -> value()));
+    }
+}"#;
+    compare_class_files("supplier-sibling-recursive", &[("demo/Main.java", source)], &["demo.Main"]);
+    let workspace = Workspace::new("supplier-recursive-repeated");
+    let file = workspace.0.join("Bad.java");
+    // A second declared bound makes javac reject the instantiation against the target.
+    for (bound, target) in [
+        ("Comparable<X> & java.io.Serializable", "Comparable<?>"),
+        ("Iterable<X> & Runnable", "Iterable<?>"),
+    ] {
+        let source = format!(r#"import java.util.function.Supplier;
+class Bad {{
+    static <X extends {bound}> X value() {{ return null; }}
+    static <T> T get(Supplier<T> s) {{ return s.get(); }}
+    static void take({target} c) {{}}
+    void test() {{ take(get(() -> value())); }}
+}}"#);
+        std::fs::write(&file, source).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{bound}: {output:?}");
+        }
+    }
+}

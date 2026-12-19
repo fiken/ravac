@@ -191,6 +191,12 @@ pub(super) struct Solver<'c, 'l, 'e> {
     diamond_retry: bool,
     /// The target bounds the result before a callback that waits for its inputs does.
     target_first: bool,
+    /// Check a node instantiated with fresh variables against all its bounds, and fail with it.
+    strict_nodes: bool,
+    /// A node kept its instantiations though javac would have failed with it.
+    lenient: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Failed on upper bounds that only differ after a substitution, which javac never compares.
+    uncompared: std::rc::Rc<std::cell::Cell<bool>>,
     /// Keeps of a nested call what its return type reaches, as javac does in overload
     /// resolution, and not what its implicit lambdas wait for.
     overload_phase: bool,
@@ -283,6 +289,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             uninferred_nodes: false,
             target_first: false,
             diamond_retry: false,
+            strict_nodes: false,
+            lenient: Default::default(),
+            uncompared: Default::default(),
             overload_phase: false,
             late_erasure: 0,
             branch_failures: false,

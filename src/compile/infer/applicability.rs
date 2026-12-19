@@ -5531,10 +5531,11 @@ pub(super) fn argument_target_uncached(
     target: Option<&Type>,
     force_expanded: Option<bool>,
     misfit: bool,
+    mode: &memo::FreshNodes,
 ) -> Option<Type> {
     let fresh = Cell::new(false);
     let attempt = || {
-        fresh_argument_target(ctx, method, receiver, prefix, args, target, force_expanded, misfit, &fresh)
+        fresh_argument_target(ctx, method, receiver, prefix, args, target, force_expanded, misfit, mode, &fresh)
     };
     attempt().or_else(|| {
         // javac rolls a failed dependency graph node back and instantiates it with fresh variables.
@@ -5545,8 +5546,7 @@ pub(super) fn argument_target_uncached(
         };
         let retry = !fresh.get() && matches!(args.first(), Some(Expr::Lambda(lambda)) if {
             let results = specificity::lambda_results(lambda);
-            // An ambiguous result is an error for every target.
-            results.iter().all(|e| specificity::all_results(e, &mut |part| !has_ambiguous_call(ctx, part)))
+            !ambiguous_callback(ctx, &args[0])
             // A fresh variable is above no type of a standalone result.
             && (results.iter().any(|e| ctx.has_nested_callback(e))
                 || results.iter().all(|e| specificity::all_results(e, &mut |part| {
@@ -5556,6 +5556,12 @@ pub(super) fn argument_target_uncached(
         fresh.set(true);
         retry.then(attempt)?
     })
+}
+
+/// An ambiguous result is an error for every target.
+pub(super) fn ambiguous_callback(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    matches!(arg, Expr::Lambda(lambda) if !specificity::lambda_results(lambda).iter()
+        .all(|e| specificity::all_results(e, &mut |part| !has_ambiguous_call(ctx, part))))
 }
 
 fn has_ambiguous_call(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
@@ -5576,6 +5582,7 @@ fn fresh_argument_target(
     target: Option<&Type>,
     force_expanded: Option<bool>,
     misfit: bool,
+    mode: &memo::FreshNodes,
     fresh: &Cell<bool>,
 ) -> Option<Type> {
     let arg = args.first()?;
@@ -6142,7 +6149,7 @@ fn fresh_argument_target(
     } else { false };
     let open_result = || matches!(arg, Expr::Lambda(l)
         if specificity::lambda_results(l).iter().any(|e| forwards(ctx, &l.params, e)));
-    if standalone || fresh.get() || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
+    if mode.required || standalone || fresh.get() || !poly(arg) || ctx.pool.emitting && !open_result() || input_from_result()
         || independent_recursive_result
         || matches!(target, Some(Type::Array(..))) && implicit_lambda(arg)
             && ivar(&result_type).is_some_and(|r| {
@@ -6155,6 +6162,7 @@ fn fresh_argument_target(
         fresh.set(true);
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
+        solver.strict_nodes = mode.required;
     } else {
         solver.uninferred_nodes = proper(&result_type);
     }
@@ -6582,6 +6590,11 @@ fn fresh_argument_target(
     } else {
         solver.solution()
     };
+    mode.failed.set(values.is_none() || solver.lenient.get());
+    mode.uncompared.set(solver.uncompared.get());
+    if solver.lenient.get() {
+        ctx.unsolved_argument(arg);
+    }
     let Some(values) = values else {
         if let Some((outer, bound)) = array_bounds {
             if let Type::Extends(t) = outer

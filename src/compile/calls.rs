@@ -3615,34 +3615,31 @@ impl<'a> Context<'a, '_> {
     /// is passed to if that is `generic` (JLS 18.5.2.1).
     fn propagate_calls(&self, arg: &Expr, generic: bool) {
         let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
-        specificity::all_results(arg, &mut |part| {
-            let results = match part {
-                Expr::Lambda(lambda) => specificity::lambda_results(lambda),
-                _ => vec![part],
-            };
-            for result in results {
-                specificity::all_results(result, &mut |part| {
-                    let site = match part {
-                        Expr::Call(_, _, _, None, Some(site)) => Some(site.arguments),
-                        Expr::New(_, args, true, _) => Some(args.offset),
-                        Expr::MemberNew(_, new) if part.uses_diamond() && new.anonymous.is_none() => Some(new.args.offset),
-                        _ => None,
-                    };
-                    if let Some(site) = site {
-                        if generic {
-                            probes.propagated.insert(site);
-                        } else {
-                            probes.propagated.remove(&site);
-                        }
-                    }
-                    true
-                });
+        result_sites(arg, &mut |site| {
+            if generic {
+                probes.propagated.insert(site);
+            } else {
+                probes.propagated.remove(&site);
             }
-            true
         });
     }
 
-    fn invocation_site(&self, diamond: bool, offset: Option<usize>) -> Option<usize> {
+    /// Records that the invocation `arg` is passed to was not inferred together with the calls that yield it.
+    pub(super) fn unsolved_argument(&self, arg: &Expr) {
+        let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
+        probes.unsolved.extend(self.invocation_site(false, None));
+        result_sites(arg, &mut |site| {
+            probes.unsolved.insert(site);
+        });
+    }
+
+    pub(super) fn unsolved(&self, site: Option<usize>) -> bool {
+        site.is_some_and(|site| {
+            self.probes.get().is_some_and(|probes| probes.borrow().unsolved.contains(&site))
+        })
+    }
+
+    pub(super) fn invocation_site(&self, diamond: bool, offset: Option<usize>) -> Option<usize> {
         if diamond { offset } else { self.call_parens.last().copied().flatten() }
     }
 
@@ -7608,6 +7605,31 @@ fn returns_functional_at(lambda: &crate::syntax::Lambda, offset: usize) -> bool 
         matches!(expr, Expr::Lambda(_) | Expr::MethodReference(..))
             && expr.functional_site() == Some(offset)
     })
+}
+
+/// The argument lists of the calls and diamonds that yield `arg` or the result of a lambda.
+fn result_sites(arg: &Expr, f: &mut impl FnMut(usize)) {
+    specificity::all_results(arg, &mut |part| {
+        let results = match part {
+            Expr::Lambda(lambda) => specificity::lambda_results(lambda),
+            _ => vec![part],
+        };
+        for result in results {
+            specificity::all_results(result, &mut |part| {
+                let site = match part {
+                    Expr::Call(_, _, _, None, Some(site)) => Some(site.arguments),
+                    Expr::New(_, args, true, _) => Some(args.offset),
+                    Expr::MemberNew(_, new) if part.uses_diamond() && new.anonymous.is_none() => Some(new.args.offset),
+                    _ => None,
+                };
+                if let Some(site) = site {
+                    f(site);
+                }
+                true
+            });
+        }
+        true
+    });
 }
 
 #[test]

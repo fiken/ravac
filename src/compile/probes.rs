@@ -95,6 +95,8 @@ pub(super) struct LambdaProbes {
     pub(super) operations: memo::Operations,
     /// Argument lists of calls whose inference variables join those of an enclosing call.
     pub(super) propagated: HashSet<usize>,
+    /// Those whose enclosing call was not inferred together with them.
+    pub(super) unsolved: HashSet<usize>,
     /// See `infer::merged_instantiations`.
     pub(super) merged: HashMap<usize, Rc<infer::MergedVariables>>,
 }

@@ -33,6 +33,17 @@ pub(in crate::compile) struct LiftRecord {
     lifted_from: Option<usize>,
 }
 
+/// How `argument_target_uncached` treats a node that javac instantiates with fresh variables.
+#[derive(Default)]
+pub(super) struct FreshNodes {
+    /// Instantiate such a node as javac does, and check it against all its bounds.
+    pub(super) required: bool,
+    /// The invocation as a whole has no solution, even if the argument has a target.
+    pub(super) failed: std::cell::Cell<bool>,
+    /// `Solver::uncompared`.
+    pub(super) uncompared: std::cell::Cell<bool>,
+}
+
 struct DeferredRecord {
     expr: *const Expr,
     scopes: BranchScopes,
@@ -54,6 +65,9 @@ pub(super) fn cached_argument_target(
 ) -> Option<Type> {
     let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
     types.extend(prefix.iter().map(Some));
+    let site = ctx.invocation_site(false, None);
+    let retry = method.generic() && poly(&args[0]) && !ctx.unsolved(site)
+        && (target.is_some() || !ctx.propagated(site));
     let salt = (
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),
@@ -61,38 +75,31 @@ pub(super) fn cached_argument_target(
         ctx.pool.emitting,
         ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
-        (method.competing_overload, !method.nested_results.is_empty()),
+        (retry, method.competing_overload, !method.nested_results.is_empty()),
         method.owner.name.as_str(),
         method.name.as_str(),
         method.binary_signature.as_deref().unwrap_or(""),
     );
     ctx.memo(args.as_ptr() as usize, salt, &types, || {
-        let result = argument_target_uncached(
-            ctx,
-            method,
-            receiver,
-            prefix,
-            args,
-            target,
-            fixed.then_some(false),
-            misfit,
-        )
-        .or_else(|| {
-            (!fixed && method.flags & VARARGS != 0)
-                .then(|| {
-                    argument_target_uncached(
-                        ctx,
-                        method,
-                        receiver,
-                        prefix,
-                        args,
-                        target,
-                        Some(true),
-                        misfit,
-                    )
-                })
-                .flatten()
-        });
+        let attempt = |expanded: Option<bool>, mode: &FreshNodes| {
+            argument_target_uncached(ctx, method, receiver, prefix, args, target, expanded, misfit, mode)
+        };
+        let varargs = !fixed && method.flags & VARARGS != 0;
+        let solve = |mode: &FreshNodes| {
+            attempt(fixed.then_some(false), mode)
+                .or_else(|| varargs.then(|| attempt(Some(true), mode)).flatten())
+        };
+        let mode = FreshNodes::default();
+        let mut result = solve(&mode);
+        let mut failed = mode.failed.get();
+        if result.is_none() && retry && !mode.uncompared.get() && !applicability::ambiguous_callback(ctx, &args[0]) {
+            let mode = FreshNodes { required: true, ..Default::default() };
+            result = solve(&mode);
+            failed = result.is_none();
+        }
+        if (failed || result.is_none()) && method.generic() {
+            ctx.unsolved_argument(&args[0]);
+        }
         if debug() {
             eprintln!(
                 "target {}.{} arg#{} -> {}",

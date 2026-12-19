@@ -1829,6 +1829,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     let mut attempt = self.clone();
                     let success = attempt.add_eq(a, value).is_ok();
                     simple &= success;
+                    if !success && self.uncompared_bounds(&values) {
+                        self.uncompared.set(true);
+                    }
                     if success {
                         *self = attempt;
                     } else if let Some(node) = self.roll_back(a, &started, &remaining, lower.as_deref_mut()) {
@@ -2061,6 +2064,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Some(())
     }
 
+    /// Whether a variable has upper bounds that conflict only once other variables are instantiated,
+    /// but still have a glb. javac's `SubstBounds` requires no more of them than that.
+    fn uncompared_bounds(&self, values: &[Option<Type>]) -> bool {
+        self.vars.iter().any(|var| {
+            let upper: Vec<Type> = var.upper.iter().map(|t| substitute(t, values)).filter(|t| !is_object(t)).collect();
+            if upper.len() < 2 || !upper.iter().all(proper) {
+                return false;
+            }
+            let mut solver = Solver::new(self.classes);
+            solver.vars.push(Var { name: var.name.clone(), ..Var::default() }.into());
+            upper.iter().any(|t| solver.subtype(&inference(0), t).is_err())
+                && types::glb(self.classes, upper).non_error().is_some()
+        })
+    }
+
     /// javac instantiates a dependency graph node as a whole: when `a` fails after others of its
     /// node, the node is rolled back and instantiated with `instantiateAsUninferredVars`. Fails
     /// with the variable whose upper bounds have no glb.
@@ -2085,12 +2103,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         lower: Option<&mut Option<LowerConflict>>,
     ) -> Option<std::result::Result<State<Self>, NoGlb>> {
         let mut conflict = None;
+        let mut failed = false;
         let retry = started.iter().find_map(|(first, (solver, values, rest))| {
             let node = solver.merged_node(*first, rest);
             if !node.contains(&a) || node.iter().all(|b| remaining.contains(b)) {
                 return None;
             }
-            if solver.constrained_node(&node, values) {
+            if !self.strict_nodes && solver.constrained_node(&node, values) {
+                let mut strict = solver.clone();
+                strict.strict_nodes = true;
+                failed |= strict.uninferred_cycle(&node, values.clone(), true, CycleCheck::Merged).is_err();
                 return None;
             }
             match solver
@@ -2104,11 +2126,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 Err(Uninferred::Upper(failed)) => Some(Err(failed)),
                 Err(Uninferred::Lower(i, actual, fresh)) if solver.vars[a].recursive_upper(a) => {
                     conflict.get_or_insert((i, actual, fresh));
+                    failed = true;
                     None
                 }
-                Err(_) => None,
+                Err(_) => {
+                    failed = true;
+                    self.strict_nodes.then_some(Err((a, None)))
+                }
             }
         });
+        if failed {
+            self.lenient.set(true);
+        }
         // A later rollback may have solved the dependency after all.
         if retry.is_none() && let Some(slot) = lower && slot.is_none() {
             *slot = conflict;
@@ -2859,8 +2888,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let upper: Vec<Type> = self.vars[a].upper.iter().cloned().collect();
                 for u in upper {
                     let u = substitute(&u, &values);
-                    if self.subtype(&value, &u).is_err() {
-                        let sup = u.class_name().and_then(|name| self.supertype(&value, &name));
+                    let sup = u.class_name().and_then(|name| self.supertype(&value, &name));
+                    // javac's `asSuper` takes the first bound of an intersection that has the class.
+                    let first = sup.as_ref().filter(|_| self.strict_nodes && !matches!(u, Type::Variable(..))).unwrap_or(&value).clone();
+                    if self.subtype(&first, &u).is_err() {
                         if !matches!(sup, Some(Type::Object(_))) {
                             return Err(Uninferred::Other);
                         }
@@ -2868,10 +2899,24 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
         }
+        // Beside another declared bound, javac rejects a second instantiation of the recursive one.
+        if self.strict_nodes && mentioning.iter().any(|&a| self.repeated_recursive_bound(a)) {
+            return Err(Uninferred::Other);
+        }
         if self.upper_glb_violation(&values, false).is_some() {
             return Err(Uninferred::Other);
         }
         Ok((self, values))
+    }
+
+    fn repeated_recursive_bound(&self, a: usize) -> bool {
+        let var = &self.vars[a];
+        let declared = || var.upper.iter().take(var.declared_upper_count).filter(|t| !is_object(t));
+        declared().count() > 1
+            && declared().filter(|t| !proper(t)).any(|t| {
+                var.upper.iter().skip(var.declared_upper_count)
+                    .any(|u| proper(u) && matches!((t, u), (Type::Parameterized(a, _), Type::Parameterized(b, _)) if a == b))
+            })
     }
 
     /// A variable whose upper bounds have no glb in javac, as one of them is a fresh variable `b`
