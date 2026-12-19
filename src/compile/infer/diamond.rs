@@ -401,13 +401,17 @@ fn diamond_uncached(
             .zip(&sig.params)
             .any(|(arg, param)| poly(arg) && solver.ready_unchecked_callback(ctx, arg, param));
         let target = target.filter(|_| !(unchecked_callback || solver.unchecked));
+        let recursive = solver.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i));
+        let use_fresh = |attempt: &mut Solver<'_, '_, '_>| {
+            attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
+            // A nested call solves the node too, where a callback is only checked later.
+            attempt.strict_nodes = !args.iter().any(poly);
+        };
         let contextual = |fresh: bool| {
             let target = target?;
             let mut attempt = solver.clone();
             if fresh {
-                attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
-                // A nested call solves the node too, where a callback is only checked later.
-                attempt.strict_nodes = !args.iter().any(poly);
+                use_fresh(&mut attempt);
             }
             let qualified;
             let result = if matches!(target, Type::Member(..)) && enclosing.is_some() {
@@ -423,10 +427,7 @@ fn diamond_uncached(
         };
         // A callback's input can require an instantiation within both a recursive bound and a
         // wildcard target, which only a fresh variable has (JLS 18.4).
-        let contextual = contextual(false).or_else(|| {
-            let recursive = solver.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i));
-            recursive.then(|| contextual(true)).flatten()
-        });
+        let contextual = contextual(false).or_else(|| recursive.then(|| contextual(true)).flatten());
         let mut checked = solver.clone();
         // A stuck callback is only checked after the target, so it cannot excuse a mismatch.
         let directly_unchecked = solver.unchecked;
@@ -434,6 +435,12 @@ fn diamond_uncached(
             solver
                 .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
                 .map(|values| (values, solver.unchecked))
+        };
+        let uninferred = || {
+            let mut attempt = (recursive && target.is_none()).then(|| checked.clone())?;
+            use_fresh(&mut attempt);
+            let values = attempt.diamond_solution(ctx, args, &sig, |known| defaults(index, known))?;
+            Some((values, attempt.unchecked))
         };
         // A deferred lambda may need a fresh recursive input to resolve calls in
         // its body. If its result contributes no inference constraints, instantiate
@@ -457,7 +464,7 @@ fn diamond_uncached(
                 .map(|values| (values, attempt.unchecked))
         };
         let matched = contextual.is_some();
-        let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback) else {
+        let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback).or_else(uninferred) else {
             if solver.diamond_retry
                 && matches!(solver.failure, Some((_, Bound::Upper, Bound::Upper)))
                 && let Some(reason) = solver.failure_message()

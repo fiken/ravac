@@ -2213,3 +2213,33 @@ class Bad {
         assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
     }
 }
+
+#[test]
+fn a_branch_with_a_recursive_bound_needs_no_diamond_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { A a; Box() { } Box(A a) { this.a = a; } }
+    static <A extends Comparable<A>> Box<A> make() { return new Box<>(); }
+    static <A extends Comparable<? super A>> List<A> sorted(Function<String, List<A>> f) { return f.apply(""); }
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        var x = new Box<>(b ? 1 : make());
+        System.out.println(x.a);
+        var y = new Box<>(switch (args.length) { case 0 -> sorted(k -> b ? List.of(2) : null); default -> make(); });
+        System.out.println(y.a);
+        System.out.println(new Box<>(b ? make() : make()).a.a);
+    }
+}"#;
+    compare_program("diamond-recursive-branch", source);
+    compare_diagnostics(
+        "diamond-recursive-branch-errors",
+        &[("T.java", r#"class T {
+    static class Box<A extends Comparable<A>> { Box(A a) { } }
+    static <A extends Comparable<A>> Box<A> make() { return null; }
+    Object bad = new Box<>(make());
+}"#)],
+        &[],
+    );
+}
