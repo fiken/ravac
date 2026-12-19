@@ -5041,6 +5041,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         && params[index].captures_from(input)
                         && infer::uncapture(&params[index], input) == own
                     {
+                        // A target for the `lub` of the branches takes more than the capture,
+                        // also from the other arguments of the same variable.
+                        if !self.accepts_target(arg, &params[index]) {
+                            let captured = params[index].clone();
+                            params.iter_mut().filter(|t| **t == captured).for_each(|t| *t = own.clone());
+                        }
                         continue;
                     }
                     params[index] = own;

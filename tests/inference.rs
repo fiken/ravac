@@ -16715,3 +16715,22 @@ class Main<T extends TemporalAccessor & Comparable<? super T>> {
 }"#;
     assert_eq!(compare_program("lexical-compare-result", source), b"true\n");
 }
+
+#[test]
+fn nested_calls_with_branches_are_typed_against_the_wildcard_of_the_target() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T first(T a, T b) { return a; }
+    static class Out<O> { class In {} }
+    static void m(boolean t, List<Integer> i, List<Out<String>.In> in) {
+        List<? extends Number> a = id(id(t ? i : new ArrayList<>()));
+        List<? extends Number> b = first(id(t ? i : new ArrayList<>()), null);
+        List<? extends Out<?>.In> c = first(id(t ? in : new ArrayList<>()), null);
+        System.out.println(a + " " + b + " " + c);
+    }
+    public static void main(String[] args) { m(true, List.of(1), List.of()); }
+}"#;
+    assert_eq!(compare_program("nested-branch-wildcard-target", source), b"[1] [1] []\n");
+}

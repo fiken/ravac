@@ -3027,3 +3027,33 @@ fn anonymous_constructors_pass_their_parameters_on_captured() {
         &[],
     );
 }
+
+#[test]
+fn a_variable_equal_to_that_of_a_nested_call_does_not_take_the_upper_bound() {
+    let errors = common::compare_diagnostics(
+        "enclosing-type-equal-variables",
+        &[("Main.java", &common::enclosing_types(r#"
+    static <T, E extends T> T or(T a, List<E> r) { return a; }
+    static Out<?>.Plain m(boolean t, Out<?>.Plain w) { return or(t ? w : w, new ArrayList<>()); }"#))],
+        &[],
+    );
+    assert!(errors.contains("inferred.do.not.conform.to.eq.bounds"), "{errors}");
+}
+
+#[test]
+fn branches_keep_the_captured_qualifier_of_a_creation() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class Out<O> { class Plain {} class In<A> { In(A a) {} } }
+    static <T> List<T> one(T t) { return Collections.singletonList(t); }
+    static <T> T last(List<? extends T> l, T t) { return l.get(0); }
+    static void m(boolean t, Out<?> o) {
+        Object a = last(one(t ? o.new Plain() : null), null);
+        Object b = last(one(t ? o.new In<>(1) : null), null);
+        System.out.println(a.getClass().getSimpleName() + " " + b.getClass().getSimpleName());
+    }
+    public static void main(String[] args) { m(true, new Out<String>()); }
+}"#;
+    assert_eq!(common::compare_program("branch-creation-qualifier", source), b"Plain In\n");
+}

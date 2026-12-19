@@ -1512,9 +1512,10 @@ pub(in crate::compile) fn nested_result(ctx: &Context<'_, '_>, arg: &Expr, ty: &
 }
 
 /// The types of the branches of `arg` in order, which javac checks against the formal one by one,
-/// if its type `ty` mentions an inner class.
+/// if its type `ty` mentions an inner class. Also the own type of an argument that was saved with
+/// the type `ty` of its formal.
 pub(in crate::compile) fn branch_types(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> Option<Vec<Type>> {
-    if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) || !ty.mentions_member() {
+    if !ty.mentions_member() {
         return None;
     }
     let mut types = vec![];
@@ -1529,8 +1530,17 @@ pub(in crate::compile) fn branch_types(ctx: &Context<'_, '_>, arg: &Expr, ty: &T
         }
         true
     });
-    // The argument is checked against its only branch again, uncaptured.
-    (known && !types.is_empty() && (types.len() > 1 || !types[0].contains_capture())).then_some(types)
+    let usable = match types.as_slice() {
+        [own] if matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) => {
+            // The argument is checked against its only branch again, uncaptured.
+            !own.contains_capture()
+        }
+        [own] => *own != types::capture_conversion(ctx.classes, ty.clone(), arg),
+        // A saved null is captured apart from the other arguments of its variable.
+        [] => ty.direct_wildcard().is_none() && !ty.direct_arguments().iter().any(Type::contains_capture),
+        _ => true,
+    };
+    (known && usable).then_some(types)
 }
 
 /// Whether `arg` is a poly expression in an invocation context (JLS 15.2).
@@ -8055,10 +8065,13 @@ pub(in crate::compile) fn recovery_argument_target(
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.
+/// The type of a qualified creation has the capture of its qualifier and is not captured again.
 fn captured_by(t: &Type, arg: &Expr) -> bool {
     t.captures_from(arg)
         || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-            && !specificity::all_results(arg, &mut |part| !t.captures_from(part))
+            && !specificity::all_results(arg, &mut |part| {
+                matches!(part, Expr::MemberNew(..)) || !t.captures_from(part)
+            })
 }
 
 /// Replaces the capture variables that capture conversion of `arg` introduced by

@@ -2604,3 +2604,39 @@ fn nested_calls_without_bounds_do_not_reject_unrelated_enclosing_types() {
         &["m"],
     );
 }
+
+#[test]
+fn declared_parameters_without_bounds_do_not_discard_the_target_of_the_branches() {
+    compare_methods(
+        "enclosing-type-declared-parameter",
+        &common::enclosing_types(r#"
+    static <Z, Y extends Z> Z first(Z z, Y y) { return z; }
+    @SafeVarargs static <T, E extends T> List<T> all(T a, E... r) { return new ArrayList<>(Arrays.asList(a)); }
+    static void m(boolean t, Out<?>.Plain w, Out<Integer>.Plain x) {
+        Out<?>.Plain a = first(t ? w : x, null);
+        List<? extends Out<?>.Plain> b = all(t ? w : w, null, null);
+        System.out.println(a.p + " " + b.get(0).p);
+    }
+    public static void main(String[] args) {
+        Out<Integer>.Plain plain = new Out<>(1).new Plain();
+        m(true, plain, plain);
+    }"#),
+        &["m"],
+    );
+}
+
+#[test]
+fn varargs_arrays_use_the_own_types_of_saved_arguments() {
+    compare_methods(
+        "enclosing-type-varargs-component",
+        &common::enclosing_types(r#"
+    @SafeVarargs static <Z> String component(Z... z) { return z.getClass().getSimpleName(); }
+    static void m(boolean t, Out<Integer>.Plain[] x, Out<?>.Plain[] w) {
+        System.out.println(component(x, t ? x : w));
+        System.out.println(component(t ? x : w, x));
+        System.out.println(component(null, t ? x : w));
+    }
+    public static void main(String[] args) { m(true, null, null); }"#),
+        &["m"],
+    );
+}

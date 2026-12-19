@@ -429,7 +429,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         });
         let taken = lub.as_ref().is_some_and(accepts);
         // If a nested call gave no bounds, javac instantiates the variables from the upper bounds.
-        if !taken && !propagated && var.lower.len() > lower.len() && var.upper.iter().all(proper) {
+        // It can not do so for a variable that is equal to another one.
+        let mut open = var.lower.iter().filter_map(ivar).filter(|&i| self.declared_parent(i) != Some(a)).peekable();
+        if !taken && !propagated && open.peek().is_some() && open.all(|i| self.vars[i].eq.is_empty())
+            && var.upper.iter().all(proper)
+        {
             return types::glb(self.classes, var.upper.to_vec()).non_error();
         }
         if taken || !propagated && lower.iter().all(|t| position(t).is_some()) {
