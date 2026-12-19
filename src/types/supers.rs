@@ -527,25 +527,20 @@ pub(crate) fn as_super_uncached(
         if let Some(local) = classes.local_parents.get(name.as_ref()) {
             *stable = false;
             let raw = erased
-                || matches!(
-                    (&local.declaration, &t),
-                    (Type::Parameterized(..), Type::Object(_))
-                );
+                || matches!(t, Type::Object(_)) && !matches!(local.declaration, Type::Object(_));
+            let mut bound = vec![];
+            type_arguments(&local.declaration, &t, &mut bound);
             for parent in local.types.iter().rev() {
                 if raw {
                     pending.push((parent.erased(), true));
                     continue;
                 }
-                let parent = match (&local.declaration, &t) {
-                    (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
-                        map_variables(parent, &|n, _| {
-                            vars.iter().zip(args).find_map(|(v, a)| {
-                                matches!(v, Type::Variable(id, _) if **id == *n).then(|| a.clone())
-                            })
-                        })
-                    }
-                    _ => parent.clone(),
-                };
+                let parent = map_variables(parent, &|name, _| {
+                    bound.iter().find_map(|(variable, arg)| {
+                        matches!(variable, Type::Variable(id, _) if **id == *name)
+                            .then(|| (*arg).clone())
+                    })
+                });
                 pending.push((parent, false));
             }
             continue;
@@ -570,6 +565,14 @@ pub(crate) fn as_super_uncached(
         );
     }
     Ok(None)
+}
+
+/// The type variables of `declaration` with their arguments in `actual`, the innermost first.
+fn type_arguments<'t>(declaration: &'t Type, actual: &'t Type, out: &mut Vec<(&'t Type, &'t Type)>) {
+    out.extend(declaration.direct_arguments().iter().zip(actual.direct_arguments()));
+    if let (Type::Member(declared, _), Type::Member(outer, _)) = (declaration, actual) {
+        type_arguments(declared, outer, out);
+    }
 }
 
 pub(crate) fn has_erased_supertypes(

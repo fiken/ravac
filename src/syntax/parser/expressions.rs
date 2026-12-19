@@ -181,7 +181,7 @@ impl<'a> Parser<'a> {
             .nth(1)
             .is_some()
         {
-            let mut probe = self.source.parser(self.lookup, &|_, _| Ok(()));
+            let mut probe = self.source.parser(self.lookup, &|_, _, _| Ok(()));
             probe.anonymous_order = AnonymousOrder::Collect(vec![]);
             probe.qualified_parents = self.qualified_parents;
             if probe.compilation_unit(None).is_ok()

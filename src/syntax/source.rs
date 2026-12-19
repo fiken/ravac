@@ -5,8 +5,9 @@ use super::*;
 pub struct Declaration {
     pub name: String,
     pub flags: u16,
-    pos: usize,
+    pub(super) pos: usize,
     pub owner: Option<String>,
+    pub generic: bool,
 }
 
 pub enum InvalidTypeBound {
@@ -525,6 +526,7 @@ impl<'a> Source<'a> {
                                 .last()
                                 .and_then(|s| s.as_ref())
                                 .map(|(n, _)| n.clone()),
+                            generic: words.get(i + 2).is_some_and(|w| w.1 == "<"),
                         });
                         pending = Some((binary, word == "interface"));
                     }
@@ -538,7 +540,7 @@ impl<'a> Source<'a> {
     pub(super) fn parser<'b>(
         &'b self,
         lookup: &'b Lookup<'b>,
-        index_local: &'b dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
+        index_local: &'b IndexLocal<'_>,
     ) -> Parser<'b> {
         Parser {
             source: self,
@@ -625,7 +627,7 @@ impl<'a> Source<'a> {
         headers: &mut HashMap<String, Box<Class>>,
         prelude: &mut Option<ImportPrelude>,
     ) {
-        let mut parser = self.parser(lookup, &|_, _| Ok(()));
+        let mut parser = self.parser(lookup, &|_, _, _| Ok(()));
         *prelude = None;
         match parser.import_declarations() {
             Ok(None) => *prelude = parser.take_import_prelude(),
@@ -685,7 +687,7 @@ impl<'a> Source<'a> {
     pub fn parse(
         &self,
         lookup: &Lookup<'_>,
-        index_local: &dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
+        index_local: &IndexLocal<'_>,
         qualified_parents: &HashMap<String, Option<Type>>,
         checks: &mut SourceChecks,
         locate_bounds: bool,
@@ -811,7 +813,7 @@ impl Source<'_> {
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
     ) -> Option<Vec<Vec<Statement>>> {
-        let mut parser = self.parser(lookup, &|_, _| Err("class in deferred body".into()));
+        let mut parser = self.parser(lookup, &|_, _, _| Err("class in deferred body".into()));
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
         parser.warnings = std::mem::take(warnings);

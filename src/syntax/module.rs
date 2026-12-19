@@ -243,7 +243,7 @@ impl Source<'_> {
         lookup: &super::Lookup<'_>,
         raw: bool,
     ) -> std::result::Result<(super::Class, super::SourceChecks), (usize, String)> {
-        let mut parser = self.parser(lookup, &|_, _| Ok(()));
+        let mut parser = self.parser(lookup, &|_, _, _| Ok(()));
         let result = parser
             .import_declarations()
             .and_then(|_| parser.annotations());

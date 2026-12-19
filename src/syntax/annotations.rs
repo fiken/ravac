@@ -123,7 +123,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn discard_index_annotations(&mut self) -> Result<()> {
-        let mut parser = self.source.parser(self.lookup, &|_, _| Ok(()));
+        let mut parser = self.source.parser(self.lookup, &|_, _, _| Ok(()));
         parser.pos = self.pos;
         parser.package.clone_from(&self.package);
         parser.imports.clone_from(&self.imports);

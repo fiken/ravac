@@ -3057,6 +3057,86 @@ fn inner_classes_created_by_raw_name_are_raw() {
     );
 }
 
+#[test]
+fn member_classes_in_bodies_see_inherited_member_types() {
+    common::compare_class_files(
+        "body-member-class-types",
+        &[("Main.java", r#"package demo;
+import java.util.*;
+public class Main {
+    static class X<A> { class J { A a; J(A a) { this.a = a; } } static class N { } }
+    static class Other { class J { } }
+    enum E {
+        A {
+            class K extends X<String> { J j = new J("a"); N n; String s = j.a; }
+            Object get() { return new K().s; }
+        },
+        B {
+            class K extends N { J j = new J("b"); }
+            class N extends X<String> { }
+            Object get() { return new K().j.a; }
+        };
+        abstract Object get();
+    }
+    class In extends Other {
+        Object get() {
+            class L<B> {
+                class K extends X<List<B>> { J j = new J(List.of()); int n = j.a.size(); }
+                J other = new J();
+            }
+            return new L<String>().new K().n + new L<String>().other.getClass().getName();
+        }
+    }
+    static Object anonymous() {
+        return new Object() {
+            class K extends X<String> { class M { J j = new J("c"); } }
+            Object get = new K().new M().j.a;
+        }.get;
+    }
+    public static void main(String[] args) {
+        System.out.println(E.A.get() + " " + E.B.get() + " " + new Main().new In().get() + anonymous());
+    }
+}
+"#)],
+        &["demo.Main$E$1$K", "demo.Main$In$1L$K", "demo.Main$1$K$M"],
+    );
+    for (name, member, error) in [
+        ("ambiguous", "class K implements Y, Z { J j; }", "ref.ambiguous"),
+        ("private", "class K extends P { J j; }", "report.access"),
+        ("unrelated", "class K extends Y2 { J j; }", "cant.resolve"),
+    ] {
+        let source = format!("class Main {{ interface Y {{ class J {{ }} }} interface Z {{ class J {{ }} }} static class P {{ private class J {{ }} }} static class Y2 {{ }} void m() {{ class L {{ {member} }} }} }}");
+        let workspace = Workspace::new(&format!("body-member-class-{name}"));
+        let file = workspace.0.join("Main.java");
+        fs::write(&file, &source).unwrap();
+        let output = jdk("javac").arg("-XDrawDiagnostics").arg(&file).output().unwrap();
+        assert!(String::from_utf8(output.stderr).unwrap().contains(error), "{source}");
+        assert!(!ravac().arg(&file).output().unwrap().status.success(), "{source}");
+    }
+}
+
+#[test]
+fn generic_member_classes_of_local_classes_can_be_raw() {
+    common::compare_class_files(
+        "raw-local-member-class",
+        &[("Main.java", r#"package demo;
+public class Main {
+    static class X<A> { class J { } }
+    static String names() {
+        class L<B> {
+            class K extends G { J j = new J(); G g; }
+            class G<C> extends X<C> { }
+            class M extends G<String> { J j = new J(); }
+        }
+        return new L<String>().new K().j.getClass().getName() + new L<String>().new M().j;
+    }
+    public static void main(String[] args) { System.out.println(names().startsWith("demo.Main$X$J")); }
+}
+"#)],
+        &["demo.Main$1L$K", "demo.Main$1L$M"],
+    );
+}
+
 const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
 
 #[test]

@@ -40,6 +40,69 @@ impl<'a> Parser<'a> {
         class
     }
 
+    /// Reads the supertypes of the classes declared in a local class before its body, which can
+    /// name the member types they inherit.
+    fn index_member_classes(&self, class: &Class, members: &[Declaration]) {
+        let mut parser = self.source.parser(self.lookup, self.index_local);
+        parser.package.clone_from(&self.package);
+        parser.imports = self.imports.clone();
+        parser.generic_owners.clone_from(&self.generic_owners);
+        parser.type_variables.clone_from(&self.type_variables);
+        parser.static_boundary = self.static_boundary;
+        parser.index_nested(&class.name, members, self.pos + 1);
+    }
+
+    fn index_nested(&mut self, owner: &str, members: &[Declaration], first: usize) {
+        let depth = self.imports.lexical_owners.len();
+        let boundary = self.static_boundary;
+        let mut entered = vec![];
+        let mut pending: Vec<_> =
+            members.iter().filter(|m| m.owner.as_deref() == Some(owner)).collect();
+        // A supertype can be a member that a later class inherits.
+        let mut retry = true;
+        while !pending.is_empty() {
+            let count = pending.len();
+            let mut unresolved = vec![];
+            for member in pending {
+                let variables = self.type_variables.clone();
+                if member.flags & STATIC != 0 {
+                    self.type_variables.clear();
+                    self.static_boundary = self.generic_owners.len();
+                }
+                self.pos = first + member.pos;
+                let header =
+                    self.type_header(Some(owner), None, member.flags & !ENUM, Default::default());
+                self.imports.lexical_owners.truncate(depth);
+                let variables = std::mem::replace(&mut self.type_variables, variables);
+                let boundary = std::mem::replace(&mut self.static_boundary, boundary);
+                let Ok(class) = header else {
+                    continue;
+                };
+                if retry && class.hierarchy_sites.as_ref().is_some_and(|s| s.unresolved_supertype) {
+                    unresolved.push(member);
+                    continue;
+                }
+                let declared = class.declaration_type_in(self.generic_owners.last(), &variables);
+                if (self.index_local)(&class, Some(declared.clone()), &[]).is_ok() {
+                    entered.push((class.name, declared, variables, boundary));
+                }
+            }
+            retry = unresolved.len() < count;
+            pending = unresolved;
+        }
+        for (name, declared, variables, boundary) in entered {
+            if members.iter().any(|m| m.owner.as_ref() == Some(&name)) {
+                self.generic_owners.push(declared);
+                self.imports.lexical_owners.push(name.clone());
+                self.type_variables = variables;
+                self.static_boundary = boundary;
+                self.index_nested(&name, members, first);
+                self.imports.lexical_owners.pop();
+                self.generic_owners.pop();
+            }
+        }
+    }
+
     pub(super) fn class_members(&mut self, mut class: Class, simple: &str) -> Result<Class> {
         let first_use = self.checks.annotations.len();
         let class_depth = self.attribution_depth();
@@ -121,17 +184,21 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let mut members = vec![];
         if class.local.is_some() || class.anonymous.is_some() {
-            let members = Source::scan_types(
+            members = Source::scan_types(
                 &self.words[self.pos + 1..],
                 self.release,
                 Some((class.name.clone(), class.flags & INTERFACE != 0)),
                 |_| {},
             );
-            (self.index_local)(&class, members)?;
+            (self.index_local)(&class, None, &members)?;
         }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
+        if !members.is_empty() {
+            self.index_member_classes(&class, &members);
+        }
         let parameterized = class
             .hierarchy_sites
             .as_ref()

@@ -387,6 +387,22 @@ pub struct Class {
 }
 
 impl Class {
+    /// The superclass and the interfaces as the header names them.
+    pub(crate) fn declared_parents(&self) -> Vec<Type> {
+        let sites = self.hierarchy_sites.as_deref();
+        let parent = self.parent.iter().map(|name| (name, sites.and_then(|s| s.parent.as_ref())));
+        let interfaces = self.interfaces.iter().enumerate();
+        let interfaces = interfaces.map(|(i, name)| (name, sites.and_then(|s| s.interfaces.get(i))));
+        parent
+            .chain(interfaces)
+            .map(|(name, site)| {
+                site.and_then(|s| s.declared_type.as_deref())
+                    .cloned()
+                    .unwrap_or_else(|| Type::Object(name.clone().into()))
+            })
+            .collect()
+    }
+
     /// The first field named `name` that is not a hidden synthetic one.
     pub fn visible_field(&self, name: &str) -> Option<&Field> {
         let scan = || {

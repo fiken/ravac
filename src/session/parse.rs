@@ -183,8 +183,8 @@ impl<'s> Parsed<'s> {
             // With -implicit:none, javac parses a dependency for its signatures
             // without resolving names in its method bodies.
             let signatures_only = session.signatures_only || i >= session.emit_count;
-            let index_local = |class: &Class, members| {
-                if signatures_only { Ok(()) } else { libraries.index_local_parents(class, members) }
+            let index_local = |class: &Class, member, members: &[_]| {
+                if signatures_only { Ok(()) } else { libraries.index_local_parents(class, member, members) }
             };
             let parsed = source
                     .parse(

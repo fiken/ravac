@@ -41,7 +41,7 @@ pub(crate) fn header_uses(
     };
     let Ok(units) = source.parse(
         lookup,
-        &|_, _| Ok(()),
+        &|_, _, _| Ok(()),
         &Default::default(),
         &mut checks,
         false,

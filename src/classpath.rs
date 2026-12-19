@@ -1869,6 +1869,7 @@ struct LocalMember {
     name: String,
     flags: u16,
     inner_depth: usize,
+    generic: bool,
 }
 
 pub struct LocalParents {
@@ -2367,11 +2368,21 @@ impl<'a> Classes<'a> {
         self.local_members.get(name).map(|m| m.flags)
     }
 
-    pub fn index_local_parents(&self, class: &Class, members: Vec<Declaration>) -> Result<()> {
+    /// `member` is the type of a member class within a local class, whose outer class is not in the
+    /// class table either.
+    pub fn index_local_parents(
+        &self,
+        class: &Class,
+        member: Option<Type>,
+        members: &[Declaration],
+    ) -> Result<()> {
         // Before attribution, local types have no entry in the class
         // table. Preserve the enclosing instance depth for annotation
         // paths, including any member types declared inside the local.
-        let inner_depth = class.hierarchy_sites.as_ref().map_or(0, |s| s.inner_depth);
+        let inner_depth = match self.local_members.get(&class.name) {
+            Some(member) => member.inner_depth,
+            None => class.hierarchy_sites.as_ref().map_or(0, |s| s.inner_depth),
+        };
         for m in members {
             self.has_local_members.set(true);
             let depth = if m.flags & crate::syntax::STATIC != 0 {
@@ -2380,11 +2391,22 @@ impl<'a> Classes<'a> {
                 1 + m.owner.as_deref().and_then(|n| self.local_members.get(n))
                     .map_or(inner_depth, |owner| owner.inner_depth)
             };
-            let member = LocalMember { name: m.name, flags: m.flags, inner_depth: depth };
+            let member = LocalMember {
+                name: m.name.clone(),
+                flags: m.flags,
+                inner_depth: depth,
+                generic: m.generic,
+            };
             self.local_members.insert(member.name.clone(), Box::new(member));
         }
-        let declaration = class.declaration_type();
-        let types = crate::types::direct_parents(self, class, &declaration)?;
+        let (declaration, types) = match member {
+            Some(declaration) => (declaration, class.declared_parents()),
+            None => {
+                let declaration = class.declaration_type();
+                let types = crate::types::direct_parents(self, class, &declaration)?;
+                (declaration, types)
+            }
+        };
         self.local_parents.insert(
             class.name.clone(),
             Box::new(LocalParents { inner_depth, declaration, types }),
@@ -2417,8 +2439,25 @@ impl<'a> Classes<'a> {
 
     pub fn class_parameters(&self, name: &str) -> Result<crate::syntax::ClassParameters> {
         use crate::syntax::ClassParameters;
+        let declared = |current: &str| {
+            if current == name { ClassParameters::Declared } else { ClassParameters::Enclosing }
+        };
         let mut next = Some(name);
         while let Some(current) = next {
+            if let Some(member) = self.local_members.get(current) {
+                if member.generic {
+                    return Ok(declared(current));
+                }
+                let outer = current.rsplit_once('$').map(|(outer, _)| outer);
+                next = outer.filter(|_| member.flags & crate::syntax::STATIC == 0);
+                continue;
+            }
+            if let Some(local) = self.local_parents.get(current) {
+                if !local.declaration.direct_arguments().is_empty() {
+                    return Ok(declared(current));
+                }
+                break;
+            }
             let Some(class) = self.find(current)? else {
                 break;
             };
@@ -2427,11 +2466,7 @@ impl<'a> Classes<'a> {
                 .as_deref()
                 .is_some_and(|s| s.starts_with('<'))
             {
-                return Ok(if current == name {
-                    ClassParameters::Declared
-                } else {
-                    ClassParameters::Enclosing
-                });
+                return Ok(declared(current));
             }
             next = class.enclosing_member_type();
         }

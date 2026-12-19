@@ -128,6 +128,9 @@ pub(super) struct LambdaNames {
     calls: indexmap::IndexSet<(String, usize)>,
 }
 
+/// Records a class in a method body, with its type if it is a member of one, and its members.
+pub(super) type IndexLocal<'a> = dyn Fn(&Class, Option<Type>, &[Declaration]) -> Result<()> + 'a;
+
 pub(super) struct Parser<'a> {
     pub(super) source: &'a Source<'a>,
     /// Resolved simple type names by phase, depth and innermost lexical owner, once headers are
@@ -241,7 +244,7 @@ pub(super) struct Parser<'a> {
     pub(super) lookup: &'a Lookup<'a>,
     pub(super) qualified_parents: Option<&'a HashMap<String, Option<Type>>>,
     pub(super) scope_name: Option<Rc<str>>,
-    pub(super) index_local: &'a dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
+    pub(super) index_local: &'a IndexLocal<'a>,
     pub(super) words: words::Tokens<'a>,
     pub(super) pos: usize,
     pub(super) package: String,
