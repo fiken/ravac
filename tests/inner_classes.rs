@@ -3193,6 +3193,31 @@ public class Main {
     );
 }
 
+#[test]
+fn inner_class_entries_follow_the_constructor_of_an_anonymous_class() {
+    common::compare_class_files(
+        "anonymous-inner-class-order",
+        &[("Main.java", r#"package demo;
+import java.util.function.*;
+public class Main {
+    static class X { class J { Object get() { return "J"; } } }
+    static class S extends X {
+        Object overriding = new J() { String get() { return "S"; } };
+        Object creating = new X() { Object get() { return new Other[1]; } };
+        Object capturing(Other other) { return new X() { Object get() { return new X[] { null }.length + "" + other; } }; }
+    }
+    static class R extends X { Supplier<J> reference = J::new; }
+    static class Other { }
+    public static void main(String[] args) {
+        S s = new S();
+        System.out.println(((X.J) s.overriding).get() + "" + new R().reference.get().get() + s.capturing(null).getClass());
+    }
+}
+"#)],
+        &["demo.Main$S$1", "demo.Main$S$2", "demo.Main$S$3", "demo.Main$R"],
+    );
+}
+
 const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
 
 #[test]

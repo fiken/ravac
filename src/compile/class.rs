@@ -930,7 +930,10 @@ pub fn compile_shared<'a>(
         context.method_owners = method_owners;
         context.serial_access = serial_access;
         context.diagnostics = diagnostics.as_deref_mut();
-        methods[index] = context.compile_method(&mut delegates)?;
+        context.pool.note_constructor(true);
+        let compiled = context.compile_method(&mut delegates);
+        pool.note_constructor(false);
+        methods[index] = compiled?;
         if let Some(errors) = diagnostics.as_deref_mut() {
             // javac attributes the initializers of the body in member order.
             sort_by_member(class, &mut errors[header_start + class_issue_count..]);

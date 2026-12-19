@@ -561,8 +561,9 @@ impl Code {
         read.cloned().unwrap_or_else(|| ty.erased())
     }
 
-    pub fn store_outer_this(&mut self, pool: &ConstantPool, start: usize, previous_stack: i32) {
+    pub fn store_outer_this(&mut self, pool: &mut ConstantPool, start: usize, previous_stack: i32) {
         self.indexed(0xb5, 0, -2);
+        pool.note_outer_store();
         self.outer_this_store = Some(OuterStore {
             start,
             end: self.position(),
@@ -1751,12 +1752,19 @@ fn inner_class_list<'c>(
 ) -> (Vec<&'c Class>, Option<usize>) {
     let mut order: Vec<Cow<str>> = vec![];
     let split = outer_store.unwrap_or(0);
-    pool.referenced_classes(0..split, false, &mut order);
+    // javac generates the constructor of an anonymous class before its methods.
+    let uses = pool.constructor_uses.iter().map(|&index| usize::from(index) - 1);
+    if pool.constructor_uses.is_empty() {
+        pool.referenced_classes(0..split, false, &mut order);
+    } else {
+        pool.referenced_classes(uses.clone().take(pool.constructor_store), false, &mut order);
+    }
     if outer_store.is_some() {
         order.push(class.name.as_str().into());
         order.extend(class.outer_instance().map(Cow::Borrowed));
     }
-    pool.referenced_classes(split..header_end, false, &mut order);
+    pool.referenced_classes(uses.skip(pool.constructor_store), false, &mut order);
+    pool.referenced_classes(0..header_end, false, &mut order);
     let children = directly_nested(class, classes);
     for member in [true, false] {
         for &c in &children {
@@ -2077,7 +2085,7 @@ pub fn encode(
         code_constants: code_constants.as_deref(),
     };
     write_methods(&mut body, class, methods, pool, classes, &context)?;
-    let outer_store = first_store.filter(|_| outer_field && classes.compiler_level >= 24);
+    let outer_store = first_store.filter(|_| outer_field);
     let (n, data) = class_attributes(class, pool, classes, header_end, outer_store)?;
     u2(&mut body, n);
     body.extend(data);

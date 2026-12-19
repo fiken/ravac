@@ -81,9 +81,28 @@ pub struct ConstantPool {
     pub(super) bootstrap_phase: bool,
     /// Bootstrap methods in the order the written code first uses them.
     bootstrap_uses: indexmap::IndexSet<u16>,
+    /// The entries that the constructor of an anonymous class uses.
+    pub(super) constructor_uses: Vec<u16>,
+    /// How many of them it uses before it stores the outer instance.
+    pub(super) constructor_store: usize,
+    in_constructor: bool,
 }
 
 impl ConstantPool {
+    pub(crate) fn note_constructor(&mut self, on: bool) {
+        self.in_constructor = on;
+    }
+
+    pub(super) fn note_outer_store(&mut self) {
+        self.constructor_store = self.constructor_uses.len();
+    }
+
+    fn note_use(&mut self, index: u16) {
+        if self.in_constructor {
+            self.constructor_uses.push(index);
+        }
+    }
+
     pub(super) fn mark(&self) -> ConstantMark {
         ConstantMark {
             items: self.items.len(),
@@ -93,6 +112,7 @@ impl ConstantPool {
 
     pub(super) fn truncate(&mut self, from: ConstantMark) {
         self.bootstraps.truncate(from.bootstraps);
+        self.constructor_uses.retain(|&index| usize::from(index) <= from.items);
         for (i, constant) in self.items.drain(from.items..).enumerate() {
             match &constant {
                 Constant::Utf8(text) => self.utf_indices.remove(&**text),
@@ -230,6 +250,7 @@ impl ConstantPool {
             self.items.push(Constant::Reserved);
         }
         self.remember(constant, index);
+        self.note_use(index);
         index
     }
 
@@ -239,6 +260,7 @@ impl ConstantPool {
             other => self.indices.get(other),
         }?;
         self.used_outside_bootstrap(index);
+        self.note_use(index);
         Some(index)
     }
 
@@ -253,6 +275,7 @@ impl ConstantPool {
         // Avoid allocating a key for existing text on the most common lookup path.
         if let Some(&index) = self.utf_indices.get(value) {
             self.used_outside_bootstrap(index);
+            self.note_use(index);
             return index;
         }
         self.reserve_first();
@@ -263,6 +286,7 @@ impl ConstantPool {
             self.bootstrap_entries.insert(index);
         }
         self.utf_indices.insert(text, index);
+        self.note_use(index);
         index
     }
 
@@ -285,7 +309,7 @@ impl ConstantPool {
     /// used only by bootstrap methods.
     pub(super) fn referenced_classes<'p>(
         &'p self,
-        range: std::ops::Range<usize>,
+        entries: impl IntoIterator<Item = usize>,
         bootstrap: bool,
         out: &mut Vec<std::borrow::Cow<'p, str>>,
     ) {
@@ -293,7 +317,7 @@ impl ConstantPool {
             return;
         }
         let any_bootstrap = !self.bootstrap_entries.is_empty();
-        for k in range {
+        for k in entries {
             let index = (k + 1) as u16;
             if any_bootstrap && self.bootstrap_entries.contains(&index) != bootstrap {
                 continue;

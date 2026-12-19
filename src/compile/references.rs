@@ -5580,6 +5580,8 @@ impl<'a> Context<'a, '_> {
         } else {
             (position, offset)
         };
+        // javac generates the lambda's method after the one that creates the lambda.
+        let call_site = || descriptor(&captures, &Type::Object(functional.class.clone().into()));
         let implementation = if polymorphic && !intersection_params {
             let member = LambdaMember::new(
                 &method.owner.name,
@@ -5605,6 +5607,7 @@ impl<'a> Context<'a, '_> {
                     .first()
                     .map_or(array.clone(), |(_, t)| t.erased())
             };
+            self.pool.descriptor(&call_site());
             let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
             adapter.exceptions.clear();
             adapter.params.push(("array".into(), receiver.clone()));
@@ -5656,6 +5659,7 @@ impl<'a> Context<'a, '_> {
                 && package(&method.owner.name) != package(&self.class.name)
             || !self.type_accessible(method.owner)?
         {
+            self.pool.descriptor(&call_site());
             self.early_lambda = true;
             if self.classes.compiler_level >= 24 && !qualified && super_target.is_none() {
                 let slot = self.scratch_slot();
