@@ -994,3 +994,36 @@ fn missing_members_in_supertypes_require_the_unfinished_class_hierarchy() {
         assert_eq!(errors.matches("compiler.err.cyclic.inheritance").count(), 1);
     }
 }
+
+#[test]
+fn headers_of_static_classes_in_a_local_class_see_its_type_parameters() {
+    common::compare_class_files("static-header-in-local-class", &[("demo/Main.java", r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<T> { T value; }
+    public static void main(String[] args) {
+        class Local<A extends Number> {
+            static class Second extends First { }
+            static class First extends Box<A> { Object get() { return value; } }
+            static class Bounded<C extends List<A>> { C value; }
+            interface Nested extends Supplier<A> { }
+            class Inner<D> { static class Third extends Box<D> { } }
+            record Unit() implements Comparable<Unit>, Predicate<Box<A>> { public int compareTo(Unit u) { return 0; } public boolean test(Box box) { return true; } }
+        }
+        new Local<Integer>();
+        new Object() { class Inner<D> { static class Third extends Box<D> { } } };
+    }
+}"#)], &["demo/Main", "demo/Main$1Local", "demo/Main$1Local$Inner$Third", "demo/Main$1$Inner$Third", "demo/Main$1Local$First", "demo/Main$1Local$Bounded", "demo/Main$1Local$Nested"]);
+    for member in [
+        "static class Nested { A value; }",
+        "static class Nested { static class Deep extends ArrayList<A> { } }",
+        "class Nested { static class Deep extends ArrayList<A> { } }",
+        "record Nested(A value) { }",
+        "static void nested(A value) { }",
+    ] {
+        let source = format!("import java.util.*; class Main {{ void test() {{ class Local<A> {{ {member} }} }} }}");
+        let errors = compare_diagnostics("static-local-type-variable", &[("Main.java", &source)], &[]);
+        assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
+    }
+}

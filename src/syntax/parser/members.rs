@@ -49,10 +49,25 @@ impl<'a> Parser<'a> {
         parser.generic_owners.clone_from(&self.generic_owners);
         parser.type_variables.clone_from(&self.type_variables);
         parser.static_boundary = self.static_boundary;
-        parser.index_nested(&class.name, members, self.pos + 1);
+        parser.index_nested(&class.name, self.in_local_class, members, self.pos + 1);
     }
 
-    fn index_nested(&mut self, owner: &str, members: &[Declaration], first: usize) {
+    /// Enters the header of a static member class. Inside a `local` class javac attributes it
+    /// in the scope of the enclosing class, with its type parameters.
+    fn enter_static_header(&mut self, local: bool) {
+        let depth = self.generic_owners.len();
+        self.static_boundary = depth - usize::from(local);
+        self.type_variables
+            .retain(|_, v| local && v.class_parameter && v.owner_depth + 1 == depth);
+    }
+
+    pub(super) fn leave_static_header(&mut self) {
+        let depth = self.generic_owners.len();
+        self.static_boundary = depth;
+        self.type_variables.retain(|_, v| v.owner_depth >= depth);
+    }
+
+    fn index_nested(&mut self, owner: &str, local: bool, members: &[Declaration], first: usize) {
         let depth = self.imports.lexical_owners.len();
         let boundary = self.static_boundary;
         let mut entered = vec![];
@@ -66,14 +81,16 @@ impl<'a> Parser<'a> {
             for member in pending {
                 let variables = self.type_variables.clone();
                 if member.flags & STATIC != 0 {
-                    self.type_variables.clear();
-                    self.static_boundary = self.generic_owners.len();
+                    self.enter_static_header(local);
                 }
                 self.pos = first + member.pos;
                 self.header_boundary = Some(boundary);
                 let header =
                     self.type_header(Some(owner), None, member.flags & !ENUM, Default::default());
                 self.imports.lexical_owners.truncate(depth);
+                if member.flags & STATIC != 0 {
+                    self.leave_static_header();
+                }
                 let variables = std::mem::replace(&mut self.type_variables, variables);
                 let boundary = std::mem::replace(&mut self.static_boundary, boundary);
                 let Ok(class) = header else {
@@ -97,7 +114,7 @@ impl<'a> Parser<'a> {
                 self.imports.lexical_owners.push(name.clone());
                 self.type_variables = variables;
                 self.static_boundary = boundary;
-                self.index_nested(&name, members, first);
+                self.index_nested(&name, local, members, first);
                 self.imports.lexical_owners.pop();
                 self.generic_owners.pop();
             }
@@ -477,8 +494,7 @@ impl<'a> Parser<'a> {
                 }
                 let imports = self.imports.clone();
                 if flags & STATIC != 0 {
-                    self.static_boundary = self.generic_owners.len();
-                    self.type_variables.clear();
+                    self.enter_static_header(self.in_local_class);
                 }
                 self.header_boundary = Some(enclosing_boundary);
                 let member = self.type_declaration(

@@ -302,6 +302,9 @@ impl<'a> Parser<'a> {
         let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
         self.header_boundary = None;
+        if owner.is_some() && flags & STATIC != 0 {
+            self.leave_static_header();
+        }
         if owner.is_none() && class.name.contains('/') {
             let kind = if class.flags & (ANNOTATION | INTERFACE) == INTERFACE {
                 "interface"
@@ -585,9 +588,12 @@ impl<'a> Parser<'a> {
             self.imports.lexical_owners.push(name.clone());
             let component_start = self.checks.enter_issues.len();
             let start = self.words[self.pos].0;
-            let boundary = self.header_boundary.take();
-            let components = self.record_components(&name)?;
-            self.header_boundary = boundary;
+            let header = self.header_boundary.take();
+            let boundary = std::mem::replace(&mut self.static_boundary, self.generic_owners.len());
+            let components = self.record_components(&name);
+            self.static_boundary = boundary;
+            self.header_boundary = header;
+            let components = components?;
             if let Some(reads) = &mut self.checks.header_reads {
                 reads
                     .components
