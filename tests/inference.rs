@@ -17149,6 +17149,26 @@ class Main {
 }
 
 #[test]
+fn a_class_below_the_lower_bound_of_a_capture_widens_to_object() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> list(Function<String, A> f, Function<? super A, ? extends Collection<? extends A>> g) {
+        return new ArrayList<Object>(g.apply(f.apply("")));
+    }
+    static void m(boolean b, int i, List<? super Integer> l, List<Object> lo) {
+        List<?> x = list(k -> (b ? i : l.get(0)), m -> List.of("a").stream().<Object>map(s -> s).toList());
+        System.out.print(x);
+        System.out.print(list(k -> { if (b) return 1; return l.get(0); }, m -> lo));
+        System.out.println(list(k -> b ? 1 : l.get(0), m -> l));
+    }
+    public static void main(String[] args) { m(true, 1, List.of(1), List.of(2)); }
+}"#;
+    assert_eq!(compare_program("capture-lower-bound-lub", source), b"[a][2][1]\n");
+}
+
+#[test]
 fn fresh_variables_of_nested_calls_reach_the_other_bounds() {
     let source = r#"package demo;
 import java.util.*;

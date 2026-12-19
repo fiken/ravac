@@ -6160,6 +6160,20 @@ class Bad {
 }
 
 #[test]
+fn a_capture_alone_stays_the_instantiation() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> list(Function<String, A> f, Function<? super A, ? extends Collection<? extends A>> g) { return null; }
+    static void m(List<? super Integer> l, List<Object> lo) {
+        list(k -> l.get(0), m -> lo);
+    }
+}"#;
+    let errors = compare_diagnostics("capture-lower-bound-alone", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 1, "{errors}");
+}
+
+#[test]
 fn nested_calls_with_a_known_target_are_captured_again() {
     let source = r#"import java.util.*;
 import java.util.function.*;

@@ -377,7 +377,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
-            let top = lower.iter().find(|t| lower.iter().all(|o| types::lub_subtype(self.classes, o, t)));
+            // javac's `erasedSupertypes` ignores the lower bound of a capture, so a class has none
+            // among its supertypes.
+            let below = |o: &Type, t: &Type| types::lub_subtype(self.classes, o, t)
+                && (!matches!(t, Type::Capture(_)) || o.type_variable());
+            let top = lower.iter().find(|t| lower.iter().all(|o| below(o, t)));
             if lower.len() > 1 && lower.iter().any(Type::mentions_member) {
                 return self.enclosed_lub(a, &lower, top);
             }
