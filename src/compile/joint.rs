@@ -11,8 +11,8 @@ pub(super) enum Joint {
     /// Each is the outermost call of its expression.
     #[default]
     Outermost,
-    /// An enclosing call supplies their targets.
-    Nested,
+    /// The call with the argument list at this offset is the outermost one and supplies their targets.
+    Nested(usize),
     /// With the type arguments found for the outermost call.
     Solved(Rc<infer::JointTypes>),
 }
@@ -69,7 +69,12 @@ fn nested_call(arg: &Expr) -> bool {
 
 impl Context<'_, '_> {
     pub(super) fn nested_inference(&self) -> bool {
-        matches!(self.joint, Joint::Nested)
+        matches!(self.joint, Joint::Nested(_))
+    }
+
+    /// Whether the innermost call being compiled is the outermost one that is inferred.
+    pub(super) fn outermost_inference(&self) -> bool {
+        matches!((&self.joint, self.call_parens.last()), (Joint::Nested(outer), Some(Some(call))) if outer == call)
     }
 
     /// Whether the type arguments of calls come from the inference of the outermost one.
@@ -175,7 +180,7 @@ impl Context<'_, '_> {
         offset: usize,
     ) -> Result<Type> {
         match &joint {
-            Joint::Nested => return self.resolved_call(receiver, name, args, None, site, context),
+            Joint::Nested(_) => return self.resolved_call(receiver, name, args, None, site, context),
             Joint::Solved(calls) if let Some(call) = calls.get(&offset).cloned() => {
                 let types = call.types.explicit().map(|_| &call.types);
                 let actual = self.resolved_call(receiver, name, args, types, site, context)?;
@@ -193,7 +198,7 @@ impl Context<'_, '_> {
             }
             _ => {}
         }
-        self.joint = Joint::Nested;
+        self.joint = Joint::Nested(offset);
         if matches!(context, CallContext::Evidence | CallContext::ReferenceResult(_))
             || !args.iter().any(nested_call)
         {
@@ -269,7 +274,7 @@ impl Context<'_, '_> {
             self.resolved_call(receiver, name, args, types, site, context)
         });
         self.probes = probes;
-        self.joint = Joint::Nested;
+        self.joint = Joint::Nested(offset);
         result
     }
 }

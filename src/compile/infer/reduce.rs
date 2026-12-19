@@ -563,6 +563,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.return_compatible_at(r, t, None)
     }
 
+    /// Whether `target` has a type argument where `r` has a wildcard over an inference variable.
+    /// javac captures it before the variable is known, so not even `? super Object` fits `Object`.
+    pub(super) fn captures_result(&self, r: &Type, target: &Type) -> bool {
+        target.class_name().and_then(|name| self.enclosed_supertype(r, &name)).is_some_and(|r| {
+            r.direct_arguments().iter().zip(target.direct_arguments())
+                .any(|(s, t)| wildcard(s) && !proper(s) && !wildcard(t))
+        })
+    }
+
     /// Whether a result variable is resolved before it is checked against its target (JLS 18.5.2.1).
     pub(super) fn needs_instantiation(&self, a: usize, t: &Type) -> bool {
         let var = &self.vars[a];

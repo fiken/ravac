@@ -17220,3 +17220,21 @@ class Main {
 }"#;
     assert_eq!(compare_program("nested-recursive-fresh", source), b"Box[a=a]Box[a=null]");
 }
+
+#[test]
+fn a_raw_callback_result_erases_the_wildcard_of_the_outermost_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> outer(Supplier<? extends Iterable<? super A>> f) { return new ArrayList<>(List.of("a")); }
+    static <A> List<? super A> inner(Function<? super String, ? extends List<? extends A>> f) { return List.of(); }
+    static void m(boolean b, List raw) {
+        List<Object> x = outer(() -> b ? inner((String k) -> raw) : null);
+        List<String> y = outer(() -> raw);
+        System.out.println(x + " " + y);
+    }
+    public static void main(String[] args) { m(true, List.of()); }
+}"#;
+    assert_eq!(compare_program("raw-callback-wildcard", source), b"[a] [a]\n");
+}

@@ -6174,6 +6174,24 @@ class Main {
 }
 
 #[test]
+fn a_wildcard_over_an_inference_variable_does_not_fit_a_type_argument() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> one(A a) { return null; }
+    static <A> List<? super A> get(Supplier<A> a) { return null; }
+    static void m(List<? super Object> l, Object o) {
+        List<Object> a = l;
+        List<Object> b = one(o);
+        List<Object> c = get(() -> o);
+        List<? super Object> d = one(o);
+    }
+}"#;
+    let errors = compare_diagnostics("wildcard-result-argument", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.misc.infer.no.conforming.instance.exists").count(), 2, "{errors}");
+}
+
+#[test]
 fn nested_calls_with_a_known_target_are_captured_again() {
     let source = r#"import java.util.*;
 import java.util.function.*;
