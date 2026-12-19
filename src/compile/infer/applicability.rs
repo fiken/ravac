@@ -4041,7 +4041,7 @@ pub(in crate::compile) fn selection_mismatch(
 ) -> Option<String> {
     let mut solver = applicability_solver(ctx.classes);
     solver.lifted_input(ctx, arg, &object(), LiftSite::MethodApplicability)?;
-    if !solver.late_erasure {
+    if solver.late_erasure == 0 {
         return None;
     }
     let mut check = applicability_solver(ctx.classes);
@@ -4049,6 +4049,41 @@ pub(in crate::compile) fn selection_mismatch(
     let reason = check.failure_message().unwrap_or_else(|| {
         let actual = solver.selection_type(ctx, arg).unwrap_or_else(object);
         format!("(compiler.misc.inconvertible.types: {}, {})", check.show(&actual), check.show(formal))
+    });
+    Some(format!("(compiler.misc.no.conforming.assignment.exists: {reason})"))
+}
+
+/// Why `arg` of type `actual` does not fit `formal` once its callbacks have been reduced.
+pub(in crate::compile) fn late_mismatch(
+    ctx: &Context<'_, '_>,
+    arg: &Expr,
+    actual: &Type,
+    formal: &Type,
+) -> Option<String> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    // While javac selects a method, it can solve a variable that only bounds the result of a call
+    // passed on to another one before the formal parameter, which then rules out fixed arity.
+    let mut selection = solver.clone();
+    selection.overload_phase = true;
+    selection.lifted_input(ctx, arg, formal, LiftSite::Argument)?;
+    let solved_early = |i: usize| selection.vars[i].lower.iter().any(|t| proper(t) && !selection.assignable(t, formal));
+    if selection.vars.iter().any(|v| v.upper.iter().filter_map(ivar).nth(1).is_some()
+        && v.upper.iter().filter_map(ivar).any(solved_early))
+    {
+        return None;
+    }
+    let reduced = solver.lifted_input(ctx, arg, formal, LiftSite::Argument).is_some() && {
+        let nodes = std::mem::take(&mut solver.deferred);
+        solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true)
+            .is_some_and(|failed| failed.is_empty())
+            && solver.clone().solution().is_some()
+    };
+    if reduced {
+        return None;
+    }
+    let reason = solver.failure_message().unwrap_or_else(|| {
+        format!("(compiler.misc.inconvertible.types: {}, {})", solver.show(actual), solver.show(formal))
     });
     Some(format!("(compiler.misc.no.conforming.assignment.exists: {reason})"))
 }
@@ -4474,17 +4509,27 @@ pub(in crate::compile) fn stuck_callback(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
+    diamond: bool,
     arity: usize,
     index: usize,
     arg: &Expr,
 ) -> bool {
-    if !method.generic() || method.fixed_parameters || !(implicit_lambda(arg)
+    if !diamond && !method.generic() || method.fixed_parameters && !diamond || !(implicit_lambda(arg)
         || matches!(arg, Expr::MethodReference(base, name, ..) if !ctx.exact_reference(base, name)))
     {
         return false;
     }
     let mut solver = Solver::new(ctx.classes);
-    let Some(mut mt) = solver.method_type(method.owner, receiver, method) else { return false };
+    let signature = if diamond {
+        let enclosing = match receiver {
+            Some(Type::Member(outer, _)) => Some(outer.as_ref()),
+            _ => None,
+        };
+        solver.constructor_type(method.owner, Some(method), enclosing)
+    } else {
+        solver.method_type(method.owner, receiver, method)
+    };
+    let Some(mut mt) = signature else { return false };
     if method.flags & VARARGS != 0 && calls::expand_varargs(&mut mt.params, arity).is_none() {
         return false;
     }
@@ -6146,7 +6191,7 @@ pub(super) fn argument_target_uncached(
     // otherwise make the later descriptor proper and hide that conversion.
     // An exact reference already identifies its method. Other callbacks
     // need proper input types because the target may affect overload lookup.
-    let unchecked_callback = || poly(arg) && args.iter().enumerate().any(|(k, value)| {
+    let unchecked_callback = || args.iter().enumerate().any(|(k, value)| {
         if !poly(value) {
             return false;
         }
@@ -6165,6 +6210,25 @@ pub(super) fn argument_target_uncached(
     if exact_reference {
         let mut attempt = solver.clone();
         if attempt.functional(ctx, arg, &f).is_some() {
+            solver = attempt;
+        }
+    }
+    // So is a lambda without implicit parameters. The order only matters where its results make
+    // the result variable resolve before the target is applied.
+    let early = |value: &Expr| matches!(value, Expr::Lambda(_)) && !implicit_lambda(value);
+    let mut reduced = false;
+    if !unchecked_input && !branch_lambda
+        && let Some(target) = method.inference_target.as_ref().or(target)
+        && let Some(result) = ivar(&result_type)
+        && args.iter().any(early)
+    {
+        let mut attempt = solver.clone();
+        reduced = args.iter().enumerate().filter(|(_, value)| early(value)).all(|(k, value)| {
+            attempt.position = Some((index + k) as u32);
+            param_for(index + k).is_some_and(|param| attempt.functional(ctx, value, &param).is_some())
+        }) && attempt.needs_instantiation(result, target);
+        if reduced {
+            attempt.position = solver.position;
             solver = attempt;
         }
     }
@@ -6197,11 +6261,11 @@ pub(super) fn argument_target_uncached(
     // callback. Reduce them together before fixing either descriptor.
     let grouped = branch_lambda && !bare_branch
         && args[1..].iter().any(|e| poly(e) || has_branch_lambda(e));
-    if poly(arg) || grouped {
+    if (poly(arg) || grouped) && !(reduced && early(arg)) {
         nodes.push(Deferred::outer(arg, &f).at(index));
     }
     for (k, later) in args.iter().enumerate().skip(1) {
-        if poly(later) || grouped && has_branch_lambda(later) {
+        if (poly(later) || grouped && has_branch_lambda(later)) && !(reduced && early(later)) {
             nodes.push(Deferred::outer(later, &param_for(index + k)?).at(index + k));
         }
     }
@@ -6568,6 +6632,8 @@ pub(super) fn argument_target_uncached(
     let cover = |call: &Expr, target: &Type| {
         if let Expr::Call(_, _, args, None, _) = call
             && !args.is_empty()
+            // The nested call may not be applicable on its own.
+            && solver.late_erasure == 0
             && !recheck(args)
             && let Some(lifted) = solver.lifted_method(call)
         {
@@ -6835,7 +6901,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 continue;
             }
-            if attempt.late_erasure && !self.overload_phase {
+            // Calls further out than the one around the call that takes the erased result are fine.
+            if attempt.late_erasure & 3 != 0 && !self.overload_phase {
                 let mut node = self.clone();
                 node.overload_phase = true;
                 if let Some(Err(early)) = node.applicability(ctx, method, declared, args)

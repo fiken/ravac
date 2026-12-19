@@ -190,7 +190,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     overload_phase: bool,
     /// A nested call was erased for an implicit lambda, which javac does only once it has
     /// selected the method.
-    late_erasure: bool,
+    late_erasure: u32,
+    /// Keep the bounds that a failed branch of a lambda result breaks.
+    branch_failures: bool,
     // Check the varargs rank when an equality fixes the outer array component.
     check_array_rank: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
@@ -258,7 +260,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             fresh_prefix: None,
             uninferred_nodes: false,
             overload_phase: false,
-            late_erasure: false,
+            late_erasure: 0,
+            branch_failures: false,
             check_array_rank: false,
             jls: false,
             remapped_end: 0,

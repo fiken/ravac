@@ -536,59 +536,64 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.return_compatible_at(r, t, None)
     }
 
-    fn return_compatible_at(
-        &mut self, r: &Type, t: &Type, site: Option<(&Expr, LiftSite)>,
-    ) -> std::result::Result<(), ReturnError> {
-        if let Some(a) = ivar(r) {
-            let var = &self.vars[a];
-            let sources = || var.eq.iter().chain(&var.lower);
-            let mut eager = false;
-            if t.reference() && !wildcarded(t) {
-                eager |= sources().any(wildcarded);
-                // Compare only proper lower bounds. In a deep call chain most
-                // entries are lifted variables, not parameterized types.
-                let mut lower = var.lower.iter().filter(|t| proper(t));
-                while let Some(x) = lower.next() {
-                    for y in lower.clone() {
-                        let (mut x, mut y) = (x, y);
-                        let array = matches!((x, y), (Type::Array(..), Type::Array(..)));
-                        while let (Type::Array(a, _), Type::Array(b, _)) = (x, y) {
-                            (x, y) = (a, b);
-                        }
-                        let inner = |c: &crate::syntax::Class| generic_class(c) || c.outer_instance().is_some();
-                        for name in self.supertypes_where(x, inner) {
-                            if let (Some(p), Some(q)) =
-                                (self.enclosed_supertype(x, &name), self.enclosed_supertype(y, &name))
-                                && matches!(p, Type::Parameterized(..) | Type::Member(..))
-                                && matches!(q, Type::Parameterized(..) | Type::Member(..))
-                                && p != q
-                            {
-                                // javac looks for the supertypes in the `lub` of the bounds, and
-                                // an array of an intersection is not parameterized.
-                                eager |= !array || !matches!(
-                                    types::common_reference_type(self.classes, &[x.clone(), y.clone()]),
-                                    Some(Type::Intersection(_)),
-                                );
-                            }
+    /// Whether a result variable is resolved before it is checked against its target (JLS 18.5.2.1).
+    pub(super) fn needs_instantiation(&self, a: usize, t: &Type) -> bool {
+        let var = &self.vars[a];
+        let sources = || var.eq.iter().chain(&var.lower);
+        let mut eager = false;
+        if t.reference() && !wildcarded(t) {
+            eager |= sources().any(wildcarded);
+            // Compare only proper lower bounds. In a deep call chain most
+            // entries are lifted variables, not parameterized types.
+            let mut lower = var.lower.iter().filter(|t| proper(t));
+            while let Some(x) = lower.next() {
+                for y in lower.clone() {
+                    let (mut x, mut y) = (x, y);
+                    let array = matches!((x, y), (Type::Array(..), Type::Array(..)));
+                    while let (Type::Array(a, _), Type::Array(b, _)) = (x, y) {
+                        (x, y) = (a, b);
+                    }
+                    let inner = |c: &crate::syntax::Class| generic_class(c) || c.outer_instance().is_some();
+                    for name in self.supertypes_where(x, inner) {
+                        if let (Some(p), Some(q)) =
+                            (self.enclosed_supertype(x, &name), self.enclosed_supertype(y, &name))
+                            && matches!(p, Type::Parameterized(..) | Type::Member(..))
+                            && matches!(q, Type::Parameterized(..) | Type::Member(..))
+                            && p != q
+                        {
+                            // javac looks for the supertypes in the `lub` of the bounds, and
+                            // an array of an intersection is not parameterized.
+                            eager |= !array || !matches!(
+                                types::common_reference_type(self.classes, &[x.clone(), y.clone()]),
+                                Some(Type::Intersection(_)),
+                            );
                         }
                     }
                 }
             }
-            if matches!(t, Type::Parameterized(..) | Type::Member(..))
-                && let Some(name) = t.class_name()
-            {
-                eager |= sources()
-                    .any(|s| matches!(self.enclosed_supertype(s, &name), Some(Type::Object(_))));
-            }
-            if !t.reference() {
-                eager |= var
-                    .eq
-                    .iter()
-                    .chain(&var.upper)
-                    .chain(&var.lower)
-                    .any(|b| types::wrapper_primitive(b).is_some());
-            }
-            if eager {
+        }
+        if matches!(t, Type::Parameterized(..) | Type::Member(..))
+            && let Some(name) = t.class_name()
+        {
+            eager |= sources()
+                .any(|s| matches!(self.enclosed_supertype(s, &name), Some(Type::Object(_))));
+        }
+        if !t.reference() {
+            eager |= var
+                .eq
+                .iter()
+                .chain(&var.upper)
+                .chain(&var.lower)
+                .any(|b| types::wrapper_primitive(b).is_some());
+        }
+        eager
+    }
+
+    fn return_compatible_at(
+        &mut self, r: &Type, t: &Type, site: Option<(&Expr, LiftSite)>,
+    ) -> std::result::Result<(), ReturnError> {
+        if let Some(a) = ivar(r) {
+            if self.needs_instantiation(a, t) {
                 // Keep the equality for first(List<T>) as T = Class<?>.
                 // When checking overload applicability, capture its result
                 // before reducing it against a target such as Class<U>.
@@ -597,7 +602,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         && (*kind == LiftSite::MethodApplicability && !proper(t)
                             || t.direct_arguments().iter().any(|arg|
                                 ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
-                                && var.eq.iter().any(|ty| wildcarded(ty) && proper(ty)))
+                                && self.vars[a].eq.iter().any(|ty| wildcarded(ty) && proper(ty)))
                 });
                 let Some(values) = self.clone().solve() else {
                     // The variables of sibling arguments need not have a solution yet.
@@ -815,13 +820,13 @@ impl<'e> Solver<'_, '_, 'e> {
                         _ => actual == result.erased(),
                     }
                 {
-                    self.late_erasure |= !eager;
+                    self.late_erasure |= u32::from(!eager);
                     let actual = if (self.applicability_only || self.overload_phase)
                         && attempt.deferred.len() > self.deferred.len()
                         && ivar(&result).is_some()
                     {
                         let erased = self.selection_type(ctx, arg).unwrap_or_else(|| actual.clone());
-                        self.late_erasure |= erased != actual;
+                        self.late_erasure |= u32::from(erased != actual);
                         erased
                     } else {
                         actual
@@ -904,6 +909,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 let mut check = self.clone();
                 if check.standalone_argument(ctx, arg, actual, f).is_none() {
                     *self = check;
+                } else if self.branch_failures {
+                    *self = attempt;
                 }
                 return None;
             }
@@ -939,7 +946,9 @@ impl<'e> Solver<'_, '_, 'e> {
             if let Some(result) = attempt.lift_diamond(ctx, &allocation) {
                 // JLS 18.5.2.1: an unchecked invocation contributes its erased type, inferred
                 // apart from this context.
-                if attempt.unchecked && !allocation.anonymous {
+                let unchecked = attempt.unchecked || !self.applicability_only && !self.overload_phase
+                    && attempt.late_unchecked_callback(ctx, arg, self.deferred.len());
+                if unchecked && !allocation.anonymous {
                     let erased = result.erased();
                     self.compatible(&erased, f).ok()?;
                     return Some(Some(erased));
@@ -987,7 +996,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Whether a callback deferred by the lifted `call` can be reduced already, and needs an
     /// unchecked conversion. Each enclosing lambda asks again.
-    fn late_unchecked_callback(&self, ctx: &Context<'_, '_>, call: &Expr, deferred: usize) -> bool {
+    pub(super) fn late_unchecked_callback(&self, ctx: &Context<'_, '_>, call: &Expr, deferred: usize) -> bool {
         let check = || self.deferred[deferred..].iter().any(|node| {
             poly(node.expr) && node.scopes.with_scope(ctx, node.expr, |ctx| {
                 self.ready_unchecked_callback(ctx, node.expr, &node.formal)
@@ -1497,7 +1506,10 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn lift_call_inner(&mut self, ctx: &Context<'_, '_>, call: &'e Expr, speculative: bool) -> Option<Type> {
         let first = self.captured_calls.as_ref().map_or(0, Vec::len);
-        let (declared, method, thrown) = self.lift_call_cached(ctx, call, speculative)?;
+        let outer = std::mem::take(&mut self.late_erasure);
+        let lifted = self.lift_call_cached(ctx, call, speculative);
+        self.late_erasure = outer | self.late_erasure << 1;
+        let (declared, method, thrown) = lifted?;
         self.lifted_calls = Some(std::rc::Rc::new(LiftedCall {
             site: std::ptr::from_ref(call) as usize,
             method,

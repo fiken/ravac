@@ -1341,6 +1341,11 @@ fn callback_source(statements: &str) -> String {
 import java.util.function.*;
 class Test {{
     static class Box<A> {{ void show() {{}} }}
+    static class Dia<A> {{ Dia(BiFunction<String, List<A>, List<A>> f) {{}} void show() {{}} }}
+    static class Opt<A> {{ Opt(A a) {{}} }}
+    static class Pair<A> {{ Pair(Function<String, List<A>> f, A a) {{}} }}
+    interface Th<T, E extends Exception> {{ T go() throws E; }}
+    static <T, E extends Exception> T thr(Th<T, E> t) throws E {{ return t.go(); }}
     static <T> T run(Supplier<T> s) {{ return s.get(); }}
     static <T> List<T> wrap(Supplier<T> s) {{ return null; }}
     static <T> T id(T t) {{ return t; }}
@@ -1358,10 +1363,19 @@ class Test {{
     static <A extends Comparable<? super A>> List<A> sorted(Function<String, List<A>> f) {{ return null; }}
     static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) {{ return null; }}
     static <A> A pick(Supplier<Box<String>> s, A a) {{ return a; }}
+    static <A> List<A> ints(IntSupplier s, IntFunction<? extends List<A>> f) {{ return null; }}
+    static <A> List<? super A> contra(Function<String, A> f, Function<A, Collection<? extends A>> g) {{ return null; }}
+    static <A> A ambiguous(Supplier<A> s) {{ return null; }}
+    static <A> A ambiguous(A... a) {{ return null; }}
+    static <T> T unbox(Box<T> b) {{ return null; }}
+    static <A> Box<A> after(List<A> l, Function<String, List<A>> f) {{ return null; }}
+    static <A, B extends A> B upper(A a, Function<String, List<B>> f) {{ return null; }}
+    static <T> T chosen(java.util.concurrent.Callable<T> s) {{ return null; }}
+    static <T> T chosen(Supplier<List<T>> s) {{ return null; }}
     static void over(String s) {{}}
     static void over(StringBuilder s) {{}}
     static void over(long s) {{}}
-    static void test(boolean b, List raw, List<String> ls, StringBuilder bs, Comparable comparable, Box box) {{
+    static void test(boolean b, List raw, List<String> ls, List<Integer> li, StringBuilder bs, Comparable comparable, Box box) throws Exception {{
 {statements}
     }}
 }}
@@ -1563,4 +1577,113 @@ class Test {{
         let diagnostics = compare_diagnostics(name, &[("Test.java", &source)], &[]);
         assert!(diagnostics.contains("inferred.do.not.conform.to.eq.bounds"), "{diagnostics}");
     }
+}
+
+#[test]
+fn explicit_lambda_results_are_known_before_the_target() {
+    let diagnostics = compare_callbacks("early-lambda-results", "
+        List<String> a = thr(() -> b ? raw : li);
+        List<String> c = thr(() -> b ? li : raw);
+        List<String> d = thr(() -> { if (b) return raw; return li; });
+        List<String> e = thr(() -> b ? raw : Arrays.asList(1));
+        long f = thr(() -> b ? 1 : 2);
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+    let diagnostics = compare_callbacks("early-lambda-mismatch", "List<String> a = thr(() -> b ? li : ls);");
+    assert!(diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn stuck_callback_of_a_propagated_diamond_is_checked_with_the_enclosing_call() {
+    let diagnostics = compare_callbacks("propagated-diamond", "
+        wrap(() -> new Dia<>((k, l) -> raw)).get(0).show();
+        wrap(() -> b ? new Dia<>((k, l) -> raw) : new Dia<>((k, l) -> raw)).get(0).show();
+        wrap(() -> b ? list(k -> raw) : stuck((k, l) -> raw)).get(0);
+        List.of(new Dia<>((k, l) -> raw)).get(0).show();
+        ints(() -> 1, i -> contra(k -> raw, l -> l));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn raw_callback_result_does_not_select_fixed_arity() {
+    for (name, statement) in [
+        ("raw-callback-format", "String.format(\"%s\", result(k -> b ? raw : ls));"),
+        ("raw-callback-hash", "Objects.hash(result(k -> b ? raw : ls));"),
+        ("raw-callback-nested-format", "String.format(\"%s\", id(result(k -> raw)));"),
+    ] {
+        let source = callback_source(statement);
+        assert_rejected(name, &source, "compiler.misc.no.conforming.assignment.exists");
+    }
+    let diagnostics = compare_callbacks("raw-callback-variable-arity", "
+        Objects.hash(result(k -> raw), 1);
+        String.format(\"%s\", (Object) result(k -> raw));
+        String.format(\"%s\", list(k -> raw));
+        Objects.hash(id(id(upper(1, k -> raw))));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn erased_callback_result_is_reported_at_the_call_around_its_receiver() {
+    for (name, statement, key) in [
+        ("erased-result-supplier", "id(run(() -> id(max(k -> raw))));", "Test.java:40:14: compiler.err.cant.apply.symbol: kindname.method, run,"),
+        ("erased-result-diamond", "new Pair<>(k -> raw, id(max(k -> raw)));", "Test.java:40:11: compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: Test.Pair)"),
+        ("erased-result-chain", "id(id(id(max(k -> raw))));", "Test.java:40:14: compiler.err.cant.apply.symbol: kindname.method, id,"),
+    ] {
+        assert_rejected(name, &callback_source(&format!("          {statement}")), key);
+    }
+    let diagnostics = compare_callbacks("erased-result-one-level", "
+        id(max(k -> raw));
+        run(() -> max(k -> raw));
+        new Pair<>(k -> raw, max(k -> raw));
+        new Pair<>(k -> raw, id(bound(k -> comparable)));
+        new java.util.ArrayList<>(id(sorted(k -> raw)));
+    ");
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn stuck_diamond_callback_is_checked_against_the_inferred_type() {
+    for (name, statement) in [
+        ("stuck-diamond-branch", "new Dia<>((k, l) -> b ? raw : ls);"),
+        ("stuck-diamond-result", "var a = new Dia<>((k, l) -> ls);"),
+        ("stuck-diamond-target", "Object o = new Dia<>((k, l) -> b ? raw : ls);"),
+        ("ready-diamond-callback", "new Pair<>(k -> b ? raw : ls, 1);"),
+    ] {
+        let diagnostics = compare_callbacks(name, statement);
+        assert!(diagnostics.contains("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1"), "{diagnostics}");
+    }
+}
+
+#[test]
+fn raw_callback_result_does_not_hide_an_ambiguous_call() {
+    assert_rejected("raw-callback-ambiguous", &callback_source("ambiguous(result(k -> raw));"), "compiler.err.ref.ambiguous: ambiguous");
+}
+
+#[test]
+fn raw_callback_result_does_not_change_the_selected_method() {
+    for (name, statement) in [
+        ("selected-expression", "chosen(() -> result(k -> b ? raw : ls));"),
+        ("selected-block", "chosen(() -> { return result(k -> b ? raw : ls); });"),
+    ] {
+        assert_rejected(name, &callback_source(statement), "java.util.List<");
+    }
+}
+
+#[test]
+fn stuck_raw_callback_does_not_excuse_a_diamond_target() {
+    assert_rejected(
+        "stuck-raw-diamond-target",
+        &callback_source("Opt<Number> x = new Opt<>(inner(() -> stuck((k, l) -> raw)));"),
+        "compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: Test.Opt)",
+    );
+}
+
+#[test]
+fn raw_callback_result_drops_the_target_for_the_arguments_before_it() {
+    let diagnostics = compare_callbacks("raw-callback-earlier-argument", "
+        unbox(after(new java.util.ArrayList<>(), k -> b ? List.of(1) : raw));
+    ");
+    assert!(diagnostics.contains("java.util.ArrayList<java.lang.Integer>"), "{diagnostics}");
 }

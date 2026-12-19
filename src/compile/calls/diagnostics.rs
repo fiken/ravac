@@ -690,6 +690,23 @@ impl Context<'_, '_> {
         why.map(Into::into)
     }
 
+    /// Why a branch of the lambda's result does not fit `formal`.
+    pub(in crate::compile) fn lambda_branch_mismatch(&self, lambda: &Lambda, formal: &Type) -> Option<String> {
+        let LambdaBody::Value(value) = &lambda.body else { return None };
+        let expr = &value.expr;
+        let (_, params, result) = self.functional_signature(formal).ok()?;
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        for (name, ty) in lambda.params.iter().zip(&params) {
+            probe.declare(name, ty).ok()?;
+        }
+        // A branch that is wrong by itself says nothing about the others.
+        let branches = matches!(expr, Expr::Conditional(..) | Expr::Switch(_))
+            && specificity::all_results(expr, &mut |part| probe.probe_value_type(part).is_some());
+        let why = branches.then(|| probe.functional_branch_mismatch(expr, &result)).flatten()?;
+        Some(format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"))
+    }
+
     pub(in crate::compile) fn functional_branch_mismatch(
         &self,
         expr: &Expr,

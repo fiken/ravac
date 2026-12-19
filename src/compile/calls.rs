@@ -3201,6 +3201,7 @@ impl<'a> Context<'a, '_> {
         });
         let mut evidence = HashMap::default();
         let mut poly_inputs = None;
+        let mut propagated = false;
         for (index, arg) in args.iter().enumerate() {
             let _tracing = if self.trace_resolution && !self.probing_types {
                 self.classes
@@ -3225,7 +3226,11 @@ impl<'a> Context<'a, '_> {
             };
             let functional = self.function_argument(arg);
             if let [method] = &*methods {
-                self.propagate_calls(arg, method.generic() && !method.fixed_parameters);
+                // Checking this argument can already reduce the later ones.
+                let end = if std::mem::replace(&mut propagated, true) { index + 1 } else { args.len() };
+                for arg in &args[index..end] {
+                    self.propagate_calls(arg, method.generic() && !method.fixed_parameters);
+                }
             }
             let original = match check {
                 ArgumentCheck::Invocation { originals: Some(source), .. }
@@ -3247,8 +3252,10 @@ impl<'a> Context<'a, '_> {
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
             ) {
                 // javac checks a stuck callback of a propagated call after that call.
-                let checked_late = matches!(methods, [method] if self.propagated_call()
-                    && infer::stuck_callback(self, method, receiver_type, args.len(), index, arg));
+                let diamond = matches!(receiver, ReceiverType::Diamond(_));
+                let site = if diamond { offset } else { self.call_parens.last().copied().flatten() };
+                let checked_late = matches!(methods, [method] if self.propagated(site)
+                    && infer::stuck_callback(self, method, receiver_type, diamond, args.len(), index, arg));
                 let unchecked = self.unchecked_argument;
                 let typed = self.functional_argument(
                     owner,
@@ -3544,7 +3551,7 @@ impl<'a> Context<'a, '_> {
         Some(Type::Parameterized(sam.clone(), vec![Type::Parameterized(owner.clone(), projected)]))
     }
 
-    /// Records the calls that yield `arg`, whose inference variables join those of the invocation it
+    /// Records the calls and diamonds that yield `arg`, whose inference variables join those of the invocation it
     /// is passed to if that is `generic` (JLS 18.5.2.1).
     fn propagate_calls(&self, arg: &Expr, generic: bool) {
         let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
@@ -3555,11 +3562,17 @@ impl<'a> Context<'a, '_> {
             };
             for result in results {
                 specificity::all_results(result, &mut |part| {
-                    if let Expr::Call(_, _, _, None, Some(site)) = part {
+                    let site = match part {
+                        Expr::Call(_, _, _, None, Some(site)) => Some(site.arguments),
+                        Expr::New(_, args, true, _) => Some(args.offset),
+                        Expr::MemberNew(_, new) if part.uses_diamond() && new.anonymous.is_none() => Some(new.args.offset),
+                        _ => None,
+                    };
+                    if let Some(site) = site {
                         if generic {
-                            probes.propagated.insert(site.arguments);
+                            probes.propagated.insert(site);
                         } else {
-                            probes.propagated.remove(&site.arguments);
+                            probes.propagated.remove(&site);
                         }
                     }
                     true
@@ -3569,8 +3582,8 @@ impl<'a> Context<'a, '_> {
         });
     }
 
-    fn propagated_call(&self) -> bool {
-        self.call_parens.last().copied().flatten().is_some_and(|site| {
+    pub(super) fn propagated(&self, site: Option<usize>) -> bool {
+        site.is_some_and(|site| {
             self.probes.get().is_some_and(|probes| probes.borrow().propagated.contains(&site))
         })
     }
@@ -5090,6 +5103,35 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// A nested call fits the array parameter of a variable-arity method while its callbacks are
+    /// deferred, which settles on fixed arity before their results are known (JLS 15.12.2.2).
+    fn fixed_arity_mismatch(
+        &self, methods: &mut [Candidate<'a>], receiver: Option<&Type>, args: &[Expr], actual: &[Type],
+    ) -> Option<usize> {
+        let (arg, ty) = (args.last()?, actual.last()?);
+        if !matches!(arg, Expr::Call(..)) || !infer::poly_argument(self, arg) || !self.has_nested_callback(arg) {
+            return None;
+        }
+        let candidate = |m: &Candidate<'a>| !m.generic() && m.flags & VARARGS != 0 && m.params.len() == args.len();
+        if !methods.iter().any(candidate) {
+            return None;
+        }
+        let selected = [infer::Phase::Strict, infer::Phase::Loose].into_iter().find_map(|phase| {
+            let applicable: Vec<_> = (0..methods.len())
+                .filter(|&i| infer::applicable(self, &methods[i], receiver, args, phase) == Some(true))
+                .collect();
+            (!applicable.is_empty()).then_some(applicable)
+        })?;
+        let [index] = selected[..] else { return None };
+        let method = &mut methods[index];
+        let formal = method.params.last()?;
+        if !candidate(method) || self.convertible(ty, formal, true).unwrap_or(true) {
+            return None;
+        }
+        method.driver_inapplicable = Some(infer::late_mismatch(self, arg, ty, formal)?);
+        Some(index)
+    }
+
     pub(super) fn record_factory_callback(&mut self, methods: &[Candidate<'_>], args: &[Expr]) {
         // With an Object fallback, selection can leave the callback's
         // return type open. A single fixed parameter instead constrains
@@ -5347,6 +5389,15 @@ impl<'a> Context<'a, '_> {
                 {
                     method.driver_inapplicable = Some(reason);
                 }
+            }
+        }
+        if self.pool.emitting && !self.probing_types
+            && let Some(index) = self.fixed_arity_mismatch(methods, receiver_type, args, &actual)
+        {
+            let rejected = RejectedCandidates::Selected(&methods[index]);
+            let site = self.call_parens.last().copied().flatten().or(offset);
+            if self.report_inapplicable(owner, receiver, rejected, args, Some((&actual, &errors)), site)? {
+                return Ok(None);
             }
         }
         // Like javac's error type, an argument that already produced an error fits any parameter.
@@ -6743,6 +6794,9 @@ impl<'a> Context<'a, '_> {
             Ok(None) if self.diagnostic_count() > first && self.probing_types => {
                 return Ok(ControlFlow::Break(None));
             }
+            Ok(None) if methods[index].driver_inapplicable.is_some() && self.diagnostic_count() > reported => {
+                return Ok(ControlFlow::Break(None));
+            }
             // javac checks the arguments against the method it goes on with, where the typed
             // arguments could pick the other one.
             Ok(None)
@@ -6781,6 +6835,11 @@ impl<'a> Context<'a, '_> {
             }
             _ => {}
         }
+        if reported_ambiguity && !self.probing_types
+            && args.iter().any(|arg| matches!(arg, Expr::Call(..)) && self.has_nested_callback(arg))
+        {
+            return Ok(ControlFlow::Break(None));
+        }
         if infer::debug() {
             eprintln!(
                 "overload {}: falls back to typed arguments",
@@ -6788,8 +6847,23 @@ impl<'a> Context<'a, '_> {
             );
         }
         // The selection by typed arguments reports the failure.
-        if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
-            diagnostics.truncate(first);
+        let mut errors = self.diagnostics.as_deref_mut().map_or_else(Vec::new, |d| d.split_off(first));
+        // Once selected, a method is not reconsidered for the results of a lambda without parameters.
+        if !errors.is_empty()
+            && !matches!(selected, Ok(Some(_)))
+            && ambiguous.is_none()
+            && applicable.len() > 1
+            && self.pool.emitting
+            && !self.probing_types
+            && matches!(args, [Expr::Lambda(l)] if l.params.is_empty())
+        {
+            let rejected = RejectedCandidates::Selected(&methods[index]);
+            if !self.report_inapplicable(owner, receiver, rejected, args, None, offset)?
+                && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+            {
+                diagnostics.append(&mut errors);
+            }
+            return Ok(ControlFlow::Break(None));
         }
         Ok(ControlFlow::Continue(()))
     }

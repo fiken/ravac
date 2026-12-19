@@ -151,7 +151,7 @@ fn diamond_memo(
     }
     let key = ctx.memo_key(
         args.as_ptr() as usize,
-        &format!("diamond {} {anonymous} {selection_only}", owner.name),
+        &format!("diamond {} {anonymous} {selection_only} {}", owner.name, ctx.propagated(Some(inputs.offset))),
         &[enclosing, target],
     );
     let probes = ctx.probes.get_or_init(Default::default);
@@ -265,6 +265,7 @@ fn diamond_uncached(
             if expand {
                 calls::expand_varargs(&mut sig.params, args.len())?;
             }
+            let declared = solver.clone();
             let mut applicable = true;
             let mut bound_error = None;
             for (i, (arg, p)) in args.iter().zip(&sig.params).enumerate() {
@@ -307,6 +308,11 @@ fn diamond_uncached(
                     }
                 }
                 None => {}
+            }
+            if applicable && let Some(node) = solver.late_erasure_conflict(ctx, &declared, args, &sig.params) {
+                solver = node;
+                applicable = false;
+                bound_error = solver.failure;
             }
             if applicable
                 && args.is_empty()
@@ -422,6 +428,8 @@ fn diamond_uncached(
             (recursive && args.iter().any(poly)).then(|| contextual(true)).flatten()
         });
         let mut checked = solver.clone();
+        // A stuck callback is only checked after the target, so it cannot excuse a mismatch.
+        let directly_unchecked = solver.unchecked;
         let standalone = || {
             solver
                 .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
@@ -448,16 +456,29 @@ fn diamond_uncached(
             attempt.solve_diamond(|known| defaults(index, known))
                 .map(|values| (values, attempt.unchecked))
         };
+        let matched = contextual.is_some();
         let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback) else {
             if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
                 return Some(Err(message));
             }
             // Without a target to determine it, an applicable constructor still ends the phases.
-            if target.is_none() && confirmed.contains(&index) {
-                return None;
+            if confirmed.contains(&index) {
+                if !anonymous && target.is_none_or(|target| checked.compatible(&sig.result, target).is_ok())
+                    && let Some(message) = callback_failure(ctx, owner, args, &sig, &mut checked)
+                {
+                    return Some(Err(message));
+                }
+                if target.is_none() {
+                    return None;
+                }
             }
             only_bound_failures = false;
             continue;
+        };
+        let (solved_unchecked, solver_unchecked) = if target.is_some() && !matched {
+            (false, directly_unchecked)
+        } else {
+            (solved_unchecked, solver.unchecked)
         };
         for (arg, param) in args.iter().zip(&sig.params) {
             if let Expr::MethodReference(base, name, _, _) = arg
@@ -490,8 +511,13 @@ fn diamond_uncached(
         }
         // A poly argument can make a declared bound hold only by unchecked conversion.
         // So can a reference to a method whose raw result fits only the inferred parameter.
+        // javac checks a stuck callback of a propagated diamond with the enclosing call.
+        let propagated = !anonymous && ctx.propagated(Some(inputs.offset));
         let unchecked_reference = || {
             args.iter().zip(&sig.params).any(|(arg, param)| {
+                if propagated && ctx.functional_signature(param).is_ok_and(|(_, inputs, _)| !inputs.iter().all(proper)) {
+                    return false;
+                }
                 let Ok((_, inputs, result)) =
                     ctx.functional_signature(&Solver::apply(param, &values))
                 else {
@@ -516,8 +542,8 @@ fn diamond_uncached(
                 unchecked
             })
         };
-        let unchecked = solver.unchecked
-            || solved_unchecked
+        let unchecked = solver_unchecked
+            || solved_unchecked && !propagated
             || unchecked_callback
             || unchecked_reference()
             || solver.vars.iter().zip(&values).any(|(var, value)| {
@@ -609,6 +635,60 @@ fn stuck_lambda_failure(
         names.join(","),
         printer.print(value)
     ))
+}
+
+/// Why the check phase rejects the callbacks of an applicable constructor.
+fn callback_failure(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    args: &[Expr],
+    sig: &MethodType,
+    solver: &mut Solver<'_, '_, '_>,
+) -> Option<String> {
+    let callbacks: Vec<_> = args.iter().zip(&sig.params).filter(|(arg, _)| poly(arg)).collect();
+    let reason = callback_bound_failure(ctx, &callbacks, solver.clone())
+        .or_else(|| stuck_result_failure(ctx, &callbacks, solver))?;
+    let diamond = crate::diagnostics::TypePrinter::new(ctx.classes).class_name(&owner.name);
+    Some(format!(
+        "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {diamond}), {reason})"
+    ))
+}
+
+/// The bounds that the results of callbacks with known inputs break.
+fn callback_bound_failure<'e>(
+    ctx: &Context<'_, '_>, callbacks: &[(&'e Expr, &Type)], mut solver: Solver<'_, '_, 'e>,
+) -> Option<String> {
+    let known = |formal| ctx.functional_signature(formal).is_ok_and(|(_, inputs, _)| inputs.iter().all(proper));
+    if callbacks.is_empty() || !callbacks.iter().all(|(_, formal)| known(formal)) {
+        return None;
+    }
+    solver.branch_failures = true;
+    let nodes = callbacks.iter().map(|(arg, formal)| Deferred::outer(arg, formal)).collect();
+    let failed = solver.reduce_nodes_until_failure(ctx, nodes, &BranchScopes::default(), true);
+    if failed.is_some_and(|failed| failed.is_empty()) && solver.solve().is_some() {
+        return None;
+    }
+    solver.failure_message()
+}
+
+/// A stuck lambda's inputs are instantiated before its result is checked.
+fn stuck_result_failure(
+    ctx: &Context<'_, '_>, callbacks: &[(&Expr, &Type)], solver: &mut Solver<'_, '_, '_>,
+) -> Option<String> {
+    let [(arg @ Expr::Lambda(lambda), formal)] = callbacks else { return None };
+    if !implicit_lambda(arg) {
+        return None;
+    }
+    let (_, inputs, result) = ctx.functional_signature(formal).ok()?;
+    let resolved = input_variables(&inputs);
+    if resolved.is_empty() || !input_variables(&[result]).iter().all(|v| resolved.contains(v)) {
+        return None;
+    }
+    let values = solver.solve()?;
+    let formal = Solver::apply(formal, &values);
+    let reason = ctx.inferred_lambda_mismatch(arg, &formal).or_else(|| ctx.lambda_branch_mismatch(lambda, &formal))?;
+    let names = solver.vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(",");
+    Some(format!("(compiler.misc.infer.no.conforming.assignment.exists: {names}, {reason})"))
 }
 
 fn diamond_more_specific(
@@ -749,6 +829,44 @@ impl<'e> Solver<'_, '_, 'e> {
                 variable.diamond_parameter = true;
             }
         }
+    }
+
+    /// The bounds that fail while the constructor is selected, if a call in an argument only takes
+    /// an erased type after that.
+    fn late_erasure_conflict(
+        &self, ctx: &Context<'_, '_>, declared: &Self, args: &'e [Expr], params: &[Type],
+    ) -> Option<Self> {
+        let mut late = self.late_erasure;
+        let mut lifted = None;
+        for (arg, param) in args.iter().zip(params) {
+            if poly(arg) && pertinent(ctx, arg, param)
+                && (matches!(arg, Expr::Lambda(_)) || ctx.has_nested_callback(arg))
+            {
+                let attempt = lifted.get_or_insert_with(|| self.clone());
+                attempt.argument(ctx, arg, param);
+                late |= attempt.late_erasure;
+            }
+        }
+        if late & 2 == 0 {
+            return None;
+        }
+        let mut node = declared.clone();
+        node.overload_phase = true;
+        let lifted = args.iter().zip(params).all(|(arg, param)| {
+            poly(arg) && !pertinent(ctx, arg, param) || node.argument(ctx, arg, param).is_some()
+        });
+        if !lifted || node.clone().solve().is_some() {
+            return None;
+        }
+        let own = declared.vars.len();
+        let (i, _) = node.vars.iter_from(own).enumerate().find(|(i, v)| {
+            v.recursive_upper(own + i)
+                // The result passes through a variable of an enclosing call.
+                && v.upper.iter().filter_map(ivar).any(|i| i < own)
+                && v.upper.iter().filter_map(ivar).any(|i| i >= own)
+        })?;
+        node.failure = Some((own + i, Bound::Upper, Bound::Upper));
+        Some(node)
     }
 
     fn diamond_solution(
@@ -1013,7 +1131,6 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let arity = allocation.inputs.values.len();
         let candidates = diamond_constructors(allocation.owner, arity).unwrap_or_default();
-        let enclosing = allocation.enclosing.as_ref();
         let lift = |selected| {
             let mut attempt = self.clone();
             attempt.unchecked = false;
@@ -1054,15 +1171,9 @@ impl<'e> Solver<'_, '_, 'e> {
                 None => lift(selected)?,
             }
         };
-        // A deferred callback can also make the invocation unchecked, which only shows once its
-        // body is checked.
+        // A callback with proper inputs is checked before the variables join this bound set.
         let unchecked = attempt.unchecked
-            || attempt.deferred.len() > self.deferred.len()
-                && diamond(ctx, allocation.owner, enclosing, None, allocation.inputs, anonymous)
-                    .ok()
-                    .flatten()
-                    .and_then(|d| d.constructor)
-                    .is_some_and(|c| c.unchecked);
+            || attempt.late_unchecked_callback(ctx, e, self.deferred.len());
         // JLS 18.5.2.1: an unchecked invocation contributes its erased type and leaves the
         // enclosing call checked.
         if unchecked {

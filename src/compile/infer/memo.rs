@@ -26,7 +26,7 @@ pub(in crate::compile) struct LiftRecord {
     unchecked: bool,
     unchecked_bounds: bool,
     had_deferred: bool,
-    late_erasure: bool,
+    late_erasure: u32,
     failure: Option<(usize, Bound, Bound)>,
     lifted_from: Option<usize>,
 }
@@ -190,7 +190,6 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.unchecked,
                     self.unchecked_bounds,
                     self.had_deferred,
-                    self.late_erasure,
                     self.captured_calls.is_some(),
                     self.lifted_from.is_some(),
                     self.incomplete_bounds.is_some(),
