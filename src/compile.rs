@@ -2616,7 +2616,9 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         crate::check_stack();
-        if let Some(target) = infer::own_capture_target(self, expr, ty) {
+        if let Some(target) = infer::own_capture_target(self, expr, ty)
+            && (self.fits_typed_against(expr, &target, ty) || !self.fits_typed_against(expr, ty, ty))
+        {
             let actual = self.target_expr(expr, &target)?;
             return Ok(types::capture_conversion(self.classes, actual, expr));
         }
@@ -2647,6 +2649,17 @@ impl<'a, 'p> Context<'a, 'p> {
             return result;
         }
         self.target_expr_uncached(expr, ty, FunctionalUse::Assignment)
+    }
+
+    /// Whether `expr` fits `ty` when typed against `target`. Bypasses the cached probes, which do
+    /// not keep why a call does not fit its target.
+    fn fits_typed_against(&self, expr: &Expr, target: &Type, ty: &Type) -> bool {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.target_expr_uncached(expr, target, FunctionalUse::Assignment).is_ok_and(|actual| {
+            let actual = types::capture_value(self.classes, actual, expr);
+            probe.convert_assignment(&actual, ty, expr).is_ok()
+        })
     }
 
     fn probe_key(&self, site: usize, ty: &Type) -> (usize, u64) {

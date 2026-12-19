@@ -1750,6 +1750,24 @@ fn nested_callback_call_is_still_checked_against_its_own_bounds() {
 }
 
 #[test]
+fn nested_callback_call_keeps_the_captures_it_already_fits() {
+    let diagnostics = compare_diagnostics("own-capture-kept", &[("Test.java", "import java.util.*;
+import java.util.function.*;
+class Test {
+    static <A> List<A> wide(IntFunction<? extends List<A>> f) { return null; }
+    static <A> A lower(IntFunction<Collection<? super A>> f) { return null; }
+    static <A, B> List<? extends B> stage(Supplier<A> a, Function<? super A, ? extends B> f) { return null; }
+    static <A, B> B apply(Supplier<A> a, Function<A, B> f) { return null; }
+    static <A> Supplier<List<A>> copy(List<A> a) { return null; }
+    static void test(List<String> ls) {
+        wide(k -> stage(() -> lower(l -> apply(copy(ls), m -> m)), z -> z));
+    }
+}
+")], &["-Xlint:unchecked"]);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
 fn raw_callback_result_leaves_the_later_callbacks_without_a_target() {
     let source = nested_callback_source(r#"
         before(k -> ready(l -> raw, m -> ""), 1);
