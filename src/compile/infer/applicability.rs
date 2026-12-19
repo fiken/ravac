@@ -8185,6 +8185,142 @@ fn joint_target(
     }
 }
 
+/// Instantiations of the type parameters of one nested invocation, by name.
+#[derive(Default)]
+pub(in crate::compile) struct MergedVariables {
+    values: Vec<(String, Type)>,
+    /// The instantiations in the targets of lambdas and method references. javac determines
+    /// these targets as soon as the first variable gives a value, and the last one prevails.
+    callbacks: Vec<(String, Type)>,
+    /// Before JDK 25 the parameters still mention the variables that the invocation dropped. These
+    /// are their erasures.
+    dropped: Vec<(String, Type)>,
+}
+
+impl MergedVariables {
+    /// `ty`, an instantiation of the formal `declared`, as far as it decides the cast of `arg`.
+    pub(in crate::compile) fn cast(&self, declared: &Type, ty: &Type, arg: &Expr) -> Type {
+        if matches!(declared, Type::Variable(..) | Type::Array(..)) && !functional_branch(arg) && !poly(arg) {
+            let ty = apply_merged(declared, ty, &self.values);
+            return apply_merged(declared, &ty, &self.dropped);
+        }
+        self.apply(declared, ty, Some(arg))
+    }
+
+    /// `ty`, an instantiation of the formal `declared` of `arg`, or of the result without one.
+    pub(in crate::compile) fn apply(&self, declared: &Type, ty: &Type, arg: Option<&Expr>) -> Type {
+        let callback = arg.is_some_and(|arg| functional_branch(arg) || poly(arg));
+        apply_merged(declared, ty, if callback { &self.callbacks } else { &self.values })
+    }
+}
+
+/// javac propagates a nested invocation without the variables that another one stands for
+/// (`InferenceContext.min`) and gives these the instantiation of that variable, also when their
+/// own bounds allow a narrower one. Returns those that differ for each nested invocation, by its
+/// arguments.
+pub(in crate::compile) fn merged_instantiations(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<Vec<(usize, MergedVariables)>> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.proper_first = true;
+    solver.merges = Some(Box::default());
+    solver.keep_object = true;
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let (mut solver, params, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    if solver.unchecked {
+        return None;
+    }
+    solver.incorporate_declared(0..own)?;
+    if let Some(target) = target.filter(|t| **t != Type::Void && result != Type::Void) {
+        solver.prepare_callback_result(ctx, &result, 0);
+        solver.return_compatible(&result, target).ok()?;
+    }
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&params) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    if !solver.reduce_nodes(ctx, nodes, &BranchScopes::default())?.is_empty() {
+        return None;
+    }
+    let merges = solver.merges.take()?;
+    if merges.kept.is_empty() && merges.own.is_empty() {
+        return Some(merges.sites.into_iter().map(|(site, _)| (site, MergedVariables::default())).collect());
+    }
+    let mut joined = solver.clone();
+    let values = solver.solve()?;
+    let settled = |t: &Type| !matches!(t, Type::Capture(_)) && !t.contains_variable(&|v| {
+        matches!(v, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+    });
+    let instantiations = |first: bool| {
+        let mut stands_for: Vec<_> = (0..values.len()).collect();
+        for &(dropped, kept) in &merges.kept {
+            if !first || stands_for[dropped] == dropped {
+                stands_for[dropped] = kept;
+            }
+        }
+        (0..values.len()).map(|i| {
+            let mut kept = i;
+            while stands_for[kept] != kept {
+                kept = stands_for[kept];
+            }
+            &values[kept]
+        }).collect::<Vec<_>>()
+    };
+    let (mut first, mut last) = (instantiations(true), instantiations(false));
+    // The other variables see these instantiations through their bounds.
+    let changed = |i: &usize| last[*i] != &values[*i];
+    for i in (0..values.len()).filter(changed) {
+        joined.add_eq(i, last[i].clone()).ok()?;
+    }
+    let joined = if (0..values.len()).any(|i| changed(&i)) { joined.solve()? } else { vec![] };
+    let dropped: HashSet<_> = merges.kept.iter().map(|&(dropped, _)| dropped).collect();
+    for (i, value) in joined.iter().enumerate().filter(|(i, _)| !dropped.contains(i)) {
+        first[i] = value;
+        last[i] = value;
+    }
+    Some(merges.sites.into_iter().map(|(site, vars)| {
+        let differs = |i: &usize| (*first[*i] != values[*i] || *last[*i] != values[*i])
+            && settled(first[*i]) && settled(last[*i]);
+        let named = |types: &[&Type]| -> Vec<_> {
+            vars.clone().filter(differs)
+                .map(|i| (solver.vars[i].name.clone(), types[i].clone()))
+                .collect()
+        };
+        let dropped = merges.own.iter().filter(|i| ctx.classes.compiler_level < 25 && vars.contains(i))
+            .map(|&i| (solver.vars[i].name.clone(), solver.declared_erasure(i)))
+            .collect();
+        (site, MergedVariables { values: named(&last), callbacks: named(&first), dropped })
+    }).collect())
+}
+
+fn apply_merged(declared: &Type, ty: &Type, merged: &[(String, Type)]) -> Type {
+    let apply = |a: &Type, b: &Type| Box::new(apply_merged(a, b, merged));
+    match (declared, ty) {
+        (Type::Variable(name, _), _) => merged.iter()
+            .find(|(n, _)| n == name.as_ref())
+            .map_or_else(|| ty.clone(), |(_, t)| t.clone()),
+        (Type::Array(a, n), Type::Array(b, m)) if n == m => Type::Array(apply(a, b), m.clone()),
+        (Type::Extends(a), Type::Extends(b)) => Type::Extends(apply(a, b)),
+        (Type::Super(a), Type::Super(b)) => Type::Super(apply(a, b)),
+        (Type::Parameterized(a, declared), Type::Parameterized(b, args))
+            if a == b && declared.len() == args.len() =>
+        {
+            let args = declared.iter().zip(args).map(|(a, b)| apply_merged(a, b, merged));
+            Type::Parameterized(b.clone(), args.collect())
+        }
+        _ => ty.clone(),
+    }
+}
+
 /// The formal of `args[index]` after a failed inference: the bounds reached by applicability
 /// inference, with a variable lacking proper equality or lower bounds left unknown.
 pub(in crate::compile) fn recovery_argument_target(

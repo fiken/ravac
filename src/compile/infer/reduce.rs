@@ -356,6 +356,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn contained_in(&mut self, s: &Type, t: &Type) -> Outcome {
+        if let Some(merges) = &mut self.merges {
+            let link = match (s, t) {
+                (Type::Extends(a) | Type::Super(a), Type::Extends(b) | Type::Super(b)) => ivar(a).zip(ivar(b)),
+                (a, Type::Extends(b) | Type::Super(b)) => ivar(a).zip(ivar(b)),
+                _ => None,
+            };
+            if let Some((a, b)) = link {
+                merges.contained.push(if matches!(t, Type::Super(_)) { (b, a) } else { (a, b) });
+            }
+        }
         match t {
             Type::Wildcard => Ok(()),
             Type::Extends(tb) if matches!(**tb, Type::Super(_)) => Ok(()),
@@ -1715,7 +1725,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // distinct bounds even when their signatures are identical.
         if let [inner @ Expr::Call(_, _, nested, None, _)] = args.as_slice()
             && matches!(nested.as_slice(), [Expr::Call(..)])
-            && self.trace.is_none() && self.origins.is_none()
+            && self.trace.is_none() && self.origins.is_none() && self.merges.is_none()
             && methods.len() == 1 && !method.raw_receiver && method.flags & VARARGS == 0
             && method.generic() && matches!(method.params.as_slice(), [p] if p == &method.result)
         {
@@ -1738,6 +1748,9 @@ impl<'e> Solver<'_, '_, 'e> {
         if !accepts(&result) {
             return None;
         }
+        if let (Some(merges), Expr::Call(.., Some(site))) = (&mut self.merges, call) {
+            merges.sites.push((site.arguments, first..end));
+        }
         let deferred = self.deferred.len();
         let captured = self.captured_calls.as_ref().map_or(0, Vec::len);
         self.lift_method_arguments(
@@ -1748,6 +1761,7 @@ impl<'e> Solver<'_, '_, 'e> {
             method.flags & VARARGS != 0,
             |_, _, _| {},
         )?;
+        self.reduce_ready(ctx, deferred);
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
@@ -1764,18 +1778,7 @@ impl<'e> Solver<'_, '_, 'e> {
         } else {
             Box::default()
         };
-        let mut roots = vec![];
-        let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
-        root(&result);
-        if !self.overload_phase {
-            for node in &self.deferred[deferred..] {
-                root(&node.formal);
-            }
-        }
-        for call in self.captured_calls.iter().flatten().skip(captured) {
-            root(&call.target);
-            root(&call.actual);
-        }
+        let mut roots = self.invocation_roots(&result, first, deferred, captured);
         // When a supplier returns a call with a deferred callback, javac
         // includes the returned call's result in the bounds it reports.
         // Keep that variable as a root when minimizing the diagnostic.
@@ -1786,9 +1789,50 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             roots.extend(self.vars[r].lower.iter().filter_map(ivar));
         }
-        roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
         self.minimize(first, roots);
         Some((result, std::ptr::from_ref(method.method) as usize, thrown))
+    }
+
+    /// Reduces the callbacks from `first` on whose inputs are known before `minimize` finds which
+    /// variables stand for others. Only their results can make these differ.
+    pub(super) fn reduce_ready(&mut self, ctx: &Context<'_, '_>, first: usize) {
+        if self.merges.is_none() {
+            return;
+        }
+        for node in self.deferred.split_off(first) {
+            let ready = ctx.functional_signature(&node.formal)
+                .is_ok_and(|(_, inputs, _)| inputs.iter().all(proper));
+            let mut attempt = self.clone();
+            if ready && node.scopes
+                .with_scope(ctx, node.expr, |ctx| attempt.functional(ctx, node.expr, &node.formal))
+                .is_some()
+            {
+                *self = attempt;
+            } else {
+                self.deferred.push(node);
+            }
+        }
+    }
+
+    /// javac's `Infer.roots`: the variables that the result, the callbacks and the thrown types of a
+    /// nested invocation mention, whose variables start at `first`.
+    pub(super) fn invocation_roots(
+        &self, result: &Type, first: usize, deferred: usize, captured: usize,
+    ) -> Vec<usize> {
+        let mut roots = vec![];
+        let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
+        root(result);
+        if !self.overload_phase {
+            for node in &self.deferred[deferred..] {
+                root(&node.formal);
+            }
+        }
+        for call in self.captured_calls.iter().flatten().skip(captured) {
+            root(&call.target);
+            root(&call.actual);
+        }
+        roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
+        roots
     }
 
     fn independent_bounds(&self, i: usize) -> bool {
@@ -1806,7 +1850,7 @@ impl<'e> Solver<'_, '_, 'e> {
     /// invocation adds, the enclosing invocation sees only those its roots reach, and a
     /// variable whose bounds equal another's but for each other stands for it. Bounds on
     /// the others are dropped, so nested chains do not grow the enclosing bound set.
-    fn minimize(&mut self, first: usize, mut pending: Vec<usize>) {
+    pub(super) fn minimize(&mut self, first: usize, mut pending: Vec<usize>) {
         let all = first..self.vars.len();
         if all.len() < 2 || self.vars.iter_from(first).any(|v| v.capture.is_some()) {
             return;
@@ -1815,6 +1859,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // Mark variables when queued. Their bounds do not change during
         // this search, so another path never needs to enqueue them again.
         pending.retain(|&a| all.contains(&a) && !std::mem::replace(&mut reached[a], true));
+        let roots = if self.merges.is_some() { pending.clone() } else { vec![] };
         let mut next = 0;
         while let Some(&a) = pending.get(next) {
             if pending.len() == all.len() {
@@ -1847,6 +1892,19 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
         }
+        if self.merges.is_some() {
+            let mut kept = vec![];
+            let mut visited = vec![false; self.vars.len()];
+            for &root in &roots {
+                self.stands_for(root, first, &mut visited, &mut kept);
+            }
+            kept.retain(|&(b, _)| !reached[b]);
+            let merges = self.merges.as_mut().unwrap();
+            if let Some((_, site)) = merges.sites.iter().find(|(_, site)| site.start == first) {
+                merges.own.extend(site.clone().filter(|&i| !reached[i]));
+            }
+            merges.kept.append(&mut kept);
+        }
         let redundant = |t: &Type| ivar(t).is_some_and(|b| all.contains(&b) && !reached[b]);
         for a in all.clone().filter(|&a| reached[a]) {
             let var = &mut self.vars[a];
@@ -1861,6 +1919,50 @@ impl<'e> Solver<'_, '_, 'e> {
         }
     }
 
+    /// Whether `a <: b` follows from a bound that one type parameter of an invocation declares
+    /// on another, or from the containment of a type argument. javac then copies lower bounds.
+    fn copies_bounds(&self, merges: &Merges, a: usize, b: usize) -> bool {
+        let below = |x: usize, y: usize| x == y || self.vars[x].upper.iter().any(|t| ivar(t) == Some(y));
+        merges.contained.iter().any(|&(x, y)| below(a, x) && below(y, b))
+            || merges.sites.iter().any(|(_, site)| site.clone().any(|x| {
+                below(a, x) && self.vars[x].upper.iter().take(self.vars[x].declared_upper_count)
+                    .filter_map(ivar)
+                    .any(|y| site.contains(&y) && below(y, b))
+            }))
+    }
+
+    /// Adds the variables equivalent to each variable that `a` reaches, in the order of javac's
+    /// `ReachabilityVisitor`: the last variable that stands for another one instantiates it.
+    fn stands_for(&self, a: usize, first: usize, visited: &mut [bool], kept: &mut Vec<(usize, usize)>) {
+        if std::mem::replace(&mut visited[a], true) {
+            return;
+        }
+        let position = kept.len();
+        let mut own = vec![];
+        for kind in [Bound::Lower, Bound::Eq, Bound::Upper] {
+            let bounds: Vec<_> = self.vars[a].bounds(kind).iter().collect();
+            for bound in bounds.into_iter().rev() {
+                match ivar(bound) {
+                    Some(b) if b >= first && self.equivalent(a, b, kind) => own.push((b, a)),
+                    _ => visit(bound, &mut |b| {
+                        if b >= first {
+                            self.stands_for(b, first, visited, kept);
+                        }
+                    }),
+                }
+            }
+        }
+        kept.splice(position..position, own);
+    }
+
+    pub(super) fn declared_erasure(&self, i: usize) -> Type {
+        let var = &self.vars[i];
+        match var.upper.iter().take(var.declared_upper_count).next() {
+            Some(bound) => ivar(bound).map_or_else(|| bound.erased(), |j| self.declared_erasure(j)),
+            None => object(),
+        }
+    }
+
     /// javac `ReachabilityVisitor.isEquiv`: `b`, a `kind` bound of `a`, has the bounds of
     /// `a` but for their bounds on each other.
     fn equivalent(&self, a: usize, b: usize, kind: Bound) -> bool {
@@ -1872,6 +1974,18 @@ impl<'e> Solver<'_, '_, 'e> {
         // javac compares the bounds by identity, and a declared bound read from a class file is
         // not the instance a source file refers to.
         if self.vars[a].binary != self.vars[b].binary {
+            return false;
+        }
+        // Nor is a copied lower bound with inference variables.
+        let copied = || self.vars[a].lower.iter().any(|t| ivar(t).is_none() && !proper(t));
+        if let Some(merges) = &self.merges
+            && copied()
+            && match kind {
+                Bound::Lower => self.copies_bounds(merges, b, a),
+                Bound::Upper => self.copies_bounds(merges, a, b),
+                Bound::Eq => false,
+            }
+        {
             return false;
         }
         [Bound::Eq, Bound::Upper, Bound::Lower]

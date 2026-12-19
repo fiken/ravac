@@ -8,6 +8,7 @@ struct LiftStart {
     trace: usize,
     incomplete: usize,
     steps: usize,
+    merges: (usize, usize, usize, usize),
     failure: Option<(usize, Bound, Bound)>,
     node_failure: bool,
     lifted_from: Option<usize>,
@@ -27,6 +28,7 @@ pub(in crate::compile) struct LiftRecord {
     unchecked_bounds: bool,
     had_deferred: bool,
     late_erasure: u32,
+    merges: Merges,
     failure: Option<(usize, Bound, Bound)>,
     lifted_from: Option<usize>,
 }
@@ -196,6 +198,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.uninferred_nodes,
                     self.overload_phase,
                     self.check_array_rank,
+                    self.merges.is_some(),
                 ],
                 self.fresh_prefix.as_deref(),
             ),
@@ -223,6 +226,9 @@ impl<'e> Solver<'_, '_, 'e> {
             trace: self.trace.as_ref().map_or(0, |t| t.methods.len()),
             incomplete: self.incomplete_bounds.as_ref().map_or(0, |b| b.len()),
             steps: self.steps,
+            merges: self.merges.as_ref().map_or((0, 0, 0, 0), |m| {
+                (m.sites.len(), m.kept.len(), m.own.len(), m.contained.len())
+            }),
             failure: self.failure,
             node_failure: self.node_failure.is_some(),
             lifted_from: self.lifted_from,
@@ -344,6 +350,12 @@ impl<'e> Solver<'_, '_, 'e> {
             unchecked_bounds: self.unchecked_bounds,
             had_deferred: self.had_deferred,
             late_erasure: self.late_erasure,
+            merges: self.merges.as_ref().map_or_else(Merges::default, |m| Merges {
+                sites: m.sites[start.merges.0..].to_vec(),
+                kept: m.kept[start.merges.1..].to_vec(),
+                own: m.own[start.merges.2..].to_vec(),
+                contained: m.contained[start.merges.3..].to_vec(),
+            }),
             failure: if start.failure.is_none() {
                 self.failure
             } else {
@@ -422,6 +434,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 target: map(&c.target),
                 actual: map(&c.actual),
             }));
+        }
+        if let Some(merges) = &mut self.merges {
+            merges.sites.extend(record.merges.sites.iter().map(|(site, vars)| (*site, shift(vars.start)..shift(vars.end))));
+            merges.kept.extend(record.merges.kept.iter().map(|&(b, a)| (shift(b), shift(a))));
+            merges.own.extend(record.merges.own.iter().map(|&i| shift(i)));
+            merges.contained.extend(record.merges.contained.iter().map(|&(a, b)| (shift(a), shift(b))));
         }
         self.steps += record.steps;
         self.unchecked |= record.unchecked;

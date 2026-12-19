@@ -283,6 +283,27 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         self.functional_value(ctx, arg, f, false)?;
         self.functional_throws(ctx, arg, f);
+        if self.merges.is_some() && !implicit_lambda(arg) && matches!(arg, Expr::Lambda(_)) {
+            self.bound_by_interface(f)?;
+        }
+        Some(())
+    }
+
+    /// For an explicitly typed lambda and `Supplier<? extends X>`, javac infers the interface anew
+    /// (`instantiateFunctionalInterface`), which bounds X by the Object of the interface. This
+    /// keeps `minimize` from letting a variable with other bounds stand for X.
+    fn bound_by_interface(&mut self, f: &Type) -> Option<()> {
+        let Type::Parameterized(name, args) = f else { return Some(()) };
+        let binary = self.classes.get(name).ok()?.source.is_none();
+        for arg in args {
+            if let Type::Extends(bound) = arg
+                && let Some(i) = ivar(bound)
+                && !self.vars[i].upper.iter().take(self.vars[i].declared_upper_count).any(is_object)
+            {
+                self.vars[i].binary = binary;
+                self.add_upper(i, object()).ok()?;
+            }
+        }
         Some(())
     }
 

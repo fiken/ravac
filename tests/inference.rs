@@ -16821,3 +16821,60 @@ class Main {
 }"#;
     assert_eq!(compare_program("null-callback-target", source), b"null\n");
 }
+
+#[test]
+fn nested_variables_take_the_instantiation_of_the_one_that_stands_for_them() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class K<A, B> { <X extends A> K(X x, B b) { } K(List<A> a, B b) { } }
+    static class Box<A> { }
+    static <A, X extends A> Box<A> one(X x) { return new Box<>(); }
+    static <A, X extends A> Box<A> get(Supplier<X> x) { return new Box<>(); }
+    static <A, X extends A> Box<A> wild(Supplier<? extends X> x) { return new Box<>(); }
+    static <A, X extends A> Box<A> apply(Function<String, X> f, X x) { return new Box<>(); }
+    @SafeVarargs static <A, X extends A> Box<A> all(X... xs) {
+        System.out.println(xs.getClass().getSimpleName());
+        return new Box<>();
+    }
+    static <T> Box<T> box(T t) { return new Box<>(); }
+    static <A> Box<A> wrap(Box<? extends A> b) { return new Box<>(); }
+    static <A> Box<A> supply(Supplier<? extends A> s) { return new Box<>(); }
+    static <A, X extends A> Box<X> both(Box<A> a, X x) { return new Box<>(); }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        K<? super String, Integer> constructor = run(() -> run(() -> new K<>(id(1), 1)));
+        K<? super String, Integer> shallow = run(() -> new K<>(id(1), 1));
+        Box<Number> twice = id(id(one(id(1))));
+        Box<Number> once = id(one(id(1)));
+        Box<Number> chain = id(box(id(id(1))));
+        Box<Collection<String>> diamond = id(box(id(id(new ArrayList<>()))));
+        Box<Number> callback = id(get(() -> id(1)));
+        Box<Number> wildcard = id(wild(() -> id(1)));
+        Box<Number> mixed = id(apply(s -> s.length(), id(2)));
+        Box<Number> reference = id(apply(String::length, 2));
+        Box<Number> array = id(id(all(1, 2)));
+        Box<Number> fixed = all(1, 2);
+        Box<Object> copied = id(wrap(supply(() -> List.of(1))));
+        Box<Object> dependent = both(wrap(run(() -> box(List.of("a")))), new Object());
+    }
+}"#;
+    compare_class_files("merged-inference-variables", &[("demo/Main.java", source)], &["demo.Main"]);
+    let diagnostics = compare_diagnostics(
+        "merged-inference-variables-errors",
+        &[("T.java", r#"class T {
+    static class Box<A> { }
+    static <A, X extends A> Box<A> one(X x) { return null; }
+    static <T> T id(T t) { return t; }
+    void m() {
+        Box<String> a = id(id(one(id(1))));
+        Box<Number> b = id(id(one(id("a"))));
+        Box<Integer> c = id(id(one(id(1.0))));
+    }
+}"#)],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 3, "{diagnostics}");
+}

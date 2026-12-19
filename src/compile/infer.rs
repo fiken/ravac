@@ -201,6 +201,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     remapped_end: usize,
     /// The nested calls lifted into this bound set, with the methods they invoke.
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
+    /// The variables that `minimize` drops, when their instantiations are needed.
+    merges: Option<Box<Merges>>,
     /// Reducing a type argument containment, where javac allows no unchecked conversion.
     containment: bool,
     /// Types of typed arguments that stand for an inference variable of a nested call.
@@ -216,6 +218,18 @@ struct LiftedCall {
     thrown: Box<[Type]>,
     method: usize,
     next: Option<std::rc::Rc<LiftedCall>>,
+}
+
+#[derive(Clone, Default)]
+struct Merges {
+    /// The argument list of each lifted invocation, with its variables.
+    sites: Vec<(usize, std::ops::Range<usize>)>,
+    /// Dropped variables with the variable that stands for each.
+    kept: Vec<(usize, usize)>,
+    /// Those that the invocation declaring them dropped.
+    own: Vec<usize>,
+    /// Variables below others by the containment of type arguments.
+    contained: Vec<(usize, usize)>,
 }
 
 type Outcome = std::result::Result<(), ()>;
@@ -268,6 +282,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             nested_results: vec![],
             position: None,
             lifted_calls: None,
+            merges: None,
             containment: false,
             origins: None,
         }

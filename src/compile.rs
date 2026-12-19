@@ -4896,7 +4896,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        result.map(Some)
+        let mut result = result?;
+        if let Some(method) = result.selected.and_then(|i| candidates.get(i)) {
+            self.merge_variables(receiver_type, std::slice::from_ref(method), args, target, offset);
+            if let Some(merged) = self.merged(matches!(receiver_type, calls::ReceiverType::Diamond(_)), offset) {
+                for (index, (ty, arg)) in result.params.iter_mut().zip(args).enumerate() {
+                    if let Some(formal) = method.generic_formal(index) {
+                        *ty = merged.apply(&formal, ty, Some(arg));
+                    }
+                }
+            }
+        }
+        Ok(Some(result))
     }
 
     fn branch_parameter_types(

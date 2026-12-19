@@ -1210,11 +1210,19 @@ impl<'e> Solver<'_, '_, 'e> {
         for variable in self.vars.iter_mut_from(first) {
             variable.diamond_parameter = true;
         }
+        if let Some(merges) = &mut self.merges {
+            merges.sites.push((allocation.inputs.offset, first..self.vars.len()));
+        }
         if selected.is_some_and(|c| c.varargs) {
             calls::expand_varargs(&mut params, args.len())?;
             params.truncate(args.len());
         }
+        let deferred = self.deferred.len();
+        let captured = self.captured_calls.as_ref().map_or(0, Vec::len);
         self.lift_arguments(ctx, args, &params)?;
+        self.reduce_ready(ctx, deferred);
+        let roots = self.invocation_roots(&class_type, first, deferred, captured);
+        self.minimize(first, roots);
         Some(qualify_diamond(enclosing, class_type))
     }
 }

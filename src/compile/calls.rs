@@ -1083,6 +1083,26 @@ impl<'a> Candidate<'a> {
         })
     }
 
+    /// Gives the type parameters in `merged` their instantiations in the parameters and the result.
+    fn apply_merged(&mut self, merged: &infer::MergedVariables, args: &[Expr]) {
+        let method = self.method;
+        let Some(signature) = method.binary_signature.as_deref().filter(|s| s.starts_with('<')) else { return };
+        let Some((_, params)) = crate::signature::warning_parameters(signature) else { return };
+        let Some(hidden) = self.params.len().checked_sub(params.len()) else { return };
+        for (i, (ty, formal)) in self.params[hidden..].iter_mut().zip(&params).enumerate() {
+            *ty = match args.get(i) {
+                // A saved argument has been cast already.
+                Some(arg) if !matches!(arg, Expr::Name(name, _) if name.starts_with('<')) => merged.cast(formal, ty, arg),
+                arg => merged.apply(formal, ty, arg),
+            };
+        }
+        if let Some((_, mut result)) = signature.split_once(')')
+            && let Some(result) = crate::signature::read_placeholders(&mut result)
+        {
+            self.result = merged.apply(&result, &self.result, None);
+        }
+    }
+
     // Match variables in the assignment type's own argument order.
     // Sub<A, B> may implement an interface such as Pair<B, A>.
     fn result_at_target(&self, classes: &Classes<'_>, outer: &Type) -> Option<Type> {
@@ -3227,6 +3247,7 @@ impl<'a> Context<'a, '_> {
         let mut evidence = HashMap::default();
         let mut poly_inputs = None;
         let mut propagated = false;
+        self.merge_variables(receiver, methods, args, invocation_target, offset);
         for (index, arg) in args.iter().enumerate() {
             let _tracing = if self.trace_resolution && !self.probing_types {
                 self.classes
@@ -3278,7 +3299,7 @@ impl<'a> Context<'a, '_> {
             ) {
                 // javac checks a stuck callback of a propagated call after that call.
                 let diamond = matches!(receiver, ReceiverType::Diamond(_));
-                let site = if diamond { offset } else { self.call_parens.last().copied().flatten() };
+                let site = self.invocation_site(diamond, offset);
                 let checked_late = matches!(methods, [method] if self.propagated(site)
                     && infer::stuck_callback(self, method, receiver_type, diamond, args.len(), index, arg));
                 let unchecked = self.unchecked_argument;
@@ -3625,6 +3646,43 @@ impl<'a> Context<'a, '_> {
         });
     }
 
+    fn invocation_site(&self, diamond: bool, offset: Option<usize>) -> Option<usize> {
+        if diamond { offset } else { self.call_parens.last().copied().flatten() }
+    }
+
+    /// Finds the merged variables of the calls nested in an invocation that no other one infers.
+    pub(super) fn merge_variables(
+        &self,
+        receiver: ReceiverType,
+        methods: &[Candidate<'_>],
+        args: &[Expr],
+        target: Option<&Type>,
+        offset: Option<usize>,
+    ) {
+        let diamond = matches!(receiver, ReceiverType::Diamond(_));
+        if !self.pool.emitting || self.probing_types || self.merged(diamond, offset).is_some() {
+            return;
+        }
+        let [method] = methods else { return };
+        if method.raw_receiver || !diamond && (method.fixed_parameters || !method.generic())
+            || !args.iter().any(|arg| infer::poly(arg) || arg.uses_diamond() || infer::has_implicit_call_result(arg))
+        {
+            return;
+        }
+        if let Some(found) = infer::merged_instantiations(self, method, receiver.ty(), args, target) {
+            let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
+            probes.merged.extend(found.into_iter().map(|(site, merged)| (site, std::rc::Rc::new(merged))));
+        }
+    }
+
+    pub(super) fn merged(&self, diamond: bool, offset: Option<usize>) -> Option<std::rc::Rc<infer::MergedVariables>> {
+        if !self.pool.emitting || self.probing_types {
+            return None;
+        }
+        let site = self.invocation_site(diamond, offset)?;
+        self.probes.get()?.borrow().merged.get(&site).cloned()
+    }
+
     pub(super) fn propagated(&self, site: Option<usize>) -> bool {
         site.is_some_and(|site| {
             self.probes.get().is_some_and(|probes| probes.borrow().propagated.contains(&site))
@@ -3777,6 +3835,11 @@ impl<'a> Context<'a, '_> {
             {
                 method.params[param_index] = target;
             }
+        }
+        if let [method] = methods
+            && let Some(merged) = self.merged(method.name == "<init>", offset)
+        {
+            method.apply_merged(&merged, args);
         }
         let mut targets = Vec::new();
         for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
@@ -4558,6 +4621,14 @@ impl<'a> Context<'a, '_> {
         };
         let allocated = allocation.is_some();
         let expected = allocation.or(expected);
+        let merged = self.merged(matches!(receiver, ReceiverType::Diamond(_)), offset);
+        let expected = match (&*methods, merged) {
+            ([method], Some(merged)) => method.generic_formal(index)
+                .map(|formal| merged.cast(&formal, expected.as_ref().unwrap_or(&Type::Void), arg))
+                .filter(|t| *t != Type::Void)
+                .or(expected),
+            _ => expected,
+        };
         let captured_target = selected.and_then(|selected| {
             let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
             captured_targets.get_mut(index)?.take()
@@ -6014,6 +6085,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<infer::CallbackFailure>> {
         let check_callback = methods.len() == 1 && self.pool.emitting && !self.probing_types;
         let mut callback_failure = None;
+        let merged = match &*methods {
+            [method] => self.merged(method.name == "<init>", offset),
+            _ => None,
+        };
         for method in methods.iter_mut() {
             if method.name == "<init>"
                 && generics::needs_diamond(owner, receiver_type)
@@ -6235,6 +6310,11 @@ impl<'a> Context<'a, '_> {
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
+            }
+            if let Some(merged) = &merged
+                && !method.unchecked_inference
+            {
+                method.apply_merged(merged, args);
             }
             if failure.is_some() && !upper_glb {
                 // An error the old reduction also found is reported through its paths.
