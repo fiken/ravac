@@ -9197,7 +9197,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let mut returns = vec![];
             specificity::return_expressions(one, &mut returns);
             let depth = self.code.stack_depth();
-            match self.statements(one) {
+            match self.recovering_targets(|s| s.statements(one)) {
                 Ok(flows) => falls_through = flows,
                 Err(_) if returns.is_empty() => {
                     // A failed argument can leave a receiver or earlier

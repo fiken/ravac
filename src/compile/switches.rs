@@ -2893,17 +2893,18 @@ impl Context<'_, '_> {
             (Some(self.prepare_enum_map(switch)?), None)
         };
         let scoped = self.scoped_locals.len();
-        let yields = self.yields.len();
-        let breaks = self.breaks.len();
         let stashed = self.code.uninitialized_stash();
-        let result = self.switch_body_with_map(switch, context, map);
+        let thrown = held.as_ref().map(|_| self.thrown.clone());
+        let result =
+            self.recovering_targets(|s| s.switch_body_with_map(switch, context, map));
         self.code.mark_uninitialized_stash(stashed);
         if result.is_err() {
             // Overload resolution may retry the argument in a fresh code buffer.
-            // Discard local ranges and jump targets belonging to the failed attempt.
+            // Discard local ranges and exceptions belonging to the failed attempt.
             self.scoped_locals.truncate(scoped);
-            self.yields.truncate(yields);
-            self.breaks.truncate(breaks);
+            if let Some(thrown) = thrown {
+                self.thrown = thrown;
+            }
             // Callers release the operands they hold before they look at the error.
             if let Some(held) = held {
                 self.code.restore_held(held);

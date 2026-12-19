@@ -427,6 +427,28 @@ public class Main {
 }
 
 #[test]
+fn failed_try_in_a_yielding_lambda_leaves_no_finalizer() {
+    let switch = "switch (n) { case 0 -> { try { yield VALUE; } finally { f++; } } default -> o; }";
+    for value in ["missing", "n", "o"] {
+        let source = format!(
+            "import java.util.function.*;
+            class Main {{
+                static class Out<T> {{ class P {{}} }}
+                static int f;
+                static <T> T run(Function<String, T> f) {{ return null; }}
+                static Object test(boolean t, int n, Out<String>.P o) {{
+                    return run(x -> {{ Out<?>.P q = t ? {} : o; return q; }});
+                }}
+            }}",
+            switch.replace("VALUE", value)
+        );
+        let name = format!("switch-failed-try-{value}");
+        let errors = compare_diagnostics(&name, &[("Main.java", &source)], &[]);
+        assert_eq!(errors.is_empty(), value == "o", "{errors}");
+    }
+}
+
+#[test]
 fn switch_expressions_with_try_stash_before_the_enum_map() {
     compare_program(
         "switch-try-enum-map",

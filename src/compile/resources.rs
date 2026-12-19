@@ -135,15 +135,40 @@ impl Context<'_, '_> {
             .is_some_and(|c| c.resource_use.is_some()))
     }
 
-    fn push_cleanup(&mut self, finalizer: Finalizer, resource_name: Option<String>) -> usize {
-        let scope = CopyScope {
+    fn copy_scope(&self) -> CopyScope {
+        CopyScope {
             locals: self.locals.len(),
             catches: self.catches.len(),
             loops: self.loops.len(),
             breaks: self.breaks.len(),
             labels: self.labels.len(),
             yields: self.yields.len(),
-        };
+        }
+    }
+
+    /// Runs `f`, and leaves the jump targets and finalizers it has open if it fails.
+    pub(super) fn recovering_targets<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let scope = self.copy_scope();
+        let resources = self.resources.len();
+        let protected = self.protected_writes.len();
+        let result = f(self);
+        if result.is_err() {
+            self.catches.truncate(scope.catches);
+            self.loops.truncate(scope.loops);
+            self.breaks.truncate(scope.breaks);
+            self.labels.truncate(scope.labels);
+            self.yields.truncate(scope.yields);
+            self.resources.truncate(resources);
+            self.protected_writes.truncate(protected);
+        }
+        result
+    }
+
+    fn push_cleanup(&mut self, finalizer: Finalizer, resource_name: Option<String>) -> usize {
+        let scope = self.copy_scope();
         self.resources.push(Cleanup {
             resource_name,
             finalizer,
