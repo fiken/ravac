@@ -127,6 +127,14 @@ pub(crate) fn has_wildcard(args: &[Type]) -> bool {
         .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
 }
 
+/// Whether capture conversion changes `t`.
+fn converts(t: &Type) -> bool {
+    match t {
+        Type::Member(outer, inner) => converts(outer) || converts(inner),
+        t => has_wildcard(t.direct_arguments()),
+    }
+}
+
 pub(crate) fn capture_arguments(
     classes: &Classes<'_>,
     actual: &mut Type,
@@ -135,10 +143,9 @@ pub(crate) fn capture_arguments(
 ) {
     if let Type::Capture(c) = actual
         && match &c.upper {
-            Type::Parameterized(_, args) => has_wildcard(args),
             // javac checks an argument by its cvarUpperBound.
             Type::Capture(_) => true,
-            _ => false,
+            upper => converts(upper),
         }
     {
         capture_arguments(classes, CapturedType::own_upper(c), site, None);

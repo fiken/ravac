@@ -3155,6 +3155,23 @@ fn raw_inner_classes_convert_in_nested_calls() {
 }
 
 #[test]
+fn inner_class_bounds_of_captured_arguments_are_captured() {
+    common::compare_class_files(
+        "captured-inner-bound",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{NESTED_INNER}
+    static void m(List<? extends X<?>.P> l, List<? extends X<String>.P> s, X<String>.P p, boolean t) {{
+        Object a = list(l.get(0), l.get(0)), b = list(p, l.get(0)), c = list(s.get(0), s.get(0));
+        Object d = id(list(t ? p : l.get(0), p));
+        System.out.println(a + "" + b + c + d);
+    }}
+    public static void main(String[] args) {{
+        m(list(null, null), list(null, null), null, true);
+    }}"#)))],
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn generic_member_classes_of_local_classes_can_be_raw() {
     common::compare_class_files(
         "raw-local-member-class",

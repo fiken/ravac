@@ -10,7 +10,20 @@ pub(super) enum LiftSite {
     Argument,
     MethodApplicability,
     Result,
+    /// The result of a conditional or switch that is an argument.
+    ArgumentResult,
     ArgumentTarget,
+}
+
+impl LiftSite {
+    fn result(self) -> bool {
+        matches!(self, Self::Result | Self::ArgumentResult)
+    }
+
+    /// The site of the results of a conditional or switch here.
+    fn branch(self) -> Self {
+        if self == Self::Result { self } else { Self::ArgumentResult }
+    }
 }
 
 #[derive(Clone)]
@@ -739,8 +752,14 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     pub(super) fn result_operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        self.result_operand_at(ctx, arg, f, LiftSite::Result)
+    }
+
+    fn result_operand_at(
+        &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, site: LiftSite,
+    ) -> Option<()> {
         if poly(arg) { return self.operand(ctx, arg, f); }
-        self.lifted_input(ctx, arg, f, LiftSite::Result).map(drop)
+        self.lifted_input(ctx, arg, f, site).map(drop)
     }
 
     pub(super) fn lifted_input(
@@ -786,7 +805,7 @@ impl<'e> Solver<'_, '_, 'e> {
             // A result expression can be the first constraint on the
             // enclosing variable. A class-bounded factory cannot supply
             // the entire array, even before that variable is resolved.
-            let array_result = site == LiftSite::Result && ivar(f).is_some_and(|i| {
+            let array_result = site.result() && ivar(f).is_some_and(|i| {
                 let v = &self.vars[i];
                 v.upper.iter().all(|t| is_object(t)
                     || matches!(t, Type::Array(c, _) if proper(c))
@@ -899,8 +918,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
                 attempt = self.clone();
             }
-            if attempt.scoped_operand(ctx, yes, f, &scopes).is_some()
-                && attempt.scoped_operand(ctx, no, f, &scopes).is_some()
+            if attempt.scoped_result(ctx, yes, f, &scopes, site.branch()).is_some()
+                && attempt.scoped_result(ctx, no, f, &scopes, site.branch()).is_some()
             {
                 *self = attempt;
                 return Some(None);
@@ -908,7 +927,7 @@ impl<'e> Solver<'_, '_, 'e> {
             if self.applicability_only {
                 return None;
             }
-            if site == LiftSite::Result && self.jls {
+            if site.result() && self.jls {
                 // The standalone type only describes the failure.
                 let actual = ctx.evidence(arg)?;
                 let mut check = self.clone();
@@ -934,7 +953,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 let scopes = BranchScopes::collect(ctx, arg)?;
                 if results
                     .iter()
-                    .all(|r| attempt.scoped_operand(ctx, r, f, &scopes).is_some())
+                    .all(|r| attempt.scoped_result(ctx, r, f, &scopes, site.branch()).is_some())
                 {
                     *self = attempt;
                     return Some(None);
@@ -972,7 +991,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
         }
         let actual = ctx.evidence(arg)?;
-        // A lambda or branch result contributes its own type as a
+        // A lambda result contributes its own type as a
         // lower bound. Widening CAP to BaseStream<T, CAP> as for an
         // invocation argument loses CAP <: BaseStream<T, CAP>.
         if site == LiftSite::Result && matches!(actual, Type::Capture(_)) {
@@ -1060,7 +1079,18 @@ impl<'e> Solver<'_, '_, 'e> {
         formal: &Type,
         scopes: &BranchScopes,
     ) -> Option<()> {
-        self.scoped_reduction(ctx, expr, scopes, |s, p| s.result_operand(p, expr, formal))
+        self.scoped_result(ctx, expr, formal, scopes, LiftSite::Result)
+    }
+
+    fn scoped_result(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        expr: &'e Expr,
+        formal: &Type,
+        scopes: &BranchScopes,
+        site: LiftSite,
+    ) -> Option<()> {
+        self.scoped_reduction(ctx, expr, scopes, |s, p| s.result_operand_at(p, expr, formal, site))
     }
 
     pub(super) fn scoped_reduction(
