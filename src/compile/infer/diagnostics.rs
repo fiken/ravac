@@ -5253,6 +5253,12 @@ fn invocation_issue_for_target(
         return Ok(solver.return_compatible(&result, target).err()
             .and_then(|_| solver.failure_message()).map(InvocationIssue::Target));
     }
+    // javac erases an unchecked invocation before its target joins.
+    if args.iter().zip(&expanded_params).any(|(arg, param)| {
+        poly(arg) && !pertinent(ctx, arg, param) && solver.ready_unchecked_callback(ctx, arg, param)
+    }) {
+        return Ok(None);
+    }
     solver.failure = None;
     if solver.return_compatible(&result, target).is_err() {
         return Ok(solver.failure_message().map(InvocationIssue::Target));

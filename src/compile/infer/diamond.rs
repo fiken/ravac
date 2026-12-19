@@ -403,7 +403,7 @@ fn diamond_uncached(
             .iter()
             .zip(&sig.params)
             .any(|(arg, param)| poly(arg) && solver.ready_unchecked_callback(ctx, arg, param));
-        let target = target.filter(|_| !(unchecked_callback || anonymous && solver.unchecked));
+        let target = target.filter(|_| !(unchecked_callback || solver.unchecked));
         let contextual = |fresh: bool| {
             let target = target?;
             let mut attempt = solver.clone();

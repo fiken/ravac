@@ -1933,3 +1933,15 @@ fn erased_invocation_keeps_the_bounds_its_arguments_break() {
     "#);
     assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
 }
+
+#[test]
+fn erased_invocation_ignores_its_target() {
+    let source = branch_source(r#"
+        Box<String> a = apply(k -> raw, k -> null);
+        Box<String> c = apply(k -> b ? raw : li, k -> null);
+        open(new Box<>(b ? box : result(k -> "a"), 1)).hashCode();
+    "#);
+    compare_branch_code("erased-invocation-target", &source);
+    assert_rejected("typed-invocation-target", &branch_source("Box<String> a = apply(k -> li, k -> null);"),
+        "compiler.err.prob.found.req");
+}
