@@ -3656,6 +3656,9 @@ impl<'a> Context<'a, '_> {
             if !method.fixed_parameters
                 && (declared || guessed)
                 && let Some(target) = match context {
+                    _ if let Some(t) = infer::raw_prefix_target(
+                        self, method, receiver_type, &actual, args, invocation_target,
+                    ) => Some(t),
                     _ if index == 2 && let Some(t) = infer::dependent_factory_target(
                         self, method, receiver_type, args, invocation_target,
                     ) => Some(t),

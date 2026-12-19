@@ -1889,3 +1889,27 @@ fn raw_argument_beside_a_branch_erases_the_invocation() {
         "add(box, b ? \"a\" : \"b\").get().length();");
     assert!(diagnostics.contains("compiler.err.cant.resolve"), "{diagnostics}");
 }
+
+#[test]
+fn raw_branch_keeps_the_type_arguments_of_the_others() {
+    let source = branch_source(r#"
+        supply(() -> b ? raw : List.of("a"), k -> k.toString());
+        Box<?> v = run(() -> supply(() -> b ? raw : List.of("a"), k -> k.toString()));
+        supply(() -> { if (b) return raw; return ls; }, k -> null);
+        supply(() -> b ? new ArrayList() : new LinkedList<String>(), k -> k.toString());
+        direct(switch (n) { case 1 -> raw; default -> ls; }, k -> k.toString());
+        all(() -> b ? raw : ls, k -> k.toString());
+        apply(k -> b ? raw : ls, k -> k.toString());
+        String s = element(() -> b ? raw : ls, k -> k.toString());
+        first(k -> k.toString(), () -> b ? raw : ls);
+        supply(() -> raw, k -> k.toString());
+    "#);
+    compare_branch_code("raw-branch-type-arguments", &source);
+    for (name, statement) in [
+        ("raw-branch-result", "supply(() -> b ? raw : List.of(\"a\"), k -> 1);"),
+        ("raw-branch-later-result", "first(k -> 1, () -> b ? ls : raw);"),
+        ("raw-branch-varargs-result", "all(() -> b ? raw : ls, k -> 1);"),
+    ] {
+        assert_rejected(name, &branch_source(statement), "compiler.err.prob.found.req");
+    }
+}

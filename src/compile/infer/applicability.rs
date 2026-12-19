@@ -8018,6 +8018,57 @@ pub(in crate::compile) fn driver_argument_target(
     joint_argument_target(ctx, method, receiver, args, target, index, true)
 }
 
+/// Whether `ty`, one of its bounds or its array element is raw.
+pub(in crate::compile) fn mentions_raw(ctx: &Context<'_, '_>, ty: &Type) -> bool {
+    let ty = array_leaf(ty);
+    ty.intersection_bounds().unwrap_or(std::slice::from_ref(ty)).iter().any(|t| matches!(t, Type::Object(name)
+        if ctx.classes.get(name).is_ok_and(|c| c.signature.as_deref().is_some_and(|s| s.starts_with('<')))))
+}
+
+/// The formal of `args[index]` where another argument has a raw type, which does not show the
+/// type arguments that its other branches and the other arguments give.
+pub(in crate::compile) fn raw_prefix_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<Type> {
+    if !method.generic() {
+        return None;
+    }
+    let index = prefix.len();
+    let typed = prefix.iter().zip(args).any(|(ty, arg)| {
+        if poly(arg) {
+            ctx.functional_signature(ty).is_ok_and(|(_, _, result)| mentions_raw(ctx, &result))
+        } else {
+            mentions_raw(ctx, ty)
+        }
+    });
+    // The later arguments are not typed yet.
+    let later = || implicit_lambda(&args[index]) && args[index + 1..].iter().any(|arg| {
+        matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) || matches!(arg, Expr::Lambda(_)) && !implicit_lambda(arg)
+    });
+    let raw = if typed {
+        RawArguments::Typed
+    } else if later() {
+        RawArguments::Applicable
+    } else {
+        return None;
+    };
+    joint_target(ctx, method, receiver, args, target, index, true, raw)
+}
+
+/// Whether a call with raw arguments has a joint target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawArguments {
+    Rejected,
+    /// Only if they make the call unchecked while it is being selected.
+    Applicable,
+    Typed,
+}
+
 fn joint_argument_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -8027,21 +8078,47 @@ fn joint_argument_target(
     index: usize,
     recover: bool,
 ) -> Option<Type> {
+    joint_target(ctx, method, receiver, args, Some(target), index, recover, RawArguments::Rejected)
+}
+
+fn joint_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: Option<&Type>,
+    index: usize,
+    recover: bool,
+    raw: RawArguments,
+) -> Option<Type> {
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.infer_captures = true;
     solver.proper_first = true;
-    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let MethodType { mut params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    if raw != RawArguments::Rejected && method.flags & VARARGS != 0 && args.last().is_some_and(poly) {
+        calls::expand_varargs(&mut params, args.len())?;
+    }
     let own = solver.vars.len();
     let (mut solver, params, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
-    if solver.unchecked {
+    if match raw {
+        RawArguments::Rejected => solver.unchecked,
+        RawArguments::Applicable => !solver.unchecked,
+        RawArguments::Typed => false,
+    } {
         return None;
     }
     solver.incorporate_declared(0..own)?;
     let formal = params.get(index)?;
     let partial = |solver: &Solver| recover.then(|| solver.instantiate(formal)).filter(proper);
     solver.prepare_callback_result(ctx, &result, 0);
-    if solver.return_compatible(&result, target).is_err() {
+    // javac erases an unchecked invocation before its target joins.
+    let unchecked = || solver.unchecked || args.iter().zip(&params).any(|(arg, param)| {
+        poly(arg) && !pertinent(ctx, arg, param) && solver.ready_unchecked_callback(ctx, arg, param)
+    });
+    if let Some(target) = target.filter(|_| raw == RawArguments::Rejected || !unchecked())
+        && solver.return_compatible(&result, target).is_err()
+    {
         return partial(&solver);
     }
     let mut nodes = std::mem::take(&mut solver.deferred);
