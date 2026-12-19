@@ -16899,3 +16899,21 @@ class Main {
 }"#;
     assert_eq!(compare_program("null-arm-capture", source), b"4\n");
 }
+
+#[test]
+fn a_branch_argument_is_inferred_again_for_the_type_of_the_nested_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T first(T a, T b) { return a; }
+    static void m(boolean b, List<? extends Number> ln, List<String> ls) {
+        for (var x : List.of(first(b ? new ArrayList<>() : ln, ln))) System.out.print(x.size() + " ");
+        System.out.print(id(first(b ? ls : ln, null)).get(0) + " ");
+        System.out.println(id(first(b ? ln : ln, null)).get(0).intValue());
+    }
+    public static void main(String[] args) { m(false, List.of(1, 2), List.of()); }
+}"#;
+    assert_eq!(compare_program("nested-branch-capture", source), b"2 1 1\n");
+}

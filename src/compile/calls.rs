@@ -6286,7 +6286,7 @@ impl<'a> Context<'a, '_> {
                         false,
                     )? && self.accepts_inferred_arguments(actual, &call.params, call.expanded)?
                     // Applicability does not depend on the target type (JLS 15.12.2.2).
-                    || call.target_error.is_some()
+                    || (call.target_error.is_some() || method.inference_target.is_none())
                         && !self.accepts_inferred_arguments(actual, &method.params, call.expanded)?
                         && self.accepts_inferred_arguments(actual, &call.params, call.expanded)?)
             {

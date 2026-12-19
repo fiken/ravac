@@ -5987,3 +5987,19 @@ class Main {
     let errors = compare_diagnostics("null-arm-capture-errors", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err").count(), 3, "{errors}");
 }
+
+#[test]
+fn branch_captures_do_not_fit_an_object_list() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T first(T a, T b) { return a; }
+    static void m(boolean b, List<? extends Number> ln) {
+        List<Object> x = id(first(null, b ? new ArrayList<>() : ln));
+        id(first(b ? new ArrayList<>() : ln, null)).foo();
+    }
+}"#;
+    let errors = compare_diagnostics("nested-branch-capture-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 2, "{errors}");
+}
