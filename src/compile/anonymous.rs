@@ -574,7 +574,7 @@ impl<'a> Context<'a, '_> {
             let raw = match qualifier {
                 _ if !matches!(receiver, None | Some(Type::Object(_))) => false,
                 Some(q) => self.raw_qualifier(parent, q.receiver)?,
-                None => self.raw_enclosing_instance(parent)?,
+                None => true,
             };
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
             lookup.method_owners = self.method_owners.clone();

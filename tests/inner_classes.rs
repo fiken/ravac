@@ -3029,6 +3029,34 @@ fn members_of_raw_inner_classes_are_erased_for_overriding() {
     );
 }
 
+#[test]
+fn inner_classes_created_by_raw_name_are_raw() {
+    common::compare_class_files(
+        "raw-inner-name",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X<String> {{
+        X.J a = new X.J(1), b = new X.J(1) {{ }}, c = new X.J("", List.of(1)), d = new J("", List.of());
+    }}
+    public static void main(String[] args) {{
+        S s = new S();
+        System.out.println(s.a.s + s.b.s + s.c.s + s.d.s);
+    }}"#)))],
+        &["demo.Main", "demo.Main$S"],
+    );
+    common::compare_diagnostics(
+        "raw-inner-name-warnings",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X<String> {{ Object a = new X.J(1), b = new X.J(1) {{ }}; }}"#)))],
+        &["-Xlint:unchecked"],
+    );
+    reject(
+        "parameterized-inner-name",
+        &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X<String> {{ Object a = new X<String>.J(1); }}"#)),
+        "cant.apply.symbols",
+    );
+}
+
 const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
 
 #[test]
