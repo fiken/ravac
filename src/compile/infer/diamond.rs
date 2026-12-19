@@ -406,6 +406,8 @@ fn diamond_uncached(
             let mut attempt = solver.clone();
             if fresh {
                 attempt.fresh_prefix.get_or_insert_with(|| super::fresh_prefix(""));
+                // A nested call solves the node too, where a callback is only checked later.
+                attempt.strict_nodes = !args.iter().any(poly);
             }
             let qualified;
             let result = if matches!(target, Type::Member(..)) && enclosing.is_some() {
@@ -423,7 +425,7 @@ fn diamond_uncached(
         // wildcard target, which only a fresh variable has (JLS 18.4).
         let contextual = contextual(false).or_else(|| {
             let recursive = solver.vars.iter().enumerate().any(|(i, v)| v.recursive_upper(i));
-            (recursive && args.iter().any(poly)).then(|| contextual(true)).flatten()
+            recursive.then(|| contextual(true)).flatten()
         });
         let mut checked = solver.clone();
         // A stuck callback is only checked after the target, so it cannot excuse a mismatch.

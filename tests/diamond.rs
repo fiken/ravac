@@ -2178,3 +2178,38 @@ class T {{
         assert!(diagnostics.contains(key), "{name}: {diagnostics}");
     }
 }
+
+#[test]
+fn a_nested_call_with_a_recursive_bound_is_inferred_against_a_wildcard_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { A a; Box(A a) { this.a = a; } }
+    static <A extends Comparable<A>> List<A> make() { return new ArrayList<>(); }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        Box<?> a = new Box<>(make());
+        Box<?> b = new Box<>(args.length == 0 ? make() : null);
+        Box<?> c = new Box<>(id(Optional.of(make())));
+        Box<? super String> d = new Box<>(make());
+        Box<? extends Box<?>> e = new Box<>(new Box<>(make()));
+        Supplier<Box<?>> f = () -> new Box<>(max(k -> List.of()));
+        System.out.println(a.a + " " + b.a + " " + c.a + " " + d.a + " " + e.a.a + " " + f.get().a);
+    }
+}"#;
+    compare_class_files("diamond-recursive-wildcard", &[("demo/Main.java", source)], &["demo.Main"]);
+    // Both compilers reject the target, with different diagnostics.
+    let workspace = common::Workspace::new("diamond-recursive-wildcard-errors");
+    let file = workspace.0.join("Bad.java");
+    std::fs::write(&file, r#"import java.util.List;
+class Bad {
+    static class Box<A> { Box(A a) { } }
+    static <A extends Comparable<A>> List<A> make() { return null; }
+    Box<? extends Runnable> bad = new Box<>(make());
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
+    }
+}
