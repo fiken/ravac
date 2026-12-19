@@ -2133,6 +2133,11 @@ impl<'a> Context<'a, '_> {
                 (name, key, self.final_parameter(name))
             })
             .collect();
+        if self.pool.emitting && !self.probing_types {
+            // javac generates the lambda's method after the one that creates the lambda.
+            let target = Type::Object(functional.class.clone().into());
+            self.pool.descriptor(&descriptor(&captures, &target));
+        }
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.code.lambda_site = Some(lambda.offset);

@@ -7496,6 +7496,19 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.classes.class_parameters(outer)? != ClassParameters::None)
     }
 
+    /// Whether the class that has `inner` as a member here inherits it from a raw type.
+    fn raw_enclosing_instance(&self, inner: &Class) -> Result<bool> {
+        if inner.outer_instance().is_none()
+            || self.classes.class_parameters(&inner.name)? != ClassParameters::Enclosing
+        {
+            return Ok(false);
+        }
+        match self.enclosing_instance(inner)? {
+            Some(scope) => self.raw_qualifier(inner, &self.lexical_instance_type(scope)?),
+            None => Ok(false),
+        }
+    }
+
     /// javac forbids diamond together with explicit constructor type arguments.
     fn reject_explicit_diamond(
         &mut self,
@@ -7972,8 +7985,9 @@ impl<'a, 'p> Context<'a, 'p> {
             None => None,
         };
         let raw = match &qualifier {
-            Some((_, ty)) if receiver.is_none() => self.raw_qualifier(owner, ty)?,
-            _ => false,
+            _ if receiver.is_some() => false,
+            Some((_, ty)) => self.raw_qualifier(owner, ty)?,
+            None => self.raw_enclosing_instance(owner)?,
         };
         let Some(mut candidates) = self.constructor_candidates(
             owner,

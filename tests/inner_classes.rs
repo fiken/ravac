@@ -2933,6 +2933,76 @@ class X<A> { class J { } }
     );
 }
 
+#[test]
+fn captured_types_precede_classes_in_lambda_bodies() {
+    common::compare_class_files(
+        "lambda-inner-class-order",
+        &[("Main.java", r#"package demo;
+public class Main {
+    static class X { class J { } X x; }
+    static class Y extends X { }
+    static void captured(Y v) { Runnable r = () -> { v.x.new J() { }; }; }
+    public static void main(String[] args) { captured(null); }
+}
+"#), ("Variable.java", r#"package demo;
+class Variable {
+    static class X<A> { class J { } }
+    static <V extends X<String>> void f(V v) { Runnable r = () -> { v.new J() { }; }; }
+}
+"#), ("Parameter.java", r#"package demo;
+class Parameter {
+    interface C { void c(X v); }
+    static class X { class J { } }
+    static void f() { C c = v -> { v.new J() { }; }; }
+}
+"#), ("Plain.java", r#"package demo;
+class Plain {
+    static class X { class J { } X x; }
+    static void f(X v) { v.x.new J() { }; }
+}
+"#)],
+        &["demo.Main", "demo.Variable", "demo.Parameter", "demo.Plain"],
+    );
+}
+
+#[test]
+fn inner_classes_inherited_from_a_raw_type_are_raw() {
+    common::compare_class_files(
+        "inherited-raw-inner",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class M extends X {{ }}
+    static class S extends M {{
+        J a = new J(1);
+        J b = new J(1) {{ }};
+        J c = new J("", List.of(1));
+        class In {{ J d = new J(1); }}
+    }}
+    public static void main(String[] args) {{
+        S s = new S();
+        System.out.println(s.a.s + s.b.s + s.c.s + s.new In().d.s);
+    }}"#)))],
+        &["demo.Main", "demo.Main$S"],
+    );
+    common::compare_diagnostics(
+        "inherited-raw-inner-warnings",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X {{ Object a = new J(1), b = new J(1) {{ }}; }}"#)))],
+        &["-Xlint:unchecked"],
+    );
+    common::compare_diagnostics(
+        "inherited-parameterized-inner",
+        &[("Main.java", &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X<String> {{ Object a = new J(1), b = new J(1) {{ }}; class In {{ Object c = new J(1); }} }}"#)))],
+        &[],
+    );
+    reject(
+        "inherited-raw-inner-arity",
+        &common::enclosing_types(&format!(r#"{OVERLOADED_INNER}
+    static class S extends X {{ Object a = new J(); }}"#)),
+        "cant.apply.symbols",
+    );
+}
+
 const PLAIN_INNER: &str = "static class X<A> { class J { } class K<B> { } }";
 
 #[test]

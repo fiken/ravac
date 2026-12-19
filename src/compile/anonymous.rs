@@ -572,8 +572,9 @@ impl<'a> Context<'a, '_> {
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let raw = match qualifier {
-                Some(q) if matches!(receiver, None | Some(Type::Object(_))) => self.raw_qualifier(parent, q.receiver)?,
-                _ => false,
+                _ if !matches!(receiver, None | Some(Type::Object(_))) => false,
+                Some(q) => self.raw_qualifier(parent, q.receiver)?,
+                None => self.raw_enclosing_instance(parent)?,
             };
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
             lookup.method_owners = self.method_owners.clone();

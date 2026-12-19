@@ -316,7 +316,7 @@ impl ConstantPool {
         }
     }
 
-    pub(super) fn descriptor(&mut self, value: &str) -> u16 {
+    pub fn descriptor(&mut self, value: &str) -> u16 {
         let index = self.utf(value);
         self.descriptors.insert(index);
         index
