@@ -15114,6 +15114,44 @@ class Main {
 }
 
 #[test]
+fn raw_branches_give_no_bounds_beside_a_wildcard_branch() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <T> List<T> same(List<T> xs) { return xs; }
+    static <T> T last(List<T> xs, List<T> ys) { return ys.get(0); }
+    static <K> int size(Map<K, String> m) { return m.size(); }
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static void m(boolean b, int n, List raw, List<? extends Number> xs, ArrayList<? super Integer> ys, Map map, Map<? extends Number, String> typed) {
+        System.out.println(same(b ? raw : xs));
+        System.out.println(last((b ? raw : b ? xs : raw), raw) + "" + last(b ? raw : raw, b ? raw : xs));
+        System.out.println(same((switch (n) { case 0 -> raw; default -> ys; })));
+        List<? extends String> strings = same(b ? xs : raw);
+        System.out.println(size(b ? map : typed) + strings.size());
+    }
+    public static void main(String[] args) {
+        m(true, 1, List.of("a"), List.of(1), new ArrayList<>(List.of(2)), Map.of(), Map.of(1, "b"));
+    }
+}"#;
+    assert_eq!(compare_program("raw-wildcard-branches", source), b"[a]\naa\n[2]\n1\n");
+    for line in ["last(b ? raw : xs, ys);", "last(xs, b ? raw : xs);", "List<String> l = same(b ? null : xs);"] {
+        let source = format!(r#"import java.util.*;
+class Main {{
+    static <T> List<T> same(List<T> xs) {{ return xs; }}
+    static <T> T last(List<T> xs, List<T> ys) {{ return ys.get(0); }}
+    static void m(boolean b, List raw, List<? extends Number> xs, List<? super Integer> ys) {{ {line} }}
+}}"#);
+        let w = Workspace::new("wildcard-branch-captures");
+        let file = w.0.join("Main.java");
+        std::fs::write(&file, &source).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let result = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{line}");
+        }
+    }
+}
+
+#[test]
 fn an_empty_diamond_cannot_narrow_a_sibling_capture() {
     let source = r#"import java.util.*;
 class Main {

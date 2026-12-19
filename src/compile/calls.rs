@@ -2479,6 +2479,14 @@ impl<'a> Context<'a, '_> {
         infer::recursive_identity_call(self, expr, &methods).then_some(false)
     }
 
+    /// Whether the branch `part` has a raw type where the target `ty` is parameterized.
+    fn raw_branch(&self, part: &Expr, ty: &Type) -> bool {
+        !infer::poly_argument(self, part)
+            && self.evidence(part).zip(ty.class_name()).is_some_and(|(actual, class)| {
+                matches!(types::as_super(self.classes, &actual, &class), Ok(Some(Type::Object(_))))
+            })
+    }
+
     // For an invariant formal List<T>, a sole wildcard input fixes T to
     // its capture. Null supplies no constraint. Even an empty diamond
     // must accept that same capture through its bounds and supertypes.
@@ -2490,7 +2498,8 @@ impl<'a> Context<'a, '_> {
                 if matches!(part, Expr::New(_, args, true, _) if args.values.is_empty()) {
                     return self.accepts_target(part, &captured);
                 }
-                if !matches!(part, Expr::Null) {
+                // An unchecked conversion supplies no constraint either.
+                if !matches!(part, Expr::Null) && !self.raw_branch(part, ty) {
                     inputs += 1;
                 }
                 inputs <= 1
@@ -3379,15 +3388,24 @@ impl<'a> Context<'a, '_> {
             } else if let Some(types) = infer::branch_types(self, original.unwrap_or(arg), &ty) {
                 methods.iter_mut().for_each(|m| m.branch_types.push((actual.len(), types.clone())));
             }
+            // The branches were checked against a target inferred from other arguments.
+            let raw = (inferred_branch_target || ty.contains_capture())
+                && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && !specificity::all_results(arg, &mut |part| !self.raw_branch(part, &ty))
+                && specificity::all_results(arg, &mut |part| {
+                    matches!(part, Expr::Null) || self.raw_branch(part, &ty)
+                });
             actual.push(
-                if (capture
+                if raw {
+                    ty.erased()
+                } else if (capture
                     || methods
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && (!inferred_branch_target
-                        || matches!(ty.direct_arguments(), [Type::Extends(_) | Type::Super(_)])
+                        || ty.direct_arguments().iter().any(|t| matches!(t, Type::Extends(_) | Type::Super(_)))
                             && methods.iter().all(|m| m.generic_formal(index)
-                                .is_some_and(|t| matches!(t.direct_arguments(), [Type::Variable(..)])))
+                                .is_some_and(|t| t.direct_wildcard().is_none()))
                             && self.single_branch_input(arg, &ty))
                     && !functional
                 {
