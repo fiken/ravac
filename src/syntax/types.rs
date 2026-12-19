@@ -911,7 +911,7 @@ impl Type {
     pub fn captures_from(&self, expr: &Expr) -> bool {
         match self {
             Self::Member(outer, inner) => outer.captures_from(expr) || inner.captures_from(expr),
-            Self::Capture(c) => c.site == CaptureSite::of(expr),
+            Self::Capture(c) => c.site == CaptureSite::of(crate::compile::specificity::sole_result(expr)),
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.captures_from(expr))
             }

@@ -5969,3 +5969,21 @@ class Main {
     let errors = compare_diagnostics("primitive-callback-errors", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err").count(), 5, "{errors}");
 }
+
+#[test]
+fn null_arms_do_not_change_what_a_capture_fits() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T first(T a, T b) { return a; }
+    static <T> T id(T t) { return t; }
+    static void set(Set<String> s) {}
+    static void m(boolean b, List<?> lw, List<?> other) {
+        List<List<String>> x = Arrays.asList(b ? lw : null);
+        set(id(b ? lw : null));
+        lw.add(first(b ? other.get(0) : null, null));
+    }
+}"#;
+    let errors = compare_diagnostics("null-arm-capture-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 3, "{errors}");
+}

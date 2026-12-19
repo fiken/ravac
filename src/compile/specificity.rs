@@ -290,6 +290,19 @@ pub(super) fn all_results<'e>(expr: &'e Expr, test: &mut impl FnMut(&'e Expr) ->
     }
 }
 
+/// The only result of a conditional or switch that is not `null`. Both have the same type, so a
+/// capture of one is a capture of the other.
+pub(crate) fn sole_result(expr: &Expr) -> &Expr {
+    if !matches!(expr, Expr::Conditional(..) | Expr::Switch(_)) {
+        return expr;
+    }
+    let mut sole = None;
+    all_results(expr, &mut |part| matches!(part, Expr::Null) || sole.replace(part).is_none())
+        .then_some(sole)
+        .flatten()
+        .unwrap_or(expr)
+}
+
 pub(super) fn lambda_results(lambda: &crate::syntax::Lambda) -> Vec<&Expr> {
     match &lambda.body {
         LambdaBody::Value(body) => vec![&body.expr],

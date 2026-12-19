@@ -16878,3 +16878,24 @@ public class Main {
     );
     assert_eq!(diagnostics.matches("compiler.err").count(), 3, "{diagnostics}");
 }
+
+#[test]
+fn a_null_arm_keeps_the_captures_of_the_other_arm() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T first(T a, T b) { return a; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static class One<T> { T t; One(T t) { this.t = t; } }
+    static void m(boolean b, int i, List<?> lw) {
+        first(Arrays.asList(b ? lw : null), null);
+        run(() -> Arrays.asList(b ? lw : null));
+        new One<>(Arrays.asList(b ? null : lw));
+        List<? extends List<?>> l = first(Arrays.asList(switch (i) { case 1 -> lw; default -> null; }), null);
+        System.out.println(run(() -> Arrays.asList(b ? lw : null)).get(0).size() + l.get(0).size());
+    }
+    public static void main(String[] args) { m(true, 1, List.of(1, 2)); }
+}"#;
+    assert_eq!(compare_program("null-arm-capture", source), b"4\n");
+}

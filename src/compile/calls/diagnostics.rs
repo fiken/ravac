@@ -59,6 +59,14 @@ fn speculative_captures(ty: &mut Type) {
     }
 }
 
+/// Whether `call` passes on the capture of a conditional's only non-null arm, which javac captures
+/// anew when it checks the call.
+fn captures_sole_result(call: &Expr) -> bool {
+    matches!(call, Expr::Call(_, _, args, None, _) if args.iter().any(|arg| {
+        !std::ptr::eq(specificity::sole_result(arg), arg) || captures_sole_result(arg)
+    }))
+}
+
 fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) -> String {
     arguments
         .iter()
@@ -384,8 +392,8 @@ impl Context<'_, '_> {
                         return None;
                     }
                     let ty = ty.map(|t| types::capture_conversion(self.classes, t, expr));
-                    let speculative =
-                        known.is_some() && (deferred_argument(expr) || self.grouped_argument(i));
+                    let speculative = known.is_some() && (deferred_argument(expr) || self.grouped_argument(i))
+                        || captures_sole_result(expr);
                     let display = if speculative
                         && let Some(t) = &ty
                         && !matches!(t, Type::Capture(_))

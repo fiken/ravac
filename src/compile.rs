@@ -40,7 +40,7 @@ pub(crate) mod resolution;
 mod resources;
 mod safe_varargs;
 mod serialization;
-mod specificity;
+pub(crate) mod specificity;
 mod statements;
 mod strings;
 mod super_access;

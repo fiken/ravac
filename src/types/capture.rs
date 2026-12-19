@@ -33,7 +33,7 @@ pub(crate) fn uncaptured(expr: &Expr) -> bool {
 }
 
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
-    capture_at(classes, actual, CaptureSite::of(expr))
+    capture_at(classes, actual, CaptureSite::of(crate::compile::specificity::sole_result(expr)))
 }
 
 pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
