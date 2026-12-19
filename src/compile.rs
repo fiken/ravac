@@ -5291,6 +5291,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 && !parameters.uncaptured.contains(&index)
             {
                 captured
+            } else if actual == Type::Null
+                || types::unchecked_warning(self.classes, &actual, ty)?
+                    // javac types an anonymous diamond by its inferred superclass.
+                    && !arg.anonymous_allocation().is_some_and(|(name, _)| self.classes.get(name)
+                        .is_ok_and(|c| c.anonymous.as_ref().is_some_and(|a| a.diamond)))
+            {
+                // The raw type makes the invocation unchecked.
+                actual.clone()
             } else {
                 ty.clone()
             };

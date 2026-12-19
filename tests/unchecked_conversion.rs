@@ -1825,3 +1825,67 @@ class Test {{
         assert_eq!(diagnostics.matches("compiler.err").count(), 1, "{diagnostics}");
     }
 }
+
+fn branch_source(statements: &str) -> String {
+    format!(r#"import java.util.*;
+import java.util.function.*;
+class Test {{
+    static class Box<A> {{
+        Box() {{}}
+        Box(Box<A> b, A a) {{}}
+        A get() {{ return null; }}
+        Box<A> put(Box<A> b, A a) {{ return b; }}
+    }}
+    static <T> T id(T t) {{ return t; }}
+    static <T> T run(Supplier<T> s) {{ return s.get(); }}
+    static <T> T open(Box<T> b) {{ return null; }}
+    static <T> Box<T> add(Box<T> b, T t) {{ return b; }}
+    static <A> Box<A> list(List<A> l, Function<String, List<A>> f) {{ return null; }}
+    static <A> Box<A> result(Function<String, A> f) {{ return null; }}
+    static Box<String> strings(Box<String> b, int i) {{ return b; }}
+    static <A, C extends Collection<A>> Box<C> supply(Supplier<C> s, Function<C, A> f) {{ return null; }}
+    @SafeVarargs static <A, C extends Collection<A>> Box<C> all(Supplier<C> s, Function<C, A>... f) {{ return null; }}
+    static <A, C extends Collection<A>> Box<C> direct(C c, Function<C, A> f) {{ return null; }}
+    static <A, C extends Collection<A>> A element(Supplier<C> s, Function<C, A> f) {{ return null; }}
+    static <A, C extends Collection<A>> Box<C> first(Function<C, A> f, Supplier<C> s) {{ return null; }}
+    static <A, C extends Collection<A>> Box<C> apply(Function<String, C> s, Function<C, A> f) {{ return null; }}
+    static void test(boolean b, int n, List raw, List<String> ls, List<Integer> li, Comparable comparable, Box box, Box<String> bs) {{
+{statements}
+    }}
+}}
+"#)
+}
+
+fn compare_branches(name: &str, statements: &str) -> String {
+    compare_diagnostics(name, &[("Test.java", &branch_source(statements))], &["-Xlint:unchecked"])
+}
+
+/// Compares the classes without stack map frames.
+fn compare_branch_code(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    std::fs::write(workspace.0.join("Test.java"), source).unwrap();
+    let [reference, ours] = [(common::jdk("javac"), "reference"), (ravac(), "ours")].map(|(mut compiler, out)| {
+        success(compiler.current_dir(&workspace.0).args(["-nowarn", "--release", "21", "-d", out, "Test.java"]));
+        let code = common::javap(&workspace.0.join(out), "Test");
+        let frames = ["StackMapTable:", "frame_type =", "offset_delta =", "locals = [", "stack = ["];
+        code.lines().filter(|line| !frames.iter().any(|f| line.starts_with(f))).collect::<Vec<_>>().join("\n")
+    });
+    assert_eq!(ours, reference);
+}
+
+#[test]
+fn raw_argument_beside_a_branch_erases_the_invocation() {
+    let statements = r#"
+        add(box, b ? "a" : "b").get().hashCode();
+        add(list(b ? raw : List.of("a"), k -> (List) raw), comparable).get().hashCode();
+        strings(box, b ? 1 : 2).get().hashCode();
+        bs.put(box, switch (n) { case 1 -> "a"; default -> "b"; }).get().hashCode();
+        open(list(b ? raw : ls, null)).hashCode();
+    "#;
+    compare_branch_code("raw-argument-beside-branch", &branch_source(statements));
+    let diagnostics = compare_branches("raw-argument-beside-branch-warnings", statements);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+    let diagnostics = compare_branches("raw-argument-beside-branch-error",
+        "add(box, b ? \"a\" : \"b\").get().length();");
+    assert!(diagnostics.contains("compiler.err.cant.resolve"), "{diagnostics}");
+}
