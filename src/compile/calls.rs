@@ -465,6 +465,8 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) expand: bool,
     /// Operands below the arguments, for the frames of arguments compiled in advance.
     below: Vec<Held>,
+    /// The arguments are already on the stack, the trailing ones packed into their array.
+    pub(super) packed: bool,
 }
 
 /// A `SelectedCall` that names its method by position among the candidates.
@@ -496,6 +498,7 @@ impl SelectedAt {
             errors: self.errors,
             expand: self.expand,
             below: vec![],
+            packed: false,
         }
     }
 }
@@ -788,6 +791,9 @@ impl SelectedCall<'_, '_> {
         };
         for ty in self.method.exception_types(inferred).into_owned() {
             ctx.escape(Thrown::new(ty, offset))?;
+        }
+        if self.packed {
+            return Ok(self.actual);
         }
         ctx.emit_arguments(
             self.method,
@@ -2154,22 +2160,12 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(self.failed_call_value(context, &result, Some(site), Some(!is_static)));
         }
-        let scope = self.locals.len();
-        let spill = args.iter().any(Expr::branches);
-        let stacked = spill && !args.iter().any(Expr::contains_switch);
-        let spill = spill && !stacked;
+        let stacked = args.iter().any(Expr::branches);
         let held = self.code.held_count();
         if stacked && !is_static {
             self.code.hold_below(vec![Held::Value(Type::Object(
                 method.owner.name.clone().into(),
             ))])?;
-        }
-        let mut saved = vec![];
-        if spill && !is_static {
-            let receiver = Type::Object(method.owner.name.clone().into());
-            let slot = self.declare(&format!("<call-receiver:{scope}>"), &receiver)?;
-            self.code.store(slot, &receiver)?;
-            saved.push((slot, receiver));
         }
         let mut descriptor = String::from("(");
         let mut slots = i32::from(!is_static);
@@ -2184,20 +2180,11 @@ impl<'a> Context<'a, '_> {
             if stacked {
                 self.code.hold_value(&ty);
             }
-            if spill {
-                let slot = self.declare(&format!("<call-arg:{}>", self.locals.len()), &ty)?;
-                self.code.store(slot, &ty)?;
-                saved.push((slot, ty));
-            }
         }
         self.code.release(self.code.held_count() - held);
         if slots > 255 {
             return Err("too many argument slots in method invocation".into());
         }
-        for (slot, ty) in saved {
-            self.code.load(slot, &ty)?;
-        }
-        self.truncate_locals(scope);
         descriptor.push(')');
         descriptor.push_str(&result.descriptor());
         for name in &method.exceptions {
@@ -7506,24 +7493,7 @@ impl<'a> Context<'a, '_> {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);
-            let allocated = if let Some(site) = self.fresh_array_site
-                && self.call_parens.last() == Some(&Some(site.get()))
-                && let Some((_, declared @ Type::Array(..))) = method.method.params.last()
-            {
-                // Erase the fresh variable, retaining the declared
-                // dimensions of X[]... and higher-rank varargs.
-                let mut rank = 0;
-                let mut formal = declared;
-                while let Type::Array(component, _) = formal {
-                    rank += 1;
-                    formal = component;
-                }
-                Some(Type::Object("java/lang/Object".into()).array_of(rank))
-            } else if let Some((_, formal)) = method.method.params.last() {
-                self.varargs_intersection_array(array, formal)?
-            } else {
-                None
-            };
+            let allocated = self.allocated_varargs(method)?;
             let array = allocated.as_ref().unwrap_or(array);
             self.code.new_array(&array.descriptor(), self.pool)?;
             for (i, (arg, ty)) in args.enumerate() {
@@ -7549,6 +7519,29 @@ impl<'a> Context<'a, '_> {
             self.code.release(self.code.held_count() - held);
         }
         Ok(())
+    }
+
+    /// The array allocated for the varargs of `method` when its parameter has another erasure.
+    pub(super) fn allocated_varargs(&self, method: &Candidate<'_>) -> Result<Option<Type>> {
+        let (Some(array), Some((_, formal))) = (method.params.last(), method.method.params.last())
+        else {
+            return Ok(None);
+        };
+        if let Some(site) = self.fresh_array_site
+            && self.call_parens.last() == Some(&Some(site.get()))
+            && let Type::Array(..) = formal
+        {
+            // Erase the fresh variable, retaining the declared
+            // dimensions of X[]... and higher-rank varargs.
+            let mut rank = 0;
+            let mut formal = formal;
+            while let Type::Array(component, _) = formal {
+                rank += 1;
+                formal = component;
+            }
+            return Ok(Some(Type::Object("java/lang/Object".into()).array_of(rank)));
+        }
+        self.varargs_intersection_array(array, formal)
     }
 
     // A variable-first intersection erases to Object, but a class bound on X

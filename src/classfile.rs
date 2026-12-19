@@ -355,6 +355,14 @@ struct Frame {
 /// A local index and the bytecode offset of its allocation, or None for Top.
 type LocalMark = (usize, Option<usize>);
 
+/// The allocation of a local that holds `this` before the constructor call.
+const UNINITIALIZED_THIS: usize = usize::MAX;
+
+/// Allocations before an attached buffer count backwards from its start.
+fn before_buffer(allocation: usize) -> bool {
+    allocation > isize::MAX as usize
+}
+
 /// The first mark for each local wins. Index the marks once per frame
 /// instead of searching them again for every slot in a large switch.
 fn local_marks(count: usize, marks: &[LocalMark]) -> Vec<Option<&LocalMark>> {
@@ -402,7 +410,20 @@ impl Frame {
         }
     }
 
+    /// Moves a frame of a buffer appended at `base`, which inherited the operands held at `start`.
+    fn rebase(&mut self, base: usize, start: usize) {
+        self.map_allocations(|at| match at {
+            UNINITIALIZED_THIS => at,
+            _ if before_buffer(at) => at.wrapping_add(start),
+            _ => at + base,
+        });
+    }
+
     fn relocate(&mut self, offsets: impl Fn(usize) -> usize) {
+        self.map_allocations(|at| if before_buffer(at) { at } else { offsets(at) });
+    }
+
+    fn map_allocations(&mut self, offsets: impl Fn(usize) -> usize) {
         for alloc in self
             .uninitialized
             .iter_mut()
@@ -497,6 +518,10 @@ pub struct Code {
     held_width: i32,
     /// A nested buffer that holds the operands below it itself, see [`Self::nested_attached`].
     attached: bool,
+    /// The enclosing offset that an attached buffer's inherited allocations count from.
+    inherited_at: usize,
+    /// Slots of stashed uninitialized operands, with the offset after the store and the allocation.
+    uninitialized_stash: Vec<(usize, usize, usize)>,
     pub max_stack: i32,
     pub max_locals: usize,
     frames: BTreeMap<usize, Frame>,
@@ -590,6 +615,7 @@ impl Code {
             self.switches = true;
         }
         let base = self.position();
+        let start = expression.inherited_at;
         if !expression.bytes.is_empty() {
             self.read = read.map(|(_, ty)| (base + expression.position(), ty));
         }
@@ -618,7 +644,7 @@ impl Code {
             && self.frames.last_key_value().is_none_or(|(&pc, _)| pc <= base);
         let skip_join = bulk && self.frames.contains_key(&base) && expression.frames.contains_key(&0);
         let frames = expression.frames.into_iter().map(|(pc, mut frame)| {
-            frame.relocate(|at| at + base);
+            frame.rebase(base, start);
             // Exception dispatch clears the operand stack.
             if !self.held.is_empty() && !expression.attached && !entries.contains(&pc) {
                 frame.hold_below(&self.held);
@@ -635,7 +661,7 @@ impl Code {
             for (pc, frame) in frames { self.frames.entry(pc).or_insert(frame); }
         }
         for (pc, mut frame) in expression.wide_frames {
-            frame.relocate(|at| at + base);
+            frame.rebase(base, start);
             if !expression.attached {
                 frame.hold_below(&self.held);
             }
@@ -869,6 +895,7 @@ impl Code {
             dead: self.dead,
             skipped: self.skipped,
             wide: self.wide,
+            max_locals: self.max_locals,
             ..Code::default()
         }
     }
@@ -885,10 +912,16 @@ impl Code {
     /// A switch expression with `try` inside it can stash them, and its frames record what is left.
     pub fn nested_attached(&self, ahead: usize) -> Code {
         debug_assert_eq!(self.depth, 0);
-        // Frames relocate uninitialized items, which would misplace inherited ones.
-        debug_assert!(!self.held.iter().any(|h| matches!(h, Held::Uninitialized(_))));
+        let inherited_at = self.position() + ahead;
+        let mut held = self.held.clone();
+        for item in &mut held {
+            if let Held::Uninitialized(at) = item {
+                *at = at.wrapping_sub(inherited_at);
+            }
+        }
         Code {
-            held: self.held.clone(),
+            held,
+            inherited_at,
             held_width: self.held_width,
             attached: true,
             ..self.nested_ahead(ahead)
@@ -1398,9 +1431,24 @@ impl Code {
                 branches::frame_entry(&frame.locals, &slots, slot).map(|local| (local, frame))
             })
     }
-    pub fn mark_uninitialized_local(&mut self, slot: usize, allocation: usize) {
-        for (local, frame) in self.frames_with(slot, allocation) {
-            frame.uninitialized.push((local, Some(allocation)));
+    /// Records that the operand just stored in `slot` can be uninitialized.
+    pub fn stash_uninitialized(&mut self, slot: usize, item: &Held) {
+        let allocation = match item {
+            Held::Uninitialized(at) => *at,
+            Held::UninitializedThis => UNINITIALIZED_THIS,
+            _ => return,
+        };
+        self.uninitialized_stash.push((slot, self.position(), allocation));
+    }
+    pub fn uninitialized_stash(&self) -> usize {
+        self.uninitialized_stash.len()
+    }
+    /// Marks the operands stashed since `from` in the frames since then.
+    pub fn mark_uninitialized_stash(&mut self, from: usize) {
+        for (slot, start, allocation) in self.uninitialized_stash.split_off(from) {
+            for (local, frame) in self.frames_with(slot, start) {
+                frame.uninitialized.push((local, Some(allocation)));
+            }
         }
     }
     pub fn mark_reserved_local(&mut self, slot: usize, start: usize) {
@@ -1639,7 +1687,9 @@ impl Code {
                         continue;
                     }
                     if let Some((_, allocation)) = marks.get(index).copied().flatten() {
-                        if let Some(at) = allocation {
+                        if *allocation == Some(UNINITIALIZED_THIS) {
+                            encoded.push(6);
+                        } else if let Some(at) = allocation {
                             encoded.push(8);
                             count(&mut encoded, *at)?;
                         } else {

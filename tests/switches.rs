@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use std::fs;
+use std::{fs, path::Path, process::Command};
 
 #[test]
 fn conditional_arms_keep_the_stack_below_nested_switches() {
@@ -301,6 +301,108 @@ fn switch_expressions_with_try_stash_the_operands_of_enclosing_expressions() {
             }
         }
     "#,
+    );
+}
+
+/// Runs `demo.Main` and compares `javap` for `classes`, apart from frames, `max_stack` and lines.
+fn compare_instructions(name: &str, source: &str, classes: &[&str]) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let compile = |mut compiler: Command, out: &str| {
+        let out = workspace.0.join(out);
+        success(compiler.args(["--release", "21", "-d"]).arg(&out).arg(&file));
+        out
+    };
+    let reference = compile(jdk("javac"), "reference");
+    let ours = compile(ravac(), "ours");
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    let instructions = |out: &Path, class: &str| {
+        let skipped = [
+            "stack", "StackMapTable", "frame_type", "offset_delta", "locals", "line", "LineNumberTable",
+        ];
+        let text = javap(out, class);
+        let lines = text.lines().filter(|l| !skipped.iter().any(|p| l.starts_with(p)));
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    for class in classes {
+        assert_eq!(instructions(&ours, class), instructions(&reference, class), "{class}");
+    }
+}
+
+#[test]
+fn switch_expressions_with_try_stash_the_allocated_varargs_array() {
+    compare_instructions(
+        "switch-try-varargs",
+        r#"package demo;
+        public class Main {
+            interface Tagged { default String tag(int n, Object... values) { return n + show(values); } }
+            record Num(int intValue) implements Tagged {}
+            static int f;
+            static void done() { f++; }
+            static Main main() { f += 100; return null; }
+            static String show(Object... values) { return java.util.Arrays.toString(values); }
+            static String fixed(String a, int b, long... rest) { return a + b + java.util.Arrays.toString(rest); }
+            static String two(Object a, int b) { return a + "," + b; }
+            static String a(int n) { return show(1, switch (n) { case 0 -> { try { yield "a"; } finally { done(); } } default -> "b"; }); }
+            static String b(int n) { return show(switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }, "x", 2L); }
+            static String c(int n) { return fixed("q", n, 1, switch (n) { case 0 -> { try { yield 3L; } finally { done(); } } default -> 4L; }); }
+            static String d(int n) { return fixed(switch (n) { case 0 -> { try { yield "s"; } finally { done(); } } default -> "t"; }, n); }
+            static String e(int n) { return main().two("r", switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }); }
+            static String g(int n) { return show(n > 1 ? "c" : switch (n) { case 0 -> { try { yield "a"; } finally { done(); } } default -> "b"; }, n); }
+            static String h(int n) {
+                return two(n > 0
+                    ? switch (n) { case 1 -> { try { yield "a"; } finally { done(); } } default -> "b"; }
+                    : switch (n) { case 0 -> { try { yield "c"; } finally { done(); } } default -> "d"; }, n);
+            }
+            static <Q extends Record & Tagged> String i(int n, Q q) {
+                return q.tag(1, switch (n) { case 0 -> { try { yield "a"; } finally { done(); } } default -> "b"; });
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++)
+                    System.out.println(a(n) + b(n) + c(n) + d(n) + e(n) + g(n) + h(n) + i(n, new Num(n)) + f);
+            }
+        }
+    "#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn switch_expressions_with_try_stash_uninitialized_operands() {
+    compare_instructions(
+        "switch-try-uninitialized",
+        r#"package demo;
+        public class Main {
+            static int f;
+            static void done() { f++; }
+            static class Pair {
+                final String text;
+                Pair(Object a, int b) { text = a + "," + b; }
+                Pair(Object... all) { text = java.util.Arrays.toString(all); }
+            }
+            class Inner extends Pair {
+                Inner(int n) { super("i", switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }); }
+            }
+            static class Chained extends Pair {
+                Chained(int n) { this(n, switch (n) { case 0 -> { try { yield "a"; } finally { done(); } } default -> "b"; }, "c"); }
+                Chained(int n, String... rest) { super(n, rest.length); }
+            }
+            static Pair a(int n) { return new Pair("", switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }); }
+            static Pair b(int n) { return new Pair(n, "", switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }); }
+            static Pair c(int n) { return new Pair(new Pair("x", switch (n) { case 0 -> { try { yield 1; } finally { done(); } } default -> 2; }).text, n); }
+            static Pair d(int n, Main m) { return m.new Inner(switch (n) { case 0 -> { try { yield 0; } finally { done(); } } default -> 2; }); }
+            static Pair e(int n) { return new Pair("", n > 0 ? switch (n) { case 1 -> { try { yield 1; } finally { done(); } } default -> 2; } : 5); }
+            static void g(int n) { assert n < 2 : "n" + switch (n) { case 2 -> { try { yield 1; } finally { done(); } } default -> 2; }; }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++) {
+                    g(n);
+                    System.out.println(a(n).text + b(n).text + c(n).text + d(n, new Main()).text + e(n).text + new Chained(n).text + f);
+                }
+            }
+        }
+    "#,
+        &["demo.Main", "demo.Main$Inner", "demo.Main$Chained"],
     );
 }
 

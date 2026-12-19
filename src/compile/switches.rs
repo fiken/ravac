@@ -26,6 +26,14 @@ pub(super) enum YieldContext {
     Coerce(Type, Type),
 }
 
+/// An operand below a switch expression with `try`, stored while the switch runs.
+#[derive(Clone)]
+pub(super) struct Stashed {
+    slot: usize,
+    ty: Type,
+    item: Held,
+}
+
 pub(super) struct YieldTarget {
     offset: usize,
     /// Slot holding the result. Otherwise each `yield` leaves its value on the stack.
@@ -36,7 +44,7 @@ pub(super) struct YieldTarget {
     reload: bool,
     /// javac's `stackBeforeSwitchExpression`: operands stored before the switch, bottom first,
     /// which each `yield` loads again.
-    stash: Vec<(usize, Type)>,
+    stash: Vec<Stashed>,
     /// The switch's type, known in advance, for converting values left on the stack.
     expected: Option<Type>,
     /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
@@ -1802,7 +1810,7 @@ impl Context<'_, '_> {
         depth: usize,
         crossing: bool,
         value: bool,
-        stash: &[(usize, Type)],
+        stash: &[Stashed],
     ) -> Result<Option<usize>> {
         let taken = value == matches!(self.yields[index].context, YieldContext::Condition(true));
         if crossing {
@@ -1812,9 +1820,7 @@ impl Context<'_, '_> {
             if stash.is_empty() {
                 self.branch_to(target, self.finals.clone())?;
             } else if self.unwind(depth)? {
-                for (at, ty) in stash {
-                    self.code.load(*at, ty)?;
-                }
+                self.load_stash(stash)?;
                 let edge = self.code.jump(0xa7, 0);
                 self.end_gaps(depth);
                 self.route(target, edge, self.finals.clone());
@@ -1825,9 +1831,7 @@ impl Context<'_, '_> {
             return Ok(None);
         }
         if self.unwind(depth)? {
-            for (at, ty) in stash {
-                self.code.load(*at, ty)?;
-            }
+            self.load_stash(stash)?;
         }
         let jump = self.code.jump(0xa7, 0);
         self.end_gaps(depth);
@@ -1923,47 +1927,56 @@ impl Context<'_, '_> {
 
     fn reload_switch_result(
         &mut self,
-        stash: &[(usize, Type)],
+        stash: &[Stashed],
         slot: Option<usize>,
         ty: &Type,
     ) -> Result<()> {
-        for (at, stashed) in stash {
-            self.code.load(*at, stashed)?;
-        }
+        self.load_stash(stash)?;
         self.code
             .load(slot.ok_or("reloaded switch result without a slot")?, ty)
     }
 
     /// javac's `doHandleSwitchExpression` for a switch containing `try`: stores the operand stack
     /// to temporaries, top first, so that handlers start with an empty stack.
-    fn stash_operands(&mut self) -> Result<Vec<(usize, Type)>> {
+    fn stash_operands(&mut self) -> Result<Vec<Stashed>> {
         if !self.code.empty_stack() {
             return Err("untracked operand below a switch expression with try".into());
         }
         let mut stash = vec![];
         while let Some(item) = self.code.held_items().last() {
-            let ty = match item {
+            let item = match item {
+                Held::Class(_) => Held::Value(Type::Object(self.class.name.clone().into())),
+                item => item.clone(),
+            };
+            let ty = match &item {
                 Held::Value(ty) => ty.clone(),
-                Held::Class(_) => Type::Object(self.class.name.clone().into()),
-                _ => return Err("uninitialized operand below a switch expression with try".into()),
+                _ => Type::Object("java/lang/Object".into()),
             };
             self.code.release(1);
             let slot = self.declare(&format!("<stash:{}>", self.locals.len()), &ty)?;
             self.code.store(slot, &ty)?;
-            stash.push((slot, ty));
+            self.code.stash_uninitialized(slot, &item);
+            stash.push(Stashed { slot, ty, item });
         }
         stash.reverse();
         Ok(stash)
     }
 
+    fn load_stash(&mut self, stash: &[Stashed]) -> Result<()> {
+        for stashed in stash {
+            self.code.load(stashed.slot, &stashed.ty)?;
+        }
+        Ok(())
+    }
+
     /// Holds the stashed operands again below the switch's value, as `reload_switch_result`
     /// leaves them at each exit.
-    fn restore_stash(&mut self, stash: &[(usize, Type)]) -> Result<()> {
+    fn restore_stash(&mut self, stash: &[Stashed]) -> Result<()> {
         let depth = self.code.stack_depth();
         self.code
-            .set_depth(stash.iter().map(|(_, ty)| ty.width()).sum());
+            .set_depth(stash.iter().map(|s| s.ty.width()).sum());
         self.code
-            .hold_below(stash.iter().map(|(_, ty)| Held::value(ty)).collect())?;
+            .hold_below(stash.iter().map(|s| s.item.clone()).collect())?;
         self.code.set_depth(depth);
         Ok(())
     }
@@ -2875,7 +2888,9 @@ impl Context<'_, '_> {
         let scoped = self.scoped_locals.len();
         let yields = self.yields.len();
         let breaks = self.breaks.len();
+        let stashed = self.code.uninitialized_stash();
         let result = self.switch_body_with_map(switch, context, map);
+        self.code.mark_uninitialized_stash(stashed);
         if result.is_err() {
             // Overload resolution may retry the argument in a fresh code buffer.
             // Discard local ranges and jump targets belonging to the failed attempt.

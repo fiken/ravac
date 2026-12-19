@@ -181,25 +181,15 @@ impl<'a, 'p> Context<'a, 'p> {
         let success = self.condition_jumps(condition, true)?;
         self.truncate_locals(scope);
         let error = "java/lang/AssertionError";
-        // Lower's `new AssertionError(detail)`. A switch with `try` in the detail would
-        // stash the uninitialized error, so evaluate it first.
-        let stashed = detail.as_ref().is_some_and(Expr::contains_switch);
-        let allocate = |ctx: &mut Self| {
-            let allocation = ctx.code.position();
-            ctx.code.indexed(0xbb, ctx.pool.class(error), 1);
-            ctx.code.op(0x59, 1);
-            allocation
-        };
-        let allocation = (!stashed).then(|| allocate(self));
+        // Lower's `new AssertionError(detail)`.
+        let allocation = self.code.position();
+        self.code.indexed(0xbb, self.pool.class(error), 1);
+        self.code.op(0x59, 1);
         let arg = if let Some(detail) = detail {
-            if let Some(allocation) = allocation {
-                self.code
-                    .hold_below(vec![Held::Uninitialized(allocation); 2])?;
-            }
+            self.code
+                .hold_below(vec![Held::Uninitialized(allocation); 2])?;
             let ty = self.expr(detail);
-            if allocation.is_some() {
-                self.code.release(2);
-            }
+            self.code.release(2);
             let mut ty = ty?;
             if ty == Type::Void {
                 let Expr::Call(.., Some(site)) = detail else {
@@ -210,27 +200,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 ty = Type::Null;
             }
-            if stashed {
-                self.code.store(self.scratch_slot(), &ty)?;
-            }
             Some(ty)
         } else {
             None
         };
-        if stashed {
-            allocate(self);
-        }
         let parameter = match &arg {
-            Some(ty) => {
-                if stashed {
-                    self.code.load(self.scratch_slot(), ty)?;
-                }
-                match ty {
-                    t if t.reference() => "Ljava/lang/Object;".into(),
-                    Type::Short | Type::Byte => "I".into(),
-                    _ => ty.descriptor(),
-                }
-            }
+            Some(t) if t.reference() => "Ljava/lang/Object;".into(),
+            Some(Type::Short | Type::Byte) => "I".into(),
+            Some(ty) => ty.descriptor(),
             None => String::new(),
         };
         self.code.indexed(

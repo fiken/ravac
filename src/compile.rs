@@ -384,6 +384,7 @@ fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
 
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
     if !types::assignable(classes, actual, wanted)? {
+
         return Err(format!(
             "expected {}, found {}",
             wanted.signature(),
@@ -797,7 +798,7 @@ struct Context<'a, 'p> {
     /// A string switch's result, declared after Lower's selector temporaries, and then its stash
     /// and slot.
     string_switch_result: Option<(usize, Type)>,
-    string_switch_declared: Option<(Vec<(usize, Type)>, usize)>,
+    string_switch_declared: Option<(Vec<switches::Stashed>, usize)>,
     type_test_read: Option<usize>,
     /// Site and erased declared type of the last read left uncast for a type test.
     type_test_declared: Option<(usize, Type)>,
@@ -1626,15 +1627,17 @@ impl<'a, 'p> Context<'a, 'p> {
                             Ok(())
                         };
                         // Lower passes the qualifier as the first argument, after `this`.
-                        if base.contains_switch() || args.iter().any(Expr::contains_switch) {
-                            qualify(self)?;
-                            let slot = self.declare("<super qualifier>", &required)?;
-                            self.code.store(slot, &required)?;
-                            Some((Err(slot), required))
+                        if base.contains_switch() {
+                            self.code.op(0x2a, 1);
+                            self.code.hold(Held::UninitializedThis);
+                            let result = qualify(self);
+                            self.code.release(1);
+                            result?;
+                            Some((None, required))
                         } else {
                             let (result, code) = self.nested_code_ahead(1, qualify);
                             result?;
-                            Some((Ok(code), required))
+                            Some((Some(code), required))
                         }
                     } else {
                         None
@@ -1656,7 +1659,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     let mut saved = SavedCallArguments::default();
                     let input_args = args;
-                    let args = if args.iter().any(Expr::branches) {
+                    let params = if args.iter().any(Expr::branches) {
                         let Some(params) =
                             self.with_argument_positions((positions, call_paren), |this| {
                                 this.branch_parameters(
@@ -1672,22 +1675,25 @@ impl<'a, 'p> Context<'a, 'p> {
                         else {
                             return Ok(None);
                         };
-                        let storage = if args.iter().any(Expr::contains_switch) {
-                            ArgumentStorage::Locals
-                        } else {
-                            ArgumentStorage::Buffers
-                        };
-                        saved = self.save_call_arguments(args, &params, storage, &candidates, Some(&receiver))?;
-                        saved.names.as_slice()
+                        Some(params)
                     } else {
-                        args
+                        None
                     };
-                    self.code.op(0x2a, 1);
+                    let stashing = args.iter().any(Expr::contains_switch);
+                    if let Some(params) = &params
+                        && !stashing
+                    {
+                        saved = self.save_call_arguments(
+                            args, params, ArgumentStorage::Buffers, &candidates, Some(&receiver),
+                        )?;
+                    }
+                    if !matches!(qualified_outer, Some((None, _))) {
+                        self.code.op(0x2a, 1);
+                    }
                     let mut below = vec![Held::UninitializedThis];
                     if let Some((qualifier, ty)) = qualified_outer {
-                        match qualifier {
-                            Ok(code) => self.append_qualifier(code, &below)?,
-                            Err(slot) => self.code.load(slot, &ty)?,
+                        if let Some(code) = qualifier {
+                            self.append_qualifier(code, &below)?;
                         }
                         below.push(Held::Value(ty));
                     } else if let Some(scope) = implicit_outer {
@@ -1697,6 +1703,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x01, 1);
                         below.push(Held::Value(Type::Null));
                     }
+                    if let Some(params) = &params
+                        && stashing
+                    {
+                        saved = self.hold_call_arguments(
+                            args, params, &below, &candidates, Some(&receiver),
+                        )?;
+                    }
+                    let args = match params {
+                        Some(_) => saved.names.as_slice(),
+                        None => args,
+                    };
                     let Some(mut call) =
                         self.with_argument_positions((positions, call_paren), |this| {
                             this.select(
@@ -1761,6 +1778,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             None,
                         );
                     }
+                    call.packed = saved.packed;
                     call.stack_arguments(std::mem::take(&mut saved.code), below);
                     call.emit_arguments(self, offset, last_arg)?;
                     self.constructor_call(owner, method)?
@@ -4716,6 +4734,28 @@ impl<'a, 'p> Context<'a, 'p> {
         let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
         self.recover_access_error(site.selector, BodyError::ReceiverMember(symbol, declaring.name.clone()))
     }
+    fn cast_call_receiver(
+        &mut self,
+        ty: &Type,
+        owner: &Class,
+        receiver: Option<&Expr>,
+        site: Option<CallSite>,
+    ) -> Result<Option<Type>> {
+        self.cast_intersection_receiver(ty, owner, |ctx| {
+            site.and_then(|s| ctx.class.source.as_ref()?.grouped_argument(s.selector))
+                .copied()
+                .or_else(|| receiver.and_then(value_site))
+                .or(site.map(|s| s.selector))
+        })
+    }
+    fn drop_static_receiver(&mut self, super_target: Option<SuperReceiver<'_>>) {
+        // javac's Gen loads no `super` for a static method.
+        let unloaded =
+            super_target.is_some_and(|t| t.site.is_none()) && self.code.retract_push(0x2a);
+        if !unloaded {
+            self.code.op(0x57, -1);
+        }
+    }
     fn cast_intersection_receiver(
         &mut self,
         receiver: &Type,
@@ -5238,6 +5278,23 @@ impl<'a, 'p> Context<'a, 'p> {
         self.captured_calls.truncate(start);
         result
     }
+    /// Compiles the arguments on the stack above `below`.
+    fn hold_call_arguments(
+        &mut self,
+        args: &[Expr],
+        parameters: &BranchParameters,
+        below: &[Held],
+        candidates: &[calls::Candidate<'_>],
+        receiver: Option<&Type>,
+    ) -> Result<SavedCallArguments> {
+        let held = self.code.held_count();
+        self.code.hold_below(below.to_vec())?;
+        let saved = self.save_call_arguments(
+            args, parameters, ArgumentStorage::Held, candidates, receiver,
+        )?;
+        self.code.release(self.code.held_count() - held);
+        Ok(saved)
+    }
     fn spill_call_arguments(
         &mut self,
         args: &[Expr],
@@ -5251,7 +5308,35 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut saved = SavedCallArguments::default();
         let mut declared = Vec::with_capacity(args.len());
+        let packed = match parameters.selected {
+            Some(index) if storage == ArgumentStorage::Held && parameters.expand => {
+                let method = &candidates[index];
+                let fixed = method.params.len() - 1;
+                let array = match self.allocated_varargs(method)? {
+                    Some(array) => array,
+                    None => method.params[fixed].clone(),
+                };
+                Some((fixed, array))
+            }
+            _ => None,
+        };
+        let allocate = |ctx: &mut Self, array: &Type, length: usize| -> Result<()> {
+            ctx.code.integer(length as i32, ctx.pool);
+            ctx.code.new_array(&array.descriptor(), ctx.pool)?;
+            ctx.code.hold_value(array);
+            Ok(())
+        };
         for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
+            let element = packed.as_ref().filter(|(fixed, _)| index >= *fixed);
+            if let Some((fixed, array)) = element {
+                if index == *fixed {
+                    allocate(self, array, args.len() - fixed)?;
+                }
+                self.code.op(0x59, 1);
+                self.code.integer((index - fixed) as i32, self.pool);
+                self.code
+                    .hold_below(vec![Held::value(array), Held::Value(Type::Int)])?;
+            }
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
                 let previous = ctx.array_target;
@@ -5318,29 +5403,31 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             if let Some(code) = code {
                 saved.code.push(code);
-            } else if storage == ArgumentStorage::Held {
-                self.code.hold_value(ty);
+            } else if element.is_some() {
+                self.code.release(2);
+                self.code.array_store(ty);
             } else {
-                let name = format!("<call-arg:{}>", self.locals.len());
-                let slot = self.declare_validated(&name, &own)?;
-                self.code.store(slot, ty)?;
-                saved.names.push(Expr::Name(name, None));
+                self.code.hold_value(ty);
             }
             declared.push(own);
         }
-        if storage != ArgumentStorage::Locals {
-            // Names for operands on the stack, without slots.
-            let max_locals = self.code.max_locals;
-            for ty in &declared {
-                let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
-                // Inference has checked the types it gives an argument.
-                self.declare_validated(&name, ty)?;
-                self.virtual_locals
-                    .insert(name.clone(), self.locals.len() - 1);
-                saved.names.push(Expr::Name(name, None));
-            }
-            self.code.max_locals = max_locals;
+        if let Some((fixed, array)) = &packed
+            && *fixed == args.len()
+        {
+            allocate(self, array, 0)?;
         }
+        saved.packed = packed.is_some();
+        // Names for operands on the stack, without slots.
+        let max_locals = self.code.max_locals;
+        for ty in &declared {
+            let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
+            // Inference has checked the types it gives an argument.
+            self.declare_validated(&name, ty)?;
+            self.virtual_locals
+                .insert(name.clone(), self.locals.len() - 1);
+            saved.names.push(Expr::Name(name, None));
+        }
+        self.code.max_locals = max_locals;
         Ok(saved)
     }
 
@@ -6030,6 +6117,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut branch_selected = None;
         let mut stacked_receiver = None;
         let mut preloaded_this = false;
+        let mut settled_receiver = false;
         let input_args = args;
         let args = if !matches!(context, CallContext::Evidence) && args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
@@ -6052,37 +6140,35 @@ impl<'a, 'p> Context<'a, 'p> {
                     has_instance,
                 ));
             };
-            let storage = if !args.iter().any(Expr::contains_switch) {
-                ArgumentStorage::Buffers
-            } else if parameter_types.expand {
-                ArgumentStorage::Locals
-            } else {
+            let storage = if args.iter().any(Expr::contains_switch) {
                 ArgumentStorage::Held
+            } else {
+                ArgumentStorage::Buffers
             };
             let held = self.code.held_count();
-            let receiver = if has_instance == Some(true) {
-                let ty = super_target
+            let candidate = &candidates[parameter_types.selected.unwrap_or(0)];
+            if has_instance == Some(true) {
+                let mut ty = super_target
                     .map(|target| Type::Object(target.host.name.clone().into()))
                     .or_else(|| receiver_type.clone())
                     .unwrap_or_else(|| Type::Object(self.class.name.clone().into()));
-                match storage {
-                    ArgumentStorage::Buffers => {
-                        stacked_receiver = Some(ty);
-                        None
+                if storage == ArgumentStorage::Buffers {
+                    stacked_receiver = Some(ty);
+                } else if candidate.flags & STATIC != 0 {
+                    self.drop_static_receiver(super_target);
+                    settled_receiver = true;
+                } else {
+                    if let Some(receiver_type) = &receiver_type
+                        && let Some(cast) =
+                            self.cast_call_receiver(receiver_type, candidate.qualifier, receiver, site)?
+                    {
+                        ty = cast;
                     }
-                    ArgumentStorage::Held => {
-                        self.code.hold_value(&ty);
-                        None
-                    }
-                    ArgumentStorage::Locals => {
-                        let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
-                        self.code.store(slot, &ty)?;
-                        Some((slot, ty))
-                    }
+                    self.code.hold_value(&ty);
+                    settled_receiver = true;
                 }
             } else {
                 // javac loads the implicit receiver before the arguments.
-                let candidate = &candidates[parameter_types.selected.unwrap_or(0)];
                 if storage == ArgumentStorage::Held
                     && has_instance.is_none()
                     && candidate.flags & STATIC == 0
@@ -6094,16 +6180,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         preloaded_this = true;
                     }
                 }
-                None
-            };
+            }
             saved = self.save_call_arguments(
                 args, &parameter_types, storage, &candidates, selection_receiver.ty(),
             )?;
             self.code.release(self.code.held_count() - held);
             branch_selected = parameter_types.selected;
-            if let Some((slot, ty)) = receiver {
-                self.code.load(slot, &ty)?;
-            }
             saved.names.as_slice()
         } else {
             args
@@ -6401,21 +6483,13 @@ impl<'a, 'p> Context<'a, 'p> {
                         None => return Err(message),
                     }
                 }
-                // javac's Gen loads no `super` for a static method.
-                let unloaded =
-                    super_target.is_some_and(|t| t.site.is_none()) && self.code.retract_push(0x2a);
-                if !unloaded {
-                    self.code.op(0x57, -1);
+                if !settled_receiver {
+                    self.drop_static_receiver(super_target);
                 }
             }
-            (Some(true), false) => {
+            (Some(true), false) if !settled_receiver => {
                 if let Some(ty) = &receiver_type {
-                    self.cast_intersection_receiver(ty, owner, |ctx| {
-                        site.and_then(|s| ctx.class.source.as_ref()?.grouped_argument(s.selector))
-                            .copied()
-                            .or_else(|| receiver.and_then(value_site))
-                            .or(site.map(|s| s.selector))
-                    })?;
+                    self.cast_call_receiver(ty, owner, receiver, site)?;
                 }
             }
             _ => {}
@@ -6449,6 +6523,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_inferred_creations(input_args)?;
         }
         let mut call = call;
+        call.packed = saved.packed;
         call.stack_arguments(std::mem::take(&mut saved.code), below);
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last.into()))?;
         self.truncate_locals(scope);
@@ -6659,7 +6734,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let allocation = self.code.position();
         self.code.indexed(0xbb, self.pool.class(binary), 1);
         let mut saved = SavedCallArguments::default();
-        let args = if args.iter().any(Expr::branches) {
+        let stashing = args.iter().any(Expr::contains_switch);
+        let params = if args.iter().any(Expr::branches) {
             let Some(params) = self.branch_parameters(
                 owner,
                 call_receiver,
@@ -6674,21 +6750,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 return Ok(None);
             };
-            let stacked = !args.iter().any(Expr::contains_switch);
-            if stacked {
+            if !stashing {
                 saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers, candidates, call_receiver.ty())?;
-            } else {
-                let ty = Type::Object(binary.into());
-                let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
-                self.code.store(slot, &ty)?;
-                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals, candidates, call_receiver.ty())?;
-                self.code.load(slot, &ty)?;
-                self.code
-                    .mark_uninitialized_local(self.slot_at(scope), allocation);
             }
-            saved.names.as_slice()
+            Some(params)
         } else {
-            args
+            None
         };
         self.code.op(0x59, 1);
         let mut below = vec![Held::Uninitialized(allocation); 2];
@@ -6728,6 +6795,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 1
             }
             AllocationOuter::Enclosing => 0,
+        };
+        if let Some(params) = &params
+            && stashing
+        {
+            saved =
+                self.hold_call_arguments(args, params, &below, candidates, call_receiver.ty())?;
+        }
+        let args = match params {
+            Some(_) => saved.names.as_slice(),
+            None => args,
         };
         let Some(mut call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
@@ -6842,6 +6919,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if allocation_args.diamond.is_some() || call.method.infers() {
             self.check_inferred_creations(&allocation_args.values)?;
         }
+        call.packed = saved.packed;
         call.stack_arguments(std::mem::take(&mut saved.code), below);
         let actual = call.emit_arguments(self, Some(allocation_args.offset), Some(last))?;
         self.truncate_locals(scope);
@@ -10576,7 +10654,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let nested = self.code.nested_attached(ahead);
         let outer = std::mem::replace(&mut self.code, nested);
         let result = f(self);
-        (result, std::mem::replace(&mut self.code, outer))
+        let arm = std::mem::replace(&mut self.code, outer);
+        // A catch-all handler in the next arm stores its exception above the slots of this one.
+        self.code.max_locals = self.code.max_locals.max(arm.max_locals);
+        (result, arm)
     }
     fn within_code<T>(&mut self, code: &mut Code, f: impl FnOnce(&mut Self) -> T) -> T {
         std::mem::swap(&mut self.code, code);
@@ -11161,8 +11242,6 @@ enum ArgumentStorage {
     Buffers,
     /// Held on the operand stack, as javac leaves them below a switch expression with `try`.
     Held,
-    /// Locals.
-    Locals,
 }
 
 /// Names an argument already compiled into `SavedCallArguments::code`. Reading it emits nothing.
@@ -11175,6 +11254,7 @@ struct SavedCallArguments {
     names: Vec<Expr>,
     types: Vec<Type>,
     errors: calls::ArgumentErrors,
+    packed: bool,
 }
 
 /// Enclosing instance passed to a constructor at `new`.
