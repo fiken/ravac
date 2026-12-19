@@ -648,6 +648,25 @@ impl<'a> Context<'a, '_> {
             {
                 self.check_passed_parameters(parent, method, q.parent, site)?;
             }
+            if self.pool.emitting
+                && !self.probing_types
+                && unchecked_params.is_none()
+                && let Some(receiver @ (Type::Parameterized(..) | Type::Member(..))) = receiver
+                && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
+                && let Some((variables, params)) =
+                    generics::foreign_type_variables(self.classes, receiver, method, |class| {
+                        Ok(class.name == self.class.name || self.lexically_encloses(&class.name)?)
+                    })?
+            {
+                let around = args.diamond.into_iter().chain(self.call_parens.iter().copied().flatten());
+                self.classes.anonymous_checks.borrow_mut().push((site, args.offset, around.collect()));
+                let mut body = Context::new(class, self.classes, self.method, self.pool);
+                body.method_owners = self.method_owners.clone();
+                body.diagnostics = self.diagnostics.as_deref_mut();
+                body.check_anonymous_super_variables(parent, receiver, &variables, &params, site)?;
+                let enclosing = qualifier.map(|q| q.receiver);
+                self.check_anonymous_arguments(method, receiver, params, args, enclosing, site)?;
+            }
             if let Some(mut candidates) = trace_candidates
                 && let Some(sites) = &class.hierarchy_sites
             {

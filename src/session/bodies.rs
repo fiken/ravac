@@ -606,6 +606,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     schedule.lower_note(&class.name, offset, end, entry);
                 }
             }
+            // javac leaves an anonymous class alone when the target of its allocation fails.
+            for (site, allocation, targets) in classes.anonymous_checks.take() {
+                if mismatches.iter().any(|e| targets.contains(&e.offset)) {
+                    mismatches.retain(|e| e.offset != site && (e.offset != allocation
+                        || !matches!(e.kind, diagnostics::BodyError::AnonymousConstructor { .. })));
+                }
+            }
             let failure = classes.plain_failure.take();
             let mut attr = classes.plain_attr.take();
             if let Some(count) = prior

@@ -33,9 +33,6 @@ impl ReturnedDiamond {
         let candidates = diamond_constructors(owner, args.values.len()).unwrap_or_default();
         let constructor =
             lifted_constructor(ctx, owner, enclosing.as_ref(), args, anonymous, &candidates)?;
-        if anonymous && constructor.as_ref().is_some_and(|c| class_dependent_bounds(&owner.methods[c.index])) {
-            return None;
-        }
         // An unchecked anonymous diamond has the type of its class.
         if anonymous
             && diamond(ctx, owner, enclosing.as_ref(), None, args, true)
@@ -760,13 +757,6 @@ fn undenotable_outer(expr: &Expr, enclosing: Option<&Type>) -> bool {
     matches!(expr, Expr::MemberNew(..)) && !enclosing.is_some_and(Type::denotable)
 }
 
-/// The anonymous class's super call checks constructor bounds that mention class parameters.
-fn class_dependent_bounds(ctor: &Method) -> bool {
-    ctor.binary_signature
-        .as_deref()
-        .is_some_and(|s| s.starts_with('<') && crate::signature::declaration_parameters(s).is_none())
-}
-
 fn lifted_constructor(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -1151,20 +1141,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 unchecked: false,
             });
             let Some(lifted) = lift(selected) else { continue };
-            if anonymous && class_dependent_bounds(&allocation.owner.methods[index]) {
-                return None;
-            }
             found.push((index, lifted));
         }
         let (mut attempt, lifted) = if found.len() == 1 {
             found.pop()?.1
         } else {
             let selected = targeted_constructor(ctx, &allocation, &candidates)?;
-            if anonymous
-                && selected.as_ref().is_some_and(|c| class_dependent_bounds(&allocation.owner.methods[c.index]))
-            {
-                return None;
-            }
             let position = selected
                 .as_ref()
                 .filter(|c| !c.varargs)

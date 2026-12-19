@@ -1070,6 +1070,73 @@ pub(super) fn explicit_bounds(
     scoped.resolve(classes, formals[i].0, &formals[i].1, &vars)
 }
 
+/// The type variables that `method` declares, as the constructor of an anonymous subclass of
+/// `receiver` names them, and its parameters. javac copies the variables if their bounds change in
+/// `receiver`, but the generated constructor still names the declared ones. `None` if the bounds
+/// stay the same.
+pub(super) fn foreign_type_variables(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    method: &calls::Candidate<'_>,
+    in_scope: impl Fn(&Class) -> Result<bool>,
+) -> Result<Option<(Vec<Type>, Vec<Type>)>> {
+    let owner = method.owner;
+    let Some(signature) = method.binary_signature.as_deref().filter(|s| s.starts_with('<')) else {
+        return Ok(None);
+    };
+    if method.raw_receiver {
+        return Ok(None);
+    }
+    let declaration = types::instance_type_in(
+        classes,
+        owner,
+        Some(crate::diagnostics::where_clauses::Declaration(owner, None)),
+    )?;
+    let Some((formals, parameters)) = formals(signature) else { return Ok(None) };
+    let Some(vars) = types::receiver_bindings(classes, owner, Some(&declaration)) else {
+        return Ok(None);
+    };
+    let Some(declared) = crate::signature::scoped_parameters(signature, &|name| vars.get(name).cloned()) else {
+        return Ok(None);
+    };
+    let variables: Vec<_> = declared.into_iter().map(|(_, ty)| ty).collect();
+    let bounds = |site: &Type| -> Option<Vec<_>> {
+        (0..formals.len()).map(|i| explicit_bounds(classes, Some(site), method, &variables, i)).collect()
+    };
+    // Variables in scope can be their own arguments.
+    let mut hidden = HashMap::<&str, bool>::default();
+    let mut scope = Some(owner);
+    while let Some(class) = scope {
+        let outside = !in_scope(class)?;
+        for (name, _) in class.signature.as_deref().and_then(crate::signature::formals).into_iter().flat_map(|f| f.0) {
+            hidden.entry(name).or_insert(outside);
+        }
+        scope = class.outer_instance().map(|name| classes.get(name)).transpose()?;
+    }
+    let unchanged = crate::syntax::map_variables(&declaration, &|name, bound| {
+        hidden.get(name).copied().unwrap_or(false).then(|| {
+            let name = format!("{}{name}", crate::syntax::FRESH_VARIABLE);
+            Type::Variable(name.into(), bound.clone().into())
+        })
+    });
+    if bounds(receiver) == bounds(&unchanged) {
+        return Ok(None);
+    }
+    let Some(mut vars) = types::receiver_bindings(classes, owner, Some(receiver)) else {
+        return Ok(None);
+    };
+    types::bind_formals(&mut vars, &formals, &variables);
+    let Some((mut inputs, _)) = parameters.strip_prefix('(').and_then(|s| s.split_once(')')) else {
+        return Ok(None);
+    };
+    let mut params = vec![];
+    while !inputs.is_empty() {
+        let Some(param) = ty(&mut inputs, &vars) else { return Ok(None) };
+        params.push(param);
+    }
+    Ok(Some((variables, params)))
+}
+
 #[derive(Clone)]
 pub(super) struct InferredCall {
     pub unchecked: bool,

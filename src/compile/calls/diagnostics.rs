@@ -2051,6 +2051,122 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// Whether the super call in the constructor of the anonymous class `self` accepts the declared
+    /// type variables of the superclass constructor (see `generics::foreign_type_variables`).
+    pub(in crate::compile) fn check_anonymous_super_variables(
+        &mut self,
+        parent: &'a Class,
+        receiver: &Type,
+        variables: &[Type],
+        params: &[Type],
+        site: usize,
+    ) -> Result<()> {
+        let mut inputs = vec![];
+        for (i, ty) in params.iter().enumerate() {
+            let name = format!("<super-parameter-{i}>");
+            self.declare(&name, ty)?;
+            inputs.push(Expr::Name(name, None));
+        }
+        let candidates =
+            self.lookup_class_methods_from(Some(self.class), parent, Some(receiver), "<init>", None)?;
+        for candidate in &candidates {
+            let mut applied = candidate.clone();
+            if generics::explicit_arguments(self.classes, Some(receiver), &mut applied, variables).is_err() {
+                continue;
+            }
+            for expand in [false, true] {
+                if let Some(formals) = applied.parameters_for(params.len(), expand)?
+                    && self.compatible(params, &formals, true)?
+                {
+                    return Ok(());
+                }
+            }
+        }
+        let known = ArgumentErrors::default();
+        self.report_inapplicable(
+            parent,
+            ReceiverType::Explicit(Some(receiver)),
+            RejectedCandidates::Explicit(&candidates, variables),
+            &inputs,
+            Some((params, &known)),
+            Some(site),
+        )?;
+        Ok(())
+    }
+
+    /// Checks the arguments against the constructor of an anonymous class whose parameters name
+    /// type variables that inference cannot choose (see `generics::foreign_type_variables`).
+    pub(in crate::compile) fn check_anonymous_arguments(
+        &mut self,
+        method: &Candidate<'a>,
+        receiver: &Type,
+        params: Vec<Type>,
+        args: &InvocationArgs,
+        enclosing: Option<&Type>,
+        site: usize,
+    ) -> Result<()> {
+        let mut constructor = method.clone();
+        constructor.params = params;
+        let mut mismatch = None;
+        for expand in [false, true] {
+            let Some(formals) = constructor.parameters_for(args.values.len(), expand)? else {
+                continue;
+            };
+            let rejected = args
+                .values
+                .iter()
+                .zip(formals.iter())
+                .position(|(arg, param)| !self.accepts_target(arg, param));
+            let Some(i) = rejected else { return Ok(()) };
+            mismatch = Some((i, formals[i].clone(), expand));
+        }
+        let Some((i, param, expand)) = mismatch else { return Ok(()) };
+        let Some(arguments) = self.diagnostic_arguments(&args.values, None, args.offset) else {
+            return Ok(());
+        };
+        let why = match self.argument_mismatch(i, &arguments[i], &param)? {
+            Some((_, why)) => why,
+            None => format!(
+                "(compiler.misc.inconvertible.types: {}, {})",
+                argument_types(&mut TypePrinter::new(self.classes), &arguments[i..=i]),
+                TypePrinter::new(self.classes).print(&param)
+            ),
+        };
+        let (offset, message) = if self.classes.compact_method_diagnostics && !expand {
+            self.classes.compressed_diagnostics.set(true);
+            (args.positions[i], format!("compiler.err.prob.found.req: {why}"))
+        } else {
+            let mut printer = TypePrinter::new(self.classes);
+            let actual = argument_types(&mut printer, &arguments);
+            let enclosing = enclosing.map(|t| format!("{},", printer.print(t))).unwrap_or_default();
+            let formals = printer.print_types(&constructor.params);
+            let class = printer.print(receiver);
+            let formal_variables = method.binary_signature.as_deref().and_then(crate::signature::formals);
+            let names = formal_variables
+                .map(|(f, _)| f.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(","))
+                .unwrap_or_default();
+            let reason = match (args.constructor_types.is_some(), expand) {
+                (true, true) => "varargs.argument.mismatch: ".to_owned(),
+                (true, false) => "no.conforming.assignment.exists: ".to_owned(),
+                (false, true) => format!("infer.varargs.argument.mismatch: {names}, "),
+                (false, false) => format!("infer.no.conforming.assignment.exists: {names}, "),
+            };
+            // Inference reports the bounds of a nested call's variables as its own.
+            let reason = if args.constructor_types.is_none() && why.starts_with("(compiler.misc.incompatible.bounds:") {
+                why
+            } else {
+                format!("(compiler.misc.{reason}{why})")
+            };
+            (
+                args.offset,
+                format!(
+                    "compiler.err.cant.apply.symbol: kindname.constructor, , {enclosing}{formals}, {enclosing}{actual}, kindname.class, compiler.misc.anonymous.class: {class}, {reason}"
+                ),
+            )
+        };
+        self.case_error(offset, BodyError::AnonymousConstructor { message, after_super: site + 1 })
+    }
+
     /// The constructor that javac adds to an anonymous class passes its parameters on, captured. A
     /// type that names an uncaptured wildcard of the qualifier can then be no subtype of itself.
     pub(in crate::compile) fn check_passed_parameters(

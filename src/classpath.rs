@@ -1953,6 +1953,9 @@ pub struct Classes<'a> {
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
     pub plain_attr: RefCell<Vec<(usize, Option<usize>, crate::diagnostics::keys::Message)>>,
+    /// Anonymous diamonds whose super call `check_anonymous_super_variables` has checked: the class,
+    /// the allocation, and where an error in its target or in that of a call around it is.
+    pub anonymous_checks: RefCell<Vec<(usize, usize, Vec<usize>)>>,
     /// Attribution errors reported after the source position in the value, such as a lambda's
     /// target error after its explicit parameter types.
     pub attribution_after: RefCell<HashMap<usize, usize>>,
@@ -2090,6 +2093,7 @@ impl<'a> Classes<'a> {
             recovered_supers,
             bad_sources,
             // Caches, code generation state and settings.
+            anonymous_checks: _,
             duplicate_methods: _,
             where_clauses: _,
             disambiguate_tvars: _,
@@ -2216,6 +2220,7 @@ impl<'a> Classes<'a> {
             plain_failure: Default::default(),
             preview_errors: Default::default(),
             plain_attr: Default::default(),
+            anonymous_checks: Default::default(),
             attribution_after: Default::default(),
             failed_receivers: Default::default(),
             erasure_errors: Default::default(),

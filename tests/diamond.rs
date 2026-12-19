@@ -2115,3 +2115,66 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn returned_anonymous_diamonds_with_class_dependent_constructor_bounds_have_their_supertype() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class K<A, B> {
+        A a;
+        <X extends A> K(X x, B b) { a = x; }
+        K(Function<String, A> f, B b) { a = f.apply("ab"); }
+        <X extends B> K(List<X> l, A a) { this.a = a; }
+    }
+    static class J<A, B> {
+        A a;
+        J(A a, Integer i) { this.a = a; }
+        <X extends A> J(X x, B b) { a = x; }
+    }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        K<?, ?> nested = run(() -> run(() -> new K<>(k -> k.length(), null) { }));
+        System.out.println(nested.a);
+        System.out.println(run(() -> new K<>(List.of(), "z") { }).a.hashCode());
+        System.out.println(run(() -> new J<>(List.of("a"), 1) { }).a.hashCode());
+        System.out.println(id(new J<>("y", 1) { }).a.hashCode());
+        K<Object, Integer> branch = run(() -> args.length > 0 ? null : new K<>(s -> s, 1) { });
+        System.out.println(branch.getClass().getGenericSuperclass());
+        Arrays.stream(Main.class.getDeclaredMethods()).filter(m -> m.getName().startsWith("lambda$main"))
+            .map(m -> m.getName() + " " + m.getReturnType()).sorted().forEach(System.out::println);
+    }
+}"#;
+    let output = compare_program("diamond-anonymous-dependent-bounds", source);
+    let output = String::from_utf8(output).unwrap();
+    assert!(!output.contains("Main$1"), "{output}");
+}
+
+#[test]
+fn anonymous_super_calls_check_the_declared_constructor_variables() {
+    for (name, statement, key) in [
+        ("argument", "new K<>(1, new Object()) { };", "compiler.misc.anonymous.class"),
+        ("bound", "K<String, Integer> k = new K<>(List.of(), \"\") { };", "compiler.misc.explicit.param.do.not.conform.to.bounds"),
+        ("explicit", "new K<String, Integer>(List.of(1), \"\") { };", "compiler.misc."),
+        ("returned", "K<Object, Integer> k = run(() -> new K<>(1, new Object()) { });", "compiler.misc.anonymous.class"),
+        ("passed", "var k = id(new K<>(List.of(1), \"\") { });", "compiler.misc."),
+    ] {
+        let source = format!(r#"import java.util.*;
+import java.util.function.*;
+class T {{
+    static class K<A, B> {{
+        <X extends B> K(X x, A a) {{ }}
+        <X extends B> K(List<X> l, String a) {{ }}
+    }}
+    static <T> T id(T t) {{ return t; }}
+    static <T> T run(Supplier<T> s) {{ return s.get(); }}
+    void m() {{
+        {statement}
+    }}
+}}"#);
+        let diagnostics = compare_diagnostics(&format!("diamond-anonymous-super-{name}"), &[("T.java", &source)], &[]);
+        assert!(diagnostics.contains(key), "{name}: {diagnostics}");
+    }
+}

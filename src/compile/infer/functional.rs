@@ -194,8 +194,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let single = results.len() == 1 && lambda.params.is_empty();
         for e in results {
             if ctx.diamond_allocation(e).is_some() {
-                // As on the old path: a diamond that cannot be lifted, such as an anonymous
-                // class with class-dependent constructor bounds, has its standalone type.
+                // As on the old path: a diamond that cannot be lifted has its standalone type.
                 let returned = scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e));
                 let lifted = match returned {
                     Some(diamond) => match diamond.lift(self)? {
