@@ -1913,3 +1913,23 @@ fn raw_branch_keeps_the_type_arguments_of_the_others() {
         assert_rejected(name, &branch_source(statement), "compiler.err.prob.found.req");
     }
 }
+
+#[test]
+fn erased_invocation_keeps_the_bounds_its_arguments_break() {
+    for (name, statement) in [
+        ("erased-argument", "add(list(ls, k -> raw), 1);"),
+        ("erased-argument-fixed", "strings(list(li, k -> raw), 1);"),
+        ("erased-argument-diamond", "new Box<>(list(ls, k -> raw), 1);"),
+        ("erased-reference", "supply(() -> b ? li : raw, Object::toString);"),
+        ("erased-switch", "supply(() -> switch (n) { case 1 -> ls; case 2 -> li; default -> raw; }, k -> null);"),
+        ("erased-switch-argument", "direct(switch (n) { case 1 -> ls; case 2 -> li; default -> raw; }, k -> null);"),
+    ] {
+        assert_rejected(name, &branch_source(statement), "compiler.err.cant.apply");
+    }
+    let diagnostics = compare_branches("erased-argument-fits", r#"
+        add(list(ls, k -> raw), "a");
+        strings(list(ls, k -> raw), 1);
+        add(list(null, k -> raw), 1);
+    "#);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}

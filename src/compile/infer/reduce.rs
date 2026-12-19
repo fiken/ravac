@@ -937,6 +937,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 if self.applicability_only {
                     return None;
                 }
+                if self.jls && attempt.failure.is_some() {
+                    *self = attempt;
+                    return None;
+                }
             }
         }
         if let Some(allocation) = ctx.diamond_allocation(arg) {

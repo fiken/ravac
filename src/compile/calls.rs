@@ -5363,6 +5363,7 @@ impl<'a> Context<'a, '_> {
             receiver_type,
             &actual,
             &captured,
+            unchecked,
         )? && let Some(paren) = self.call_parens.last().copied().flatten()
             && self.diagnostic_count() == first
             && self.classes.plain_failure.borrow().is_none()
@@ -5393,7 +5394,11 @@ impl<'a> Context<'a, '_> {
             }
             for method in methods.iter_mut().filter(|m| !m.generic() && m.driver_inapplicable.is_none()) {
                 let Some(formal) = method.params.get(i).or(method.params.last()) else { continue };
-                if let Some(reason) = infer::selection_mismatch(self, arg, formal)
+                // The parameters of a diamond are instantiated from the erased types.
+                let raw = !matches!(receiver, ReceiverType::Diamond(_)) && matches!(arg, Expr::Call(..))
+                    && infer::mentions_raw(self, &actual[i])
+                    && method.functional_parameter(i).is_some_and(|t| self.convertible(&actual[i], t, true).unwrap_or(false));
+                if let Some(reason) = infer::selection_mismatch(self, arg, formal, raw)
                     && [infer::Phase::Strict, infer::Phase::Loose, infer::Phase::Varargs].into_iter()
                         .all(|phase| infer::applicable(self, method, receiver_type, args, phase) == Some(false))
                 {
@@ -5969,6 +5974,7 @@ impl<'a> Context<'a, '_> {
         receiver_type: Option<&Type>,
         actual: &[Type],
         captured: &[infer::CapturedCall],
+        unchecked: bool,
     ) -> Result<Option<infer::CallbackFailure>> {
         let check_callback = methods.len() == 1 && self.pool.emitting && !self.probing_types;
         let mut callback_failure = None;
@@ -6160,6 +6166,18 @@ impl<'a> Context<'a, '_> {
                 }
                 _ => None,
             };
+            // An erased argument no longer shows the bounds that its own arguments or branches break.
+            if method.driver_inapplicable.is_none() && !method.fixed_parameters && method.generic()
+                && !matches!(context, CallContext::Evidence)
+                && let Some(call) = &inferred && (unchecked || call.unchecked)
+                && self.accepts_inferred_arguments(actual, &call.params, call.expanded)?
+            {
+                let args = match check {
+                    ArgumentCheck::Invocation { originals: Some(originals), .. } => originals,
+                    _ => args,
+                };
+                method.driver_inapplicable = infer::applicability_failure(self, method, receiver_type, args);
+            }
             let upper_glb = inferred.as_ref().is_some_and(|call| call.forced_target);
             if let Some(call) = inferred
                 && (method.result == method.ret

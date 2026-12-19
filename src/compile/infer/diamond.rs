@@ -298,6 +298,7 @@ fn diamond_uncached(
             // constructor type parameters, so arguments not pertinent to applicability only need
             // to be potentially compatible.
             let phase = if expand { Phase::Varargs } else { Phase::Loose };
+            let fits = applicable;
             match diamond_applicable(ctx, owner, ctor, enclosing, args, phase) {
                 Some(false) => applicable = false,
                 Some(true) => {
@@ -309,7 +310,7 @@ fn diamond_uncached(
                 }
                 None => {}
             }
-            if applicable && let Some(node) = solver.late_erasure_conflict(ctx, &declared, args, &sig.params) {
+            if (applicable || fits) && let Some(node) = solver.late_erasure_conflict(ctx, &declared, args, &sig.params) {
                 solver = node;
                 applicable = false;
                 bound_error = solver.failure;
@@ -847,7 +848,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 late |= attempt.late_erasure;
             }
         }
-        if late & 2 == 0 {
+        if late & 3 == 0 {
             return None;
         }
         let mut node = declared.clone();
@@ -855,7 +856,10 @@ impl<'e> Solver<'_, '_, 'e> {
         let lifted = args.iter().zip(params).all(|(arg, param)| {
             poly(arg) && !pertinent(ctx, arg, param) || node.argument(ctx, arg, param).is_some()
         });
-        if !lifted || node.clone().solve().is_some() {
+        if !lifted {
+            return (self.late_erasure & 3 != 0 && node.failure.is_some()).then_some(node);
+        }
+        if late & 2 == 0 || node.clone().solve().is_some() {
             return None;
         }
         let own = declared.vars.len();

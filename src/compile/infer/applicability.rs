@@ -4035,19 +4035,24 @@ pub(super) fn arguments_applicable<'e>(
 }
 
 /// Why `arg` does not fit `formal` while a method is being selected, when it depends on an
-/// unchecked call erased before its callbacks are reduced.
+/// unchecked call erased before its callbacks are reduced, or is a call that has a `raw` type only
+/// after that.
 pub(in crate::compile) fn selection_mismatch(
     ctx: &Context<'_, '_>,
     arg: &Expr,
     formal: &Type,
+    raw: bool,
 ) -> Option<String> {
     let mut solver = applicability_solver(ctx.classes);
     solver.lifted_input(ctx, arg, &object(), LiftSite::MethodApplicability)?;
-    if solver.late_erasure == 0 {
+    if solver.late_erasure == 0 && !raw {
         return None;
     }
     let mut check = applicability_solver(ctx.classes);
-    check.lifted_input(ctx, arg, formal, LiftSite::MethodApplicability);
+    let fits = check.lifted_input(ctx, arg, formal, LiftSite::MethodApplicability).is_some();
+    if fits && solver.late_erasure == 0 {
+        return None;
+    }
     let reason = check.failure_message().unwrap_or_else(|| {
         let actual = solver.selection_type(ctx, arg).unwrap_or_else(object);
         format!("(compiler.misc.inconvertible.types: {}, {})", check.show(&actual), check.show(formal))
@@ -6938,10 +6943,8 @@ impl<'e> Solver<'_, '_, 'e> {
             if attempt.late_erasure & 3 != 0 && !self.overload_phase {
                 let mut node = self.clone();
                 node.overload_phase = true;
-                if let Some(Err(early)) = node.applicability(ctx, method, declared, args)
-                    && early.unsolvable
-                {
-                    return Some(Err(early));
+                if let Some(Err(early)) = node.applicability(ctx, method, declared, args) {
+                    return Some(Err(Rejection { unsolvable: true, ..early }));
                 }
             }
             if declared.is_empty() && let Some((failed, i)) = attempt.declared_node_failure() {
