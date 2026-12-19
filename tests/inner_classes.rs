@@ -3115,6 +3115,45 @@ public class Main {
     }
 }
 
+const NESTED_INNER: &str = r#"
+    static class X<O> { class P { } }
+    static <T> List<T> one(T t) { return new ArrayList<>(Arrays.asList(t)); }
+    @SafeVarargs static <T> List<T> list(T... t) { return new ArrayList<>(Arrays.asList(t)); }
+"#;
+
+#[test]
+fn raw_inner_classes_convert_in_nested_calls() {
+    common::compare_program(
+        "nested-raw-inner",
+        &common::enclosing_types(&format!(r#"{NESTED_INNER}
+    static <V extends X<String>> void variable(V v, X<?>.P p, X<String>.P s, boolean t) {{
+        List<? extends X<?>.P> a = id(one(t ? v.new P() : p));
+        X<? extends Number>.P b = last(t ? s : v.new P(), p);
+    }}
+    static void raw(X.P raw, X<?>.P p, X<String>.P s) {{
+        List<? extends X<?>.P> a = id(one(raw)), b = id(one(last(raw, s))), c = id(id(Arrays.asList(raw)));
+        System.out.println(a.size() + b.size() + c.size());
+    }}
+    public static void main(String[] args) {{
+        X<String> x = new X<>();
+        raw(x.new P(), x.new P(), x.new P());
+        variable(x, x.new P(), x.new P(), true);
+    }}"#)),
+    );
+    for line in [
+        "List<X<?>.P> a = one(p);",
+        "List<? extends X<Integer>.P> a = id(one(s));",
+    ] {
+        common::compare_diagnostics(
+            "nested-raw-inner-errors",
+            &[("Main.java", &common::enclosing_types(&format!(
+                "{NESTED_INNER} static <V extends X<String>> void m(V v, X<String>.P s, X<?>.P p) {{ {line} }}"
+            )))],
+            &[],
+        );
+    }
+}
+
 #[test]
 fn generic_member_classes_of_local_classes_can_be_raw() {
     common::compare_class_files(

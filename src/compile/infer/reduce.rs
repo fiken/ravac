@@ -228,7 +228,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         self.subtype(&member, inner)
                     }
                     Some(Type::Object(_)) if !self.containment => {
-                        self.unchecked = true;
+                        self.unchecked |= !self.quiet_raw_bounds;
                         Ok(())
                     }
                     _ => Err(()),
@@ -554,11 +554,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         (x, y) = (a, b);
                     }
                     let inner = |c: &crate::syntax::Class| generic_class(c) || c.outer_instance().is_some();
+                    let parameterized = |t: &Type| matches!(t, Type::Parameterized(..) | Type::Member(..))
+                        && t.raw_in_variable().is_none();
                     for name in self.supertypes_where(x, inner) {
                         if let (Some(p), Some(q)) =
                             (self.enclosed_supertype(x, &name), self.enclosed_supertype(y, &name))
-                            && matches!(p, Type::Parameterized(..) | Type::Member(..))
-                            && matches!(q, Type::Parameterized(..) | Type::Member(..))
+                            && parameterized(&p)
+                            && parameterized(&q)
                             && p != q
                         {
                             // javac looks for the supertypes in the `lub` of the bounds, and
@@ -575,8 +577,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if matches!(t, Type::Parameterized(..) | Type::Member(..))
             && let Some(name) = t.class_name()
         {
-            eager |= sources()
-                .any(|s| matches!(self.enclosed_supertype(s, &name), Some(Type::Object(_))));
+            eager |= sources().any(|s| {
+                self.enclosed_supertype(s, &name)
+                    .is_some_and(|t| matches!(t, Type::Object(_)) || t.raw_in_variable().is_some())
+            });
         }
         if !t.reference() {
             eager |= var

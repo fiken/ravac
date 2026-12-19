@@ -1572,7 +1572,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !cyclic && unchecked.is_none()
                     && let Type::Object(name) = &value
                     && self.vars[a].upper.iter().all(proper)
-                    && self.vars[a].upper.iter().any(|t| matches!(t, Type::Parameterized(..))
+                    && self.vars[a].upper.iter().any(|t| matches!(t, Type::Parameterized(..) | Type::Member(..))
                         && (t.declared_name() == Some(name) || !self.assignable(&value, t)))
                 {
                     unchecked = Some((a, self.clone(), values.clone()));
