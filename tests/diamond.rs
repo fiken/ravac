@@ -2243,3 +2243,31 @@ public class Main {
         &[],
     );
 }
+
+#[test]
+fn a_stuck_callback_of_a_nested_call_leaves_the_diamond_checked() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { A a; Box(A a) { this.a = a; } }
+    static class Fed<A> { A a; Fed(Function<List<A>, List<A>> f) { } }
+    static <A> Box<A> stuck(BiFunction<String, List<A>, List<A>> f) { return new Box<>(null); }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        List raw = new ArrayList();
+        var x = new Box<>(stuck((k, l) -> raw));
+        System.out.println(x.a.a);
+        var y = new Box<>(id(new Fed<>(l -> raw)));
+        System.out.println(y.a.a);
+        Box<Box<String>> z = new Box<>(stuck((k, l) -> raw));
+        System.out.println(z.a.a);
+    }
+}"#;
+    compare_program("diamond-nested-stuck-callback", source);
+    compare_diagnostics(
+        "diamond-nested-stuck-callback-lint",
+        &[("demo/Main.java", source)],
+        &["-Xlint:unchecked"],
+    );
+}

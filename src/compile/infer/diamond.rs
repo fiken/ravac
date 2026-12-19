@@ -491,11 +491,9 @@ fn diamond_uncached(
             only_bound_failures = false;
             continue;
         };
-        let (solved_unchecked, solver_unchecked) = if target.is_some() && !matched {
-            (false, directly_unchecked)
-        } else {
-            (solved_unchecked, solver.unchecked)
-        };
+        // A stuck callback of a nested call is too late to make even that call unchecked.
+        let own_callback = args.iter().any(|arg| poly(arg) || functional_branch(arg));
+        let solved_unchecked = solved_unchecked && own_callback && (matched || target.is_none());
         for (arg, param) in args.iter().zip(&sig.params) {
             if let Expr::MethodReference(base, name, _, _) = arg
                 && ctx.inexact_reference(base, name)
@@ -558,7 +556,7 @@ fn diamond_uncached(
                 unchecked
             })
         };
-        let unchecked = solver_unchecked
+        let unchecked = directly_unchecked
             || solved_unchecked && !propagated
             || unchecked_callback
             || unchecked_reference()

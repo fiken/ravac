@@ -3267,8 +3267,9 @@ impl<'a> Context<'a, '_> {
             if let [method] = &*methods {
                 // Checking this argument can already reduce the later ones.
                 let end = if std::mem::replace(&mut propagated, true) { index + 1 } else { args.len() };
+                let diamond = matches!(receiver, ReceiverType::Diamond(_));
                 for arg in &args[index..end] {
-                    self.propagate_calls(arg, method.generic() && (!method.fixed_parameters || self.solved()));
+                    self.propagate_calls(arg, method.generic() && (!method.fixed_parameters || self.solved()), diamond);
                 }
             }
             let original = match check {
@@ -3613,11 +3614,11 @@ impl<'a> Context<'a, '_> {
 
     /// Records the calls and diamonds that yield `arg`, whose inference variables join those of the invocation it
     /// is passed to if that is `generic` (JLS 18.5.2.1).
-    fn propagate_calls(&self, arg: &Expr, generic: bool) {
+    fn propagate_calls(&self, arg: &Expr, generic: bool, diamond: bool) {
         let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
         result_sites(arg, &mut |site| {
-            if generic {
-                probes.propagated.insert(site);
+            if generic || diamond {
+                probes.propagated.insert(site, diamond);
             } else {
                 probes.propagated.remove(&site);
             }
@@ -3678,7 +3679,13 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn propagated(&self, site: Option<usize>) -> bool {
         site.is_some_and(|site| {
-            self.probes.get().is_some_and(|probes| probes.borrow().propagated.contains(&site))
+            self.probes.get().is_some_and(|probes| probes.borrow().propagated.contains_key(&site))
+        })
+    }
+
+    pub(super) fn propagated_to_call(&self, site: Option<usize>) -> bool {
+        site.is_some_and(|site| {
+            self.probes.get().is_some_and(|probes| probes.borrow().propagated.get(&site) == Some(&false))
         })
     }
 

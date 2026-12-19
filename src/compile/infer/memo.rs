@@ -67,7 +67,7 @@ pub(super) fn cached_argument_target(
     types.extend(prefix.iter().map(Some));
     let site = ctx.invocation_site(false, None);
     let retry = method.generic() && poly(&args[0]) && !ctx.unsolved(site)
-        && (target.is_some() || !ctx.propagated(site));
+        && (target.is_some() || !ctx.propagated_to_call(site));
     let salt = (
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),

@@ -93,8 +93,9 @@ pub(super) struct LambdaProbes {
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
     pub(super) late: HashMap<(usize, u64), bool>,
     pub(super) operations: memo::Operations,
-    /// Argument lists of calls whose inference variables join those of an enclosing call.
-    pub(super) propagated: HashSet<usize>,
+    /// Argument lists of calls whose inference variables join those of an enclosing call,
+    /// and whether that is a diamond.
+    pub(super) propagated: HashMap<usize, bool>,
     /// Those whose enclosing call was not inferred together with them.
     pub(super) unsolved: HashSet<usize>,
     /// See `infer::merged_instantiations`.
