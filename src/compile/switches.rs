@@ -1697,6 +1697,13 @@ impl Context<'_, '_> {
                     // The own cast of a read with the erasure `Object` is already this one.
                     ty.reference() && !converted && !all && !ty.variable_first()
                 }
+                // A capture of `? super T` takes the erased value too.
+                Type::Capture(capture) if matches!(capture.wildcard, Type::Super(_)) => {
+                    match self.evidence(expr) {
+                        Some(own) => !types::assignable(self.classes, &own.erased(), declared)?,
+                        None => true,
+                    }
+                }
                 _ => type_variable_element(declared),
             }
             && !matches!(expr, Expr::Null)

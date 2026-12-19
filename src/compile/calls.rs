@@ -2493,7 +2493,8 @@ impl<'a> Context<'a, '_> {
     fn raw_branch(&self, part: &Expr, ty: &Type) -> bool {
         !infer::poly_argument(self, part)
             && self.evidence(part).zip(ty.class_name()).is_some_and(|(actual, class)| {
-                matches!(types::as_super(self.classes, &actual, &class), Ok(Some(Type::Object(_))))
+                self.classes.get(&class).is_ok_and(|class| self.generic_member_class(&class))
+                    && matches!(types::as_super(self.classes, &actual, &class), Ok(Some(Type::Object(_))))
             })
     }
 

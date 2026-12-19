@@ -407,6 +407,26 @@ fn switch_expressions_with_try_stash_uninitialized_operands() {
 }
 
 #[test]
+fn switch_arguments_fit_a_captured_varargs_component() {
+    let source = r#"package demo;
+public class Main {
+    static int f;
+    static class Sink<X> { @SafeVarargs final int add(X... values) { return values.length; } }
+    static int plain(int n, Sink<? super String> sink) { return sink.add(switch (n) { case 0 -> "c"; default -> "d"; }); }
+    static int stashed(int n, Sink<? super String> sink) {
+        return sink.add("", switch (n) { case 0 -> { try { yield "a"; } finally { f++; } } default -> "b"; });
+    }
+    public static void main(String[] args) {
+        for (int n = 0; n < 2; n++) System.out.println(plain(n, new Sink<>()) + stashed(n, new Sink<>()) + f);
+    }
+}"#;
+    compare_instructions("switch-captured-varargs", source, &["demo.Main"]);
+    let invalid = source.replace("yield \"a\"", "yield (Object) \"a\"");
+    let errors = compare_diagnostics("switch-captured-varargs-mismatch", &[("Main.java", &invalid)], &[]);
+    assert!(errors.contains("compiler.err.cant.apply.symbol"), "{errors}");
+}
+
+#[test]
 fn switch_expressions_with_try_stash_before_the_enum_map() {
     compare_program(
         "switch-try-enum-map",
