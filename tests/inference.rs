@@ -17505,6 +17505,46 @@ public class Main {
 }"#);
 }
 
+#[test]
+fn a_nested_call_with_a_recursive_bound_is_inferred_against_a_class_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <A extends Comparable<A>> A same(A a) { return a; }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <E> E none() { return null; }
+    static <F> F id(F f) { return f; }
+    static <T> Optional<T> inner(Supplier<Optional<T>> s) { return s.get(); }
+    public static void main(String[] args) {
+        Optional<String> a = same(none());
+        Number b = same(none());
+        Optional<String> c = max(k -> List.of());
+        Optional<String> d = max((String k) -> List.of());
+        Optional<String> e = same(id(none()));
+        Object f = inner(() -> max(k -> List.of()));
+        System.out.println("" + a + b + c + d + e + f);
+    }
+}"#;
+    compare_program("class-target-recursive-bound", source);
+    for call in ["id(same(none()))", "id(same(id(none())))"] {
+        both_reject("class-target-recursive-bound-errors", &format!(r#"class Bad {{
+    static <A extends Comparable<A>> A same(A a) {{ return a; }}
+    static <E> E none() {{ return null; }}
+    static <F> F id(F f) {{ return f; }}
+    java.util.Optional<String> x = {call};
+}}"#));
+    }
+    both_reject("class-target-recursive-diamond-errors", r#"import java.util.*;
+import java.util.function.*;
+class Bad {
+    static class Box<A> { Box(A a) { } }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static Box<?> box;
+    void test(boolean b) { Box<Box<?>> x = new Box<>(b ? max(k -> List.of()) : box); }
+}"#);
+}
+
 /// Both compilers reject the class `Bad`, possibly with different diagnostics.
 fn both_reject(name: &str, source: &str) {
     let workspace = Workspace::new(name);

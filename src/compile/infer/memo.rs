@@ -53,6 +53,13 @@ struct DeferredRecord {
     position: Option<u32>,
 }
 
+/// A call without nested calls: javac propagates the bounds of deeper ones in another order,
+/// which decides whether a merged node has a solution.
+fn simple_call(arg: &Expr) -> bool {
+    matches!(arg, Expr::Call(_, _, args, ..)
+        if !args.iter().any(|a| poly(a) || a.uses_diamond() || matches!(a, Expr::Call(..))))
+}
+
 pub(super) fn cached_argument_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -66,8 +73,14 @@ pub(super) fn cached_argument_target(
     let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
     types.extend(prefix.iter().map(Some));
     let site = ctx.invocation_site(false, None);
-    let retry = method.generic() && (poly(&args[0]) || args[0].branches()) && !ctx.unsolved(site)
-        && (target.is_some() || !ctx.propagated_to_call(site));
+    let diamond = ctx.propagated_to_diamond(site);
+    let retry = method.generic()
+        && (poly(&args[0])
+            || args[0].branches()
+            || args[0].uses_diamond()
+            || simple_call(&args[0]) && !args.iter().any(poly))
+        && !ctx.unsolved(site)
+        && (target.is_some() || diamond != Some(false));
     let salt = (
         if fixed { "fixed target" } else { "target" },
         ctx.top_level_call(),
@@ -75,7 +88,7 @@ pub(super) fn cached_argument_target(
         ctx.pool.emitting,
         ctx.probing_types && ctx.argument_selector.is_none(),
         misfit,
-        (retry, method.competing_overload, !method.nested_results.is_empty()),
+        (retry, diamond, method.competing_overload, !method.nested_results.is_empty()),
         method.owner.name.as_str(),
         method.name.as_str(),
         method.binary_signature.as_deref().unwrap_or(""),

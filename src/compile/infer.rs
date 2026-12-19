@@ -193,6 +193,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     target_first: bool,
     /// Check a node instantiated with fresh variables against all its bounds, and fail with it.
     strict_nodes: bool,
+    /// The call is an argument of a diamond, whose variables join the node too.
+    diamond_argument: bool,
     /// A node kept its instantiations though javac would have failed with it.
     lenient: std::rc::Rc<std::cell::Cell<bool>>,
     /// Failed on upper bounds that only differ after a substitution, which javac never compares.
@@ -290,6 +292,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             target_first: false,
             diamond_retry: false,
             strict_nodes: false,
+            diamond_argument: false,
             lenient: Default::default(),
             uncompared: Default::default(),
             overload_phase: false,

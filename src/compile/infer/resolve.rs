@@ -1845,11 +1845,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         self.substitute_resolved(&values, &remaining, &[])?;
                         started.clear();
                         continue 'nodes;
-                    } else if let Some(fresh) = self.uninferred(a) {
+                    } else if !self.strict_nodes && let Some(fresh) = self.uninferred(a) {
                         // JLS 18.4 second attempt (javac `instantiateAsUninferredVars`).
                         values[a] = Some(fresh.clone());
                         self.vars[a].eq.push(fresh);
-                    } else if let Some(fresh) = self.fresh_variables(&self.cycle(a, &remaining)) {
+                    } else if !self.strict_nodes && let Some(fresh) = self.fresh_variables(&self.cycle(a, &remaining)) {
                         // JLS 18.4 second attempt for the variables `a` depends on.
                         for (b, t) in fresh {
                             values[b] = Some(t.clone());
@@ -2950,6 +2950,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         return true;
                     }
                     let fresh = substitute(&inference(b), values);
+                    // A variable that is not the superclass of `b` stays a class in the closure,
+                    // and a bound that mentions the node never is the pending one of `b`.
+                    let superclass = self.vars[b].upper.iter().rev().find(|t| !is_object(t));
+                    if self.strict_nodes && superclass.is_some_and(|t| ivar(t).is_none()) {
+                        let mentions = |u: &Type| {
+                            let mut found = false;
+                            visit(u, &mut |i| found |= node.contains(&i));
+                            found && ivar(u).is_none()
+                        };
+                        if uppers.iter().any(mentions) {
+                            return true;
+                        }
+                    }
                     uppers.iter().any(|u| {
                         let u = substitute(u, values);
                         solver.subtype(&fresh, &u).is_err() && solver.subtype(&u, &fresh).is_err()
@@ -3136,9 +3149,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     // For Y extends X, incorporation copies the target class from X to Y.
     // If X extends Self<X> and the target has no Self supertype, the
     // target is already part of the pending intersection for X. It is
-    // not a second, independent class bound on Y. A shared supertype
-    // still needs its type arguments checked, as in ArrayList<?> and
-    // Collection<X>.
+    // not a second, independent class bound on Y. The same holds where
+    // another call makes Y a subtype of X. A shared supertype still needs
+    // its type arguments checked, as in ArrayList<?> and Collection<X>.
     fn inherits_target_class(&self, parent: usize, target: &Type) -> bool {
         let Some(name) = target.declared_name() else { return false };
         let var = &self.vars[parent];
@@ -3202,8 +3215,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .zip(links)
             .rev()
             .map(|(&a, link)| {
-                let upper: Vec<Type> = self.vars[a]
-                    .upper
+                let bounds = &self.vars[a].upper;
+                let upper: Vec<Type> = bounds
                     .iter()
                     .map(|u| substitute(u, &inner))
                     .collect();
@@ -3229,11 +3242,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                 }
                 if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
-                    let inherited = classes.len() == 2
-                        && self.vars[a].upper.iter().filter_map(ivar).any(|p| {
-                            p != a && set.contains(&p) && !complete.contains(&p)
-                                && classes.iter().any(|t| self.inherits_target_class(p, t))
-                        });
+                    let inherited = classes.len() == 2 && self.vars[a].upper.iter().filter_map(ivar).any(|p| {
+                        p != a && (!self.diamond_argument || self.declared_parent(a) == Some(p))
+                            && set.contains(&p) && !complete.contains(&p)
+                            && classes.iter().any(|t| self.inherits_target_class(p, t))
+                    });
                     if !inherited { return Err(Some(a)); }
                 }
                 // Nor does it see that the pending bound implies the others, so the bound is an
@@ -3243,6 +3256,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     beside_pending && !is_object(t) && !classes.contains(t)
                 }).cloned().collect();
                 complete.push(a);
+                // A bound that another variable of the node has too adds nothing beside it.
+                let repeated = |u: &Type| {
+                    ivar(u).is_none()
+                        && bounds.iter().filter_map(ivar)
+                            .any(|b| b != a && set.contains(&b) && self.vars[b].upper.contains(u))
+                };
+                let upper: Vec<Type> =
+                    bounds.iter().zip(upper).filter(|(u, _)| !repeated(u)).map(|(_, u)| u).collect();
                 let upper = if upper.is_empty() {
                     object()
                 } else {

@@ -6163,6 +6163,7 @@ fn fresh_argument_target(
         solver.fresh_prefix = Some(super::fresh_prefix(""));
         solver.uninferred_nodes = true;
         solver.strict_nodes = mode.required;
+        solver.diamond_argument = ctx.propagated_to_diamond(ctx.invocation_site(false, None)) == Some(true);
     } else {
         solver.uninferred_nodes = proper(&result_type);
     }

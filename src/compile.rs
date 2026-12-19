@@ -6761,6 +6761,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         let stashing = args.iter().any(Expr::contains_switch);
         let params = if args.iter().any(Expr::branches) {
+            if allocation_args.diamond.is_some() {
+                args.iter().for_each(|arg| self.propagate_calls(arg, true, true));
+            }
             let Some(params) = self.branch_parameters(
                 owner,
                 call_receiver,

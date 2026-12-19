@@ -3614,7 +3614,7 @@ impl<'a> Context<'a, '_> {
 
     /// Records the calls and diamonds that yield `arg`, whose inference variables join those of the invocation it
     /// is passed to if that is `generic` (JLS 18.5.2.1).
-    fn propagate_calls(&self, arg: &Expr, generic: bool, diamond: bool) {
+    pub(super) fn propagate_calls(&self, arg: &Expr, generic: bool, diamond: bool) {
         let mut probes = self.probes.get_or_init(Default::default).borrow_mut();
         result_sites(arg, &mut |site| {
             if generic || diamond {
@@ -3683,10 +3683,9 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    pub(super) fn propagated_to_call(&self, site: Option<usize>) -> bool {
-        site.is_some_and(|site| {
-            self.probes.get().is_some_and(|probes| probes.borrow().propagated.get(&site) == Some(&false))
-        })
+    /// Whether the call at `site` is propagated to a diamond, if it is propagated.
+    pub(super) fn propagated_to_diamond(&self, site: Option<usize>) -> Option<bool> {
+        self.probes.get()?.borrow().propagated.get(&site?).copied()
     }
 
     /// Types a lambda, method reference or array constructor argument against the candidates' functional parameters.
