@@ -2616,6 +2616,10 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         crate::check_stack();
+        if let Some(target) = infer::own_capture_target(self, expr, ty) {
+            let actual = self.target_expr(expr, &target)?;
+            return Ok(types::capture_conversion(self.classes, actual, expr));
+        }
         self.warn_unsafe_varargs_use(expr, ty, false, None);
         // Speculative typing has no observable effect besides its result and the value
         // it leaves on the stack, so a nested generic call is typed once per target

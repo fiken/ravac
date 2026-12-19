@@ -4548,9 +4548,10 @@ pub(in crate::compile) fn unchecked_callback_result(
     receiver: Option<&Type>,
     args: &[Expr],
     actual: &[Type],
+    first: usize,
 ) -> bool {
     let mut signature = None;
-    args.iter().zip(actual).enumerate().any(|(index, (arg, ty))| {
+    args.iter().zip(actual).enumerate().skip(first).any(|(index, (arg, ty))| {
         if !matches!(arg, Expr::MethodReference(..) | Expr::Lambda(..))
             || !ctx.functional_signature(ty).is_ok_and(|(_, _, result)| {
                 wildcarded(&result) && result.reifiable()
@@ -8139,6 +8140,53 @@ fn captured_by(t: &Type, arg: &Expr) -> bool {
             && !specificity::all_results(arg, &mut |part| {
                 matches!(part, Expr::MemberNew(..)) || !t.captures_from(part)
             })
+}
+
+/// The target of a call in a lambda body if the invocation the lambda is passed to was inferred with
+/// captures of the call's own result. javac infers the two together and never checks the call against
+/// those captures, which another inference of it cannot produce: it fits the wildcards instead.
+pub(in crate::compile) fn own_capture_target(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    target: &Type,
+) -> Option<Type> {
+    fn own<'t>(t: &'t Type, call: &Expr) -> Option<&'t CapturedType> {
+        match t {
+            Type::Extends(b) | Type::Super(b) if !wildcard(b) => own(b, call),
+            Type::Capture(c) if t.captures_from(call) => Some(c),
+            _ => None,
+        }
+    }
+    let Expr::Call(receiver, name, args, None, _) = call else { return None };
+    let owner = &target.direct_arguments().iter().find_map(|t| own(t, call))?.owner;
+    let mut restored = if target.declared_name() == Some(owner) {
+        target.direct_arguments().to_vec()
+    } else {
+        // Give the arguments of a supertype to the parameters that they stand for.
+        let declared = types::instance_type(ctx.classes, ctx.classes.get(owner).ok()?).ok()?;
+        let inherited = types::as_super(ctx.classes, &declared, target.declared_name()?).ok()??;
+        let position = |t| inherited.direct_arguments().iter().position(|p| p == t);
+        declared.direct_arguments().iter()
+            .map(|t| position(t).map_or(Type::Wildcard, |i| target.direct_arguments()[i].clone()))
+            .collect()
+    };
+    for (i, arg) in restored.iter_mut().enumerate() {
+        if let Some(c) = own(arg, call).filter(|c| c.index == i) {
+            *arg = c.wildcard.clone();
+        }
+    }
+    // A wildcard that the enclosing invocation equates with a type has no capture to restore.
+    let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+    methods.iter().any(|m| {
+        Solver::new(ctx.classes).method_type(m.owner, site.as_ref(), m).is_some_and(|mt| {
+            let declared = mt.result.direct_arguments();
+            declared.len() == restored.len()
+                && declared.iter().zip(&restored).all(|(d, t)| !wildcard(d) || wildcard(t))
+        })
+    }).then(|| match target {
+        Type::Member(outer, _) => Type::Member(outer.clone(), Type::Parameterized(owner.as_str().into(), restored).into()),
+        _ => Type::Parameterized(owner.as_str().into(), restored),
+    })
 }
 
 /// Replaces the capture variables that capture conversion of `arg` introduced by

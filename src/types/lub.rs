@@ -128,6 +128,14 @@ pub(crate) fn collapse_wildcards(t: &Type) -> Type {
     }
 }
 
+/// The class and interface types that bound `t`, also through a variable in an intersection.
+fn declared_bounds(t: &Type) -> Vec<Type> {
+    match class_bound(t) {
+        Type::Intersection(bounds) => bounds.iter().flat_map(declared_bounds).collect(),
+        bound => vec![bound],
+    }
+}
+
 pub(crate) fn common_type(
     classes: &Classes<'_>,
     inputs: &[Type],
@@ -181,10 +189,7 @@ pub(crate) fn common_type(
         return Some(Type::from_bounds(bounds));
     }
     let mut owners = Vec::new();
-    for bound in first
-        .intersection_bounds()
-        .unwrap_or(std::slice::from_ref(first))
-    {
+    for bound in declared_bounds(first) {
         let class = classes.find(&bound.class_name()?).ok()??;
         let supers = classes.superclasses(&class.name).ok()?;
         let interfaces = interfaces(class, &supers, classes).ok()?;

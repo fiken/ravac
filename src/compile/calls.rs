@@ -3278,7 +3278,14 @@ impl<'a> Context<'a, '_> {
                     self.unchecked_argument = unchecked;
                 }
                 match typed? {
-                    TypedArgument::Type(ty) => ty,
+                    TypedArgument::Type(ty) => {
+                        actual.push(ty);
+                        // The later arguments have no target once this one erases the result.
+                        self.unchecked_argument |= index + 1 < args.len()
+                            && matches!(methods, [m] if m.generic() && !m.fixed_parameters
+                                && infer::unchecked_callback_result(self, m, receiver_type, args, &actual, index));
+                        actual.pop().unwrap()
+                    }
                     TypedArgument::Recorded => continue,
                     TypedArgument::Abort => return Ok(None),
                 }
@@ -5331,7 +5338,7 @@ impl<'a> Context<'a, '_> {
         }
         let functional_unchecked = functional_unchecked
             || matches!(methods, [m] if m.generic() && !m.fixed_parameters
-                && infer::unchecked_callback_result(self, m, receiver_type, args, &actual));
+                && infer::unchecked_callback_result(self, m, receiver_type, args, &actual, 0));
         // An unchecked branch may already have the parameter type here.
         // Infer the varargs array without a target, as for the erased result.
         let unchecked = functional_unchecked

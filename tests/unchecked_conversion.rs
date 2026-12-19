@@ -1687,3 +1687,83 @@ fn raw_callback_result_drops_the_target_for_the_arguments_before_it() {
     ");
     assert!(diagnostics.contains("java.util.ArrayList<java.lang.Integer>"), "{diagnostics}");
 }
+
+fn nested_callback_source(statements: &str) -> String {
+    format!(r#"import java.util.*;
+import java.util.function.*;
+class Test {{
+    static <A> List<A> wide(IntFunction<? extends List<? extends A>> f) {{ return null; }}
+    static <A> List<A> widest(Supplier<? extends Collection<? extends A>> f) {{ return null; }}
+    static <A> List<A> before(IntFunction<? extends List<? extends A>> f, A a) {{ return null; }}
+    static <A> A lower(IntFunction<Collection<? super A>> f) {{ return null; }}
+    static <T> T run(Supplier<T> s) {{ return null; }}
+    static <A> List<? super A> contra(Function<String, ? extends A> f, Function<? super A, ? extends Collection<? extends A>> g) {{ return null; }}
+    static <A> List<? extends A> co(Function<String, ? extends A> f, Function<? super A, ? extends Collection<? extends A>> g) {{ return null; }}
+    static <A> Map<? extends A, ? super A> map(Function<String, ? extends A> f, Function<? super A, ? extends Collection<? extends A>> g) {{ return null; }}
+    static <A, B> List<A> keys(IntFunction<? extends Map<? extends A, ? super B>> f) {{ return null; }}
+    static <A> List<A> ready(Function<String, List<? extends A>> f, Function<A, Object> g) {{ return null; }}
+    static <A> List<? extends A> stuck(Supplier<A> f, Function<A, Collection<? extends A>> g) {{ return null; }}
+    static void test(boolean b, List raw, List<String> ls, List<Integer> li) {{
+{statements}
+    }}
+}}
+"#)
+}
+
+#[test]
+fn nested_callback_call_fits_the_captures_of_its_own_result() {
+    let diagnostics = compare_diagnostics("own-capture", &[("Test.java", &nested_callback_source(r#"
+        wide(k -> contra(l -> "", m -> ls));
+        wide(k -> co(l -> "", m -> ls));
+        wide(k -> { return b ? contra(l -> "", m -> ls) : null; });
+        widest(() -> contra(l -> "", m -> ls));
+        widest(() -> co(l -> "", m -> null));
+        keys(k -> map(l -> "", m -> ls));
+        List<? extends Object> x = wide(k -> co(l -> "", m -> ls));
+    "#))], &["-Xlint:unchecked"]);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn nested_raw_callback_call_fits_the_captures_of_its_own_result() {
+    let diagnostics = compare_diagnostics("own-capture-raw", &[("Test.java", &nested_callback_source("
+        wide(k -> contra(l -> raw, m -> m));
+        wide(k -> co(l -> raw, m -> m));
+        widest(() -> contra(l -> raw, m -> m));
+        var x = wide(k -> contra(l -> raw, m -> m));
+    "))], &["-Xlint:unchecked"]);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
+
+#[test]
+fn nested_callback_call_is_still_checked_against_its_own_bounds() {
+    for (name, statement) in [
+        ("own-capture-contra", r#"wide(k -> contra(l -> "", m -> li));"#),
+        ("own-capture-co", r#"wide(k -> co(l -> "", m -> li));"#),
+        ("own-capture-value", r#"wide(k -> contra(l -> "", m -> m));"#),
+        ("own-capture-supertype", r#"widest(() -> co(l -> "", m -> li));"#),
+        ("own-capture-target", r#"List<String> x = wide(k -> contra(l -> "", m -> ls));"#),
+        ("own-capture-explicit", r#"Test.<Integer>wide(k -> co(l -> "", m -> ls));"#),
+    ] {
+        assert_rejected(name, &nested_callback_source(statement), "compiler.err.");
+    }
+}
+
+#[test]
+fn raw_callback_result_leaves_the_later_callbacks_without_a_target() {
+    let source = nested_callback_source(r#"
+        before(k -> ready(l -> raw, m -> ""), 1);
+        before(k -> ready(l -> raw, m -> m), "");
+    "#);
+    compare_callback_classes("raw-callback-later-callback", &source);
+    assert_rejected("typed-callback-later-callback",
+        &nested_callback_source("before(k -> ready(l -> ls, m -> m.intValue()), 1);"), "compiler.err.");
+}
+
+#[test]
+fn lub_uses_every_bound_of_a_captured_intersection() {
+    let diagnostics = compare_diagnostics("captured-intersection", &[("Test.java", &nested_callback_source(r#"
+        List<?> x = lower(k -> run(() -> stuck(() -> b ? "" : 1, m -> null)));
+    "#))], &["-Xlint:unchecked"]);
+    assert!(!diagnostics.contains("compiler.err"), "{diagnostics}");
+}
