@@ -16762,3 +16762,24 @@ class Main {
 }"#;
     assert_eq!(compare_program("primitive-callback-target", source), b"1 117.0\n");
 }
+
+#[test]
+fn a_callback_returning_null_leaves_the_bounds_of_a_nested_call_to_its_target() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T use(T t, Consumer<T> c) { return t; }
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return null; }
+    static int one(int i) { return i; }
+    static void m() {
+        int a = one(use(pick("s", k -> null), x -> {}));
+    }
+    public static void main(String[] args) {
+        Integer b = id(pick("s", k -> null));
+        try { m(); } catch (NullPointerException e) { System.out.println(b); }
+    }
+}"#;
+    assert_eq!(compare_program("null-callback-target", source), b"null\n");
+}

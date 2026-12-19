@@ -6037,6 +6037,9 @@ pub(super) fn argument_target_uncached(
                             || params.get(i) == Some(&result_type) && direct_results(true))
                 }))
         || independent_callback()
+        // A callback that returns only null says nothing about the variables.
+        || target.is_some() && args.len() == 1 && matches!(arg, Expr::Lambda(l) if specificity::lambda_results(l).iter()
+            .all(|e| specificity::all_results(e, &mut |part| matches!(part, Expr::Null))))
         // A mapper on a known element type can lift a fresh recursive
         // variable into its container result. A standalone receiver
         // must keep that bound during overload probes as in emission.
