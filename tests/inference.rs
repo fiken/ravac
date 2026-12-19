@@ -17545,6 +17545,31 @@ class Bad {
 }"#);
 }
 
+#[test]
+fn a_branch_beside_a_captured_argument_keeps_the_capture_of_its_bound() {
+    let source = r#"package demo;
+import java.util.*;
+public class Main {
+    static <B> B second(boolean b, B value) { return value; }
+    static <B> B first(Object o, List<B> values) { return values.get(0); }
+    public static void main(String[] args) {
+        Optional<? extends List<?>> list = Optional.of(List.of("a"));
+        Optional<? extends Comparable<?>> comparable = Optional.of(1);
+        var x = second(!list.isPresent(), list.get());
+        System.out.println(x.get(0));
+        System.out.println(first(args.length == 0 ? 1 : "b", list.get()));
+        var entry = Map.entry(args.length == 0 ? 1 : args, comparable.get());
+        System.out.println(entry.getValue());
+    }
+}"#;
+    compare_program("branch-beside-captured-argument", source);
+    both_reject("branch-beside-captured-argument-errors", r#"import java.util.*;
+class Bad {
+    static <B> B first(boolean b, List<B> x, List<B> y) { return null; }
+    void test(Optional<? extends List<?>> list) { first(!list.isPresent(), list.get(), list.get()); }
+}"#);
+}
+
 /// Both compilers reject the class `Bad`, possibly with different diagnostics.
 fn both_reject(name: &str, source: &str) {
     let workspace = Workspace::new(name);

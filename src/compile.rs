@@ -5408,7 +5408,8 @@ impl<'a, 'p> Context<'a, 'p> {
             saved.errors.record(self, index, arg, &actual, first_error);
             // A target with the wildcards of the argument's own captures names the saved value by
             // those captures, as the enclosing inference saw them.
-            let captured = types::capture_conversion(self.classes, actual.clone(), arg);
+            // javac checks an argument by its cvarUpperBound.
+            let captured = types::capture_conversion(self.classes, actual.capture_upper_bound(), arg);
             let own = if captured != *ty
                 && infer::uncapture(&captured, arg) == *ty
                 && !parameters.uncaptured.contains(&index)
