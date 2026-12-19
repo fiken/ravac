@@ -15152,6 +15152,42 @@ class Main {{
 }
 
 #[test]
+fn an_argument_for_a_bare_variable_joins_an_empty_diamond_and_a_wildcard_branch() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.*;
+class Main {
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static void m(boolean b, int n, List raw, List<?> any, List<? extends Number> xs, List<String> ls, Map<String, Integer> map) {
+        System.out.println(Optional.of(b ? new ArrayList<>() : ls).orElseGet(() -> List.of("a")));
+        System.out.println(Stream.of(b ? new ArrayList<>() : ls).reduce(ls, (x, y) -> ls));
+        System.out.println(Optional.of(switch (n) { case 1 -> new HashMap<>(); default -> map; }).orElse(Map.of("a", 1)));
+        System.out.println(Optional.of(b ? raw : xs).orElse(ls));
+        System.out.println(CompletableFuture.completedFuture(b ? List.of() : ls).exceptionally(t -> ls).join());
+        var kept = Optional.of(b ? null : any);
+        System.out.println(kept.map(List::size).orElse(0));
+    }
+    public static void main(String[] args) {
+        m(false, 2, List.of(3), List.of(4), List.of(1), List.of("b"), Map.of("c", 2));
+    }
+}"#;
+    assert_eq!(compare_program("bare-variable-branches", source), b"[b]\n[b]\n{c=2}\n[1]\n[b]\n1\n");
+    let diagnostics = compare_diagnostics(
+        "bare-variable-branches-errors",
+        &[("T.java", r#"import java.util.*;
+class T {
+    void m(boolean b, List<?> any, List<String> ls) {
+        Optional.of(b ? null : any).orElse(ls);
+        List<String> l = Optional.of(b ? new ArrayList<>() : any).get();
+    }
+}"#)],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 2, "{diagnostics}");
+}
+
+#[test]
 fn an_empty_diamond_cannot_narrow_a_sibling_capture() {
     let source = r#"import java.util.*;
 class Main {

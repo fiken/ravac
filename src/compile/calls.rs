@@ -3418,8 +3418,11 @@ impl<'a> Context<'a, '_> {
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && (!inferred_branch_target
                         || ty.direct_arguments().iter().any(|t| matches!(t, Type::Extends(_) | Type::Super(_)))
-                            && methods.iter().all(|m| m.generic_formal(index)
-                                .is_some_and(|t| t.direct_wildcard().is_none()))
+                            && methods.iter().all(|m| m.generic_formal(index).is_some_and(|t| match t {
+                                // A bare variable is the least upper bound of the branches.
+                                Type::Variable(..) => !std::ptr::eq(specificity::sole_result(arg), arg),
+                                t => t.direct_wildcard().is_none(),
+                            }))
                             && self.single_branch_input(arg, &ty))
                     && !functional
                 {
