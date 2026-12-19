@@ -17390,3 +17390,43 @@ class Bad {{
         }
     }
 }
+
+#[test]
+fn an_unchecked_call_contributes_its_erased_array_result() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<A> { A a; Box(A a) { this.a = a; } }
+    static List raw = new ArrayList();
+    @SuppressWarnings("unchecked")
+    static <A> A[] array(Function<String, List<A>> f) { return (A[]) f.apply("").toArray(new Number[0]); }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static void show(Object o) { System.out.println("object " + o); }
+    static void show(Number[] o) { System.out.println("numbers " + o.length); }
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        show(run(() -> array(k -> b ? raw : Arrays.asList(1, 2.0))));
+        var x = new Box<>(array(k -> { if (b) return raw; return Arrays.asList(1, 2.0); }));
+        show(x.a);
+        var y = run(() -> new Box<>(array(k -> raw))).a;
+        show(y);
+        Box<? super Number[]> z = new Box<>(array(k -> b ? new ArrayList() : Arrays.asList(1, 2)));
+        show(z.a);
+    }
+}"#;
+    compare_program("erased-array-result", source);
+    compare_diagnostics(
+        "erased-array-result-errors",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <A> A[] array(Function<String, List<A>> f) { return null; }
+    static <T> T run(Supplier<T> s) { return null; }
+    void test(List raw, boolean b) {
+        Comparable<?>[] x = run(() -> array(k -> b ? raw : Arrays.asList(1, 2.0)));
+    }
+}"#)],
+        &[],
+    );
+}
