@@ -6235,6 +6235,11 @@ fn fresh_argument_target(
         };
         solver.position = Some((index + k) as u32);
         let param = param_for(index + k)?;
+        if varargs && !expanded && index + k + 1 == params.len()
+            && poly(later) && matches!(param, Type::Array(..))
+        {
+            return None;
+        }
         if explicit_lambda(later) && ivar(&param).is_none() {
             // Explicit parameter types are known before any implicit lambda is typed (JLS 18.2.1).
             let mut attempt = solver.clone();
@@ -7038,7 +7043,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             }
             if !expand && method.flags & VARARGS != 0
-                && args.last().zip(params.last()).is_some_and(|(arg, param)| self.rules_out_array(ctx, arg, param))
+                && args.last().zip(params.last()).is_some_and(|(arg, param)| {
+                    // A lambda or method reference is not potentially compatible with an array (JLS 15.12.2.1).
+                    poly(arg) && matches!(param, Type::Array(..)) || self.rules_out_array(ctx, arg, param)
+                })
             {
                 continue;
             }

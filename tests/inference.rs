@@ -17430,3 +17430,49 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn an_unchecked_variable_arity_callback_erases_the_result_before_the_target_joins() {
+    let source = |second: &str| format!(r#"import java.util.*;
+import java.util.function.*;
+class T {{
+    static class Box<A> {{ }}
+    @SafeVarargs static <A> Box<A> all(Function<String, List<A>> f, Function<String, List<A>>... g) {{ return null; }}
+    void test(List raw, List<Integer> li) {{
+        Box<String> x = all(k -> li, k -> {second});
+    }}
+}}"#);
+    compare_diagnostics("unchecked-varargs-callback", &[("T.java", &source("raw"))], &["-Xlint:unchecked"]);
+    let workspace = Workspace::new("checked-varargs-callback");
+    let file = workspace.0.join("T.java");
+    std::fs::write(&file, source("li")).unwrap();
+    assert_eq!(ravac().arg(&file).output().unwrap().status.code(), Some(1));
+}
+
+#[test]
+fn a_variable_arity_callback_is_not_compared_with_the_array() {
+    let source = |second: &str| format!(r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {{
+    @SafeVarargs static <A> List<A> all(Function<String, List<A>> f, Function<String, List<A>>... g) {{ return g[0].apply("a"); }}
+    static <T> T id(T t) {{ return t; }}
+    public static void main(String[] args) {{
+        List raw = List.of(1);
+        List<String> ls = List.of("s");
+        boolean b = args.length == 0;
+        var x = all(k -> raw, {second});
+        var y = all(k -> null, {second});
+        System.out.println("" + x + y);
+    }}
+}}"#);
+    for second in ["k -> b ? List.of() : ls", "k -> { if (b) return ls; return List.of(); }", "k -> id(ls)"] {
+        compare_program("varargs-callback-after-raw", &source(second));
+    }
+    let workspace = Workspace::new("varargs-callback-mismatch");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source("k -> b ? \"a\" : ls")).unwrap();
+    for mut compiler in [common::jdk("javac"), ravac()] {
+        assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
+    }
+}
