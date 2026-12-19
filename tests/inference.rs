@@ -16903,6 +16903,27 @@ class Main {
 }
 
 #[test]
+fn a_diamond_gives_a_nested_recursive_bound_fresh_variables() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    interface Self<T> {}
+    static class One<T> { One(T t) {} }
+    static <X extends Self<X>> X self(Function<String, List<? extends X>> f) { return null; }
+    static void m(boolean b) {
+        Object o = new One<>(self(k -> List.of()));
+        One<?> p = new One<>(self(k -> List.of()));
+        new One<>(b ? self(k -> List.of()) : null);
+        new One<>(self(k -> new ArrayList<>()));
+        System.out.println(o != null && p != null);
+    }
+    public static void main(String[] args) { m(true); }
+}"#;
+    assert_eq!(compare_program("diamond-recursive-argument", source), b"true\n");
+}
+
+#[test]
 fn a_null_arm_keeps_the_captures_of_the_other_arm() {
     let source = r#"package demo;
 import java.util.*;

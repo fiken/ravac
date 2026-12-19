@@ -185,6 +185,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Instantiate a failed node as javac's `instantiateAsUninferredVars` does, even without
     /// a prefix of its own.
     uninferred_nodes: bool,
+    /// A diamond is solved again with fresh variables, which its own arguments have to allow.
+    diamond_retry: bool,
     /// The target bounds the result before a callback that waits for its inputs does.
     target_first: bool,
     /// Keeps of a nested call what its return type reaches, as javac does in overload
@@ -276,6 +278,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             fresh_prefix: None,
             uninferred_nodes: false,
             target_first: false,
+            diamond_retry: false,
             overload_phase: false,
             late_erasure: 0,
             branch_failures: false,

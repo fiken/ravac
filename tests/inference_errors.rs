@@ -5987,6 +5987,37 @@ class Main {
 }
 
 #[test]
+fn diamonds_reject_a_nested_recursive_bound_below_another_generic_call() {
+    let workspace = common::Workspace::new("diamond-recursive-argument-errors");
+    std::fs::write(workspace.0.join("Main.java"), r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    interface Self<T> {}
+    static final class Fin {}
+    static class One<T> { One(T t) {} }
+    static <X extends Self<X>> X self(Function<String, List<? extends X>> f) { return null; }
+    static <T> T id(T t) { return t; }
+    static void m() {
+        new One<>(id(self(k -> List.of())));
+        One<Fin> a = new One<>(id(self(k -> List.of())));
+        One<?> b = new One<>(id(self(k -> new ArrayList<>())));
+    }
+}"#).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "Main.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let reason = "compiler.misc.incompatible.upper.bounds";
+        assert_eq!(errors.matches("compiler.err.cant.apply.diamond.1").count(), 3, "{errors}");
+        assert_eq!(errors.matches(reason).count(), 3, "{errors}");
+    }
+}
+
+#[test]
 fn null_arms_do_not_change_what_a_capture_fits() {
     let source = r#"import java.util.*;
 import java.util.function.*;

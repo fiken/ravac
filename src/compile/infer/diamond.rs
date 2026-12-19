@@ -456,6 +456,15 @@ fn diamond_uncached(
         };
         let matched = contextual.is_some();
         let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback) else {
+            if solver.diamond_retry
+                && matches!(solver.failure, Some((_, Bound::Upper, Bound::Upper)))
+                && let Some(reason) = solver.failure_message()
+            {
+                let name = crate::diagnostics::TypePrinter::new(ctx.classes).class_name(&owner.name);
+                return Some(Err(format!(
+                    "compiler.err.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason}"
+                )));
+            }
             if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
                 return Some(Err(message));
             }
@@ -870,6 +879,28 @@ impl<'e> Solver<'_, '_, 'e> {
         sig: &MethodType,
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
+        let before = self.clone();
+        self.reduced_diamond(ctx, args, sig, &uninferred).or_else(|| {
+            // A nested call with a recursive bound is instantiated with fresh variables (JLS 18.4).
+            let nested = self.vars.iter().enumerate().any(|(i, v)| !v.diamond_parameter && v.recursive_upper(i));
+            if before.fresh_prefix.is_some() || !nested {
+                return None;
+            }
+            *self = before;
+            self.fresh_prefix = Some(super::fresh_prefix(""));
+            self.uninferred_nodes = true;
+            self.diamond_retry = true;
+            self.reduced_diamond(ctx, args, sig, &uninferred)
+        })
+    }
+
+    fn reduced_diamond(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        sig: &MethodType,
+        uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
+    ) -> Option<Vec<Type>> {
         // JLS 18.5.2.2: the functional arguments in dependency order.
         let nodes = args
             .iter()
@@ -934,6 +965,10 @@ impl<'e> Solver<'_, '_, 'e> {
         let mut attempt = self.clone();
         if let Some(values) = attempt.solve() {
             return Some(values);
+        }
+        if self.diamond_retry && attempt.failure.is_some() {
+            *self = attempt;
+            return None;
         }
         // Fresh variables already satisfy their declarations. Check the additional
         // constraints from the target type or from comparing two constructors.

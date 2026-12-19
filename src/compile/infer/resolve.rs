@@ -1539,6 +1539,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     continue;
                 }
             }
+            if cyclic && self.diamond_retry
+                && let set = self.cycle(batch[0], &remaining)
+                && set.len() > 1
+                && let Err(Uninferred::Upper(failed)) =
+                    self.clone().uninferred_cycle(&set, values.clone(), true, CycleCheck::Merged)
+            {
+                self.uninferred_bounds(failed);
+                return None;
+            }
             let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
                 && self.vars[a].capture.is_none()
