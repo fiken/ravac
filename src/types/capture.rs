@@ -36,6 +36,22 @@ pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Exp
     capture_at(classes, actual, CaptureSite::of(crate::compile::specificity::sole_result(expr)))
 }
 
+/// `ty` with `Object` for a capture of `? super Object`, as `capture_arguments` gives.
+pub(crate) fn without_object_captures(ty: &Type) -> Type {
+    let each = |args: &[Type]| args.iter().map(without_object_captures).collect();
+    match ty {
+        Type::Capture(c) if matches!(&c.wildcard, Type::Super(lower) if **lower == c.upper) => c.upper.clone(),
+        Type::Parameterized(name, args) => Type::Parameterized(name.clone(), each(args)),
+        Type::Member(outer, inner) => Type::Member(
+            without_object_captures(outer).into(),
+            without_object_captures(inner).into(),
+        ),
+        Type::Extends(bound) => Type::Extends(without_object_captures(bound).into()),
+        Type::Super(bound) => Type::Super(without_object_captures(bound).into()),
+        _ => ty.clone(),
+    }
+}
+
 pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
     // The type after a failed diamond lacks the class's own arguments.
     if let Some(name) = receiver.raw_in_variable()

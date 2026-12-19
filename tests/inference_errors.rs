@@ -6018,3 +6018,18 @@ class Main {
     let errors = compare_diagnostics("nested-branch-capture-errors", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err").count(), 2, "{errors}");
 }
+
+#[test]
+fn wildcards_above_object_do_not_fit_other_arguments() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A, B> Map<? super A, B> map(Function<String, A> f, Function<? super A, ? extends B> g) { return null; }
+    static <B> B run(IntFunction<B> f) { return null; }
+    static void m() {
+        Map<String, Object> a = map((String k) -> new Object(), h -> null);
+    }
+}"#;
+    let errors = compare_diagnostics("super-object-capture-errors", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err").count(), 1, "{errors}");
+}

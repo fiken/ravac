@@ -8441,6 +8441,7 @@ pub(in crate::compile) fn own_capture_target(
         match t {
             Type::Extends(b) | Type::Super(b) if !wildcard(b) => own(b, call),
             Type::Capture(c) if t.captures_from(call) => Some(c),
+            Type::Intersection(bounds) => bounds.iter().find_map(|b| own(b, call)),
             _ => None,
         }
     }
@@ -8463,12 +8464,18 @@ pub(in crate::compile) fn own_capture_target(
         }
     }
     // A wildcard that the enclosing invocation equates with a type has no capture to restore.
+    // `? super Object` fits where it was solved as `Object`.
     let (site, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
     methods.iter().any(|m| {
         Solver::new(ctx.classes).method_type(m.owner, site.as_ref(), m).is_some_and(|mt| {
             let declared = mt.result.direct_arguments();
-            declared.len() == restored.len()
-                && declared.iter().zip(&restored).all(|(d, t)| !wildcard(d) || wildcard(t))
+            let top = |d: &Type, t: &Type| matches!(d, Type::Super(_)) && is_object(t);
+            let fits = declared.len() == restored.len()
+                && declared.iter().zip(&restored).all(|(d, t)| !wildcard(d) || wildcard(t) || top(d, t));
+            for (_, t) in declared.iter().zip(&mut restored).filter(|(d, t)| fits && top(d, t)) {
+                *t = object().lower_wildcard();
+            }
+            fits
         })
     }).then(|| match target {
         Type::Member(outer, _) => Type::Member(outer.clone(), Type::Parameterized(owner.as_str().into(), restored).into()),

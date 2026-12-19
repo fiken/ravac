@@ -16936,3 +16936,27 @@ class Main {
 }"#;
     assert_eq!(compare_program("nested-branch-capture", source), b"2 1 1\n");
 }
+
+#[test]
+fn nested_calls_fit_a_captured_wildcard_above_object() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A, B> Map<? super A, B> map(Function<String, A> f, Function<? super A, ? extends B> g) { return Map.of(); }
+    static <A> List<? super A> list(Function<String, A> f, Function<A, Object> g) { return List.of(); }
+    static <A> List<?> any(Function<String, A> f, Function<A, Object> g) { return List.of(); }
+    static <A, B> List<? super A> keys(Supplier<? extends Map<A, B>> s) { return List.of(s.get().size()); }
+    static <A> A lower(IntFunction<Collection<? super A>> f) { f.apply(1); return null; }
+    static <B> B run(IntFunction<B> f) { return f.apply(1); }
+    static void m(boolean b) {
+        System.out.print(keys(() -> b ? map((String k) -> new Object(), h -> null) : null));
+        List<?> l = run(q -> list((String k) -> new Object(), h -> null));
+        System.out.print(l);
+        List<?> x = lower(q -> any(k -> null, h -> h));
+        System.out.println(x);
+    }
+    public static void main(String[] args) { m(true); }
+}"#;
+    assert_eq!(compare_program("super-object-capture", source), b"[0][]null\n");
+}

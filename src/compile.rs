@@ -2634,11 +2634,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
         crate::check_stack();
-        if let Some(target) = infer::own_capture_target(self, expr, ty)
-            && (self.fits_typed_against(expr, &target, ty) || !self.fits_typed_against(expr, ty, ty))
-        {
-            let actual = self.target_expr(expr, &target)?;
-            return Ok(types::capture_conversion(self.classes, actual, expr));
+        if let Some(target) = infer::own_capture_target(self, expr, ty) {
+            // The call on its own has `Object` where the inferred type keeps a capture of it.
+            let fitted = types::without_object_captures(ty);
+            if self.fits_typed_against(expr, &target, &fitted) || !self.fits_typed_against(expr, ty, ty) {
+                let actual = self.target_expr(expr, &target)?;
+                let actual = types::capture_conversion(self.classes, actual, expr);
+                return Ok(if fitted != *ty && actual == fitted { ty.clone() } else { actual });
+            }
         }
         self.warn_unsafe_varargs_use(expr, ty, false, None);
         // Speculative typing has no observable effect besides its result and the value
