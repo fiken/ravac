@@ -103,9 +103,29 @@ fn check_declared_type(
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
 ) -> Result<()> {
     let Some(sites) = site.and_then(|k| class.source.as_ref()?.type_application(&k)) else {
-        return check_type(ty, classes);
+        // Nothing parameterized was written there. javac checks none of the type arguments of an
+        // implied qualifier.
+        return check_type(ty, classes).or_else(|e| match site {
+            Some(_) => check_type(&unqualified(ty), classes),
+            None => Err(e),
+        });
     };
     validate_type(ty, classes, &mut sites.iter().peekable(), &mut diagnostics)
+}
+
+/// A member type with its qualifiers raw.
+fn unqualified(ty: &Type) -> Type {
+    match ty {
+        Type::Member(outer, inner) => {
+            let outer = match &**outer {
+                Type::Parameterized(name, _) => Type::Object(name.clone()),
+                outer => unqualified(outer),
+            };
+            Type::Member(Box::new(outer), inner.clone())
+        }
+        Type::Array(element, dims) => Type::Array(Box::new(unqualified(element)), dims.clone()),
+        _ => ty.clone(),
+    }
 }
 
 pub(crate) fn check_header_types(
@@ -151,6 +171,10 @@ fn validate_type(
         });
         match written.cloned() {
             Some(written) => validate_type(&written, classes, sites, diagnostics)?,
+            // Not written among the applications of a type that has some.
+            None if matches!(**outer, Type::Parameterized(..))
+                && sites.len() > 0
+                && !sites.clone().any(|site| site.ty.class_name() == outer.class_name()) => {}
             None => validate_type(outer, classes, sites, diagnostics)?,
         }
         let inner_name = inner.class_name().ok_or("expected member class")?;
@@ -8073,7 +8097,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     .or(Some(owner))
             }
             Type::Parameterized(..) | Type::Member(..) => {
-                self.check_declared_type(owner, args.type_arguments.map(TypeUseSite::At))?;
+                match args.type_arguments {
+                    Some(at) => self.check_declared_type(owner, Some(TypeUseSite::At(at)))?,
+                    // javac checks none of the type arguments of an implied qualifier.
+                    None => self.check_declared_type(&unqualified(owner), None)?,
+                }
                 Some(owner)
             }
             _ => return Err("expected a class to instantiate".into()),

@@ -3494,3 +3494,30 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn an_implied_qualifier_of_an_inherited_member_class_is_not_checked_against_its_bounds() {
+    common::compare_diagnostics(
+        "implied-qualifier-bounds",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    Object m() {
+        class L<T7 extends List<? extends String>> {
+            class C8 { }
+            class A extends L<String> { void m() { var v = new C8(); } }
+            class B extends L<String> { void m() { C8 v = null; Object o = (C8) null; } }
+            class C extends L<String> { void m() { for (C8 c : new ArrayList<C8>()) { } Supplier<C8> s = C8::new; } }
+        }
+        return null;
+    }
+    static class D<T7 extends List<? extends String>> {
+        class C8 { }
+        class E extends D<String> { void m() { Map<C8, List<C8[]>> m = new HashMap<>(); D<Integer>.C8 bad = null; } }
+    }
+    D<String>.C8 f;
+    void g() { Supplier<D<String>.C8> s = null; }
+}"#)],
+        &[],
+    );
+}
