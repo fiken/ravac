@@ -4963,6 +4963,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         *ty = merged.apply(&formal, ty, Some(arg));
                     }
                 }
+                for (index, ty) in &mut result.casts {
+                    if let Some(formal) = method.generic_formal(*index) {
+                        *ty = merged.cast(&formal, ty, &args[*index]);
+                    }
+                }
             }
         }
         Ok(Some(result))
@@ -4990,6 +4995,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }) {
             return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
+                casts: vec![],
                 captured: vec![],
                 uncaptured: vec![],
                 forwarded_target: None,
@@ -5019,6 +5025,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(Some(BranchParameters {
                 params: candidates[index].params.clone(),
+                casts: vec![],
                 captured: vec![],
                 uncaptured: vec![],
                 forwarded_target: None,
@@ -5105,6 +5112,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .into_owned();
         // A nested generic call is typed against the target its result is inferred for,
         // which keeps the captures of its result.
+        let mut casts = vec![];
         if call.method.generic() && !call.method.fixed_parameters && call.unchecked.is_none() {
             for (index, arg) in args.iter().enumerate() {
                 if matches!(arg, Expr::Call(..))
@@ -5142,12 +5150,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     {
                         continue;
                     }
-                    params[index] = own;
+                    let instantiated = std::mem::replace(&mut params[index], own);
+                    casts.push((index, instantiated));
                 }
             }
         }
         let shared = infer::shared_array_target(self, receiver_type.ty(), call.method, args, target, overloaded);
         let shared_component = if let Some(shared) = shared {
+            casts.retain(|(i, _)| !shared.positions.contains(i));
             for &index in &shared.positions {
                 params[index] = shared.ty.clone();
             }
@@ -5195,6 +5205,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok(Some(BranchParameters {
             params,
+            casts,
             captured: call.captured,
             uncaptured,
             forwarded_target,
@@ -5399,7 +5410,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 ctx.array_target = previous;
                 ctx.inferred_argument = inferred;
                 let actual = actual.and_then(|actual| {
-                    ctx.coerce_erased_read(arg, ty)?;
+                    let cast = parameters.casts.iter().find(|(i, _)| *i == index).map_or(ty, |(_, t)| t);
+                    ctx.coerce_erased_read(arg, cast)?;
                     Ok(actual)
                 });
                 (actual, unchecked)
@@ -11266,6 +11278,8 @@ struct BranchError {
 
 struct BranchParameters {
     params: Vec<Type>,
+    /// The instantiated formals of the arguments with a narrower target in `params`.
+    casts: Vec<(usize, Type)>,
     captured: Vec<infer::CapturedCall>,
     /// Arguments whose own captures the enclosing inference did not see.
     uncaptured: Vec<usize>,

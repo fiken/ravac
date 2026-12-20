@@ -2640,3 +2640,24 @@ fn varargs_arrays_use_the_own_types_of_saved_arguments() {
         &["m"],
     );
 }
+
+#[test]
+fn arguments_beside_a_branch_are_cast_to_the_instantiated_parameter() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <V> V first(V a, V b) { return b; }
+    static <X> X id(X x) { return x; }
+    static <E> E head(List<E> l) { return l.get(0); }
+    static void m(boolean b, Object o, List<String> ls, int i) {
+        Object w = first(b ? o : "a", head((List<? extends String>) ls));
+        Object x = first(b ? o : "a", id(ls));
+        Object y = first(switch (i) { case 1 -> o; default -> "a"; }, id(ls));
+        String z = first(b ? "b" : "a", id("c"));
+        System.out.println(w + " " + x + " " + y + " " + z);
+    }
+    public static void main(String[] args) { m(true, 1, List.of("l"), 1); }
+}"#;
+    assert_eq!(compare_program("branch-argument-cast", source), b"l [l] [l] c\n");
+    compare_methods("branch-argument-cast-code", source, &["m"]);
+}
