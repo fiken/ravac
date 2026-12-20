@@ -17612,6 +17612,30 @@ public class Main {{{calls}
 }}"#));
 }
 
+#[test]
+fn a_wildcard_result_is_captured_before_its_variable_is_known() {
+    let calls = r#"
+    static <A> List<? super A> lower(Function<? super String, ? extends A> f, Function<? super A, ? extends Collection<? extends A>> g) { return new ArrayList<>(); }
+    static <A> List<? extends A> upper(Function<String, ? extends List<? extends A>> f) { return new ArrayList<>(); }"#;
+    compare_program("captured-wildcard-result", &format!(r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {{{calls}
+    static String take(List<String> l) {{ return "list"; }}
+    static <A> String take(Collection<A> l) {{ return "collection"; }}
+    public static void main(String[] args) {{
+        List raw = List.of();
+        System.out.println(take(lower(k -> k, k -> raw)) + take(upper(k -> raw)) + take(List.of()));
+    }}
+}}"#));
+    both_reject("captured-wildcard-result-errors", &format!(r#"import java.util.*;
+import java.util.function.*;
+class Bad {{{calls}
+    static void take(List<Integer> l) {{ }}
+    void test(List raw) {{ take(lower(k -> k, k -> List.of(k))); }}
+}}"#));
+}
+
 /// Both compilers reject the class `Bad`, possibly with different diagnostics.
 fn both_reject(name: &str, source: &str) {
     let workspace = Workspace::new(name);

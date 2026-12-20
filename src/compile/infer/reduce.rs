@@ -568,7 +568,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn captures_result(&self, r: &Type, target: &Type) -> bool {
         target.class_name().and_then(|name| self.enclosed_supertype(r, &name)).is_some_and(|r| {
             r.direct_arguments().iter().zip(target.direct_arguments())
-                .any(|(s, t)| wildcard(s) && !proper(s) && !wildcard(t))
+                .any(|(s, t)| !wildcard(t)
+                    && (wildcard(s) && !proper(s) || ivar(s).is_some_and(|i| self.vars[i].capture.is_some())))
         })
     }
 
@@ -671,6 +672,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if let Some(b) = boxed(t) {
                 return self.subtype(r, &b).map_err(|_| ReturnError::Incompatible);
             }
+        }
+        if matches!(site, Some((_, LiftSite::MethodApplicability))) && proper(t) && self.captures_result(r, t) {
+            return Err(ReturnError::Incompatible);
         }
         self.project_recursive_reader(r, t);
         // In Pair<A, B extends List<A>>, the result Pair<T, ?> carries
