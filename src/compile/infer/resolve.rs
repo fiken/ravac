@@ -1869,6 +1869,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             match self.clone().uninferred_cycle(&set, values.clone(), fresh, CycleCheck::Merged) {
                                 Ok(solved) => solved,
                                 Err(mut error) => {
+                                    // javac undoes the whole node, also the instantiations that held.
+                                    if !fresh && self.recorded.is_some()
+                                        && let Some(Ok(node)) = self.roll_back_node(a, &started, &remaining, None) {
+                                        (*self, values, remaining) = node;
+                                        self.substitute_resolved(&values, &remaining, &[])?;
+                                        started.clear();
+                                        continue 'nodes;
+                                    }
                                     if !fresh {
                                         error = self
                                             .clone()
@@ -2050,6 +2058,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if self.fresh_prefix.is_none() && !self.uninferred_nodes {
             return None;
         }
+        self.roll_back_node(a, started, remaining, lower)
+    }
+
+    fn roll_back_node(
+        &self,
+        a: usize,
+        started: &[Started<Self>],
+        remaining: &[usize],
+        lower: Option<&mut Option<LowerConflict>>,
+    ) -> Option<std::result::Result<State<Self>, NoGlb>> {
         let mut conflict = None;
         let retry = started.iter().find_map(|(first, (solver, values, rest))| {
             let node = solver.merged_node(*first, rest);

@@ -17238,3 +17238,24 @@ class Main {
 }"#;
     assert_eq!(compare_program("raw-callback-wildcard", source), b"[a] [a]\n");
 }
+
+#[test]
+fn a_branch_with_a_recursive_result_widens_an_array_sibling() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A extends Comparable<? super A>> A max(List<? extends A> l) { return l.get(0); }
+    static <T> List<T> list(T t) { return Arrays.asList(t); }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static void m(boolean b) {
+        var x = run(() -> list(b ? new Integer[] {1} : max(null)));
+        x.set(0, "x");
+        List<Object> y = run(() -> list(b ? new Integer[] {1} : max(null)));
+        y.set(0, "y");
+        System.out.print(x + " " + y);
+    }
+    public static void main(String[] args) { m(true); }
+}"#;
+    assert_eq!(compare_program("recursive-array-branch", source), b"[x] [y]");
+}
