@@ -6085,7 +6085,7 @@ impl<'a> Context<'a, '_> {
                         // leaves no capture.
                         let collapsed = !functional_unchecked && !selected.unchecked_inference
                             && !self.inferred_argument && !self.inferred_lambda
-                            && matches!(context, CallContext::Target(target) if self.convertible(
+                            && matches!(context, CallContext::Target(target) if !target.is_error() && self.convertible(
                                 &types::capture_at(self.classes, selected.result.clone(), CaptureSite::None), target, false,
                             )?);
                         if selected.forced_target_error || collapsed {

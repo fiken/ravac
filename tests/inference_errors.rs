@@ -6476,3 +6476,20 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn a_target_with_the_wrong_number_of_type_arguments_rejects_no_call() {
+    compare_diagnostics(
+        "erroneous-call-target",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static int n;
+    Map.Entry<Integer> a() { return Arrays.asList(n); }
+    Map.Entry<Integer> b() { return Set.of(1); }
+    Map.Entry<Integer, String, Long> c() { return Collections.emptyList(); }
+    void d() { Map.Entry<Integer> x = Arrays.asList(n); }
+    List<String> e() { return Arrays.asList(n); }
+}"#)],
+        &[],
+    );
+}
