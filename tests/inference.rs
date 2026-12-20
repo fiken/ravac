@@ -17971,3 +17971,23 @@ class Main {
 }"#;
     assert_eq!(compare_program("diamond-capture-object", source), b"[] true\n");
 }
+
+#[test]
+fn a_diamond_keeps_a_nested_capture_of_object() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static class Box<T> { final T t; Box(T t) { this.t = t; } }
+    static class All<T> { final T[] ts; @SafeVarargs All(T... ts) { this.ts = ts; } }
+    static <A> List<? super A> of(A a) { return new ArrayList<>(List.of(a)); }
+    public static void main(String[] args) {
+        Object value = "v";
+        var x = new Box<>(of(value));
+        System.out.println(x.t.add("") + " " + new Box<>(new Box<>(of(value))).t.t);
+        System.out.println(new All<>(of(value), of(value)).ts.length);
+    }
+}"#;
+    assert_eq!(compare_program("diamond-keeps-object-capture", source), b"true [v]\n2\n");
+    let bad = source.replace("var x = new Box<>(of(value));", "List<Object> l = new Box<>(of(value)).t; var x = new Box<>(of(value));");
+    both_reject("diamond-object-capture", &bad);
+}

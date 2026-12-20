@@ -3409,7 +3409,19 @@ impl<'a> Context<'a, '_> {
             }
             errors.record(self, index, arg, &ty, first_error);
             let ty = match receiver {
-                ReceiverType::Diamond(_) => infer::projected_result(self, original.unwrap_or(arg), ty),
+                ReceiverType::Diamond(_) => {
+                    let ty = infer::projected_result(self, original.unwrap_or(arg), ty);
+                    // The class variable keeps a capture where the call on its own has `Object`.
+                    let captured = types::capture_at(self.classes, ty.clone(), CaptureSite::None);
+                    let component = |m: &'_ Candidate<'_>| match m.params.last() {
+                        Some(Type::Array(t, _)) if m.method.flags & VARARGS != 0 => Some((**t).clone()),
+                        _ => None,
+                    };
+                    methods.iter().flat_map(|m| m.params.get(index).cloned().into_iter().chain(component(m)))
+                        .find(|p| types::without_object_captures(p) == captured && *p != captured)
+                        .filter(|_| infer::poly_argument(self, original.unwrap_or(arg)))
+                        .unwrap_or(ty)
+                }
                 _ => ty,
             };
             if infer::nested_result(self, original.unwrap_or(arg), &ty) {
