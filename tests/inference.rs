@@ -17991,3 +17991,42 @@ class Main {
     let bad = source.replace("var x = new Box<>(of(value));", "List<Object> l = new Box<>(of(value)).t; var x = new Box<>(of(value));");
     both_reject("diamond-object-capture", &bad);
 }
+
+#[test]
+fn nested_diamonds_take_the_instantiation_of_the_variable_that_stands_for_theirs() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    static class Box<T> { Box(T t) { } Box(Box<? extends T> b) { } }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        List<Number> argument = id(new ArrayList<>(new HashSet<>(List.of(1))));
+        List<List<Number>> element = List.of(new ArrayList<>(new HashSet<>(Set.of(1))));
+        List<? super Integer> wildcard = id(new ArrayList<>(new LinkedList<>(new HashSet<>(List.of(1)))));
+        List<Number> returned = run(() -> new ArrayList<>(new HashSet<>(List.of(1))));
+        Map<String, List<Object>> value = Map.of("a", new ArrayList<>(new TreeSet<>(List.of("x"))));
+        Map<String, Set<Object>> mapped = Stream.of("k")
+            .collect(Collectors.toMap(k -> k, k -> new HashSet<>(new LinkedHashSet<>(List.of(k)))));
+        Box<Number> own = id(new Box<>(new Box<>(new Box<>(1))));
+        List<Number> anonymous = id(new ArrayList<>(new HashSet<>(List.of(1)) { }));
+        System.out.println(argument + "" + element + wildcard + returned + value + mapped + anonymous);
+    }
+}"#;
+    compare_class_files("merged-nested-diamonds", &[("demo/Main.java", source)], &["demo.Main"]);
+    let diagnostics = compare_diagnostics(
+        "merged-nested-diamonds-errors",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static <T> T id(T t) { return t; }
+    void m() {
+        List<String> a = id(new ArrayList<>(new HashSet<>(List.of(1))));
+        List<List<Long>> b = List.of(new ArrayList<>(new HashSet<>(Set.of(1))));
+    }
+}"#)],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 2, "{diagnostics}");
+}

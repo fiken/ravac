@@ -127,7 +127,16 @@ pub(in crate::compile) fn diamond(
     inputs: &InvocationArgs,
     anonymous: bool,
 ) -> Result<Option<Diamond>> {
-    diamond_memo(ctx, owner, enclosing, target, inputs, anonymous, false)
+    let mut result = diamond_memo(ctx, owner, enclosing, target, inputs, anonymous, false)?;
+    if let Some(inferred) = &mut result
+        && let Some(merged) = ctx.merged(true, Some(inputs.offset))
+        && let Some((formals, _)) = owner.signature.as_deref().and_then(formals)
+    {
+        let formals = formals.iter().map(|(name, _)| Type::Variable((*name).into(), object().into()));
+        let declared = Type::Parameterized(owner.name.clone().into(), formals.collect());
+        inferred.ty = merged.apply(&declared, &inferred.ty, None);
+    }
+    Ok(result)
 }
 
 /// With `selection_only`, the type is not instantiated.
