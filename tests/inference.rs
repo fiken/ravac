@@ -16893,6 +16893,47 @@ class T {
 }
 
 #[test]
+fn a_recursive_nested_result_rules_out_a_variable_fixed_by_the_target() {
+    let declarations = r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <A extends Comparable<A>> A c(Function<String, A> f) { return null; }
+    static <A extends Comparable<A>> A c() { return null; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> List<T> wrap(Supplier<T> s) { s.get(); return List.of(); }
+    static <T> List<T> box(T t) { return List.of(); }
+    static void take(List<Number> l) { }
+"#;
+    let invalid = format!(r#"{declarations}
+    List<List<String>> a = wrap(() -> c(k -> null));
+    List<List<String>> b = run(() -> wrap(() -> c(k -> null)));
+    List<Number> d = box(c());
+    void m(boolean b) {{
+        take(wrap(() -> c(k -> null)));
+        List<Number> l = b ? wrap(() -> c(k -> null)) : null;
+        take(b ? wrap(() -> c(k -> null)) : null);
+    }}
+}}"#);
+    let diagnostics = compare_diagnostics("recursive-nested-result", &[("T.java", &invalid)], &[]);
+    assert_eq!(diagnostics.matches("inferred.do.not.conform.to.eq.bounds").count(), 6, "{diagnostics}");
+    let valid = format!(r#"package demo;
+{declarations}
+    static class Raw implements Comparable {{ public int compareTo(Object o) {{ return 0; }} }}
+}}
+class Main {{
+    public static void main(String[] args) {{
+        List<Integer> a = T.wrap(() -> T.c(k -> null));
+        List<? extends List<String>> b = T.wrap(() -> T.c(k -> null));
+        List<? extends Number> c = T.run(() -> T.wrap(() -> T.c(k -> null)));
+        List<T.Raw> d = T.box(T.c(k -> null));
+        List<String> e = T.run(() -> T.c(k -> null));
+        System.out.println(a.size() + b.size() + c.size() + d.size() + " " + e);
+    }}
+}}"#);
+    assert_eq!(compare_program("recursive-nested-target", &valid), b"0 null\n");
+}
+
+#[test]
 fn nested_variables_take_the_instantiation_of_the_one_that_stands_for_them() {
     let source = r#"package demo;
 import java.util.*;

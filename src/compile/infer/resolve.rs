@@ -1198,6 +1198,38 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.clone().uninferred_cycle(&node, empty, true, check).err()
     }
 
+    /// javac resolves a node of mutually dependent variables as a whole. When a recursive bound
+    /// rules out the instantiations, `instantiateAsUninferredVars` gives each variable the glb of
+    /// its upper bounds, also one that the target fixed. Returns that variable's conflict.
+    pub(super) fn fixed_node_conflict(&self) -> Option<(Type, Vec<Type>)> {
+        let all: Vec<_> = (0..self.vars.len()).collect();
+        all.iter().filter(|&&a| self.vars[a].recursive_upper(a)).find_map(|&a| {
+            let node = self.merged_node(a, &all);
+            let closed = node.iter().all(|&i| {
+                let v = &self.vars[i];
+                v.capture.is_none() && !v.throws && v.eq.iter().chain(&v.upper).chain(&v.lower).all(|t| {
+                    let mut within = true;
+                    visit(t, &mut |j| within &= node.contains(&j));
+                    within
+                })
+            });
+            // A raw type satisfies a recursive bound by unchecked conversion.
+            let raw = node.iter().flat_map(|&i| self.vars[i].eq.iter().filter(|t| proper(t))).any(|t| {
+                self.vars[a].upper.iter().filter(|u| !proper(u)).filter_map(Type::declared_name)
+                    .any(|name| matches!(self.supertype(t, name), Some(Type::Object(_))))
+            });
+            if !closed || raw || !node.iter().any(|&i| self.vars[i].eq.iter().any(proper))
+                || self.clone().solve_set(node.clone(), false).is_some()
+            {
+                return None;
+            }
+            match self.clone().uninferred_cycle(&node, vec![None; self.vars.len()], true, CycleCheck::Merged) {
+                Err(Uninferred::Eq(value, bounds)) => Some((value, bounds)),
+                _ => None,
+            }
+        })
+    }
+
     // Without a proper lower bound there is no candidate to substitute
     // first. Check the unresolved node in its original discovery order.
     pub(super) fn merged_conflict(&self, result: usize) -> Option<Uninferred> {

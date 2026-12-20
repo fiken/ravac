@@ -3272,6 +3272,7 @@ impl<'a, 'p> Context<'a, 'p> {
         })?;
         self.finals.merge(yes_state);
         if left_erased.is_some()
+            || matches!(yes, Expr::Call(.., Some(site)) if self.forced_target_errors.contains(&site.arguments))
             || left.intersection_bounds().is_some() && !self.needless_checkcast(&left, &ty)?
             || left != ty
                 && (left.reference() != ty.reference()

@@ -2384,8 +2384,15 @@ impl<'a> Context<'a, '_> {
         position: usize,
         diagnostic: std::ops::RangeInclusive<usize>,
     ) -> Result<()> {
+        let fixed = || {
+            let Expr::Call(_, _, _, None, Some(site)) = &args[index] else { return None };
+            self.target_errors.get(&site.arguments).map(|(reason, _)| reason).filter(|reason| {
+                self.forced_target_errors.contains(&site.arguments)
+                    && reason.starts_with("(compiler.misc.inferred.do.not.conform.to.eq.bounds:")
+            }).cloned()
+        };
         let Some(reason) =
-            infer::nested_applicability_failure(self, method, receiver.ty(), &args[index], index)
+            infer::nested_applicability_failure(self, method, receiver.ty(), &args[index], index).or_else(fixed)
         else {
             return Ok(());
         };

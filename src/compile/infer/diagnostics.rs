@@ -28,6 +28,31 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         Some(())
     }
+
+    /// Applicability leaves a nested variable that only a recursive bound limits unresolved.
+    /// Checks it with a target that fixes the variables of this invocation.
+    fn fixed_node_error(
+        mut self, ctx: &Context<'_, '_>, args: &'e [Expr], params: &[Type], result: &Type, target: &Type,
+    ) -> Option<Self> {
+        if ctx.lambda_argument || args.len() != params.len() || target.direct_arguments().is_empty() {
+            return None;
+        }
+        self.incorporate_declared(0..self.vars.len())?;
+        for (arg, param) in args.iter().zip(params) {
+            if poly(arg) && !pertinent(ctx, arg, param) {
+                self.deferred.push(Deferred::outer(arg, param));
+            } else {
+                self.argument(ctx, arg, param)?;
+            }
+        }
+        self.return_compatible(result, target).ok()?;
+        let nodes = std::mem::take(&mut self.deferred);
+        if self.unchecked || !self.reduce_nodes(ctx, nodes, &BranchScopes::default())?.is_empty() {
+            return None;
+        }
+        self.uninferred_failure = Some(Box::new(self.fixed_node_conflict()?));
+        Some(self)
+    }
 }
 
 impl<'c, 'l> Solver<'c, 'l, '_> {
@@ -5195,6 +5220,7 @@ fn invocation_issue_for_target(
     // supplies a lower bound. Recheck only for an unchecked conversion.
     // Preserve the original rejection for all other outcomes.
     if let Err(rejection) = applicable {
+        let declared = solver.clone();
         let mut pending = false;
         if rejection.reason.is_none() && !rejection.unsolvable && !ctx.probing_types
             && !ctx.lambda_argument && method.flags & VARARGS == 0
@@ -5220,6 +5246,12 @@ fn invocation_issue_for_target(
             let ty = Solver::apply(formal, &values);
             let ground = ctx.non_wildcard_target(&ty).into_owned();
             return Ok(Some(InvocationIssue::Unchecked(vec![(args.len() - 1, ground)])));
+        }
+        if rejection.reason.is_none() && !rejection.unsolvable
+            && let Some(failed) = declared.fixed_node_error(ctx, args, &params, &result, target)
+            && let Some(reason) = failed.format_failure(true, false)
+        {
+            return Ok(Some(InvocationIssue::Target(reason)));
         }
         return Err(rejection);
     }
@@ -5402,6 +5434,20 @@ pub(in crate::compile) fn plain_target_failure(
         solver.return_compatible(&result, target).ok()?;
         let message = solver.array_target_failure(ctx, array_parent, &result, target, &formals, args, true)?;
         return Some((message, false));
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.proper_first = true;
+    if let MethodType { result, params, .. } = solver.method_type(method.owner, receiver, method)?
+        && let Some(failed) = solver.fixed_node_error(ctx, args, &params, &result, target)
+    {
+        let (inferred, bounds) = &**failed.uninferred_failure.as_ref()?;
+        let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes).plain().simple();
+        let reason = crate::messages::text("compiler.misc.inferred.do.not.conform.to.eq.bounds",
+            &[&printer.print(inferred), &printer.print_types(bounds)]);
+        let reason = reason.replace('\n', "\n    ");
+        return Some((crate::messages::text("compiler.err.prob.found.req", &[&reason]), false));
     }
     if !wildcarded(bound) {
         return None;
