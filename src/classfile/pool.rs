@@ -157,18 +157,36 @@ impl ConstantPool {
         }
     }
 
-    /// Like javac's `PoolWriter`, numbers bootstrap methods by first use in the written methods.
+    /// Like javac's `PoolWriter`, numbers bootstrap methods by first use in the written methods,
+    /// then in the arguments of those. Code that is not written leaves unused ones.
     pub(super) fn order_bootstraps(&mut self) {
-        let uses = std::mem::take(&mut self.bootstrap_uses);
+        let mut order = std::mem::take(&mut self.bootstrap_uses);
         let count = self.bootstraps.len();
-        let mut order: Vec<usize> = uses
-            .into_iter()
-            .map(usize::from)
-            .filter(|&i| i < count)
-            .collect();
-        let used: HashSet<usize> = order.iter().copied().collect();
-        order.extend((0..count).filter(|i| !used.contains(i)));
-        if order.iter().enumerate().all(|(new, &old)| new == old) {
+        let mut next = 0;
+        while let Some(&index) = order.get_index(next) {
+            if let Some(bootstrap::Bootstrap::Indexed(_, args)) =
+                self.bootstraps.get_index(usize::from(index))
+            {
+                order.extend(args.iter().filter_map(|&arg| {
+                    match self.items.get(usize::from(arg).wrapping_sub(1)) {
+                        Some(&Constant::Dynamic(nested, _)) => Some(nested),
+                        _ => None,
+                    }
+                }));
+            }
+            next += 1;
+        }
+        // A constant whose bootstrap method is not written becomes its own name and type.
+        for i in 0..self.items.len() {
+            if let Constant::InvokeDynamic(index, name) | Constant::Dynamic(index, name) = self.items[i]
+                && !order.contains(&index)
+            {
+                let name = self.items[usize::from(name) - 1].clone();
+                self.indices.remove(&std::mem::replace(&mut self.items[i], name));
+            }
+        }
+        let order: Vec<usize> = order.into_iter().map(usize::from).collect();
+        if order.len() == count && order.iter().enumerate().all(|(new, &old)| new == old) {
             return;
         }
         let mut renumber = vec![0u16; count];

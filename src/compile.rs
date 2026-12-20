@@ -2974,11 +2974,8 @@ impl<'a, 'p> Context<'a, 'p> {
         // descendants once per enclosing arm.
         let attach_yes = offsets.is_none_or(|s| s.arms[0].may_have_switch) && yes.contains_switch();
         let attach_no = offsets.is_none_or(|s| s.arms[1].may_have_switch) && no.contains_switch();
-        let dropped = if attach_yes || attach_no {
-            self.lowered_condition(condition)?.map(|value| !value)
-        } else {
-            None
-        };
+        let unreached = self.lowered_condition(condition)?.map(|value| !value);
+        let dropped = unreached.filter(|_| attach_yes || attach_no);
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
         let split = self.false_outcome(condition).is_some();
@@ -3039,6 +3036,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let mut right = right?;
+        if let Some(yes) = unreached {
+            let code = if yes { &mut left_code } else { &mut right_code };
+            (code.max_stack, code.max_locals) = (0, 0);
+        }
         if let Some(offsets) = offsets
             && let Some(missing) = missing.or(self.missing_class_path_argument(no, &right, false)?)
         {

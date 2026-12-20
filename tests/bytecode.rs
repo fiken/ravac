@@ -2693,3 +2693,16 @@ class Main {
     };
     assert_eq!(limits(ravac(), "ours"), limits(jdk("javac"), "reference"));
 }
+
+#[test]
+fn pruned_arms_leave_no_bootstrap_methods() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static Supplier<String> arm() { return true ? () -> "a" : () -> "b"; }
+    static List<String> mapped(List<String> l) { return true ? l : l.stream().map(x -> x + "a").toList(); }
+    public static void main(String[] args) { System.out.println(arm().get() + mapped(List.of("c"))); }
+}"#;
+    common::compare_class_files("pruned-arms", &[("demo/Main.java", source)], &["demo.Main"]);
+}
