@@ -6302,3 +6302,25 @@ class Main {
     let errors = compare_diagnostics("ambiguous-nested-call", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.ref.ambiguous").count(), 3, "{errors}");
 }
+
+/// Each level solved every call in its body again, so this depth took minutes.
+#[test]
+fn errors_in_nested_lambdas_are_solved_once_per_scope() {
+    for (name, inner, result) in [("member", "s.missing()", "z.hashCode()"), ("list", "missing()", "List.of(q)")] {
+        let call = (0..9).fold(inner.to_owned(), |call, i| {
+            let result = result.replace('z', &format!("z{i}")).replace("(q)", &format!("(q{i})"));
+            format!("run(() -> {{ var q{i} = {call}; return conv(q{i}, z{i} -> {result}); }})")
+        });
+        let source = format!(
+            r#"import java.util.*;
+import java.util.function.*;
+class Main {{
+    static <T> T run(Supplier<T> s) {{ return s.get(); }}
+    static <A, B> B conv(A a, Function<A, B> f) {{ return f.apply(a); }}
+    static void m(String s) {{ Object x = {call}; }}
+}}"#
+        );
+        let errors = compare_diagnostics(&format!("deep-lambda-{name}"), &[("Main.java", &source)], &[]);
+        assert!(errors.contains("compiler.err.cant.resolve.location.args"), "{errors}");
+    }
+}

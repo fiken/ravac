@@ -80,6 +80,7 @@ type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
 #[derive(Default)]
 pub(super) struct LambdaProbes {
     recovery: Shared,
+    pub(super) recovered: joint::Recovered,
     pub(super) returns: Cache<Option<LambdaReturns>>,
     pub(super) accepts: Cache<bool>,
     pub(super) diamonds: HashMap<(usize, u64), Result<Option<infer::Diamond>>>,
@@ -100,6 +101,12 @@ pub(super) struct LambdaProbes {
     pub(super) unsolved: HashSet<usize>,
     /// See `infer::merged_instantiations`.
     pub(super) merged: HashMap<usize, Rc<infer::MergedVariables>>,
+}
+
+impl LambdaProbes {
+    pub(super) fn with_recovered(recovered: joint::Recovered) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self { recovered, ..Self::default() }))
+    }
 }
 
 impl<'a> Context<'a, '_> {
@@ -141,7 +148,7 @@ impl<'a> Context<'a, '_> {
         let mut probe = self.type_probe(pool);
         // Recovered calls can have different types from those in a normal applicability probe.
         let ordinary = self.probes.get().unwrap().borrow();
-        ordinary.recovery.get_or_init(Default::default);
+        ordinary.recovery.get_or_init(|| LambdaProbes::with_recovered(ordinary.recovered.clone()));
         probe.probes = ordinary.recovery.clone();
         probe.recover_ambiguous_calls = true;
         probe

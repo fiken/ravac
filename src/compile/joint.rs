@@ -1,6 +1,7 @@
 //! Calls that javac infers together with the outermost invocation they are nested in.
 
 use super::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,6 +46,10 @@ fn record(class: &Class, site: usize, solution: Solution) {
     CALLS.lock().unwrap().push((class.name.clone(), site, solution));
     COUNT.fetch_add(1, Ordering::Relaxed);
 }
+
+/// The types of the calls that a joint solution recovers, or `None` where it fails. Typing a call again
+/// in the same scope, as each enclosing call does, must not solve it again.
+pub(super) type Recovered = Rc<RefCell<HashMap<(usize, u64), Option<Type>>>>;
 
 struct State {
     diagnostics: usize,
@@ -224,20 +229,39 @@ impl Context<'_, '_> {
         let emitting = self.pool.emitting && !self.probing_types;
         let known = solution(self.class, offset);
         let before = self.call_state(offset);
-        if known == Some(Solution::Usable)
+        let recovered = known == Some(Solution::Usable) && !emitting
+            && matches!(self.recovered().borrow().get(&self.recovery_key(offset, context)), Some(Some(_)));
+        if known == Some(Solution::Usable) && !recovered
             && let Some(result) = self.solved_call(receiver, name, args, site, context, offset)
         {
-            if emitting && !self.call_succeeded(&before, &result, context) {
+            let succeeded = self.call_succeeded(&before, &result, context);
+            if emitting && !succeeded {
                 record(self.class, offset, Solution::Rejected);
+            }
+            if !emitting && succeeded && let Ok(actual) = &result {
+                self.recovered().borrow_mut().insert(self.recovery_key(offset, context), Some(actual.clone()));
             }
             return result;
         }
         let rounds = count();
         let result = self.resolved_call(receiver, name, args, None, site, context);
-        if known.is_some() || count() != rounds || self.call_succeeded(&before, &result, context) {
+        if known.is_some() && !recovered || count() != rounds || self.call_succeeded(&before, &result, context) {
             return result;
         }
         self.recover_with_solution(receiver, name, args, site, context, before).unwrap_or(result)
+    }
+
+    fn recovered(&self) -> Recovered {
+        self.probes.get_or_init(Default::default).borrow().recovered.clone()
+    }
+
+    fn recovery_key(&self, site: usize, context: CallContext) -> (usize, u64) {
+        let target = match context {
+            CallContext::Target(target) => Some(target),
+            _ => None,
+        };
+        let kind = (std::mem::discriminant(&context), self.inferred_call, self.inferred_lambda);
+        self.memo_key(site, (kind, self.before_super, self.recover_ambiguous_calls, &self.catches), &[target])
     }
 
     /// Replaces the failed call since `before` if it compiles with a joint solution.
@@ -255,11 +279,16 @@ impl Context<'_, '_> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         probe.locals.truncate(before.locals);
-        let errors = probe.call_state(before.site);
-        let solved = probe.solved_call(receiver, name, args, site, context, before.site);
-        let Some(Ok(actual)) = solved.filter(|r| probe.call_succeeded(&errors, r, context)) else {
-            return None;
-        };
+        let key = probe.recovery_key(before.site, context);
+        let recovered = probe.recovered();
+        let known = recovered.borrow().get(&key).cloned();
+        let actual = known.unwrap_or_else(|| {
+            let errors = probe.call_state(before.site);
+            let solved = probe.solved_call(receiver, name, args, site, context, before.site);
+            let actual = solved.filter(|r| probe.call_succeeded(&errors, r, context)).and_then(Result::ok);
+            recovered.borrow_mut().insert(key, actual.clone());
+            actual
+        })?;
         if emitting {
             record(self.class, before.site, Solution::Usable);
         }
@@ -282,7 +311,8 @@ impl Context<'_, '_> {
             _ => None,
         };
         self.joint = Joint::Solved(Default::default());
-        let probes = std::mem::take(&mut self.probes);
+        let fresh = probes::LambdaProbes::with_recovered(self.recovered());
+        let probes = std::mem::replace(&mut self.probes, fresh.into());
         let calls = infer::joint_types(self, receiver, name, args, target, offset);
         let result = calls.map(|calls| {
             let call = calls.get(&offset).cloned();

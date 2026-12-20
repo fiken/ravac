@@ -148,7 +148,7 @@ pub(in crate::compile) fn inferred_by_enclosing(
 }
 
 impl Context<'_, '_> {
-    pub(super) fn memo_key(
+    pub(in crate::compile) fn memo_key(
         &self,
         site: usize,
         salt: impl std::hash::Hash,
