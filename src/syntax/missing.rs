@@ -73,6 +73,8 @@ enum Problem {
     InvalidTypeUse(DeclarationError),
     SupertypeKind(crate::diagnostics::bounds::SupertypeKind),
     Ambiguous(String, [String; 2]),
+    /// A member type of a generic class named in a static context.
+    NonStaticMember(String),
     BadClass(String),
     /// For a simple name, `context` holds the lexically enclosing classes where javac can find an
     /// inaccessible inherited member type.
@@ -874,6 +876,7 @@ impl EnterIssue {
             || matches!(
                 self.problem,
                 Problem::TypeArity(_)
+                    | Problem::NonStaticMember(_)
                     | Problem::InvalidTypeUse(
                         DeclarationError::ClassRequired(_)
                             | DeclarationError::InvalidSupertype(_)
@@ -887,7 +890,7 @@ impl EnterIssue {
         self.annotation
     }
 
-    pub(super) fn ambiguous_type(&self) -> bool {
+    pub(crate) fn ambiguous_type(&self) -> bool {
         matches!(self.problem, Problem::Ambiguous(..))
     }
 
@@ -1002,6 +1005,16 @@ impl EnterIssue {
             } => (name, location, context),
             Problem::Ambiguous(name, [first, other]) => {
                 return imports::ambiguous_type_message(classes, name, first, other, raw).map(Some);
+            }
+            Problem::NonStaticMember(class) => {
+                use crate::diagnostics::names;
+                let name = if raw {
+                    names::raw_symbol(classes, class)
+                } else {
+                    names::SimpleNames::new(true).display_symbol(classes, class)
+                };
+                let kind = messages::kind(raw, "class");
+                return Ok(Some(diag!(raw, "compiler.err.non-static.cant.be.ref", kind, name)));
             }
             Problem::BadClass(name) => {
                 return Ok(Some(classes.bad_class_message(name, raw)));
@@ -1363,8 +1376,13 @@ impl Parser<'_> {
             Ok(resolved) => resolved,
             Err(TypeLookupError::Ambiguous(simple, candidates)) => {
                 let binary = candidates[0].clone();
+                // A selected member type is reported at its dot.
+                let site = match name.split('/').position(|part| part == simple) {
+                    None | Some(0) => start,
+                    Some(i) => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
+                };
                 self.record_enter_issue(
-                    self.words[start].0,
+                    self.words[site].0,
                     Problem::Ambiguous(simple, candidates),
                 );
                 return Ok(binary);
@@ -1843,6 +1861,13 @@ impl Parser<'_> {
         self.record_enter_issue(offset, Problem::InvalidTypeUse(error));
     }
 
+    pub(super) fn non_static_member(&mut self, offset: usize, binary: String) {
+        // Its type arguments apply to an error type.
+        let issues = &mut self.checks.enter_issues;
+        issues.pop_if(|i| i.offset > offset && matches!(i.problem, Problem::TypeArity(_)));
+        self.record_enter_issue(offset, Problem::NonStaticMember(binary));
+    }
+
     pub(super) fn invalid_variable_application(&mut self, offset: usize, base: &str) -> bool {
         let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) else {
             return false;
@@ -1914,7 +1939,7 @@ impl Parser<'_> {
             Phase::Declaration
         };
         // javac enters a missing member type as an error type and goes on to attribute bodies.
-        let recoverable = matches!(problem, Problem::Ambiguous(..))
+        let recoverable = matches!(problem, Problem::Ambiguous(..) | Problem::NonStaticMember(_))
             || phase == Phase::Declaration
                 && !self.in_supertype()
                 && matches!(problem, Problem::Missing { .. })

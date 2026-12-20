@@ -580,6 +580,7 @@ impl<'a> Source<'a> {
             unnamed_member: false,
             generic_owners: vec![],
             static_boundary: 0,
+            header_boundary: None,
             static_type_variables: vec![],
             inner_depths: vec![],
             class_order: vec![],
@@ -654,6 +655,7 @@ impl<'a> Source<'a> {
                 parser.type_variables.clone_from(variables);
                 parser.static_boundary = *boundary;
             }
+            parser.header_boundary = Some(scopes.last().map_or(0, |(_, boundary)| *boundary));
             parser.parameterized_context = decl.flags & STATIC == 0
                 && parser
                     .generic_owners

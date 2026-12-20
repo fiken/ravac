@@ -439,11 +439,15 @@ impl<'a> Parser<'a> {
         let enclosing_method = self.enclosing_method.take();
         let initializer_lambda = self.initializer_lambda.take();
         let offset = self.words[self.pos + usize::from(annotation)].0;
+        // javac looks in the innermost class before it leaves a static method.
+        let innermost = self.generic_owners.len().saturating_sub(1);
+        self.header_boundary = Some(self.static_boundary.min(innermost));
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         // javac's class and interface declarations take a `permits` clause and report it.
         if self.release >= 17 && class.flags & ENUM == 0 && class.components.is_none() {
             self.permits_clause(&mut class, Sealing::Open)?;
         }
+        self.header_boundary = None;
         let sites = class.hierarchy_sites.as_mut().unwrap();
         sites.start = start;
         sites.in_static_field = initializer_lambda.is_some_and(|init| init.written_static);
@@ -556,6 +560,7 @@ impl<'a> Parser<'a> {
         loop {
             let mut site = SupertypeSite::default();
             let start = self.pos;
+            let type_issues = self.checks.enter_issues.len();
             // javac's `term3` takes `void` as a type without dimensions; attribution rejects it.
             if self.take_void_parameter(self.words[start].0) {
                 single = None;
@@ -594,7 +599,12 @@ impl<'a> Parser<'a> {
             self.scoping_annotations(start, &ty, &mut annotations, true)?;
             single = Some((ty.clone(), None));
             let mut erroneous = false;
+            let ambiguous = self.checks.enter_issues[type_issues..].iter().any(|i| i.ambiguous_type());
             let name = match ty {
+                Type::Object(_) if ambiguous => {
+                    erroneous = true;
+                    "java/lang/Throwable".into()
+                }
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
                     self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable.to_string()));

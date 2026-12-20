@@ -301,6 +301,7 @@ impl<'a> Parser<'a> {
         let offset = self.words[self.pos + usize::from(self.annotation_declaration())].0;
         let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
+        self.header_boundary = None;
         if owner.is_none() && class.name.contains('/') {
             let kind = if class.flags & (ANNOTATION | INTERFACE) == INTERFACE {
                 "interface"
@@ -584,7 +585,9 @@ impl<'a> Parser<'a> {
             self.imports.lexical_owners.push(name.clone());
             let component_start = self.checks.enter_issues.len();
             let start = self.words[self.pos].0;
+            let boundary = self.header_boundary.take();
             let components = self.record_components(&name)?;
+            self.header_boundary = boundary;
             if let Some(reads) = &mut self.checks.header_reads {
                 reads
                     .components

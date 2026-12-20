@@ -360,7 +360,9 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 (self.emit)(issue.offset, message);
             }
         }
+        let ambiguous = self.issues.iter().any(|i| name.contains(&i.offset) && i.ambiguous_type());
         let class = match expected {
+            _ if ambiguous => None,
             Some(None) => None,
             Some(Some(ty)) => self.annotation_class(site, ty)?,
             None => self.annotation_class(site, &Type::Object(ANNOTATION_TYPE.into()))?,

@@ -1104,13 +1104,15 @@ impl<'a> Parser<'a> {
                 let invalid = unresolved
                     || variable_creation
                     || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
-                let ty = self.named_member(
-                    type_start,
-                    end,
-                    &annotated_names,
-                    ty,
-                    angle.then_some(angle_offset),
-                )?;
+                if !ambiguous {
+                    ty = self.named_member(
+                        type_start,
+                        end,
+                        &annotated_names,
+                        ty,
+                        angle.then_some(angle_offset),
+                    )?;
+                }
                 if self.locate_bounds && !positions.is_empty() && !invalid {
                     applications.push(TypeApplication {
                         ty: ty.clone(),
@@ -1144,7 +1146,7 @@ impl<'a> Parser<'a> {
                     self.scoping_annotations(type_start, &ty, &mut annotations, false)?;
                 }
                 let diamond = creation.diamond;
-                if !diamond {
+                if !diamond && !ambiguous {
                     self.raw_type_use(type_start, &ty, &annotations)?;
                 }
                 self.order_raw_validations(checks.validations);

@@ -3197,6 +3197,74 @@ fn inner_class_bounds_of_captured_arguments_are_captured() {
 }
 
 #[test]
+fn ambiguous_inherited_member_types_do_not_hide_later_errors() {
+    let source = r#"import java.util.*;
+class T {
+    static class Sup { static class A { } }
+    static class Gen<X> { class A { } }
+    interface If { class A { } }
+    static class X extends Sup implements If {
+        A field; X.A selected; List<A> list;
+        A method(A a) { try { } catch (A e) { } return new A(); }
+        @A int annotated;
+        Object o = A.class;
+        int i = "";
+    }
+    static class Y extends Gen<String> implements If { A a; Object o = new A(); class A2 extends A { } }
+    void m() {
+        class L extends Gen<String> implements If { String s = A.class.getName(); }
+        Object o = new Sup() { class M extends Gen<String> implements If { Object a = new A(); } };
+        int i = "";
+    }
+}
+class A { }"#;
+    let errors = common::compare_diagnostics("ambiguous-member-types", &[("T.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.ref.ambiguous").count(), 14, "{errors}");
+    assert_eq!(errors.matches("compiler.err").count(), 16, "{errors}");
+}
+
+#[test]
+fn static_members_name_member_types_of_their_generic_owner_only_in_the_header() {
+    common::compare_class_files(
+        "static-member-header",
+        &[("Main.java", r#"package demo;
+public class Main<W> {
+    class C { }
+    class D<Q> { }
+    static class S<Q extends C> { }
+    static class U<Q extends D<String>> { }
+    static void m() { class G<V> { class C { } static class S<Q extends C> { } } class L<Q extends C> { } }
+    public static void main(String[] args) { m(); }
+}
+"#)],
+        &["demo.Main$S", "demo.Main$U", "demo.Main$1G$S", "demo.Main$1L"],
+    );
+    let headers = r#"class T<W> {
+    class C { }
+    interface I extends C { }
+    static class S implements C { }
+    void local() { class G<V> { class C<Q> { } interface I extends C { } enum E implements C { X } } }
+}"#;
+    let errors = common::compare_diagnostics("static-member-header-errors", &[("T.java", headers)], &[]);
+    assert_eq!(errors.matches("compiler.err.intf.expected.here").count(), 4, "{errors}");
+    let bodies = r#"class T<W> {
+    class C<Q> { }
+    static class S { C c; }
+    record R(C c) { }
+    static void m(C c) { }
+    static C<String, String> f;
+    void local() {
+        class G<V> { class C { } static void m(C c) { } }
+        Object o = new Object() { class G<V> { class C { } static void m(C c) { } } };
+        int i = "";
+    }
+}"#;
+    let errors = common::compare_diagnostics("static-member-body-errors", &[("T.java", bodies)], &[]);
+    assert_eq!(errors.matches("compiler.err.non-static.cant.be.ref").count(), 6, "{errors}");
+    assert_eq!(errors.matches("compiler.err").count(), 7, "{errors}");
+}
+
+#[test]
 fn generic_member_classes_of_local_classes_can_be_raw() {
     common::compare_class_files(
         "raw-local-member-class",

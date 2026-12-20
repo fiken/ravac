@@ -70,6 +70,7 @@ impl<'a> Parser<'a> {
                     self.static_boundary = self.generic_owners.len();
                 }
                 self.pos = first + member.pos;
+                self.header_boundary = Some(boundary);
                 let header =
                     self.type_header(Some(owner), None, member.flags & !ENUM, Default::default());
                 self.imports.lexical_owners.truncate(depth);
@@ -479,6 +480,7 @@ impl<'a> Parser<'a> {
                     self.static_boundary = self.generic_owners.len();
                     self.type_variables.clear();
                 }
+                self.header_boundary = Some(enclosing_boundary);
                 let member = self.type_declaration(
                     declaration_start,
                     Some(&class.name),

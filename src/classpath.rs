@@ -2486,7 +2486,11 @@ impl<'a> Classes<'a> {
         self.super_cache.trim();
     }
 
-    pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
+    pub(crate) fn member_type(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> std::result::Result<Option<String>, crate::syntax::TypeLookupError> {
         for cache in self.member_type_cache.layers() {
             if let Some((hit, read)) = cache.borrow().get(owner).and_then(|names| names.get(name)) {
                 for &id in read {
@@ -2511,8 +2515,9 @@ impl<'a> Classes<'a> {
             .header_reads
             .logged(|| self.member_types_with(owner, name, &mut local));
         let mut matches = matches?;
-        if matches.len() > 1 {
-            return Err(format!("ambiguous inherited member type {name}"));
+        if let [(first, _), (second, _), ..] = matches.as_slice() {
+            let candidates = [(*first).to_owned(), (*second).to_owned()];
+            return Err(crate::syntax::TypeLookupError::Ambiguous(name.to_owned(), candidates));
         }
         let result = matches.pop().map(|(binary, _)| binary.to_owned());
         // Local classes appear during compilation. Cache only fixed owners.

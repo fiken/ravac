@@ -199,6 +199,9 @@ pub(super) struct Parser<'a> {
     /// Errors javac discovers only during class attribution.
     pub(super) generic_owners: Vec<Type>,
     pub(super) static_boundary: usize,
+    /// `static_boundary` around a class while its header is read. A static class is no static
+    /// context for the member types its header names.
+    pub(super) header_boundary: Option<usize>,
     /// Type variables hidden by an enclosing local record, enum or interface.
     pub(super) static_type_variables: Vec<String>,
     /// Number of enclosing classes with an instance for each class in `generic_owners`.

@@ -101,6 +101,17 @@ pub(crate) fn ambiguous_type_message(
     other: &str,
     raw: bool,
 ) -> Result<String> {
+    use crate::diagnostics::names;
+    let mut names = names::SimpleNames::new(true);
+    for class in [first, other] {
+        names.add_symbol(classes, class);
+        if let Some(owner) = classes.get(class)?.enclosing.as_deref() {
+            names.add_symbol(classes, owner);
+        }
+    }
+    let symbol = |binary: &str| {
+        if raw { names::raw_symbol(classes, binary) } else { names.display_symbol(classes, binary) }
+    };
     let describe = |binary: &str| -> Result<[String; 3]> {
         let class = classes.get(binary)?;
         let kind = if class.flags & ANNOTATION != 0 {
@@ -108,11 +119,11 @@ pub(crate) fn ambiguous_type_message(
         } else {
             class.diagnostic_kind()
         };
-        let name = classes.qualified_name(binary);
+        let name = symbol(binary);
         let owner = class
             .enclosing
             .as_deref()
-            .map(|n| classes.qualified_name(n))
+            .map(&symbol)
             .unwrap_or_else(|| match binary.rsplit_once('/') {
                 Some((p, _)) => p.replace('/', "."),
                 None => crate::messages::diag!(raw, "compiler.misc.unnamed.package"),

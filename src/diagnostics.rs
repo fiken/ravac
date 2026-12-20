@@ -204,7 +204,6 @@ pub enum DeclarationError {
     StaticMemberOfParameterizedType,
     MissingMemberArguments,
     RawEnclosingType,
-    NonStaticMemberType(String),
     SizedArrayInitializer,
     MissingArrayDimension,
     ConflictingModifiers(&'static str, &'static str),
@@ -569,12 +568,6 @@ impl DeclarationError {
             (Self::RawEnclosingType, _) => {
                 diag!(raw, "compiler.err.improperly.formed.type.inner.raw.param")
             }
-            (Self::NonStaticMemberType(name), _) => diag!(
-                raw,
-                "compiler.err.non-static.cant.be.ref",
-                crate::messages::kind(raw, "class"),
-                name
-            ),
             (Self::StaticMemberOfParameterizedType, _) => {
                 diag!(raw, "compiler.err.cant.select.static.class.from.param.type")
             }

@@ -249,6 +249,22 @@ impl SimpleNames {
     }
 }
 
+/// A class symbol in raw diagnostics. The name of an anonymous class is empty, so those of its
+/// members are not qualified.
+pub(crate) fn raw_symbol(classes: &Classes<'_>, binary: &str) -> String {
+    let name = classes.display_name(binary, true);
+    let mut class = binary;
+    while let Some(owner) = classes.find(class).ok().flatten().and_then(|c| c.enclosing.as_deref()) {
+        if classes.find(owner).ok().flatten().is_some_and(|c| c.anonymous.is_some())
+            && let Some(member) = name.strip_prefix(&*classes.display_name(owner, true))
+        {
+            return member[1..].to_owned();
+        }
+        class = owner;
+    }
+    name.into()
+}
+
 fn enclosing_instance<'a>(classes: &'a Classes<'_>, binary: &str) -> Option<(&'a str, &'a str)> {
     let class = classes.find(binary).ok()??;
     if class.flags & crate::syntax::STATIC != 0 {

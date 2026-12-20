@@ -48,14 +48,14 @@ pub struct Lookup<'a> {
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub superclass: &'a dyn Fn(&str) -> Result<Option<String>>,
     pub inner_depth: &'a dyn Fn(&str) -> Result<usize>,
-    pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
+    pub member: &'a MemberLookup<'a>,
     /// `member` for import names, resolved before the source classes' hierarchies.
-    pub import_member: Option<&'a dyn Fn(&str, &str) -> Result<Option<String>>>,
+    pub import_member: Option<&'a MemberLookup<'a>>,
     pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
 }
 
 impl Lookup<'_> {
-    pub(super) fn import_member(&self) -> &dyn Fn(&str, &str) -> Result<Option<String>> {
+    pub(super) fn import_member(&self) -> &MemberLookup<'_> {
         self.import_member.unwrap_or(self.member)
     }
 
@@ -182,6 +182,10 @@ pub(crate) enum ImportPhase {
     Enter,
     Attr,
 }
+
+/// Finds a member type of a class, also an inherited one.
+pub(crate) type MemberLookup<'a> =
+    dyn Fn(&str, &str) -> std::result::Result<Option<String>, TypeLookupError> + 'a;
 
 pub(crate) enum TypeLookupError {
     Ambiguous(String, [String; 2]),
@@ -310,7 +314,7 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         variable: Option<&TypeVariable>,
-    ) -> Result<Option<String>> {
+    ) -> std::result::Result<Option<String>, TypeLookupError> {
         let first = variable.map_or(0, |v| v.owner_depth);
         let locals = self
             .local_types
@@ -353,7 +357,7 @@ impl Imports {
                     },
                 );
             }
-            return Ok(Self::binary_name(package, name, lookup, qualifiers)?);
+            return Self::binary_name(package, name, lookup, qualifiers);
         }
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
             let top_level = binary
@@ -474,9 +478,9 @@ impl Imports {
     pub(super) fn member_path(
         mut owner: String,
         rest: &str,
-        member: &dyn Fn(&str, &str) -> Result<Option<String>>,
+        member: &MemberLookup<'_>,
         mut qualifiers: Option<&mut Vec<String>>,
-    ) -> Result<Option<String>> {
+    ) -> std::result::Result<Option<String>, TypeLookupError> {
         let start = qualifiers.as_ref().map_or(0, |q| q.len());
         for part in rest.split('/') {
             let Some(member) = member(&owner, part)? else {
@@ -498,7 +502,7 @@ impl Imports {
         name: &str,
         lookup: &Lookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
-    ) -> Result<(String, bool)> {
+    ) -> std::result::Result<(String, bool), TypeLookupError> {
         let found = Self::package_path(name, lookup.member, qualifiers, |prefix| {
             Ok(lookup
                 .qualified_type_flags(package, prefix, name, false)?
@@ -552,10 +556,10 @@ impl Imports {
 
     pub(super) fn package_path(
         name: &str,
-        member: &dyn Fn(&str, &str) -> Result<Option<String>>,
+        member: &MemberLookup<'_>,
         qualifiers: Option<&mut Vec<String>>,
         root: impl Fn(&str) -> Result<bool>,
-    ) -> Result<Option<String>> {
+    ) -> std::result::Result<Option<String>, TypeLookupError> {
         let Some(prefix) = Self::package_root(name, root)? else {
             return Ok(None);
         };

@@ -477,10 +477,16 @@ impl Parser<'_> {
             if hidden.is_some() {
                 return None;
             }
-            Some(Type::Variable(
-                name.into(),
-                self.type_variables.get(name)?.bound.clone(),
-            ))
+            // A static member type names a member type of its generic owner.
+            let outer = || {
+                self.header_boundary?;
+                self.generic_owners.iter().rev().flat_map(Type::direct_arguments).find_map(|t| match t {
+                    Type::Variable(n, bound) if **n == *name => Some(bound.clone()),
+                    _ => None,
+                })
+            };
+            let bound = self.type_variables.get(name).map(|v| v.bound.clone()).or_else(outer)?;
+            Some(Type::Variable(name.into(), bound))
         };
         let owner = (!method).then(|| Rc::<str>::from(owner));
         let erroneous = self.checks.erroneous_formals.get(&formals_offset);
@@ -1036,7 +1042,11 @@ impl Parser<'_> {
             }
         }
         let invalid = unresolved || self.check_arity(&mut value, application)?;
-        let value = self.named_member(start, end, &annotated_names, value, application)?;
+        let value = if ambiguous {
+            value
+        } else {
+            self.named_member(start, end, &annotated_names, value, application)?
+        };
         self.record_application(&value, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
         if !invalid || unresolved {
@@ -1049,7 +1059,7 @@ impl Parser<'_> {
             self.prefix_end = Some((issue_start, self.pos));
             return Ok(ty.erased());
         }
-        if check_raw {
+        if check_raw && !ambiguous {
             self.raw_type_use(start, &ty, annotations)?;
             self.annotate_raw_type(start, &ty, annotations, false)?;
         }
@@ -1471,6 +1481,7 @@ impl Parser<'_> {
                 application,
             );
         }
+        let boundary = self.header_boundary.unwrap_or(self.static_boundary);
         for (index, owner) in self.generic_owners.iter().enumerate().rev() {
             let Some(scope) = owner.class_name() else {
                 continue;
@@ -1478,18 +1489,15 @@ impl Parser<'_> {
             if scope != outer && (self.lookup.member)(&scope, member)?.as_deref() != Some(&binary) {
                 continue;
             }
-            if index < self.static_boundary
+            if index < boundary
                 && !matches!(owner, Type::Object(_))
                 && (self.lookup.parameters)(outer)? != ClassParameters::None
             {
-                self.declaration_errors.push((
-                    self.words[last].0,
-                    DeclarationError::NonStaticMemberType(binary.replace(['/', '$'], ".")),
-                ));
+                self.non_static_member(self.words[last].0, binary.into_owned());
                 return Ok(value);
             }
             let qualifier = if application.is_some()
-                && index < self.static_boundary
+                && index < boundary
                 && index + 1 < self.generic_owners.len()
             {
                 Type::Object(outer.to_string().into())
