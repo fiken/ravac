@@ -6281,3 +6281,24 @@ class Main {
     let errors = compare_diagnostics("capture-above-object", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
 }
+
+#[test]
+fn ambiguous_nested_calls_are_not_solved_with_the_outermost_call() {
+    let source = r#"import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static <A, B> B conv(A a, Function<A, B> f) { return f.apply(a); }
+    static <R> R read(Function<String, R> f) { return null; }
+    static int read(ToIntFunction<String> f) { return 0; }
+    Object a(ExecutorService es, List<String> l) {
+        return l.stream().collect(Collectors.mapping(p -> es.submit(ArrayList::new), Collectors.toList()));
+    }
+    Object b(ExecutorService es) { return conv(es.submit(ArrayList::new), x -> List.of(x)); }
+    Object c() { return conv(read(x -> x.length()), x -> List.of(x)); }
+    Object d() { return conv(read((String x) -> x.length()), x -> List.of(x)); }
+}"#;
+    let errors = compare_diagnostics("ambiguous-nested-call", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.ref.ambiguous").count(), 3, "{errors}");
+}

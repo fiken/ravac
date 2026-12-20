@@ -1858,10 +1858,12 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let mut expanded = method.flags & VARARGS != 0;
         if self.last_recorded(&(first..end)).is_some() && (expanded || !self.overload_phase) {
+            let ambiguous = !self.overload_phase && methods.len() > 1
+                && matches!(ctx.applicable_overload(receiver_type.as_ref(), &methods, args), Ok(Some((.., Some(_)))));
             // The phase that the method is applicable in, apart from the enclosing inference.
             match applicable_arity(ctx, method, receiver_type.as_ref(), args) {
-                Some(arity) => expanded = arity,
-                None => self.recorded = None,
+                Some(arity) if !ambiguous => expanded = arity,
+                _ => self.recorded = None,
             }
         }
         if !accepts(&result) {
