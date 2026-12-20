@@ -17259,3 +17259,22 @@ class Main {
 }"#;
     assert_eq!(compare_program("recursive-array-branch", source), b"[x] [y]");
 }
+
+#[test]
+fn a_wildcard_above_a_capture_with_a_lower_bound_is_inferred_as_its_upper_bound() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> sink(Function<String, A> f) { return new ArrayList<Object>(Arrays.asList(f.apply(""))); }
+    static <T> T id(T t) { return t; }
+    static void m(List<? super Integer> l) {
+        var x = id(sink(k -> l.get(0)));
+        x.add(new Object().getClass());
+        List<Object> y = id(id(sink(k -> l.get(0))));
+        System.out.print(x + " " + y);
+    }
+    public static void main(String[] args) { m(List.of(1)); }
+}"#;
+    assert_eq!(compare_program("capture-above-capture", source), b"[1, class java.lang.Object] [1]");
+}

@@ -324,6 +324,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
+    /// Whether `t` captures `? super S` for a capture `S` that itself has a lower bound. javac's
+    /// `cvarLowerBound` looks through both, so `S` is not below `t`.
+    fn above_nested_capture(&self, t: &Type) -> bool {
+        let below = |t: &Type| match t {
+            Type::Capture(c) if let Type::Super(lower) = &c.wildcard => Some((**lower).clone()),
+            _ => None,
+        };
+        let Some(source) = below(t) else { return false };
+        let mut lower = source.clone();
+        while let Some(next) = below(&lower) { lower = next; }
+        lower != source && !self.assignable(&source, &lower)
+    }
+
     pub(super) fn candidate(&self, a: usize, values: &[Option<Type>]) -> Option<Type> {
         let var = &self.vars[a];
         if let Some(e) = var.eq.iter().find(|t| proper(t)) {
@@ -331,6 +344,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         if let Some(c) = &var.capture {
             let captured = self.captured(c, values)?;
+            if !proper(&c.wildcard) && self.above_nested_capture(&captured) {
+                return Some(substitute(&c.upper, values));
+            }
             if !self.infer_captures || self.dependent_declarations() {
                 return Some(captured);
             }
@@ -1450,7 +1466,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 };
                 Some((a, value?))
             }).collect();
-            if chosen.is_empty() {
+            if chosen.is_empty() || chosen.iter().any(|(_, value)| self.above_nested_capture(value)) {
                 return None;
             }
             self.instantiate_all(chosen, values, remaining)?;
