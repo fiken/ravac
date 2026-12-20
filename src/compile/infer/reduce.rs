@@ -1111,6 +1111,15 @@ impl<'e> Solver<'_, '_, 'e> {
         let poly = super::poly_argument(ctx, arg);
         let actual = if poly { self.project_nested_captures(actual) } else { actual };
         let actual = self.lift(&actual, poly)?;
+        if let Some(merges) = &mut self.merges
+            && let Some(i) = ivar(f)
+        {
+            let ty = boxed(&actual).unwrap_or_else(|| actual.clone());
+            if !merges.direct.iter().any(|(j, known, _)| *j == i && *known == ty) {
+                let instance = type_instance(ctx, arg, &actual);
+                merges.direct.push((i, ty, instance));
+            }
+        }
         self.compatible(&actual, f).ok()
     }
 
@@ -2074,6 +2083,20 @@ impl<'e> Solver<'_, '_, 'e> {
             }))
     }
 
+    /// The instance of `ty` among the lower bounds of `a`, or of the variables below it.
+    fn bound_instance<'m>(&self, merges: &'m Merges, a: usize, ty: &Type, seen: &mut Vec<usize>) -> Option<&'m TypeInstance> {
+        if seen.contains(&a) {
+            return None;
+        }
+        seen.push(a);
+        if let Some((.., instance)) = merges.direct.iter().find(|(i, t, _)| *i == a && t == ty) {
+            return Some(instance);
+        }
+        let dropped = merges.kept.iter().filter(|&&(_, kept)| kept == a).map(|&(b, _)| b);
+        self.vars[a].lower.iter().filter_map(ivar).chain(dropped)
+            .find_map(|b| self.bound_instance(merges, b, ty, seen))
+    }
+
     /// Adds the variables equivalent to each variable that `a` reaches, in the order of javac's
     /// `ReachabilityVisitor`: the last variable that stands for another one instantiates it.
     fn stands_for(&self, a: usize, first: usize, visited: &mut [bool], kept: &mut Vec<(usize, usize)>) {
@@ -2128,6 +2151,14 @@ impl<'e> Solver<'_, '_, 'e> {
                 Bound::Upper => self.copies_bounds(merges, a, b),
                 Bound::Eq => false,
             }
+        {
+            return false;
+        }
+        if let Some(merges) = self.merges.as_ref().filter(|m| m.direct.len() > 1)
+            && self.vars[a].lower.iter().filter(|t| proper(t)).any(|t| {
+                let instance = |v| self.bound_instance(merges, v, t, &mut vec![]);
+                instance(a).zip(instance(b)).is_some_and(|(a, b)| a != b)
+            })
         {
             return false;
         }
@@ -2498,4 +2529,28 @@ impl<'e> Solver<'_, '_, 'e> {
             self.vars.get(i as usize)?.eq.iter().find(|t| proper(t)).cloned()
         })
     }
+}
+
+fn type_instance(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> TypeInstance {
+    let object = matches!(ty, Type::Object(_)) || !ty.reference();
+    let invoked = |receiver: Option<&Expr>, name, args| {
+        let (receiver, methods) = super::invoked_methods(ctx, receiver, name, args)?;
+        let (index, ..) = ctx.applicable_overload(receiver.as_ref(), &methods, args).ok()??;
+        let method = &methods[index];
+        let declared = method.owner.signature.as_deref().is_none_or(|s| !s.starts_with('<'));
+        Some(match &method.binary_signature {
+            // A type variable is replaced by a type argument.
+            Some(signature) if signature.split_once(')')?.1.starts_with('T') => return None,
+            _ if object && ty.reference() && method.owner.source.is_none() => TypeInstance::ClassFile,
+            _ if !object && declared => TypeInstance::Declared(format!("{name}()")),
+            _ => return None,
+        })
+    };
+    let instance = match arg {
+        Expr::Call(receiver, name, args, None, _) => invoked(receiver.as_deref(), name, args),
+        Expr::Conditional(_, yes, ..) if ty.reference() => return type_instance(ctx, yes, ty),
+        Expr::Name(name, _) | Expr::Field(_, name, _) if !object => Some(TypeInstance::Declared(name.clone())),
+        _ => None,
+    };
+    instance.unwrap_or(if object { TypeInstance::Symbol } else { TypeInstance::Expression(arg) })
 }

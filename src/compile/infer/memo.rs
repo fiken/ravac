@@ -8,7 +8,7 @@ struct LiftStart {
     trace: usize,
     incomplete: usize,
     steps: usize,
-    merges: (usize, usize, usize, usize),
+    merges: [usize; 5],
     failure: Option<(usize, Bound, Bound)>,
     node_failure: bool,
     lifted_from: Option<usize>,
@@ -246,8 +246,8 @@ impl<'e> Solver<'_, '_, 'e> {
             trace: self.trace.as_ref().map_or(0, |t| t.methods.len()),
             incomplete: self.incomplete_bounds.as_ref().map_or(0, |b| b.len()),
             steps: self.steps,
-            merges: self.merges.as_ref().map_or((0, 0, 0, 0), |m| {
-                (m.sites.len(), m.kept.len(), m.own.len(), m.contained.len())
+            merges: self.merges.as_ref().map_or([0; 5], |m| {
+                [m.sites.len(), m.kept.len(), m.own.len(), m.contained.len(), m.direct.len()]
             }),
             failure: self.failure,
             node_failure: self.node_failure.is_some(),
@@ -371,10 +371,11 @@ impl<'e> Solver<'_, '_, 'e> {
             had_deferred: self.had_deferred,
             late_erasure: self.late_erasure,
             merges: self.merges.as_ref().map_or_else(Merges::default, |m| Merges {
-                sites: m.sites[start.merges.0..].to_vec(),
-                kept: m.kept[start.merges.1..].to_vec(),
-                own: m.own[start.merges.2..].to_vec(),
-                contained: m.contained[start.merges.3..].to_vec(),
+                sites: m.sites[start.merges[0]..].to_vec(),
+                kept: m.kept[start.merges[1]..].to_vec(),
+                own: m.own[start.merges[2]..].to_vec(),
+                contained: m.contained[start.merges[3]..].to_vec(),
+                direct: m.direct[start.merges[4]..].to_vec(),
             }),
             failure: if start.failure.is_none() {
                 self.failure
@@ -460,6 +461,7 @@ impl<'e> Solver<'_, '_, 'e> {
             merges.kept.extend(record.merges.kept.iter().map(|&(b, a)| (shift(b), shift(a))));
             merges.own.extend(record.merges.own.iter().map(|&i| shift(i)));
             merges.contained.extend(record.merges.contained.iter().map(|&(a, b)| (shift(a), shift(b))));
+            merges.direct.extend(record.merges.direct.iter().map(|(i, ty, instance)| (shift(*i), map(ty), instance.clone())));
         }
         self.steps += record.steps;
         self.unchecked |= record.unchecked;

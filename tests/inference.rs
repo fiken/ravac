@@ -18030,3 +18030,30 @@ class T {
     );
     assert_eq!(diagnostics.matches("compiler.err").count(), 2, "{diagnostics}");
 }
+
+#[test]
+fn equal_bounds_from_different_declarations_keep_nested_variables_apart() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<T> { }
+    static class Two<T> extends Box<T> { Two(T a, T b) { } }
+    static List<Integer> first, second;
+    static Integer source() { return 1; }
+    static List<Integer> list() { return first; }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> Box<T> two(T a, T b) { return new Two<>(a, b); }
+    public static void main(String[] args) {
+        Box<Number> same = id(new Two<>(run(() -> 2), source()));
+        Box<Number> binary = id(new Two<>(run(() -> 2), Integer.valueOf(3)));
+        Box<Number> both = id(two(run(() -> Integer.valueOf(2)), Integer.valueOf(3)));
+        Box<Number> nested = id(two(1, run(() -> id(Integer.valueOf(3)))));
+        Box<Collection<? extends Number>> field = id(two(run(() -> first), first));
+        Box<Collection<? extends Number>> fields = id(two(run(() -> first), second));
+        Box<Collection<? extends Number>> method = id(two(run(() -> list()), list()));
+    }
+}"#;
+    compare_class_files("equal-bound-instances", &[("demo/Main.java", source)], &["demo.Main"]);
+}

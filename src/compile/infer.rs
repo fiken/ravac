@@ -248,6 +248,20 @@ struct Merges {
     own: Vec<usize>,
     /// Variables below others by the containment of type arguments.
     contained: Vec<(usize, usize)>,
+    /// Lower bounds that arguments give their variables directly.
+    direct: Vec<(usize, Type, TypeInstance)>,
+}
+
+/// javac compares the bounds of variables by identity. This tells equal types of arguments apart.
+#[derive(Clone, PartialEq)]
+enum TypeInstance {
+    /// The one of the class symbol.
+    Symbol,
+    /// The one that class files refer to.
+    ClassFile,
+    /// The one in the declaration of a variable or method.
+    Declared(String),
+    Expression(*const Expr),
 }
 
 type Outcome = std::result::Result<(), ()>;
