@@ -574,7 +574,12 @@ impl Class {
         let Some(params) = self
             .signature
             .as_deref()
-            .and_then(crate::signature::declaration_parameters)
+            .and_then(|s| {
+                crate::signature::scoped_parameters(s, &|name| {
+                    let known = &self.hierarchy_sites.as_ref()?.enclosing_variables;
+                    Some(known.iter().find(|(n, _)| n == name)?.1.clone())
+                })
+            })
         else {
             return Type::Object(self.name.clone().into());
         };

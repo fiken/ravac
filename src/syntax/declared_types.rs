@@ -86,6 +86,15 @@ impl Parser<'_> {
         }
     }
 
+    /// The bound of a type parameter of an enclosing class that a static member type cannot name.
+    /// A member type of that class does.
+    pub(super) fn static_owner_bound(&self, name: &str) -> Option<VariableBound> {
+        self.generic_owners.iter().rev().flat_map(Type::direct_arguments).find_map(|t| match t {
+            Type::Variable(n, bound) if **n == *name => Some(bound.clone()),
+            _ => None,
+        })
+    }
+
     pub(super) fn type_parameters(
         &mut self,
         owner: &str,
@@ -477,14 +486,7 @@ impl Parser<'_> {
             if hidden.is_some() {
                 return None;
             }
-            // A static member type names a member type of its generic owner.
-            let outer = || {
-                self.header_boundary?;
-                self.generic_owners.iter().rev().flat_map(Type::direct_arguments).find_map(|t| match t {
-                    Type::Variable(n, bound) if **n == *name => Some(bound.clone()),
-                    _ => None,
-                })
-            };
+            let outer = || self.header_boundary.and_then(|_| self.static_owner_bound(name));
             let bound = self.type_variables.get(name).map(|v| v.bound.clone()).or_else(outer)?;
             Some(Type::Variable(name.into(), bound))
         };

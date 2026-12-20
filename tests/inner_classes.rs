@@ -3435,3 +3435,32 @@ class Main {
 }"#;
     assert_eq!(common::compare_program("branch-creation-qualifier", source), b"Plain In\n");
 }
+
+#[test]
+fn headers_of_static_members_bound_by_inner_classes_of_a_generic_class() {
+    let source = r#"package demo;
+class Main<W> {
+    class C { W w; }
+    static class S<Q extends C> { Q q; Q get() { return q; } <R extends Q> R set(R r) { q = r; return r; } }
+    record P<Q extends C>(Q q) {}
+    interface I<Q extends C> { Q q(); default Q r() { return q(); } }
+    W through(W w) {
+        S<C> s = new S<>();
+        s.set(new C()).w = w;
+        return new P<>(s.get()).q().w;
+    }
+    public static void main(String[] args) { System.out.println(new Main<String>().through("w")); }
+}"#;
+    assert_eq!(common::compare_program("static-header-inner-bound", source), b"w\n");
+    common::compare_class_files(
+        "static-header-inner-bound-files",
+        &[("demo/Main.java", source)],
+        &["demo.Main$S", "demo.Main$I"],
+    );
+    let errors = common::compare_diagnostics(
+        "static-header-inner-bound-use",
+        &[("G.java", "class G<W> { class C { W w; } static class S<Q extends C> { Q q; void m() { W w = q.w; } } }")],
+        &[],
+    );
+    assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
+}

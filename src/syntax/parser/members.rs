@@ -137,8 +137,7 @@ impl<'a> Parser<'a> {
         {
             let _ = local.declaration.set(declared.clone());
         }
-        if self.in_local_class
-            && let Some((formals, _)) = class.signature.as_deref().and_then(crate::signature::formals)
+        if let Some((formals, _)) = class.signature.as_deref().and_then(crate::signature::formals)
             && let Some(sites) = &mut class.hierarchy_sites
         {
             let own = |name: &str| formals.iter().any(|(formal, _)| *formal == name);
@@ -159,15 +158,24 @@ impl<'a> Parser<'a> {
                         continue;
                     };
                     map_variable_bounds(&ty, &mut |name, _| {
-                        if !own(name)
-                            && !sites.enclosing_variables.iter().any(|(known, _)| known == name)
-                            && let Some(variable) = self.type_variables.get(name)
+                        if own(name)
+                            || sites.enclosing_variables.iter().any(|(known, _)| known == name)
                         {
-                            let ty = Type::Variable(name.into(), variable.bound.clone());
+                            return None;
+                        }
+                        let bound = match self.type_variables.get(name) {
+                            Some(variable) => self.in_local_class.then(|| variable.bound.clone()),
+                            None => self.static_owner_bound(name),
+                        };
+                        if let Some(bound) = bound {
+                            let ty = Type::Variable(name.into(), bound);
                             sites.enclosing_variables.push((name.to_owned(), ty));
                         }
                         None
                     });
+                }
+                if !sites.enclosing_variables.is_empty() {
+                    class.declaration_type_cache.take();
                 }
             }
         }
