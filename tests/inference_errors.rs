@@ -5971,6 +5971,27 @@ class Main {
 }
 
 #[test]
+fn an_ambiguous_callback_result_gives_no_bounds_error() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <T> List<T> ov(Function<String, List<T>> s) { return null; }
+    static <T> List<T> ov(ToIntFunction<String> s) { return null; }
+    static <A extends Comparable<? super A>> A max(Function<String, List<? extends A>> f) { return null; }
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return null; }
+    static <T> T id(T t) { return t; }
+    void m(List<Integer> li, boolean b) {
+        Number p = pick(max(v -> ov(w -> Arrays.asList(1, 2))), v -> li);
+        Number q = max(v -> id(ov(w -> li)));
+        Number r = max(v -> b ? ov(w -> li) : null);
+    }
+}"#;
+    let errors = compare_diagnostics("ambiguous-callback-result", &[("T.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.ref.ambiguous").count(), 3, "{errors}");
+    assert_eq!(errors.matches("compiler.err").count(), 3, "{errors}");
+}
+
+#[test]
 fn targets_that_fresh_variables_do_not_reach_are_rejected() {
     let source = r#"import java.util.*;
 import java.util.function.*;

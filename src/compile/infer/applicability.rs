@@ -5541,15 +5541,26 @@ pub(super) fn argument_target_uncached(
         };
         let retry = !fresh.get() && matches!(args.first(), Some(Expr::Lambda(lambda)) if {
             let results = specificity::lambda_results(lambda);
+            // An ambiguous result is an error for every target.
+            results.iter().all(|e| specificity::all_results(e, &mut |part| !has_ambiguous_call(ctx, part)))
             // A fresh variable is above no type of a standalone result.
-            results.iter().any(|e| ctx.has_nested_callback(e))
+            && (results.iter().any(|e| ctx.has_nested_callback(e))
                 || results.iter().all(|e| specificity::all_results(e, &mut |part| {
                     matches!(part, Expr::Null) || poly_argument(ctx, part)
-                })) && recursive()
+                })) && recursive())
         });
         fresh.set(true);
         retry.then(attempt)?
     })
+}
+
+fn has_ambiguous_call(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    let Expr::Call(receiver, name, args, None, _) = expr else { return false };
+    args.iter().any(|arg| has_ambiguous_call(ctx, arg))
+        || invoked_methods(ctx, receiver.as_deref(), name, args).is_some_and(|(receiver, methods)| {
+            methods.len() > 1
+                && matches!(ctx.applicable_overload(receiver.as_ref(), &methods, args), Ok(Some((_, _, Some(_)))))
+        })
 }
 
 fn fresh_argument_target(
