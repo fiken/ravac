@@ -1660,7 +1660,14 @@ impl Context<'_, '_> {
                 self.own_result = matches!(expr, Expr::Call(..));
                 let checked = self.checked_argument(expr, &expected, value.offset);
                 self.own_result = false;
-                self.record_unchecked(&checked?, &expected, value.offset, None, true)?;
+                let actual = checked?;
+                if !(self.diagnostics.is_some() && self.inferred_argument)
+                    && let Expr::Call(_, _, _, None, Some(site)) = expr
+                    && self.forced_target_errors.contains(&site.arguments)
+                {
+                    self.convert_assignment(&actual, &expected, expr)?;
+                }
+                self.record_unchecked(&actual, &expected, value.offset, None, true)?;
                 expected
             }
             YieldContext::Applicability(expected) => {

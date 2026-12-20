@@ -17570,6 +17570,32 @@ class Bad {
 }"#);
 }
 
+#[test]
+fn a_switch_argument_reports_the_failed_inference_of_its_result() {
+    let calls = r#"
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static <T> T two(T a, T b) { return b; }
+    static <T> T call(T a, Function<String, T> f) { return f.apply("a"); }
+    static void pass(Comparable<?> c) { System.out.println(c); }
+    static void any(Object c) { System.out.println(c); }"#;
+    for result in ["two(value(), \"s\")", "call(value(), k -> k)", "call(value(), k -> null)"] {
+        both_reject("switch-argument-inference", &format!(r#"import java.util.function.*;
+class Bad {{{calls}
+    void test(int i) {{ pass(switch (i) {{ case 1 -> 1; default -> {result}; }}); }}
+}}"#));
+    }
+    compare_program("switch-argument-inference-valid", &format!(r#"package demo;
+import java.util.function.*;
+public class Main {{{calls}
+    public static void main(String[] args) {{
+        int i = args.length;
+        pass(switch (i) {{ case 1 -> 1; default -> call(value(), k -> 2); }});
+        any(switch (i) {{ case 1 -> 1; default -> two(value(), "s"); }});
+        any(switch (i) {{ case 1 -> 1; default -> call(value(), k -> k); }});
+    }}
+}}"#));
+}
+
 /// Both compilers reject the class `Bad`, possibly with different diagnostics.
 fn both_reject(name: &str, source: &str) {
     let workspace = Workspace::new(name);

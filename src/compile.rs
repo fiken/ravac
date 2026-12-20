@@ -831,6 +831,8 @@ struct Context<'a, 'p> {
     generic_parent: bool,
     joint: Joint,
     generic_arguments: bool,
+    /// The argument's parameter type was inferred, so the invocation reports a failure in it.
+    inferred_argument: bool,
     /// Parenthesis of a nullary factory supplying the first input to a callback call.
     callback_input_site: Option<std::num::NonZeroUsize>,
     /// Parenthesis of the returned call whose empty varargs array erases to Object[].
@@ -1033,6 +1035,7 @@ impl<'a, 'p> Context<'a, 'p> {
             generic_parent: false,
             joint: Joint::default(),
             generic_arguments: false,
+            inferred_argument: false,
             fresh_array_site: None,
             outermost_lambda: None,
             access_frames: Vec::new(),
@@ -5359,6 +5362,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code
                     .hold_below(vec![Held::value(array), Held::Value(Type::Int)])?;
             }
+            let selected = match candidates {
+                [method] => Some(method),
+                _ => parameters.selected.and_then(|i| candidates.get(i)),
+            };
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
                 let previous = ctx.array_target;
@@ -5377,6 +5384,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 };
                 let target = parameters.forwarded_target.as_deref().unwrap_or(ty);
+                let inferred = std::mem::replace(
+                    &mut ctx.inferred_argument,
+                    selected.is_some_and(|m| m.inferred_parameter(index)),
+                );
                 let (actual, unchecked) = ctx.track_unchecked(|ctx| {
                     // The conversion to a primitive type needs the read's own type.
                     if target.reference() {
@@ -5386,6 +5397,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 });
                 ctx.array_target = previous;
+                ctx.inferred_argument = inferred;
                 let actual = actual.and_then(|actual| {
                     ctx.coerce_erased_read(arg, ty)?;
                     Ok(actual)
@@ -5399,10 +5411,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 (evaluate(self), None)
             };
             let actual = actual?;
-            let selected = match candidates {
-                [method] => Some(method),
-                _ => parameters.selected.and_then(|i| candidates.get(i)),
-            };
             saved.unchecked |= unchecked
                 || selected.is_some_and(|m| self.unchecked_branch(m, index, arg, ty));
             saved.errors.record(self, index, arg, &actual, first_error);

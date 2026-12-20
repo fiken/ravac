@@ -4733,7 +4733,12 @@ impl<'a> Context<'a, '_> {
             // Preserve reifiable wildcard bounds during nested inference.
             // Only non-reifiable targets need an erased allocation type.
             let erased = (allocated && !target.reifiable()).then(|| target.erased());
+            let inferred = std::mem::replace(
+                &mut self.inferred_argument,
+                selected.is_some_and(|m| m.inferred_parameter(index)),
+            );
             let typed = self.conditional_arm(arg, ConditionalContext::Argument(erased.as_ref().unwrap_or(target)));
+            self.inferred_argument = inferred;
             self.fresh_array_site = old_site;
             let typed = if fresh_site.is_some() || allocated {
                 typed.map(|_| target.clone())
