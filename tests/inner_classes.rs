@@ -3464,3 +3464,33 @@ class Main<W> {
     );
     assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
 }
+
+#[test]
+fn headers_of_static_classes_deeper_than_the_generic_owner_cannot_name_its_inner_classes() {
+    common::compare_diagnostics(
+        "static-header-deep-inner",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+  static class C4<X extends Number> {
+    class C5<T6> {
+      static class C7 extends C5<Integer> { }
+      static class C9 extends C5 { }
+      static class C10 { C5<String> f; }
+      interface I1 { C5<String> m(); }
+      interface I2 extends Supplier<C5<String>> { }
+      record R(int a) implements Supplier<C5<String>> { public C5<String> get() { return null; } }
+      enum E implements Supplier<C5<String>> { A; public C5<String> get() { return null; } }
+      class In extends C5<String> { }
+    }
+    static class C8 extends C5<String> { }
+    interface I3 extends Supplier<C5<String>> { }
+    class D { static class C11 extends C5<String> { } }
+  }
+  void m() {
+    class L<Y> { class M { } static class S extends M { } }
+  }
+}"#)],
+        &[],
+    );
+}

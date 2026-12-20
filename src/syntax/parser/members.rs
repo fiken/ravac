@@ -61,6 +61,15 @@ impl<'a> Parser<'a> {
             .retain(|_, v| local && v.class_parameter && v.owner_depth + 1 == depth);
     }
 
+    /// javac looks for the member types in the header of a static class in its own owner
+    /// before it leaves the static context.
+    pub(crate) fn member_header_boundary(&self, boundary: usize, flags: u16) -> usize {
+        match flags & STATIC {
+            0 => boundary,
+            _ => boundary.max(self.generic_owners.len().saturating_sub(1)),
+        }
+    }
+
     pub(super) fn leave_static_header(&mut self) {
         let depth = self.generic_owners.len();
         self.static_boundary = depth;
@@ -84,7 +93,7 @@ impl<'a> Parser<'a> {
                     self.enter_static_header(local);
                 }
                 self.pos = first + member.pos;
-                self.header_boundary = Some(boundary);
+                self.header_boundary = Some(self.member_header_boundary(boundary, member.flags));
                 let header =
                     self.type_header(Some(owner), None, member.flags & !ENUM, Default::default());
                 self.imports.lexical_owners.truncate(depth);
@@ -506,7 +515,7 @@ impl<'a> Parser<'a> {
                 if flags & STATIC != 0 {
                     self.enter_static_header(self.in_local_class);
                 }
-                self.header_boundary = Some(enclosing_boundary);
+                self.header_boundary = Some(self.member_header_boundary(enclosing_boundary, flags));
                 let member = self.type_declaration(
                     declaration_start,
                     Some(&class.name),

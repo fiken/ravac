@@ -657,7 +657,8 @@ impl<'a> Source<'a> {
                 parser.type_variables.clone_from(variables);
                 parser.static_boundary = *boundary;
             }
-            parser.header_boundary = Some(scopes.last().map_or(0, |(_, boundary)| *boundary));
+            let boundary = scopes.last().map_or(0, |(_, boundary)| *boundary);
+            parser.header_boundary = Some(parser.member_header_boundary(boundary, decl.flags));
             parser.parameterized_context = decl.flags & STATIC == 0
                 && parser
                     .generic_owners
