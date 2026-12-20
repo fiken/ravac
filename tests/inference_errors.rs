@@ -6040,14 +6040,20 @@ class Main {
 
 #[test]
 fn nested_calls_in_callbacks_keep_the_bounds_of_their_results() {
-    for (name, statement) in [
+    // ravac reports the first two, which javac calls inconvertible, with their bounds.
+    const REQUIRED: &str = "compiler.err.prob.found.req: (compiler.misc.";
+    for (name, statement, expected) in [
         // The raw callback result erases the nested call.
-        ("erased", "List<String> s = elements(k -> set(x -> raw, y -> null));"),
-        ("erased-map", "List<? extends String> s = keys(k -> map((String x) -> raw, y -> 1));"),
+        ("erased", "List<String> s = elements(k -> set(x -> raw, y -> null));", "13:34: "),
+        ("erased-map", "List<? extends String> s = keys(k -> map((String x) -> raw, y -> 1));", "13:40: "),
         // The target joins before the nested callback gives B its bound.
-        ("primitive", "double d = result((String x) -> each(li, y -> 1));"),
+        ("primitive", "double d = result((String x) -> each(li, y -> 1));", "13:26: compiler.err.prob.found.req: \
+(compiler.misc.incompatible.bounds: B, (compiler.misc.upper.bounds: java.lang.Double,A,java.lang.Object), \
+(compiler.misc.lower.bounds: java.lang.Integer))"),
         // A captured argument does not fit the fixed one.
-        ("captured", "List<String> s = copy(k -> source(() -> new Object(), y -> raw), \"\");"),
+        ("captured", "List<String> s = copy(k -> source(() -> new Object(), y -> raw), \"\");", "13:30: compiler.err.prob.found.req: \
+(compiler.misc.incompatible.bounds: A, (compiler.misc.eq.bounds: java.lang.String), \
+(compiler.misc.lower.bounds: java.lang.Object,java.lang.String))"),
     ] {
         let source = format!(
             r#"import java.util.*;
@@ -6072,7 +6078,8 @@ class Main {{
             let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Main.java"]).output().unwrap();
             let errors = String::from_utf8(output.stderr).unwrap();
             assert_eq!(output.status.code(), Some(1), "{name}");
-            assert!(errors.contains("Main.java:13:") && errors.contains("compiler.err.prob.found.req"), "{errors}");
+            let error = errors.lines().find_map(|l| l.strip_prefix("Main.java:")?.strip_prefix(expected));
+            assert!(error.is_some_and(|rest| if expected.len() > 8 { rest.is_empty() } else { rest.starts_with(REQUIRED) }), "{errors}");
         }
     }
 }
@@ -6209,7 +6216,11 @@ class Main {
     for mut compiler in [common::jdk("javac"), common::ravac()] {
         let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Main.java"]).output().unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
-        assert!(errors.starts_with("Main.java:9:") && errors.ends_with("1 error\n"), "{errors}");
+        // Only the variables that the messages name differ.
+        let expected = "Main.java:9:22: compiler.err.prob.found.req: (compiler.misc.infer.no.conforming.assignment.exists: A,";
+        let target = ", java.util.Map<java.lang.Object,java.lang.Object>)))\n1 error\n";
+        assert!(errors.starts_with(expected) && errors.ends_with(target), "{errors}");
+        assert!(errors.contains("(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.inconvertible.types: java.util.Map<"), "{errors}");
     }
 }
 
