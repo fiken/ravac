@@ -16859,6 +16859,40 @@ class Main {
 }
 
 #[test]
+fn a_dropped_variable_decides_the_cast_of_an_argument_but_not_its_type() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> T id(T t) { return t; }
+    static <T> T any() { return null; }
+    static <A, B> B conv(A a, Function<A, B> f) { return f.apply(a); }
+    static <A, B> B wild(A a, Function<? super A, B> f) { return f.apply(a); }
+    public static void main(String[] args) {
+        System.out.println(id(conv(id(null), (String k) -> 2)));
+        System.out.println(id(wild(any(), (String k) -> 3)));
+        System.out.println(id(conv(new ArrayList<>(), (List<String> k) -> k.size())));
+        System.out.println(id(conv(List.of(id("a")), (List<String> k) -> k.get(0))));
+        System.out.println(id(conv(id(List.of("b").get(0)), String::trim)));
+        String s = id(conv(any(), (String k) -> k));
+        System.out.println(s);
+    }
+}"#;
+    compare_class_files("dropped-variable-arguments", &[("demo/Main.java", source)], &["demo.Main"]);
+    let diagnostics = compare_diagnostics(
+        "dropped-variable-arguments-errors",
+        &[("T.java", r#"import java.util.function.*;
+class T {
+    static <T> T id(T t) { return t; }
+    static <A, B> B conv(A a, Function<A, B> f) { return null; }
+    void m() { id(conv(1, (String k) -> 2)); }
+}"#)],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 1, "{diagnostics}");
+}
+
+#[test]
 fn nested_variables_take_the_instantiation_of_the_one_that_stands_for_them() {
     let source = r#"package demo;
 import java.util.*;

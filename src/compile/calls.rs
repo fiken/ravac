@@ -4615,7 +4615,7 @@ impl<'a> Context<'a, '_> {
         let merged = self.merged(matches!(receiver, ReceiverType::Diamond(_)), offset);
         let expected = match (&*methods, merged) {
             ([method], Some(merged)) => method.generic_formal(index)
-                .map(|formal| merged.cast(&formal, expected.as_ref().unwrap_or(&Type::Void), arg))
+                .map(|formal| merged.apply(&formal, expected.as_ref().unwrap_or(&Type::Void), Some(arg)))
                 .filter(|t| *t != Type::Void)
                 .or(expected),
             _ => expected,
