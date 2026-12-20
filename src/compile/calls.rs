@@ -6310,6 +6310,18 @@ impl<'a> Context<'a, '_> {
                     };
                     method.driver_inapplicable =
                         infer::unsolvable_bounds(self, method, receiver_type, args);
+                    // A nested callback is checked in the same inference as the call, which then
+                    // can fail without a target too.
+                    let reference = method.result.reference();
+                    if method.driver_inapplicable.is_none() && reference && check_callback
+                        && callback_failure.is_none()
+                        && args.iter().any(|arg| self.has_nested_callback(arg) || self.nested_call(arg))
+                        && let Some(infer::InvocationIssue::Target(reason)) = infer::invocation_issue(
+                            self, method, receiver_type, args, &Type::Object("java/lang/Object".into()), false,
+                        )
+                    {
+                        callback_failure = Some((reason, None));
+                    }
                     None
                 }
                 _ => None,

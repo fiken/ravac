@@ -59,7 +59,7 @@ struct State {
 impl Context<'_, '_> {
     /// Whether a result of `arg` is a call with callbacks that the enclosing invocation infers with its own
     /// types, an implicit lambda, or a reference whose result is captured in that inference.
-    fn nested_call(&self, arg: &Expr) -> bool {
+    pub(super) fn nested_call(&self, arg: &Expr) -> bool {
         !specificity::all_results(arg, &mut |part| match part {
             Expr::Call(_, _, args, None, _) => !args.iter().any(|arg| self.nested_call(arg)),
             Expr::Lambda(lambda) => !infer::implicit_lambda(part) && !specificity::lambda_results(lambda)

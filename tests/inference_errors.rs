@@ -6232,3 +6232,31 @@ class Main {
     let errors = compare_diagnostics("unchecked-nested-array", &[("Main.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
 }
+
+#[test]
+fn nested_callbacks_are_checked_without_a_target() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <A> List<? super A> both(Supplier<A> f, Function<A, A> g) { return null; }
+    static <A> A below(List<? super A> l) { return null; }
+    static <A> A returned(Supplier<List<? super A>> s) { return null; }
+    static void m() {
+        var a = below(both(() -> 1, k -> 2));
+        id(returned(() -> both(() -> 1, k -> 2)));
+        var b = below(both(() -> 1, k -> ""));
+        var c = id(below(both(() -> 1, k -> "")));
+        var d = returned(() -> both(() -> 1, k -> ""));
+        id(id(returned(() -> both(() -> 1, k -> ""))));
+    }
+}"#;
+    let workspace = common::Workspace::new("nested-callback-untargeted");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler.current_dir(&workspace.0).args(["-XDrawDiagnostics", "Main.java"]).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let lines: Vec<_> = errors.lines().filter_map(|l| l.strip_prefix("Main.java:")?.split(':').next()).collect();
+        assert_eq!(lines, ["11", "12", "13", "14"], "{errors}");
+    }
+}
