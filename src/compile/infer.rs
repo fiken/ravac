@@ -103,7 +103,7 @@ fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
 }
 
-fn wildcarded(t: &Type) -> bool {
+pub(super) fn wildcarded(t: &Type) -> bool {
     match t {
         Type::Parameterized(_, args) => args.iter().any(wildcard),
         Type::Member(outer, inner) => wildcarded(outer) || wildcarded(inner),

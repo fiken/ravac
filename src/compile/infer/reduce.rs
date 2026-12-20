@@ -814,7 +814,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 return Some(None);
             }
             let target = self.instantiate(f);
-            if proper(&target) {
+            // javac checks the references with the variables of this inference.
+            if proper(&target) && (self.recorded.is_none() || reference_results(arg).next().is_none()) {
                 let mut pool = Pool::default();
                 let mut probe = ctx.type_probe(&mut pool);
                 probe.checked_argument(arg, &target, None).ok()?;
@@ -884,6 +885,10 @@ impl<'e> Solver<'_, '_, 'e> {
                     };
                     self.standalone_argument(ctx, arg, actual, f)?;
                     return Some(None);
+                }
+                // Its erased result is unknown when a reference in it needs the joint solution.
+                if eager && self.recorded.is_some() && nested_references(arg) {
+                    return None;
                 }
                 if array_result
                     && let Type::Array(t, _) = &result
@@ -1661,7 +1666,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let capture = wildcarded(&declared) && (!self.infer_captures || !proper(&declared));
         let Some(calls) = &self.captured_calls else {
             return if capture {
-                self.capture(ctx, declared, call)
+                self.capture(ctx, declared, CaptureSite::of(call))
             } else {
                 Some(declared)
             };
@@ -1670,7 +1675,7 @@ impl<'e> Solver<'_, '_, 'e> {
             return Some(declared);
         }
         let actual = if capture {
-            self.capture(ctx, declared.clone(), call)?
+            self.capture(ctx, declared.clone(), CaptureSite::of(call))?
         } else {
             declared.clone()
         };
@@ -1728,7 +1733,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let declared =
             self.lift_call_result(ctx, call, |ty| !proper(ty) && (wildcarded(ty) || nested))?;
         let actual = if wildcarded(&declared) {
-            self.capture(ctx, declared.clone(), call)?
+            self.capture(ctx, declared.clone(), CaptureSite::of(call))?
         } else {
             if self.captured_calls.as_ref()?.len() == first {
                 return None;
@@ -2261,15 +2266,15 @@ impl<'e> Solver<'_, '_, 'e> {
             attempt.lift_call_result(ctx, expr, |ty| wildcarded(ty) && !proper(ty))?
         };
         let first = attempt.vars.len();
-        let captured = attempt.capture(ctx, declared.clone(), expr)?;
+        let captured = attempt.capture(ctx, declared.clone(), CaptureSite::of(expr))?;
         *self = attempt;
         Some((declared, captured, first..self.vars.len()))
     }
 
     /// Captures a wildcard-parameterized return type, with fresh inference variables
     /// for the capture variables (JLS 18.5.2.1).
-    pub(super) fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
-        let Type::Parameterized(name, args) = types::capture_conversion(ctx.classes, result, call)
+    pub(super) fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, site: CaptureSite) -> Option<Type> {
+        let Type::Parameterized(name, args) = types::capture_at(ctx.classes, result, site)
         else {
             return None;
         };

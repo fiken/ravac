@@ -458,6 +458,11 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
         }
+        if let Expr::MethodReference(_, _, site, _) = arg
+            && let Some(recorded) = &mut self.recorded
+        {
+            recorded.references.push(*site);
+        }
         let inputs = input_variables(&params);
         // An exact method reference constrains the function type's parameters by
         // its own declared parameter types.
@@ -558,9 +563,9 @@ impl<'e> Solver<'_, '_, 'e> {
             // An exact reference has already selected its method. Even a
             // fixed descriptor result can require unchecked conversion.
             if exact && matches!(result, Type::Parameterized(..))
-                && let Expr::MethodReference(base, name, _, types) = arg
+                && let Expr::MethodReference(base, name, site, types) = arg
                 && let Ok(output) = ctx.reference_return_type(
-                    base, name, types.as_deref().and_then(InvocationTypes::explicit), &params, &result,
+                    base, name, *site, types.as_deref().and_then(InvocationTypes::explicit), &params, &result,
                 )
             {
                 self.unchecked |= types::unchecked_warning(ctx.classes, &output, &result).unwrap_or(false);
@@ -747,6 +752,16 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut compatible = true;
         for output in outputs {
+            // The capture matters only where the result variable has other bounds.
+            if self.recorded.is_none() && ivar(&result).is_some() && wildcarded(&output) && !proper(&output)
+                && matches!(arg, Expr::MethodReference(..))
+            {
+                let mut attempt = self.clone();
+                if attempt.compatible(&output, &result).is_ok() {
+                    *self = attempt;
+                    continue;
+                }
+            }
             // A reference returning e.g. Class<?> supplies that type directly as a lower
             // bound of a result variable. Capture only when comparing type arguments.
             let output = if wildcarded(&output) && proper(&output) {
@@ -757,8 +772,8 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                     _ => output,
                 }
-            } else if wildcarded(&output) && matches!(arg, Expr::MethodReference(..)) && ivar(&result).is_none() {
-                self.capture(ctx, output, arg)?
+            } else if wildcarded(&output) && let Expr::MethodReference(base, ..) = arg {
+                self.capture(ctx, output, reference_result_site(base))?
             } else {
                 output
             };
@@ -776,6 +791,30 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         compatible.then_some(())
     }
+}
+
+/// Instantiates `method` for a reference that is an argument of a generic invocation. javac checks
+/// it once, with the variables of that invocation, so the capture of its result may equal a type
+/// argument of `target`.
+pub(in crate::compile) fn captured_reference_result(
+    ctx: &Context<'_, '_>, method: &mut calls::Candidate<'_>, receiver: &Type, actual: &[Type],
+    target: &Type, base: &Expr,
+) -> Option<()> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.infer_captures = true;
+    let result = solver.reference_invocation(method, receiver, actual)??;
+    if solver.unchecked || !wildcarded(&result) {
+        return None;
+    }
+    let site = reference_result_site(base);
+    if proper(&result) {
+        return solver.assignable(&types::capture_at(ctx.classes, result, site), target).then_some(());
+    }
+    let result = solver.capture(ctx, result, site)?;
+    solver.compatible(&result, target).ok()?;
+    solver.solve()?;
+    method.result = solved_result(ctx, method.result.clone(), target);
+    Some(())
 }
 
 pub(in crate::compile) fn lambda_functional_result(arg: &Expr) -> bool {

@@ -6,6 +6,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Recorded {
     calls: Vec<RecordedCall>,
+    /// The method references that the variables of the calls were in scope for, by offset.
+    pub(super) references: Vec<usize>,
     /// Bounds on captures, which javac checks only once the captures are instantiated.
     pub(super) dropped: Vec<(usize, Bound, Type)>,
     /// The results of the calls lifted so far with their targets, which javac also compares once
@@ -31,8 +33,33 @@ pub(in crate::compile) struct JointCall {
     pub types: InvocationTypes,
 }
 
-/// The calls inferred together by the offset of their argument lists.
+/// The calls inferred together by the offset of their argument lists, and the method references
+/// checked with them.
 pub(in crate::compile) type JointTypes = HashMap<usize, std::rc::Rc<JointCall>>;
+
+/// The method references that yield `arg` or the result of a lambda, by offset.
+pub(in crate::compile) fn reference_results(arg: &Expr) -> impl Iterator<Item = usize> {
+    fn collect(arg: &Expr, out: &mut Vec<usize>) {
+        specificity::all_results(arg, &mut |part| {
+            match part {
+                Expr::MethodReference(_, _, site, _) => out.push(*site),
+                Expr::Lambda(lambda) => specificity::lambda_results(lambda).into_iter().for_each(|e| collect(e, out)),
+                _ => {}
+            }
+            true
+        });
+    }
+    let mut out = vec![];
+    collect(arg, &mut out);
+    out.into_iter()
+}
+
+/// Whether a method reference is an argument of a call that yields `arg`.
+pub(super) fn nested_references(arg: &Expr) -> bool {
+    !specificity::all_results(arg, &mut |part| {
+        !matches!(part, Expr::Call(_, _, args, ..) if args.iter().any(|a| reference_results(a).next().is_some()))
+    })
+}
 
 pub(in crate::compile) fn joint_types(
     ctx: &Context<'_, '_>,
@@ -111,7 +138,7 @@ pub(in crate::compile) fn joint_types(
         return None;
     }
     let values = solver.clone().solve_nodes()?;
-    let recorded = solver.recorded.take()?;
+    let mut recorded = solver.recorded.take()?;
     if solver.recursive_fresh(&values) || !solver.recorded_bounds_fit(&recorded, &values) {
         return None;
     }
@@ -120,7 +147,14 @@ pub(in crate::compile) fn joint_types(
         let types = InvocationTypes { args, ..Default::default() };
         (call.site, std::rc::Rc::new(JointCall { method: call.method, expanded: call.expanded, types }))
     });
-    Some(types.collect())
+    if !method.generic() {
+        let own: Vec<_> = args.iter().flat_map(reference_results).collect();
+        recorded.references.retain(|site| !own.contains(site));
+    }
+    let references = recorded.references.into_iter().map(|site| {
+        (site, std::rc::Rc::new(JointCall { method: std::ptr::null(), expanded: false, types: InvocationTypes::default() }))
+    });
+    Some(types.chain(references).collect())
 }
 
 fn joint_solver<'c, 'l, 'e>(classes: &'c Classes<'l>) -> Solver<'c, 'l, 'e> {

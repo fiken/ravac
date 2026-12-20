@@ -539,10 +539,11 @@ fn diamond_uncached(
                 };
                 let mut unchecked = false;
                 specificity::all_results(arg, &mut |part| {
-                    if let Expr::MethodReference(base, name, _, types) = part
+                    if let Expr::MethodReference(base, name, site, types) = part
                         && let Ok(output) = ctx.reference_return_type(
                             base,
                             name,
+                            *site,
                             types.as_deref().and_then(InvocationTypes::explicit),
                             &inputs,
                             &result,

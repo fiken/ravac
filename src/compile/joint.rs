@@ -56,18 +56,28 @@ struct State {
     site: usize,
 }
 
-/// Whether a result of `arg` is a call that the enclosing invocation infers with its own types.
-fn nested_call(arg: &Expr) -> bool {
-    !specificity::all_results(arg, &mut |part| match part {
-        Expr::Call(_, _, args, None, _) => !args.iter().any(nested_call),
-        Expr::Lambda(lambda) => !specificity::lambda_results(lambda)
-            .iter()
-            .any(|result| infer::has_implicit_call_result(result)),
-        _ => true,
-    })
-}
-
 impl Context<'_, '_> {
+    /// Whether a result of `arg` is a call that the enclosing invocation infers with its own types, or a
+    /// reference whose result is captured in that inference.
+    fn nested_call(&self, arg: &Expr) -> bool {
+        !specificity::all_results(arg, &mut |part| match part {
+            Expr::Call(_, _, args, None, _) => !args.iter().any(|arg| self.nested_call(arg)),
+            Expr::Lambda(lambda) => !specificity::lambda_results(lambda)
+                .iter()
+                .any(|result| infer::has_implicit_call_result(result) || self.nested_reference(result)),
+            Expr::MethodReference(base, name, ..) => !self.captured_reference(base, name),
+            _ => true,
+        })
+    }
+
+    fn nested_reference(&self, arg: &Expr) -> bool {
+        !specificity::all_results(arg, &mut |part| match part {
+            Expr::MethodReference(base, name, ..) => !self.captured_reference(base, name),
+            Expr::Lambda(lambda) => !specificity::lambda_results(lambda).iter().any(|result| self.nested_reference(result)),
+            _ => true,
+        })
+    }
+
     pub(super) fn nested_inference(&self) -> bool {
         matches!(self.joint, Joint::Nested(_))
     }
@@ -80,6 +90,11 @@ impl Context<'_, '_> {
     /// Whether the type arguments of calls come from the inference of the outermost one.
     pub(super) fn solved(&self) -> bool {
         matches!(self.joint, Joint::Solved(_))
+    }
+
+    /// Whether the method reference at `offset` was checked with the variables of the calls that are solved.
+    pub(super) fn solved_reference(&self, offset: usize) -> bool {
+        matches!(&self.joint, Joint::Solved(calls) if calls.contains_key(&offset))
     }
 
     /// Compiles a statement of a lambda body, or a receiver, apart from the enclosing inference.
@@ -200,7 +215,7 @@ impl Context<'_, '_> {
         }
         self.joint = Joint::Nested(offset);
         if matches!(context, CallContext::Evidence | CallContext::ReferenceResult(_))
-            || !args.iter().any(nested_call)
+            || !args.iter().any(|arg| self.nested_call(arg))
         {
             return self.resolved_call(receiver, name, args, None, site, context);
         }

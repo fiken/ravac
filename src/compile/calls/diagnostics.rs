@@ -919,7 +919,7 @@ impl Context<'_, '_> {
             return Ok(Some(reason));
         }
         let from = match arg.expr {
-            Some(Expr::MethodReference(base, name, _, types)) => {
+            Some(Expr::MethodReference(base, name, site, types)) => {
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
                 // javac searches with the inferred method's own variables free (JLS 18.2.1).
                 let free = self
@@ -935,6 +935,7 @@ impl Context<'_, '_> {
                 let returned = self.reference_return_type(
                     base,
                     name,
+                    *site,
                     explicit,
                     free.as_deref().unwrap_or(&params),
                     &result,

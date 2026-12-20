@@ -4131,6 +4131,19 @@ impl<'a> Context<'a, '_> {
         found
     }
 
+    /// Whether `base::name` can refer to a generic method with a result that capture changes.
+    pub(super) fn captured_reference(&self, base: &Expr, name: &str) -> bool {
+        name != "<init>"
+            && self
+                .type_probe(&mut Pool::default())
+                .reference_receiver(base, name)
+                .is_ok_and(|(ty, ..)| {
+                    self.reference_class(&ty)
+                        .and_then(|owner| self.lookup_candidates(owner, None, name, None))
+                        .is_ok_and(|methods| methods.iter().any(|m| m.generic() && infer::wildcarded(&m.result)))
+                })
+    }
+
     /// Whether `base::name` is an exact method reference (JLS 15.13.1): its type
     /// has exactly one such member, neither variable arity nor generic.
     pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
@@ -4856,6 +4869,7 @@ impl<'a> Context<'a, '_> {
         unbound: bool,
         result: &Type,
         base: &Expr,
+        offset: usize,
     ) -> Option<String> {
         if method.fixed_parameters
             || method.name == "<init>"
@@ -4877,6 +4891,12 @@ impl<'a> Context<'a, '_> {
             method.inferred_exceptions = call
                 .exceptions
                 .or_else(|| method.inferred_exceptions.take());
+            if call.target_error.is_some() && (self.solved_reference(offset) || self.propagated_to_diamond(Some(offset)) == Some(true))
+                && method.name != "<init>"
+                && infer::captured_reference_result(self, method, &receiver, &actual, result, base).is_some()
+            {
+                return None;
+            }
             return call
                 .target_error
                 .map(|why| format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"));
@@ -4888,6 +4908,7 @@ impl<'a> Context<'a, '_> {
         &self,
         base: &Expr,
         name: &str,
+        offset: usize,
         explicit: Option<&[Type]>,
         params: &[Type],
         result: &Type,
@@ -4921,6 +4942,7 @@ impl<'a> Context<'a, '_> {
             unbound,
             result,
             base,
+            offset,
         ) {
             return Err(ReferenceError::Invalid(why));
         }
@@ -5316,7 +5338,7 @@ impl<'a> Context<'a, '_> {
             method.result = result.clone();
         }
         if let Some(reason) =
-            self.infer_reference_result(&mut method, &owner_type, &params, unbound, &result, base)
+            self.infer_reference_result(&mut method, &owner_type, &params, unbound, &result, base, offset)
         {
             if !argument && !self.probing_types && self.diagnostics.is_some() {
                 return self.reference_diagnostic(

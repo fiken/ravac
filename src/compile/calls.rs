@@ -7629,7 +7629,7 @@ fn returns_functional_at(lambda: &crate::syntax::Lambda, offset: usize) -> bool 
     })
 }
 
-/// The argument lists of the calls and diamonds that yield `arg` or the result of a lambda.
+/// The argument lists of the calls and diamonds, and the references, that yield `arg` or the result of a lambda.
 fn result_sites(arg: &Expr, f: &mut impl FnMut(usize)) {
     specificity::all_results(arg, &mut |part| {
         let results = match part {
@@ -7642,6 +7642,7 @@ fn result_sites(arg: &Expr, f: &mut impl FnMut(usize)) {
                     Expr::Call(_, _, _, None, Some(site)) => Some(site.arguments),
                     Expr::New(_, args, true, _) => Some(args.offset),
                     Expr::MemberNew(_, new) if part.uses_diamond() && new.anonymous.is_none() => Some(new.args.offset),
+                    Expr::MethodReference(_, _, site, _) => Some(*site),
                     _ => None,
                 };
                 if let Some(site) = site {

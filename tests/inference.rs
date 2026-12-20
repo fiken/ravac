@@ -17780,3 +17780,45 @@ class T {{
 }}"#));
     }
 }
+
+#[test]
+fn a_generic_call_accepts_the_captured_result_of_a_reference() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> sup(A a) { return new ArrayList<>(List.of(a)); }
+    static <P, R> R run(P p, Function<P, R> f) { return f.apply(p); }
+    static <P> int size(P p, Function<P, List<String>> f) { return f.apply(p).size(); }
+    static <T> T id(T t) { return t; }
+    record Box<P, R>(P p, Function<P, R> f) {}
+    public static void main(String[] args) {
+        boolean b = args.length == 0;
+        List<Object> a = run(new Object(), Main::sup);
+        List<Object> c = id(run(new Object(), b ? Main::sup : null));
+        List<Object> d = run(new Object(), switch (args.length) { case 0 -> Main::sup; default -> null; });
+        Optional<List<Object>> e = Optional.of(new Object()).map(Main::sup);
+        Box<Object, List<Object>> f = new Box<>(new Object(), Main::sup);
+        int g = size(new Object(), Main::sup);
+        System.out.println(a.size() + " " + c.size() + " " + d.size() + " " + e.get().size()
+            + " " + f.f().apply("").size() + " " + g);
+    }
+}"#;
+    assert_eq!(compare_program("captured-reference-result", source), b"1 1 1 1 1 1\n");
+    for body in [
+        "Function<Object, List<Object>> f = T::sup;",
+        "fixed(T::sup);",
+        "List<Object> a = T.<Object, List<Object>>run(new Object(), T::sup);",
+        "List<String> a = run(1, T::sup).get(0);",
+        "Set<Object> a = run(new Object(), T::sup);",
+    ] {
+        both_reject("captured-reference-result-invalid", &format!(r#"import java.util.*;
+import java.util.function.*;
+class T {{
+    static <A> List<? super A> sup(A a) {{ return null; }}
+    static <P, R> R run(P p, Function<P, R> f) {{ return null; }}
+    static void fixed(Function<Object, List<Object>> f) {{}}
+    void m() {{ {body} }}
+}}"#));
+    }
+}
