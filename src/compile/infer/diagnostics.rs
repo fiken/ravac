@@ -890,10 +890,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars
             .iter()
             .map(|var| {
-                if var.capture.is_none()
-                    || !var.eq.iter().all(|t| matches!(t, Type::Capture(_)))
-                    || !var.lower.is_empty()
-                {
+                var.capture.as_ref()?;
+                // The bound that replaced a conflicting capture.
+                if let Some(bound) = var.eq.iter().find(|t| proper(t) && !matches!(t, Type::Capture(_))) {
+                    return Some(bound.clone());
+                }
+                if !var.eq.iter().all(|t| matches!(t, Type::Capture(_))) || !var.lower.is_empty() {
                     return None;
                 }
                 if var.upper.iter().all(proper) {

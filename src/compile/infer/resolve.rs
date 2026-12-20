@@ -1889,7 +1889,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // The bound of a diamond below a qualifier that javac does not capture.
                 let sole_wildcard = wildcard(&value) && self.vars[a].eq.is_empty() && self.vars[a].lower.is_empty();
                 if self.infer_captures && self.vars[a].capture.is_some() || sole_wildcard {
+                    // javac stops at the first capture that fails at its bound as well.
+                    let failed = !sole_wildcard
+                        && self.vars[a].capture.as_ref().and_then(|c| self.captured(c, &values)).is_some_and(|c| c != value)
+                        && self.nested_conflict(a, &value, &values);
                     self.vars[a].eq.push(value);
+                    if failed { break; }
                 } else {
                     let mut attempt = self.clone();
                     let success = attempt.add_eq(a, value).is_ok();

@@ -6371,3 +6371,38 @@ class T {
         assert!(diagnostics.contains(&error), "{error}{diagnostics}");
     }
 }
+
+/// javac solves a failing capture again at its bound, and the bound fills its place in the message.
+/// It stops at the first capture that fails at its bound too.
+#[test]
+fn a_capture_failing_at_its_bound_shows_the_bound() {
+    let source = r#"import java.util.*;
+public class X {
+    void m(List<Integer> l) { Set<List<Number>> s = Collections.singleton(ext(l)); }
+    static <T> List<? extends T> ext(List<T> l) { return l; }
+}"#;
+    let errors = compare_diagnostics("capture-bound-message", &[("X.java", source)], &[]);
+    assert_eq!(
+        errors,
+        "X.java:3:74: compiler.err.prob.found.req: (compiler.misc.incompatible.bounds: T, (compiler.misc.eq.bounds: java.util.List<java.lang.Number>), (compiler.misc.lower.bounds: java.util.List<java.lang.Integer>))\n1 error\n"
+    );
+    let source = r#"import java.util.*;
+class X {
+    static <T> List<? extends T> ext(List<T> l) { return l; }
+    static <T> List<? extends T> exv(T t) { return null; }
+    static <T> List<? super T> sup(List<T> l) { return null; }
+    static <T> List<? super T> suv(T t) { return null; }
+    static <T> Optional<? extends T> oe(T t) { return null; }
+    static <T> List<T> two(T a, T b) { return null; }
+    static <T> T pick(T a, T b) { return a; }
+    static <T> T id(T t) { return t; }
+    static void a(List<List<? extends Number>> x) {}
+    List<Object> c(List<Integer> l) { return id(ext(l)); }
+    Optional<? extends List<Integer>> d(List<Integer> l, Object o) { return oe(pick(ext(l), exv(o))); }
+    void e(String s) {
+        a(two(exv(s), suv(s)));
+    }
+}"#;
+    let errors = compare_diagnostics("capture-bound-order", &[("X.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 3, "{errors}");
+}
