@@ -9759,7 +9759,11 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         let scope = self.locals.len();
         let failed = self.failed_value_site;
-        let array = self.materialized_expr(&iterable.expr)?;
+        // javac declares `arr$` or `i$` before the expression that initializes it.
+        self.reserve_slots(1);
+        let array = self.materialized_expr(&iterable.expr);
+        self.locals.truncate(scope);
+        let array = array?;
         let mut array = self.captured_value(array, &iterable.expr);
         if let Type::Capture(c) = &array
             && matches!(c.upper, Type::Array(..))

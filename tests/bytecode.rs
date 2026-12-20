@@ -2735,3 +2735,20 @@ class Main {
     };
     assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
 }
+
+#[test]
+fn the_iterator_of_a_for_each_loop_takes_its_slot_before_the_expression() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    enum K { A, B }
+    static void list(Object o, List<String> l) {
+        for (var v : o instanceof String s && s.isBlank() ? l : List.of(o)) System.out.println(v);
+    }
+    static void array(K k, long[] a) {
+        for (long v : switch (k) { case A -> a; case B -> { long[] w = a; yield w; } }) System.out.println(v);
+    }
+    public static void main(String[] args) { list(" ", List.of("a")); array(K.B, new long[] { 2 }); }
+}"#;
+    compare_methods("for-each-slots", source, &["list", "array"]);
+}
