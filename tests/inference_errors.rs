@@ -6335,3 +6335,39 @@ class Main {{
         assert!(errors.contains("compiler.err.cant.resolve.location.args"), "{errors}");
     }
 }
+
+#[test]
+fn an_outermost_diamond_reports_the_variables_of_its_arguments() {
+    let diagnostics = compare_diagnostics(
+        "outermost-diamond-bounds",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static class Many<T> { @SafeVarargs Many(T... ts) { } }
+    static <T> T id(T t) { return t; }
+    static <T> T run(java.util.function.Supplier<T> s) { return s.get(); }
+    void m() {
+        List<String> a = new ArrayList<>(List.of(1));
+        Map<String, Integer> b = new HashMap<>(Map.of("a", "b"));
+        List<String> c = new ArrayList<>(new HashSet<>(List.of(1)));
+        List<String> d = id(new ArrayList<>(List.of(1)));
+        Many<Map<List<Object>, Object>> e = new Many<>(new HashMap<>(Map.of(Set.of(1), 2)));
+        String f = new ArrayList<>(run(() -> id(List.of(1))));
+        String g = new ArrayList<>(new HashSet<>(new HashSet<>(List.of(1))));
+    }
+}"#)],
+        &[],
+    );
+    for (position, class, variable, equal, lower) in [
+        ("7:39", "java.util.ArrayList", "E", "java.lang.String", "E,java.lang.Integer"),
+        ("8:45", "java.util.HashMap", "V", "java.lang.Integer", "V,java.lang.String"),
+        ("9:39", "java.util.ArrayList", "E", "java.lang.String", "E,java.lang.Integer"),
+        ("11:53", "T.Many", "K", "java.util.List<java.lang.Object>", "K,java.util.Set<E>"),
+    ] {
+        let error = format!(
+            "T.java:{position}: compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: \
+             (compiler.misc.diamond: {class}), (compiler.misc.incompatible.bounds: {variable}, \
+             (compiler.misc.eq.bounds: {equal}), (compiler.misc.lower.bounds: {lower})))\n"
+        );
+        assert!(diagnostics.contains(&error), "{error}{diagnostics}");
+    }
+}

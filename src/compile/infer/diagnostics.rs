@@ -867,7 +867,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 &[&printer.print(&self.named(result)), &printer.print(target)],
             );
         }
-        let vars = variable_names(&self.vars);
+        // Nested invocations do not propagate the variables they drop.
+        let dropped = |i: usize| self.merges.as_ref()
+            .is_some_and(|m| m.own.contains(&i) || m.kept.iter().any(|&(b, _)| b == i));
+        let vars = variable_names(self.vars.iter().enumerate().filter(|&(i, _)| !dropped(i)).map(|(_, v)| v));
         format!(
             "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
             self.show(result),

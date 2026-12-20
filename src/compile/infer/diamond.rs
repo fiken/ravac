@@ -1273,8 +1273,11 @@ impl<'e> Solver<'_, '_, 'e> {
         let captured = self.captured_calls.as_ref().map_or(0, Vec::len);
         self.lift_arguments(ctx, args, &params)?;
         self.reduce_ready(ctx, deferred);
-        let roots = self.invocation_roots(&class_type, first, deferred, captured);
-        self.minimize(first, roots, false);
+        // Nothing encloses the outermost invocation, so it keeps its variables.
+        if first != 0 {
+            let roots = self.invocation_roots(&class_type, first, deferred, captured);
+            self.minimize(first, roots, false);
+        }
         Some(qualify_diamond(enclosing, class_type))
     }
 }
@@ -1396,6 +1399,8 @@ impl Context<'_, '_> {
     ) -> Option<(usize, String)> {
         let allocation = self.diamond_allocation(arg)?;
         let mut solver = Solver::new(self.classes);
+        // Tells the bounds that javac copied, which keep nested variables apart.
+        solver.merges = Some(Box::default());
         let result = solver.lift_diamond(self, &allocation)?;
         let error = solver.return_compatible(&result, target).err()?;
         let reason = solver.result_mismatch(error, &result, target, false);
