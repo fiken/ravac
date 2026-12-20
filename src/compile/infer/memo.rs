@@ -162,10 +162,7 @@ impl Context<'_, '_> {
         if let Some(callback) = self.factory_callback_site {
             callback.hash(&mut hasher);
         }
-        for (name, ty) in self.locals.iter() {
-            name.hash(&mut hasher);
-            ty.hash(&mut hasher);
-        }
+        self.locals.hash(&mut hasher);
         types.hash(&mut hasher);
         (site, hasher.finish())
     }

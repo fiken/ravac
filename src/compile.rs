@@ -688,9 +688,8 @@ struct ScopedLocal {
     blank_default: Option<usize>,
 }
 
-/// List shared with probes and snapshots until one of them modifies it.
-#[derive(PartialEq, Eq)]
-struct SharedVec<T>(std::rc::Rc<Vec<T>>);
+/// List shared with probes and snapshots until one of them modifies it, with its hash if known.
+struct SharedVec<T>(std::rc::Rc<(Vec<T>, std::cell::Cell<Option<u64>>)>);
 
 impl<T> Default for SharedVec<T> {
     fn default() -> Self {
@@ -704,17 +703,44 @@ impl<T> Clone for SharedVec<T> {
     }
 }
 
+impl<T: PartialEq> PartialEq for SharedVec<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0.0 == other.0.0
+    }
+}
+
+impl<T: Eq> Eq for SharedVec<T> {}
+
+impl<T: std::hash::Hash> std::hash::Hash for SharedVec<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::BuildHasher;
+        let hash = self.0.1.get().unwrap_or_else(|| crate::hash::BuildFx::default().hash_one(&self.0.0));
+        self.0.1.set(Some(hash));
+        state.write_u64(hash);
+    }
+}
+
 impl<T> std::ops::Deref for SharedVec<T> {
     type Target = Vec<T>;
 
     fn deref(&self) -> &Vec<T> {
-        &self.0
+        &self.0.0
     }
 }
 
 impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
     fn deref_mut(&mut self) -> &mut Vec<T> {
-        std::rc::Rc::make_mut(&mut self.0)
+        let (list, hash) = std::rc::Rc::make_mut(&mut self.0);
+        hash.set(None);
+        list
+    }
+}
+
+impl<T: Clone> SharedVec<T> {
+    fn truncate(&mut self, len: usize) {
+        if len < self.len() {
+            Vec::truncate(self, len);
+        }
     }
 }
 
@@ -2722,10 +2748,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // A call typed for its own result keeps its inferred type and cast.
         self.own_result.hash(&mut hasher);
         (self.fixed_generic_argument, self.generic_overload, self.array_target, self.nested_inference()).hash(&mut hasher);
-        for (name, local) in self.locals.iter() {
-            name.hash(&mut hasher);
-            local.hash(&mut hasher);
-        }
+        self.locals.hash(&mut hasher);
         (site, hasher.finish())
     }
 
