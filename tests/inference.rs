@@ -17571,6 +17571,22 @@ class Bad {
 }
 
 #[test]
+fn a_switch_result_without_a_common_bound_rules_out_the_wildcard_overload() {
+    compare_program("switch-argument-wildcard-overload", r#"package demo;
+public class Main {
+    static <X extends Number & Comparable<X>> X value() { return null; }
+    static void pick(Object o) { System.out.println("object"); }
+    static void pick(Comparable<?> c) { System.out.println("comparable"); }
+    public static void main(String[] args) {
+        int i = args.length;
+        pick(switch (i) { case 1 -> 1; default -> value(); });
+        pick(switch (i) { case 1 -> null; default -> value(); });
+        pick(switch (i) { case 1 -> 1; default -> "a"; });
+    }
+}"#);
+}
+
+#[test]
 fn a_switch_argument_reports_the_failed_inference_of_its_result() {
     let calls = r#"
     static <X extends Number & Comparable<X>> X value() { return null; }

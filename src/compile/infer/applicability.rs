@@ -3748,7 +3748,9 @@ pub(super) fn arguments_applicable<'e>(
                         if probe.lifted_argument(ctx, arm, formal).is_none() {
                             return true;
                         }
-                        if probe.incompatible_wildcard(start, formal) {
+                        if probe.incompatible_wildcard(start, formal)
+                            || probe.wildcard_intersection(formal, false).is_some()
+                        {
                             return false;
                         }
                         // A capture can hide a result like Box<? super T> from a
