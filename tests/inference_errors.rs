@@ -6493,3 +6493,20 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn a_failed_argument_leaves_the_wildcard_result_of_its_call_unchecked_before_javac_25() {
+    compare_diagnostics(
+        "failed-argument-wildcard-result",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static <T> List<? super T> suv(T t) { return null; }
+    static <T extends Comparable<T>> List<? extends T> cmp(List<? extends T> t) { return null; }
+    static <T> List<?> any(T t) { return null; }
+    List<List<? extends Number>> a(List<Number> ln) { return suv(cmp(ln)); }
+    List<Object> b(List<?> lw) { return suv(any(cmp(lw))); }
+    List<Object> d(Object o) { return suv(o); }
+}"#)],
+        &[],
+    );
+}

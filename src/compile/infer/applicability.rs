@@ -1031,11 +1031,15 @@ fn invocation(
             }
             target_values = Some(values);
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
+            // Before javac 25 an argument with an error makes the result erroneous.
+            let erroneous = sources.is_some_and(|(ctx, args)| {
+                ctx.classes.compiler_level < 25 && args.iter().any(|arg| failed_argument(ctx, arg))
+            });
             // A callback that makes the invocation unchecked erases the result.
-            forced_target = !argument && solver.captures_result(&result_type, target)
+            forced_target = !argument && !erroneous && solver.captures_result(&result_type, target)
                 && sources.is_some_and(|(ctx, args)| ctx.outermost_inference()
                     && !args.iter().zip(&params).any(|(arg, param)| poly(arg) && solver.ready_unchecked_callback(ctx, arg, param)));
-            target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
+            target_error = (!erroneous).then(|| attempt.result_mismatch(error, &result_type, target, false));
         } else if let Some(error) = attempt.wildcard_intersection_error(target)
             .or_else(|| attempt.recursive_upper_error())
         {
@@ -4675,6 +4679,17 @@ pub(in crate::compile) fn erroneous_arguments(ctx: &Context<'_, '_>, args: &[Exp
         }
         _ => true,
     })
+}
+
+/// Whether `arg` is a call that no method applies to, or nests one among its arguments.
+fn failed_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    let Expr::Call(receiver, name, inner, None, _) = arg else { return false };
+    inner.iter().any(|arg| failed_argument(ctx, arg))
+        || invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(|(receiver, methods)| {
+            !methods.iter().any(|m| {
+                [Phase::Loose, Phase::Varargs].into_iter().any(|phase| applicable(ctx, m, receiver.as_ref(), inner, phase) != Some(false))
+            })
+        })
 }
 
 fn stuck_argument(arg: &Expr) -> bool {
