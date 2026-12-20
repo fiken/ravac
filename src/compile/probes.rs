@@ -103,6 +103,14 @@ pub(super) struct LambdaProbes {
 }
 
 impl<'a> Context<'a, '_> {
+    /// Whether `arg` fits `target`, which the invocation it is an argument of infers.
+    pub(super) fn fits_inferred_target(&self, arg: &Expr, target: &Type) -> bool {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.inferred_call = true;
+        probe.checked_expr(arg, target).is_ok()
+    }
+
     pub(super) fn accepts_target(&self, arg: &Expr, target: &Type) -> bool {
         if self.classes.erroneous_type(target).unwrap_or(false) {
             return true;

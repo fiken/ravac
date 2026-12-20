@@ -4261,6 +4261,7 @@ pub(in crate::compile) fn captured_call_argument<'e>(
         }
         Some((Solver::apply(formal, &values), values, resolved_lower))
     };
+    let captures: Vec<_> = projected.iter().map(|&i| solver.vars[i].capture.clone()).collect();
     let (target, values, resolved_lower) = if method.flags & VARARGS == 0 {
         (total == params.len()).then(|| solve(solver, &params, false))??
     } else if total == params.len()
@@ -4278,10 +4279,12 @@ pub(in crate::compile) fn captured_call_argument<'e>(
     if !projected.is_empty()
         && projected
             .iter()
+            .zip(&captures)
             // When both bounds coincide, the wildcard has a unique
             // instantiation. Keep that target for the nested invocation.
-            .all(|&i| matches!(&values[i], Type::Capture(c)
-                if !resolved_lower || !matches!(&c.wildcard, Type::Super(lower) if **lower == c.upper)))
+            .all(|(&i, capture)| matches!(&values[i], Type::Capture(c)
+                if !resolved_lower || !matches!(&c.wildcard, Type::Super(lower) if **lower == c.upper))
+                || capture.as_ref().is_some_and(|c| Solver::new(ctx.classes).projects_capture(c, &values.iter().cloned().map(Some).collect::<Vec<_>>())))
     {
         return None;
     }

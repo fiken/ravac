@@ -842,6 +842,10 @@ struct Context<'a, 'p> {
     /// Access methods of call receivers, numbered once the arguments are, as in `Lower`.
     access_frames: Vec<protected::AccessFrame>,
     lambda_argument: bool,
+    /// The type arguments of the invocation whose functional argument is typed are inferred.
+    inferred_call: bool,
+    /// The lambda is an argument of such an invocation.
+    inferred_lambda: bool,
     unchecked_argument: bool,
     /// Selector offset of a call typed as an argument of an enclosing call.
     argument_call: Option<usize>,
@@ -1040,6 +1044,8 @@ impl<'a, 'p> Context<'a, 'p> {
             outermost_lambda: None,
             access_frames: Vec::new(),
             lambda_argument: false,
+            inferred_call: false,
+            inferred_lambda: false,
             unchecked_argument: false,
             argument_call: None,
             argument_selector: None,
@@ -2471,10 +2477,14 @@ impl<'a, 'p> Context<'a, 'p> {
         self.convert_assignment_at(&actual, ty, expr, at)
     }
     fn return_value(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
-        if !self.lambda_argument {
+        let argument = self.lambda_argument;
+        if !argument && !(self.inferred_lambda && matches!(value.expr, Expr::Call(..))) {
             return self.located_assignment(value, ty);
         }
         let actual = self.deferring_read(&value.expr, |s| {
+            if !argument {
+                return s.target_expr(&value.expr, ty);
+            }
             // The lambda's descriptor fixes the erasure of an intersection array
             // even if inference on the call in its body yields a fresh type.
             let previous = s.array_target;
@@ -2488,6 +2498,11 @@ impl<'a, 'p> Context<'a, 'p> {
             result
         })?;
         self.coerce_erased_read(&value.expr, ty)?;
+        let actual = if self.inferred_lambda {
+            infer::projected_result(self, &value.expr, actual)
+        } else {
+            actual
+        };
         let actual = types::capture_value(self.classes, actual, &value.expr);
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)

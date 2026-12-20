@@ -1108,7 +1108,9 @@ impl<'e> Solver<'_, '_, 'e> {
         let actual = types::capture_conversion(ctx.classes, actual, arg);
         // The fresh variables of a standalone expression are types; a nested generic call
         // leaves its own open.
-        let actual = self.lift(&actual, super::poly_argument(ctx, arg))?;
+        let poly = super::poly_argument(ctx, arg);
+        let actual = if poly { self.project_nested_captures(actual) } else { actual };
+        let actual = self.lift(&actual, poly)?;
         self.compatible(&actual, f).ok()
     }
 

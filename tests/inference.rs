@@ -17909,3 +17909,48 @@ class Main {
         both_reject(&format!("diamond-erased-bad-{i}"), &source.replace("EXPR", expr));
     }
 }
+
+#[test]
+fn a_capture_above_another_capture_gets_its_upper_bound() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Cell<T> { final T t; Cell(T t) { this.t = t; } }
+    static <A> List<? super A> sink(Function<String, A> f) { return new ArrayList<Object>(List.of(f.apply("s"))); }
+    static <A> Map<? super A, ? extends A> both(Function<String, A> f) { return Map.of(); }
+    static <T> T id(T t) { return t; }
+    static <A> A run(Supplier<? extends A> s) { return s.get(); }
+    static void m(List<? extends Number> ln, List<? super Integer> lsi) {
+        System.out.println(run(() -> sink(j -> ln.get(0))).add(""));
+        System.out.println(id(sink(j -> ln.get(0))).add(""));
+        run(() -> { return sink(j -> lsi.get(0)); }).add("");
+        List<Object> x = List.of(id(sink(k -> ln.get(0))));
+        List<Object> y = List.of(id(sink(k -> lsi.get(0))));
+        System.out.println(x + " " + y);
+        System.out.println(new Cell<>(id(sink(k -> both(j -> ln.get(0))))).t);
+        System.out.println(new Cell<>(id(sink(j -> ln.get(0)))).t.add(""));
+    }
+    public static void main(String[] args) { m(List.of(1), new ArrayList<>(List.of(2))); }
+}"#;
+    assert_eq!(compare_program("nested-capture-upper", source), b"true\ntrue\n[[1]] [[2]]\n[{}]\ntrue\n");
+}
+
+#[test]
+fn a_capture_above_another_capture_stays_for_a_proper_target() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> sink(Function<String, A> f) { return null; }
+    static <A> A run(Supplier<? extends A> s) { return s.get(); }
+    static void plain(Supplier<List<Object>> s) {}
+    static void m(List<? extends Number> ln) { EXPR }
+}"#;
+    for (i, expr) in [
+        "plain(() -> sink(j -> ln.get(0)));",
+        "Main.<List<Object>>run(() -> sink(j -> ln.get(0)));",
+        r#"run(() -> sink(j -> 1)).add("");"#,
+    ].into_iter().enumerate() {
+        both_reject(&format!("nested-capture-proper-{i}"), &source.replace("EXPR", expr));
+    }
+}

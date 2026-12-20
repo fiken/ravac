@@ -4087,6 +4087,17 @@ pub(in crate::compile) fn selection_mismatch(
     Some(format!("(compiler.misc.no.conforming.assignment.exists: {reason})"))
 }
 
+/// The result `ty` of `arg`, with captures projected as in `project_nested_captures` if `arg` is an
+/// invocation nested in another inferred one.
+pub(in crate::compile) fn projected_result(ctx: &Context<'_, '_>, arg: &Expr, ty: Type) -> Type {
+    if !ty.direct_arguments().iter().any(|t| matches!(t, Type::Super(_) | Type::Capture(_))) || !poly_argument(ctx, arg) {
+        return ty;
+    }
+    let captured = types::capture_conversion(ctx.classes, ty.clone(), arg);
+    let projected = Solver::new(ctx.classes).project_nested_captures(captured.clone());
+    if projected == captured { ty } else { projected }
+}
+
 /// Whether the type that `arg` has while a method is selected fits `bound`.
 pub(in crate::compile) fn selected_fits(ctx: &Context<'_, '_>, arg: &Expr, bound: &Type) -> bool {
     is_object(bound) || applicability_solver(ctx.classes).selection_type(ctx, arg)
@@ -6822,8 +6833,7 @@ fn fresh_argument_target(
         .map(|t| uncapture(&t, arg))
         .collect::<Vec<_>>();
     let fit = targets.iter().position(|target| {
-        let mut pool = Pool::default();
-        ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
+        ctx.fits_inferred_target(arg, target)
             || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
     });
     // javac instantiates a bare variable before checking a nested call's stuck functional

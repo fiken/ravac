@@ -324,17 +324,33 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         })
     }
 
-    /// Whether `t` captures `? super S` for a capture `S` that itself has a lower bound. javac's
-    /// `cvarLowerBound` looks through both, so `S` is not below `t`.
+    /// Whether `t` captures `? super S` for another capture `S`. javac's `cvarLowerBound` looks
+    /// through both, so `S` is not below `t` unless it is below its own lower bound.
     fn above_nested_capture(&self, t: &Type) -> bool {
-        let below = |t: &Type| match t {
-            Type::Capture(c) if let Type::Super(lower) = &c.wildcard => Some((**lower).clone()),
-            _ => None,
-        };
-        let Some(source) = below(t) else { return false };
-        let mut lower = source.clone();
-        while let Some(next) = below(&lower) { lower = next; }
-        lower != source && !self.assignable(&source, &lower)
+        let Type::Capture(c) = t else { return false };
+        let Type::Super(source) = &c.wildcard else { return false };
+        let mut lower = &**source;
+        while let Type::Capture(c) = lower {
+            let Type::Super(next) = &c.wildcard else { return true };
+            lower = next;
+        }
+        lower != &**source && !self.assignable(source, lower)
+    }
+
+    pub(super) fn projects_capture(&self, c: &CapturedType, values: &[Option<Type>]) -> bool {
+        !proper(&c.wildcard) && self.captured(c, values).is_some_and(|t| self.above_nested_capture(&t))
+    }
+
+    /// The captured result of a nested invocation, with each such capture at its upper bound.
+    pub(super) fn project_nested_captures(&self, mut captured: Type) -> Type {
+        if let Type::Parameterized(_, args) = &mut captured {
+            for arg in args {
+                if self.above_nested_capture(arg) {
+                    *arg = arg.capture_upper_bound();
+                }
+            }
+        }
+        captured
     }
 
     pub(super) fn candidate(&self, a: usize, values: &[Option<Type>]) -> Option<Type> {

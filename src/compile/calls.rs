@@ -3408,6 +3408,10 @@ impl<'a> Context<'a, '_> {
                 argument_diagnostics.push(index);
             }
             errors.record(self, index, arg, &ty, first_error);
+            let ty = match receiver {
+                ReceiverType::Diamond(_) => infer::projected_result(self, original.unwrap_or(arg), ty),
+                _ => ty,
+            };
             if infer::nested_result(self, original.unwrap_or(arg), &ty) {
                 let rebuilt = infer::rebuilt_result(self, original.unwrap_or(arg), &ty);
                 methods.iter_mut().for_each(|m| {
@@ -4027,6 +4031,8 @@ impl<'a> Context<'a, '_> {
                 }
                 param.clone()
             } else {
+                let infers = matches!(receiver, ReceiverType::Diamond(_)) || methods.iter().any(|m| m.infers(self));
+                let outer = std::mem::replace(&mut self.inferred_call, infers);
                 let attempt = if self.pool.emitting && matches!(index, 1 | 2) && index + 1 == args.len()
                     && let Expr::Lambda(l) = arg
                     && let [method] = &*methods
@@ -4041,6 +4047,7 @@ impl<'a> Context<'a, '_> {
                 } else {
                     self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)
                 };
+                self.inferred_call = outer;
                 if (attempt.is_err() || self.diagnostic_count() > first_error)
                     // Multiple arguments or an enclosing call can contribute
                     // an independent error. Keep their normal recovery.

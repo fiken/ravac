@@ -2154,6 +2154,7 @@ impl<'a> Context<'a, '_> {
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.defer_lambda_accesses();
         inner.lambda_argument = argument;
+        inner.inferred_lambda = self.inferred_call;
         if self.classes.lint_try {
             for (name, key, _) in &captured_keys {
                 if let Some(used) = self.resource_uses.get(key) {
