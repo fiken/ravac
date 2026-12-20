@@ -858,11 +858,12 @@ impl<'e> Solver<'_, '_, 'e> {
                     && attempt.late_unchecked_callback(ctx, arg, self.deferred.len());
                 if unchecked
                     && (matches!(result, Type::Inference(_) | Type::Parameterized(..))
-                        || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..))))
+                        || matches!(&result, Type::Array(e, _) if matches!(&**e, Type::Parameterized(..) | Type::Inference(_))))
                     && let Some(actual) = ctx.evidence(arg)
                     && match (&result, &actual) {
                         // A result variable is erased after instantiation.
                         (Type::Inference(_), _) => proper(&actual) && actual == actual.erased(),
+                        (Type::Array(e, _), _) if ivar(e).is_some() => proper(&actual) && actual == actual.erased(),
                         _ => actual == result.erased(),
                     }
                 {

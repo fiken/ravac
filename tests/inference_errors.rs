@@ -6212,3 +6212,23 @@ class Main {
         assert!(errors.starts_with("Main.java:9:") && errors.ends_with("1 error\n"), "{errors}");
     }
 }
+
+#[test]
+fn an_unchecked_callback_erases_the_array_of_a_nested_call() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> A[] array(Supplier<List<A>> f) { return null; }
+    static <T> List<T> wrap(Supplier<T> s) { return null; }
+    static <T> T id(T t) { return t; }
+    static List raw() { return null; }
+    static void m(List<String> l) {
+        List<String[]> a = id(wrap(() -> array(() -> l)));
+        List<Object[]> b = id(wrap(() -> array(() -> raw())));
+        List<String[]> c = id(wrap(() -> array(() -> raw())));
+        List<List<String>> d = List.of(array(Main::raw));
+    }
+}"#;
+    let errors = compare_diagnostics("unchecked-nested-array", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
+}
