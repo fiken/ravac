@@ -5132,6 +5132,13 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                         continue;
                     }
+                    // Without captures the call fits the parameter, which the branches also bound.
+                    // A call that creates an array takes the component from its own type.
+                    if own != params[index] && !own.contains_capture() && !matches!(own, Type::Array(..))
+                        && self.accepts_target(arg, &params[index])
+                    {
+                        continue;
+                    }
                     params[index] = own;
                 }
             }

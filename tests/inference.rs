@@ -17278,3 +17278,21 @@ class Main {
 }"#;
     assert_eq!(compare_program("capture-above-capture", source), b"[1, class java.lang.Object] [1]");
 }
+
+#[test]
+fn a_call_beside_a_conditional_argument_is_not_cast_to_its_own_type() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <T> T id(T t) { return t; }
+    static <T> List<T> two(T a, T b) { return Arrays.asList(a, b); }
+    static void m(boolean b, int i, String s, List<String> l, List<Integer> n) {
+        var x = two(id(s), b ? l : n);
+        List<Object> y = Arrays.asList(id(s), switch (i) { case 1 -> l; default -> n; });
+        var z = two(b ? s : "", id(n));
+        System.out.print(x + " " + y + " " + z);
+    }
+    public static void main(String[] args) { m(true, 1, "a", List.of("b"), List.of(1)); }
+}"#;
+    assert_eq!(compare_program("call-beside-conditional", source), b"[a, [b]] [a, [b]] [a, [1]]");
+}
