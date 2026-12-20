@@ -403,6 +403,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let lookups = compile::SharedLookups::default();
+        compile::enter_module(session.module.map_or("", |m| &m.unit.declaration.name));
         let regenerated = compile::regenerated();
         // The file has been encoded. Its bodies will no longer be read.
         macro_rules! release_bodies {

@@ -18,9 +18,10 @@ pub(super) enum Joint {
     Solved(Rc<infer::JointTypes>),
 }
 
-/// Calls that only compile with the types found for all calls nested in them at once, by class and
-/// argument list. Compiling a body has side effects, so finding one runs the round again.
-static CALLS: Mutex<Vec<(String, usize, Solution)>> = Mutex::new(Vec::new());
+/// Calls that only compile with the types found for all calls nested in them at once, by module,
+/// class and argument list. Compiling a body has side effects, so finding one runs the round again.
+static CALLS: Mutex<Vec<(String, String, usize, Solution)>> = Mutex::new(Vec::new());
+static MODULE: Mutex<String> = Mutex::new(String::new());
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -34,16 +35,23 @@ pub fn count() -> usize {
     COUNT.load(Ordering::Relaxed)
 }
 
+/// The module of the classes that compile from now on.
+pub fn enter_module(name: &str) {
+    name.clone_into(&mut MODULE.lock().unwrap());
+}
+
 fn solution(class: &Class, site: usize) -> Option<Solution> {
     if count() == 0 {
         return None;
     }
+    let module = MODULE.lock().unwrap();
     let calls = CALLS.lock().unwrap();
-    calls.iter().rev().find(|(c, s, _)| *s == site && *c == class.name).map(|(.., s)| *s)
+    calls.iter().rev().find(|(m, c, s, _)| *s == site && *c == class.name && *m == *module).map(|(.., s)| *s)
 }
 
 fn record(class: &Class, site: usize, solution: Solution) {
-    CALLS.lock().unwrap().push((class.name.clone(), site, solution));
+    let module = MODULE.lock().unwrap().clone();
+    CALLS.lock().unwrap().push((module, class.name.clone(), site, solution));
     COUNT.fetch_add(1, Ordering::Relaxed);
 }
 

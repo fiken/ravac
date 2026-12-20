@@ -58,6 +58,8 @@ pub(crate) mod wide;
 pub(crate) fn regenerated() -> usize {
     wide::count() + joint::count()
 }
+
+pub(crate) use joint::enter_module;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch, LowerStep};
 use crate::diagnostics::{
