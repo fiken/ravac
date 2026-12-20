@@ -532,8 +532,8 @@ pub struct Code {
     outer_this_store: Option<OuterStore>,
     /// The constant pushed by the code's final bytes, which a conversion may replace.
     constant_push: Option<(usize, crate::constant::Constant)>,
-    /// Position of the last instruction emitted by `op`.
-    last_op: Option<usize>,
+    /// Position of the last instruction emitted by `op`, and `max_stack` before it.
+    last_op: Option<(usize, i32)>,
 }
 
 #[test]
@@ -704,9 +704,8 @@ impl Code {
             }
         }
         let below = if expression.attached { 0 } else { self.held_width };
-        self.max_stack = self
-            .max_stack
-            .max(self.depth + below + expression.max_stack);
+        let (depth, max_stack) = (self.depth + below, self.max_stack);
+        self.max_stack = max_stack.max(depth + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
         self.blanks.append(expression.blanks, base);
@@ -734,10 +733,10 @@ impl Code {
         {
             self.constant_push = Some((base + start, value));
         }
-        if let Some(at) = expression.last_op
+        if let Some((at, max)) = expression.last_op
             && at + 1 == expression.bytes.len()
         {
-            self.last_op = Some(base + at);
+            self.last_op = Some((base + at, max_stack.max(depth + max)));
         }
         self.bytes.extend(expression.bytes);
         Ok(())
@@ -747,7 +746,7 @@ impl Code {
         if matches!(opcode, 0xa7 | 0xa9..=0xb1 | 0xbf | 0xc8) {
             self.dead = true;
         }
-        self.last_op = Some(self.bytes.len());
+        self.last_op = Some((self.bytes.len(), self.max_stack));
         self.read = None;
         self.bytes.push(opcode);
         self.depth += delta;
@@ -757,12 +756,14 @@ impl Code {
     /// Removes a trailing one-byte push of `opcode` that ends the code, if there is one.
     pub fn retract_push(&mut self, opcode: u8) -> bool {
         let end = self.bytes.len();
-        if self.bytes.last() != Some(&opcode)
-            || self.last_op != Some(end - 1)
-            || self.frames.contains_key(&end)
-        {
+        let Some((at, max_stack)) = self.last_op else {
+            return false;
+        };
+        if self.bytes.last() != Some(&opcode) || at + 1 != end || self.frames.contains_key(&end) {
             return false;
         }
+        self.last_op = None;
+        self.max_stack = max_stack;
         self.bytes.pop();
         self.depth -= 1;
         true
@@ -990,7 +991,7 @@ impl Code {
         }
         self.depth -= values;
         self.constant_push = None;
-        self.last_op = self.last_op.filter(|&at| at < start);
+        self.last_op = self.last_op.filter(|&(at, _)| at < start);
         Some(self.bytes.split_off(start))
     }
 

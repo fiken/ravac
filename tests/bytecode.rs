@@ -2674,3 +2674,22 @@ class Main {
 }"#;
     compare_methods("grouped-enum-switch", source, &["cast", "sum", "plain"]);
 }
+
+#[test]
+fn null_tests_need_no_stack_for_null() {
+    let source = r#"package demo;
+class Main {
+    static boolean present(Object o) { return o != null; }
+    static boolean positive(int i) { return i > 0; }
+    static int size(String s) { if (s == null) return 0; return s.length(); }
+    public static void main(String[] args) { System.out.println(present("") + " " + positive(1) + size("a")); }
+}"#;
+    let workspace = Workspace::new("null-test-stack");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let limits = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        let code = javap(&workspace.0.join(out), "demo.Main");
+        code.lines().filter(|line| line.starts_with("stack=")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(limits(ravac(), "ours"), limits(jdk("javac"), "reference"));
+}

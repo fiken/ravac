@@ -1462,7 +1462,7 @@ impl Code {
         if let Some((pc, _)) = &mut self.constant_push {
             *pc = map(*pc);
         }
-        if let Some(pc) = &mut self.last_op {
+        if let Some((pc, _)) = &mut self.last_op {
             *pc = map(*pc);
         }
         self.initialized_this_at = map(self.initialized_this_at);
