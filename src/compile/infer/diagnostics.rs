@@ -3866,8 +3866,11 @@ pub(in crate::compile) fn nested_capture_error(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<String> {
+    // javac 21 checks only the parameters without inference variables this way.
+    let fixed_only = ctx.classes.compiler_level < 22;
     let mut solver = Solver::new(ctx.classes);
     solver.infer_captures = true;
+    solver.origins = Some(vec![]);
     let sig = solver.method_type(method.owner, receiver, method)?;
     if sig.params.len() != args.len() {
         return None;
@@ -3879,7 +3882,12 @@ pub(in crate::compile) fn nested_capture_error(
             _ => matches!(ty, Type::Parameterized(..)),
         };
         if !matches!(arg, Expr::Call(_, _, _, None, _))
-            || !matches!(formal, Type::Parameterized(_, ts) if ts.iter().any(|t| !proper(t) && component(t)))
+        {
+            continue;
+        }
+        // The captured result gets no bounds from a parameter without inference variables.
+        let fixed = proper(formal) && formal.direct_arguments().iter().any(|t| matches!(t, Type::Extends(_) | Type::Super(_)));
+        if !fixed && (fixed_only || !matches!(formal, Type::Parameterized(_, ts) if ts.iter().any(|t| !proper(t) && component(t))))
         {
             continue;
         }
@@ -3887,7 +3895,7 @@ pub(in crate::compile) fn nested_capture_error(
         let Some((declared, actual, captures)) = check.lift_wildcard_result(ctx, arg) else {
             continue;
         };
-        if !matches!(&declared, Type::Parameterized(_, ts) if ts.iter().any(|t| wildcard(t) && !proper(t) && component(t)))
+        if !matches!(&declared, Type::Parameterized(_, ts) if ts.iter().any(|t| wildcard(t) && !proper(t) && (fixed || component(t))))
         {
             continue;
         }
@@ -3906,9 +3914,23 @@ pub(in crate::compile) fn nested_capture_error(
         if ctx.convertible(&from, &required, true).ok()? {
             continue;
         }
+        // javac adds the captures of a result, last one first, before the variables of its call.
+        let mut order: Vec<usize> = (outer..captures.start).collect();
+        for c in (outer..captures.start).rev() {
+            let Some(capture) = &check.vars[c].capture else { continue };
+            let mut first = c;
+            visit(&capture.wildcard, &mut |i| first = first.min(i));
+            let calls = check.origins.iter().flatten().map(|(vars, _)| vars.start);
+            if let Some(start) = calls.filter(|&start| start <= first).last()
+                && let Some(at) = order.iter().position(|&i| i == start)
+            {
+                order.retain(|&i| i != c);
+                order.insert(at, c);
+            }
+        }
         let names = (0..outer)
-            .chain(captures.clone())
-            .chain(outer..captures.start)
+            .chain(captures.clone().rev())
+            .chain(order)
             .map(|i| check.named(&inference(i)))
             .collect::<Vec<_>>();
         for c in check.vars.iter_mut().skip(captures.start).take(captures.len()) {

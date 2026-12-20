@@ -6406,3 +6406,54 @@ class X {
     let errors = compare_diagnostics("capture-bound-order", &[("X.java", source)], &[]);
     assert_eq!(errors.matches("compiler.err.").count(), 3, "{errors}");
 }
+
+/// javac gives a captured result no bounds from a parameter without inference variables, and
+/// checks the argument against it only when the enclosing call has been inferred.
+#[test]
+fn a_captured_argument_takes_no_bounds_from_a_fixed_parameter() {
+    let members = r#"
+    static <T> Optional<? extends T> oe(T t) { return null; }
+    static <T> Optional<? extends T> none() { return null; }
+    static <T> List<? extends T> num(T t) { return null; }
+    static <T> List<? super T> of(T t) { return null; }
+    static <Q> Q take(Optional<? extends List<Number>> x, Q q) { return q; }
+    static <Q> void any(Optional<? extends Number> x, Q q) {}
+    static <Q> void wide(Optional<? extends List<? extends Number>> x, Q q) {}
+    static <Q> void sink(List<? super Number> x, Q q) {}
+    static <Q> void low(List<? super Integer> x, Q q) {}
+    static void plain(Optional<? extends List<Number>> x) {}
+"#;
+    let invalid = format!(
+        r#"import java.util.*;
+import java.util.function.*;
+class X {{{members}
+    void m(Integer i, Number n) {{
+        take(oe(new ArrayList<>()), i);
+        take(oe(List.of(i)), i);
+        take(oe(num(n)), i);
+        any(none(), i);
+        Number r = take(oe(List.of(i)), i);
+        sink(of(i), i);
+    }}
+}}"#
+    );
+    let errors = compare_diagnostics("capture-fixed-parameter", &[("X.java", &invalid)], &[]);
+    assert_eq!(errors.matches("compiler.misc.infer.no.conforming.assignment.exists").count(), 6, "{errors}");
+    let valid = format!(
+        r#"import java.util.*;
+import java.util.function.*;
+class X {{{members}
+    void m(Integer i, Number n, List<Number> l, List<? super Integer> u) {{
+        take(oe(l), i);
+        take(Optional.of(new ArrayList<>()), i);
+        any(oe(i), i);
+        wide(oe(num(n)), i);
+        low(of(i), i);
+        low(u, i);
+        plain(oe(num(n)));
+        plain(oe(new ArrayList<>()));
+    }}
+}}"#
+    );
+    assert_eq!(compare_diagnostics("capture-fixed-parameter-valid", &[("X.java", &valid)], &[]), "");
+}

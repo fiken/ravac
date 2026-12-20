@@ -6287,6 +6287,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(index) => &mut candidates[index..=index],
             None => &mut candidates[..],
         };
+        let reported = self.diagnostic_count();
         let Some(call) = self.select(
             owner,
             selection_receiver,
@@ -6304,9 +6305,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &candidates[0].result, site, has_instance));
         };
-        if self.classes.compiler_level >= 22
-            && !call.method.fixed_parameters
+        if !call.method.fixed_parameters
             && call.method.generic()
+            // An argument already reported its own error.
+            && self.diagnostic_count() == reported
             && input_args
                 .iter()
                 .any(|arg| matches!(arg, Expr::Call(_, _, _, None, _)))
