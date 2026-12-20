@@ -410,6 +410,37 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(())
     }
 
+    /// Adds the variables and argument constraints of the generic method that a reference refers to,
+    /// and returns its result.
+    fn reference_invocation(
+        &mut self, method: &calls::Candidate<'_>, receiver: &Type, actual: &[Type],
+    ) -> Option<Option<Type>> {
+        let first = self.vars.len();
+        let mut attempt = self.clone();
+        let Some(MethodType { mut params, result, .. }) =
+            attempt.method_type(method.owner, Some(receiver), method)
+        else {
+            return Some(None);
+        };
+        let mut fixed = attempt.clone();
+        if params.len() == actual.len()
+            && std::iter::zip(actual, &params).all(|(a, p)| fixed.argument_compatible(a, p).is_ok())
+        {
+            attempt = fixed;
+        } else if method.flags & VARARGS != 0 {
+            calls::expand_varargs(&mut params, actual.len())?;
+            for (a, p) in actual.iter().zip(&params) {
+                attempt.argument_compatible(a, p).ok()?;
+            }
+        } else if params.len() == actual.len() {
+            return None;
+        }
+        let roots = attempt.invocation_roots(&result, first, attempt.deferred.len(), usize::MAX);
+        attempt.minimize(first, roots, true);
+        *self = attempt;
+        Some(Some(result))
+    }
+
     fn functional_value(
         &mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type, returned: bool,
     ) -> Option<()> {
@@ -701,35 +732,12 @@ impl<'e> Solver<'_, '_, 'e> {
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
                     );
                 } else if call.generic() && explicit.is_none() {
-                    let mut attempt = self.clone();
                     let unbound = qualified && call.flags & STATIC == 0 && name != "<init>";
                     let (receiver, params) = ctx.reference_inference_types(&owner, &params, unbound, base);
-                    if let Some(method) = attempt.method_type(call.owner, Some(&receiver), &call) {
-                        *self = attempt;
-                        if name != "<init>" {
-                            output = method.result;
-                        }
-                        let fixed = (method.params.len() == params.len())
-                            .then(|| {
-                                let mut fixed = self.clone();
-                                params
-                                    .iter()
-                                    .zip(&method.params)
-                                    .all(|(a, p)| fixed.argument_compatible(a, p).is_ok())
-                                    .then_some(fixed)
-                            })
-                            .flatten();
-                        if let Some(fixed) = fixed {
-                            *self = fixed;
-                        } else if call.flags & VARARGS != 0 {
-                            let mut expanded = method.params.clone();
-                            calls::expand_varargs(&mut expanded, params.len())?;
-                            for (a, p) in params.iter().zip(&expanded) {
-                                self.argument_compatible(a, p).ok()?;
-                            }
-                        } else if method.params.len() == params.len() {
-                            return None;
-                        }
+                    if let Some(result) = self.reference_invocation(&call, &receiver, &params)?
+                        && name != "<init>"
+                    {
+                        output = result;
                     }
                 }
                 vec![output]

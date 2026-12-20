@@ -17745,3 +17745,38 @@ class T {{
 }}"#));
     }
 }
+
+#[test]
+fn a_referenced_method_keeps_only_the_variables_of_its_result() {
+    let source = r#"package demo;
+import java.util.function.*;
+interface Self<X> {}
+interface I {}
+class Main {
+    static <X extends Self<X>, Y extends X> X dep() { return null; }
+    static <X extends Self<X>, Y extends X> X from(Object o) { return null; }
+    <X extends Self<X>, Y extends X> X own() { return null; }
+    static <R> R run(Supplier<R> s) { return s.get(); }
+    static <P, R> R apply(P p, Function<P, R> f) { return f.apply(p); }
+    public static void main(String[] args) {
+        I x = run(Main::dep);
+        Self<?> w = run(Main::dep);
+        I y = apply("", Main::from);
+        I z = run(new Main()::own);
+        I u = apply(new Main(), Main::own);
+        I c = run(args.length == 0 ? Main::dep : null);
+        System.out.println(x + " " + w + " " + y + " " + z + " " + u + " " + c);
+    }
+}"#;
+    assert_eq!(compare_program("recursive-reference-result", source), b"null null null null null null\n");
+    for body in ["int[] x = run(T::dep);", "String x = run(T::number);"] {
+        both_reject("recursive-reference-result-invalid", &format!(r#"import java.util.function.*;
+interface Self<X> {{}}
+class T {{
+    static <X extends Self<X>, Y extends X> X dep() {{ return null; }}
+    static <X extends Number, Y extends X> X number() {{ return null; }}
+    static <R> R run(Supplier<R> s) {{ return s.get(); }}
+    void m() {{ {body} }}
+}}"#));
+    }
+}
