@@ -17714,3 +17714,34 @@ class T {{
         }
     }
 }
+
+#[test]
+fn an_array_constructor_reference_gives_its_input_type() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static <X, Y> Function<X, Y> wrap(Function<? super X, ? extends Y> f) { return f::apply; }
+    public static void main(String[] args) {
+        var a = Stream.of(2).collect(Collectors.mapping(String[]::new, Collectors.toList()));
+        Object b = Stream.of(1).collect(Collectors.groupingBy(int[]::new, Collectors.toList())).size();
+        var c = wrap(int[][]::new).apply(3);
+        List<int[]> d = Stream.of(4).collect(Collectors.mapping(args.length == 0 ? int[]::new : null, Collectors.toList()));
+        System.out.println(a.get(0).length + " " + b + " " + c.length + " " + d.get(0).length);
+    }
+}"#;
+    assert_eq!(compare_program("array-constructor-input", source), b"2 1 3 4\n");
+    for body in [
+        "Stream.of(1L).collect(Collectors.mapping(int[]::new, Collectors.toList()));",
+        "wrap('c', int[]::new);",
+        "wrap(\"\", int[]::new);",
+    ] {
+        both_reject("array-constructor-input-invalid", &format!(r#"import java.util.function.*;
+import java.util.stream.*;
+class T {{
+    static <X, Y> Y wrap(X x, Function<X, Y> f) {{ return null; }}
+    void m() {{ {body} }}
+}}"#));
+    }
+}

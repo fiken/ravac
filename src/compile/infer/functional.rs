@@ -434,14 +434,23 @@ impl<'e> Solver<'_, '_, 'e> {
         let mut declared_inputs = None;
         // A target can remain open just because of its throws clause. In that
         // case applicability still has to check the fixed descriptor inputs.
-        if let Expr::MethodReference(base, name, _, _) = arg
+        let reference = match arg {
+            Expr::MethodReference(base, name, _, _) => Some((base, name)),
+            _ => None,
+        };
+        if (reference.is_some() || matches!(arg, Expr::ArrayConstructor(..)))
             && (!inputs.is_empty()
                 || self.applicability_only && !params.is_empty() && proper(&result) && !proper(f))
-            && let Some(declared) = ctx.reference_inputs(base, name, params.len())
+            && let Some(declared) = match reference {
+                Some((base, name)) => ctx.reference_inputs(base, name, params.len()),
+                // The notional constructor of an array type takes the length (JLS 15.13.1).
+                None => Some(vec![Type::Int]),
+            }
             && declared.len() == params.len()
         {
             let known = |d: &Type| proper(d) && !d.signature().contains("T#");
-            exact = declared.iter().all(known) && ctx.exact_reference(base, name);
+            exact = declared.iter().all(known)
+                && reference.is_none_or(|(base, name)| ctx.exact_reference(base, name));
             // JLS 18.2.1: an inexact reference gives no constraints on the parameters.
             for (p, d) in params.iter().zip(&declared).filter(|_| exact && !returned) {
                 if known(d) {
