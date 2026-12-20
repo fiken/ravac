@@ -17679,3 +17679,38 @@ class T {
     );
     assert!(!errors.is_empty());
 }
+
+#[test]
+fn a_nested_captured_result_falls_back_to_its_bound() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> sup(A a) { return new ArrayList<>(List.of(a)); }
+    static <A> Map<? super A, ? super A> map(A a) { return new HashMap<>(Map.of(a, a)); }
+    static <P, R> R run(Function<P, R> f) { return f.apply(null); }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        List<Object> a = run(q -> sup(new Object()));
+        Map<Object, Object> b = run(q -> map(new Object()));
+        Optional<List<Object>> c = Optional.of(new Object()).map(q -> sup(q));
+        List<Object> d = id(id(sup(new Object())));
+        System.out.println(a.size() + " " + b.size() + " " + c.get().size() + " " + d.size());
+    }
+}"#;
+    assert_eq!(compare_program("captured-lambda-result", source), b"1 1 1 1\n");
+    for target in ["List<String>", "List<Integer>"] {
+        let workspace = Workspace::new("captured-lambda-result-invalid");
+        std::fs::write(workspace.0.join("T.java"), format!(r#"import java.util.*;
+import java.util.function.*;
+class T {{
+    static <A> List<? super A> sup(A a) {{ return null; }}
+    static <R> R run(Supplier<R> f) {{ return null; }}
+    void m() {{ {target} a = run(() -> sup("")); }}
+}}"#)).unwrap();
+        for mut compiler in [common::jdk("javac"), ravac()] {
+            let output = compiler.current_dir(&workspace.0).arg("T.java").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{target}");
+        }
+    }
+}

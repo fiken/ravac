@@ -389,7 +389,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     || (equal || depends(&v.lower))
                         && (rejects(&v.upper, false) || rejects(&v.eq, false))
             });
-            return Some(if projected { substitute(&c.upper, values) } else { captured });
+            return Some(if projected || self.nested_conflict(a, &captured, values) {
+                substitute(&c.upper, values)
+            } else {
+                captured
+            });
         }
         let lower: Vec<_> = var.lower.iter().filter(|t| proper(t)).cloned().collect();
         if !lower.is_empty() {
@@ -433,6 +437,35 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Some(Type::Variable(var.name.clone().into(), upper));
         }
         types::glb(self.classes, upper).non_error()
+    }
+
+    /// Whether `value` for `a` breaks a bound that mentions `a` in a type argument.
+    fn nested_conflict(&self, a: usize, value: &Type, values: &[Option<Type>]) -> bool {
+        let mut values = values.to_vec();
+        values[a] = Some(value.clone());
+        let mentions = |t: &Type| {
+            let mut found = false;
+            visit(t, &mut |i| found |= i == a);
+            found && ivar(t).is_none()
+        };
+        self.vars.iter().any(|v| {
+            let conflict = |below: &Bounds, above: &Bounds| below.iter().any(|l| above.iter().any(|u| {
+                if !mentions(l) && !mentions(u) {
+                    return false;
+                }
+                let (l, u) = (substitute(l, &values), substitute(u, &values));
+                if proper(&l) && proper(&u) {
+                    return !self.assignable(&l, &u);
+                }
+                // Another argument still mentions a variable.
+                u.class_name().and_then(|n| self.supertype(&l, &n)).is_some_and(|l| {
+                    l.direct_arguments().iter().zip(u.direct_arguments()).any(|(l, u)| {
+                        l != u && (l == value || u == value) && !wildcard(l) && !wildcard(u) && proper(l) && proper(u)
+                    })
+                })
+            }));
+            conflict(&v.lower, &v.upper) || conflict(&v.lower, &v.eq) || conflict(&v.eq, &v.upper)
+        })
     }
 
     /// The `lub` of types with inner classes. It takes the enclosing type of the newest bound, and
