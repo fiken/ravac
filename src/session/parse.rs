@@ -349,6 +349,7 @@ impl<'s> Parsed<'s> {
                 deferred_bodies[i] = std::mem::take(&mut source_checks[i].deferred_bodies);
             }
             let checks = &mut source_checks[i];
+            duplicate_names |= checks.duplicate_members;
             let vars = &mut checks.unnamed_variables;
             if binary.source_level >= 22 {
                 vars.clear();

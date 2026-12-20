@@ -64,12 +64,7 @@ impl<'a> Member<'a> {
 
     fn name(&self, classes: &Classes<'_>) -> String {
         if self.method.name == "<init>" {
-            classes
-                .qualified_name(&self.owner.name)
-                .rsplit('.')
-                .next()
-                .unwrap()
-                .into()
+            crate::diagnostics::names::raw_symbol(classes, &self.owner.name)
         } else {
             self.method.name.clone()
         }
@@ -483,8 +478,7 @@ fn duplicate(
     let (Some(a), Some(b)) = (a, b) else {
         return Err(format!("duplicate method '{}'", m.method.name));
     };
-    let class = m.owner;
-    let name = classes.qualified_name(&class.name);
+    let (owner_kind, name) = crate::diagnostics::variable_owner(classes, m.owner, true);
     let varargs = (m.method.flags ^ prior.method.flags) & VARARGS != 0;
     // javac's non-strict `hasSameArgs` matches a later generic method with a plain one.
     let same = a.same(b)
@@ -505,15 +499,6 @@ fn duplicate(
             "constructor"
         } else {
             "method"
-        };
-        let owner_kind = if class.components.is_some() {
-            "record"
-        } else if class.is_enum_declaration() {
-            "enum"
-        } else if class.flags & INTERFACE != 0 && class.definition.is_none() {
-            "interface"
-        } else {
-            "class"
         };
         format!(
             "compiler.err.already.defined: kindname.{kind}, {}, kindname.{owner_kind}, {name}",

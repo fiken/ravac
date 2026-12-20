@@ -529,7 +529,7 @@ impl Class {
             "annotation"
         } else if self.flags & INTERFACE != 0 {
             "interface"
-        } else if self.is_enum_declaration() {
+        } else if self.is_enum_declaration() || self.anonymous.is_some() && self.flags & ENUM != 0 {
             "enum"
         } else {
             "class"

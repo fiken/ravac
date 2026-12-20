@@ -218,6 +218,8 @@ impl<'a> Parser<'a> {
                 Some((class.name.clone(), class.flags & INTERFACE != 0)),
                 |_| {},
             );
+            self.checks.duplicate_members |=
+                (1..members.len()).any(|i| members[..i].iter().any(|m| m.name == members[i].name));
             (self.index_local)(&class, None, &members)?;
         }
         let enclosing_boundary = self.static_boundary;

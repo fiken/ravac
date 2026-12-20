@@ -118,7 +118,8 @@ impl<'u> Entered<'u> {
             );
             if let class_names::Collision::Defined(name) = &duplicate.issue
                 && let previous = classes.get(name)?
-                && previous.local.is_some()
+                && (previous.local.is_some()
+                    || classes.local_hosts.contains_key(previous.name.as_str()))
             {
                 member_errors
                     .entry(classes.nest_host(previous)?.name.clone())

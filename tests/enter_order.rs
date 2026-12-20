@@ -876,3 +876,18 @@ class T {
     };
     assert_eq!(check(ravac()), check(common::jdk("javac")));
 }
+
+#[test]
+fn repeated_member_types_of_local_classes_are_reported_by_name() {
+    let errors = common::compare_diagnostics(
+        "repeated-local-member-types",
+        &[("T.java", r#"class T {
+    void m() { class G { class B {} interface B {} enum C {} record C() {} } }
+    Object o = new Object() { class B {} class B {} };
+    Runnable r = () -> { class G { static class B { int x; } static class B { void f() {} } B b; } };
+    void n() { class G { class B {} class C { class D {} } class E { class D {} } } }
+}"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.already.defined").count(), 4, "{errors}");
+}

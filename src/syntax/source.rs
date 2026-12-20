@@ -48,6 +48,8 @@ impl HeaderReads {
 pub struct SourceChecks {
     /// Member types replaced by javac's error type.
     pub erroneous_declarations: bool,
+    /// Whether a class in a body declares two member types with the same name.
+    pub duplicate_members: bool,
     /// Classes in entering order with the start of their body.
     pub class_bodies: Vec<(usize, String, usize)>,
     /// Enclosing declaration for each nested class, by entering index.

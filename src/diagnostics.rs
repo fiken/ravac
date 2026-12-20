@@ -1871,6 +1871,8 @@ pub(crate) fn variable_owner(
     };
     let name = if class.anonymous.is_some() {
         anonymous_class_name(&class.name, raw)
+    } else if raw {
+        names::raw_symbol(classes, &class.name)
     } else {
         classes.display_name(&class.name, raw)
     };

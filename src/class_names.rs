@@ -163,7 +163,12 @@ pub(crate) fn defined(
     raw: bool,
 ) -> crate::syntax::Result<String> {
     let name = if raw {
-        crate::diagnostics::TypePrinter::new(classes).class_name(&class.name)
+        let symbol = crate::diagnostics::names::raw_symbol(classes, &class.name);
+        if symbol == *classes.display_name(&class.name, true) {
+            crate::diagnostics::TypePrinter::new(classes).class_name(&class.name)
+        } else {
+            symbol
+        }
     } else {
         simple(class).unwrap_or_default().into()
     };
