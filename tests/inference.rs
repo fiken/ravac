@@ -17645,3 +17645,37 @@ fn both_reject(name: &str, source: &str) {
         assert_eq!(compiler.arg(&file).output().unwrap().status.code(), Some(1));
     }
 }
+
+#[test]
+fn a_lambda_result_is_inferred_with_a_variable_below_a_recursive_one() {
+    let source = r#"package demo;
+import java.util.function.*;
+interface Self<X> {}
+interface I {}
+class Main {
+    static <X extends Self<X>, Y extends X> X dep() { return null; }
+    static <R> R run(Supplier<R> s) { return s.get(); }
+    static <P, R> R apply(Function<P, R> s) { return s.apply(null); }
+    public static void main(String[] args) {
+        I x = run(() -> dep());
+        Self<?> w = run(() -> { return dep(); });
+        Object o = run(() -> dep());
+        I y = apply(q -> dep());
+        System.out.println(x + " " + w + " " + o + " " + y);
+    }
+}"#;
+    assert_eq!(compare_program("recursive-lambda-result", source), b"null null null null\n");
+    let errors = compare_diagnostics(
+        "recursive-lambda-result-invalid",
+        &[("T.java", r#"import java.util.function.*;
+interface Self<X> {}
+interface I {}
+class T {
+    static <X extends Self<X>, Y extends X> X dep() { return null; }
+    static <R> R run(Supplier<R> s) { return s.get(); }
+    void m() { I x = run(() -> run(() -> dep())); }
+}"#)],
+        &[],
+    );
+    assert!(!errors.is_empty());
+}

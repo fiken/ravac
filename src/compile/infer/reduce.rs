@@ -851,7 +851,9 @@ impl<'e> Solver<'_, '_, 'e> {
                 false
             };
             attempt.check_array_rank = array_result || array_input;
+            attempt.lambda_result = site == LiftSite::Result;
             if let Some(result) = attempt.lift_call_inner(ctx, arg, true) {
+                attempt.lambda_result = false;
                 // An unchecked invocation contributes its erased result (JLS 15.12.2.6).
                 // A nested argument alone can set the flag, so verify erasure
                 // before dropping the constraints of the lifted call.
@@ -1758,6 +1760,7 @@ impl<'e> Solver<'_, '_, 'e> {
         call: &'e Expr,
         accepts: impl FnOnce(&Type) -> bool,
     ) -> Option<(Type, usize, Box<[Type]>)> {
+        let lambda_result = std::mem::take(&mut self.lambda_result);
         let Expr::Call(receiver, name, args, None, site) = call else {
             return None;
         };
@@ -1885,7 +1888,7 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             roots.extend(self.vars[r].lower.iter().filter_map(ivar));
         }
-        self.minimize(first, roots);
+        self.minimize(first, roots, lambda_result);
         Some((result, std::ptr::from_ref(method.method) as usize, thrown))
     }
 
@@ -1946,7 +1949,10 @@ impl<'e> Solver<'_, '_, 'e> {
     /// invocation adds, the enclosing invocation sees only those its roots reach, and a
     /// variable whose bounds equal another's but for each other stands for it. Bounds on
     /// the others are dropped, so nested chains do not grow the enclosing bound set.
-    pub(super) fn minimize(&mut self, first: usize, mut pending: Vec<usize>) {
+    ///
+    /// Outside a lambda result, the later checks still need the variables that a recursive one
+    /// stands for.
+    pub(super) fn minimize(&mut self, first: usize, mut pending: Vec<usize>, lambda_result: bool) {
         let all = first..self.vars.len();
         if all.len() < 2 || self.vars.iter_from(first).any(|v| v.capture.is_some()) {
             return;
@@ -1956,6 +1962,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // this search, so another path never needs to enqueue them again.
         pending.retain(|&a| all.contains(&a) && !std::mem::replace(&mut reached[a], true));
         let roots = if self.merges.is_some() { pending.clone() } else { vec![] };
+        let mut recursive = vec![];
         let mut next = 0;
         while let Some(&a) = pending.get(next) {
             if pending.len() == all.len() {
@@ -1963,20 +1970,20 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             next += 1;
             let var = &self.vars[a];
-            // A declared recursive bound on a and the same bound propagated
-            // to b refer to a, not to each variable in turn.
-            let recursive = var.upper.iter().any(|t| {
-                let mut recursive = false;
-                visit(t, &mut |i| recursive |= i == a);
-                recursive
+            let own_bound = var.upper.iter().any(|t| {
+                let mut own_bound = false;
+                visit(t, &mut |i| own_bound |= i == a);
+                own_bound
             });
             for kind in [Bound::Eq, Bound::Upper, Bound::Lower] {
                 for bound in var.bounds(kind) {
                     match ivar(bound) {
                         Some(b) if all.contains(&b) => {
-                            if !reached[b] && (recursive || !self.equivalent(a, b, kind)) {
+                            if !reached[b] && (own_bound && !lambda_result || !self.equivalent(a, b, kind)) {
                                 reached[b] = true;
                                 pending.push(b);
+                            } else if !reached[b] && own_bound {
+                                recursive.push(b);
                             }
                         }
                         _ => visit(bound, &mut |i| {
@@ -2012,6 +2019,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 .count();
             var.upper.retain(|t| !redundant(t));
             var.declared_upper_count = declared;
+        }
+        if self.merges.is_none() {
+            for a in recursive.into_iter().filter(|&b| !reached[b]) {
+                self.vars[a].upper = Vec::new().into();
+                self.vars[a].declared_upper_count = 0;
+            }
         }
     }
 

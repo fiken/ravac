@@ -6458,7 +6458,7 @@ fn fresh_argument_target(
                 && prefix.iter().all(|t| !t.contains_variable(&|_| true)))
         && solver.vars.len() > original_vars
         && solver.vars.iter_from(original_vars).enumerate()
-            .all(|(n, var)| var.recursive_upper(original_vars + n));
+            .all(|(n, var)| var.upper.is_empty() || var.recursive_upper(original_vars + n));
     // A failed instantiation may already have introduced a fresh result
     // constrained by the array target. Keep it when a nested invocation
     // in the lambda body introduces more variables.

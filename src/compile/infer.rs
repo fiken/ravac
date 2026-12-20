@@ -189,6 +189,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     uninferred_nodes: bool,
     /// A diamond is solved again with fresh variables, which its own arguments have to allow.
     diamond_retry: bool,
+    /// The call to lift is the result of a lambda.
+    lambda_result: bool,
     /// The target bounds the result before a callback that waits for its inputs does.
     target_first: bool,
     /// Check a node instantiated with fresh variables against all its bounds, and fail with it.
@@ -295,6 +297,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             diamond_argument: false,
             lenient: Default::default(),
             uncompared: Default::default(),
+            lambda_result: false,
             overload_phase: false,
             late_erasure: 0,
             branch_failures: false,

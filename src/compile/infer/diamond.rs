@@ -1264,7 +1264,7 @@ impl<'e> Solver<'_, '_, 'e> {
         self.lift_arguments(ctx, args, &params)?;
         self.reduce_ready(ctx, deferred);
         let roots = self.invocation_roots(&class_type, first, deferred, captured);
-        self.minimize(first, roots);
+        self.minimize(first, roots, false);
         Some(qualify_diamond(enclosing, class_type))
     }
 }

@@ -221,6 +221,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.overload_phase,
                     self.check_array_rank,
                     self.merges.is_some(),
+                    self.lambda_result,
                 ],
                 self.fresh_prefix.as_deref(),
             ),
