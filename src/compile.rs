@@ -1761,7 +1761,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     call.check_varargs_access(self, access_site, None, &saved.types)?;
                     call.warn_identity(&self, explicit, positions.unwrap_or_default());
                     call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
-                    if call.method.infers() {
+                    if call.method.infers(self) {
                         self.check_inferred_creations(input_args)?;
                     }
                     if self.pool.emitting
@@ -6571,7 +6571,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (Some(true), false) => stacked_receiver.into_iter().map(Held::Value).collect(),
             _ => vec![Held::Value(Type::Object(owner.name.clone().into()))],
         };
-        if call.method.infers() {
+        if call.method.infers(self) {
             self.check_inferred_creations(input_args)?;
         }
         let mut call = call;
@@ -6971,7 +6971,7 @@ impl<'a, 'p> Context<'a, 'p> {
             &allocation_args.positions,
         );
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
-        if allocation_args.diamond.is_some() || call.method.infers() {
+        if allocation_args.diamond.is_some() || call.method.infers(self) {
             self.check_inferred_creations(&allocation_args.values)?;
         }
         call.packed = saved.packed;

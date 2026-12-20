@@ -189,7 +189,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if matches!(t, Type::Null) {
             return Err(());
         }
-        if self.trace.is_some()
+        if (self.trace.is_some() || self.recorded.is_some())
             && ivar(s).is_some()
             && let Some(b) = ivar(t)
         {
@@ -645,6 +645,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                 ivar(arg).is_some_and(|i| self.vars[i].diamond_parameter))
                                 && self.vars[a].eq.iter().any(|ty| wildcarded(ty) && proper(ty)))
                 });
+                if self.recorded.is_some() {
+                    // The variables of its node in the inference graph are instantiated with it.
+                    self.solve_any(&[a]).ok_or(ReturnError::Incompatible)?;
+                    let value = self.vars[a].eq.iter().find(|t| proper(t)).cloned().ok_or(ReturnError::Incompatible)?;
+                    let value = match site {
+                        Some((expr, _)) if wildcarded(&value) => types::capture_conversion(self.classes, value, expr),
+                        _ => value,
+                    };
+                    return self.compatible(&value, t).map_err(|_| ReturnError::Incompatible);
+                }
                 let Some(values) = self.clone().solve() else {
                     // The variables of sibling arguments need not have a solution yet.
                     let mut attempt = self.clone();
@@ -1629,7 +1639,8 @@ impl<'e> Solver<'_, '_, 'e> {
             return None;
         };
         if let [last] = tail
-            && (!poly(last) || recorded.is_some() && !matches!(last, Expr::Lambda(_) | Expr::MethodReference(..)))
+            && !poly(last)
+            && recorded.is_none()
         {
             let mut fixed = self.clone();
             if lift(&mut fixed, prefix.len(), last, array, false).is_some() {
@@ -1843,7 +1854,14 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(site) = site {
             self.record_call(site.arguments, method, first..end);
         }
-        let recorded = self.last_recorded(&(first..end));
+        let mut expanded = method.flags & VARARGS != 0;
+        if self.last_recorded(&(first..end)).is_some() && (expanded || !self.overload_phase) {
+            // The phase that the method is applicable in, apart from the enclosing inference.
+            match applicable_arity(ctx, method, receiver_type.as_ref(), args) {
+                Some(arity) => expanded = arity,
+                None => self.recorded = None,
+            }
+        }
         if !accepts(&result) {
             return None;
         }
@@ -1857,15 +1875,10 @@ impl<'e> Solver<'_, '_, 'e> {
             args,
             &params,
             first..end,
-            method.flags & VARARGS != 0,
+            expanded,
             |_, _, _| {},
         )?;
         self.reduce_ready(ctx, deferred);
-        if let Some(index) = recorded
-            && self.check_applicable(ctx, index, method, receiver_type.as_ref(), args).is_none()
-        {
-            self.recorded = None;
-        }
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
@@ -1999,6 +2012,18 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                 }
             }
+        }
+        if self.recorded.is_some() {
+            // Each of two kept variables that stand for one another instantiates both.
+            let mut equal = vec![];
+            for &a in &pending {
+                for kind in [Bound::Eq, Bound::Upper] {
+                    equal.extend(self.vars[a].bounds(kind).iter().filter_map(ivar)
+                        .filter(|&b| all.contains(&b) && reached[b] && self.equivalent(a, b, kind))
+                        .map(|b| (a, b)));
+                }
+            }
+            self.recorded.as_mut().unwrap().equal.extend(equal);
         }
         if self.merges.is_some() {
             let mut kept = vec![];

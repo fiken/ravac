@@ -6,7 +6,7 @@ pub(super) fn explicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.explicit_types.is_empty())
 }
 
-pub(super) fn implicit_lambda(arg: &Expr) -> bool {
+pub(in crate::compile) fn implicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
 }
 

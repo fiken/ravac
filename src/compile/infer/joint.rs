@@ -15,6 +15,8 @@ pub(super) struct Recorded {
     results: Vec<(Type, Type)>,
     /// The variables solved for the inputs of a callback.
     pub(super) settled: Vec<usize>,
+    /// Pairs of variables that javac gives the same instantiation.
+    pub(super) equal: Vec<(usize, usize)>,
 }
 
 /// The method that a lifted call invokes and its inference variables.
@@ -168,11 +170,12 @@ fn joint_solver<'c, 'l, 'e>(classes: &'c Classes<'l>) -> Solver<'c, 'l, 'e> {
 
 /// Whether `method` is only applicable by variable arity, apart from any enclosing inference. The
 /// bounds that the arguments pertinent to applicability give must have a solution on their own.
-fn applicable_arity(
+pub(super) fn applicable_arity(
     ctx: &Context<'_, '_>, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
 ) -> Option<bool> {
     let mut solver = joint_solver(ctx.classes);
     solver.overload_phase = true;
+    solver.recorded = Some(Box::default());
     let (params, _) = solver.joint_method(receiver, method)?;
     [false, true].into_iter().find(|&expanded| {
         (!expanded || method.flags & VARARGS != 0)
@@ -210,7 +213,7 @@ impl Solver<'_, '_, '_> {
 
     /// Whether the bounds that the inference itself left out hold for its solution.
     fn recorded_bounds_fit(&self, recorded: &Recorded, values: &[Type]) -> bool {
-        recorded.dropped.iter().all(|(a, kind, bound)| {
+        recorded.equal.iter().all(|&(a, b)| values[a] == values[b]) && recorded.dropped.iter().all(|(a, kind, bound)| {
             let capture = &values[*a];
             let bound = Self::apply(bound, values);
             match kind {
@@ -256,14 +259,6 @@ impl Solver<'_, '_, '_> {
         if let Some(recorded) = &mut self.recorded {
             recorded.calls.push(RecordedCall { site, method, variables, expanded: false });
         }
-    }
-
-    /// Whether the method recorded at `index` is applicable apart from the enclosing inference, in
-    /// the phase that its arguments were reduced in.
-    pub(super) fn check_applicable(
-        &self, ctx: &Context<'_, '_>, index: usize, method: &calls::Candidate<'_>, receiver: Option<&Type>, args: &[Expr],
-    ) -> Option<()> {
-        (applicable_arity(ctx, method, receiver, args)? == self.recorded.as_ref()?.calls[index].expanded).then_some(())
     }
 
     /// The index of the call recorded last, if it has these `variables`.

@@ -57,12 +57,12 @@ struct State {
 }
 
 impl Context<'_, '_> {
-    /// Whether a result of `arg` is a call that the enclosing invocation infers with its own types, or a
-    /// reference whose result is captured in that inference.
+    /// Whether a result of `arg` is a call with callbacks that the enclosing invocation infers with its own
+    /// types, an implicit lambda, or a reference whose result is captured in that inference.
     fn nested_call(&self, arg: &Expr) -> bool {
         !specificity::all_results(arg, &mut |part| match part {
             Expr::Call(_, _, args, None, _) => !args.iter().any(|arg| self.nested_call(arg)),
-            Expr::Lambda(lambda) => !specificity::lambda_results(lambda)
+            Expr::Lambda(lambda) => !infer::implicit_lambda(part) && !specificity::lambda_results(lambda)
                 .iter()
                 .any(|result| infer::has_implicit_call_result(result) || self.nested_reference(result)),
             Expr::MethodReference(base, name, ..) => !self.captured_reference(base, name),
@@ -214,8 +214,10 @@ impl Context<'_, '_> {
             _ => {}
         }
         self.joint = Joint::Nested(offset);
+        // Apart from the joint inference, a type variable can stand for one still being inferred.
+        let variable = matches!(context, CallContext::Target(Type::Variable(..)));
         if matches!(context, CallContext::Evidence | CallContext::ReferenceResult(_))
-            || !args.iter().any(|arg| self.nested_call(arg))
+            || !variable && !args.iter().any(|arg| self.nested_call(arg))
         {
             return self.resolved_call(receiver, name, args, None, site, context);
         }

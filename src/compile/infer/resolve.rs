@@ -436,6 +436,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             );
             return Some(Type::Variable(var.name.clone().into(), upper));
         }
+        self.upper_glb(upper)
+    }
+
+    /// The `glb` of upper bounds from the oldest on. javac starts with the newest, whose supertypes
+    /// hide another parameterization of the same class.
+    fn upper_glb(&self, mut upper: Vec<Type>) -> Option<Type> {
+        if self.recorded.is_some() {
+            upper.reverse();
+        }
         types::glb(self.classes, upper).non_error()
     }
 
@@ -1516,7 +1525,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let chosen: Vec<_> = node.iter().map(|&a| {
             let upper: Vec<_> = self.vars[a].upper.iter().map(|t| substitute(t, values)).collect();
-            upper.iter().all(proper).then(|| types::glb(self.classes, upper).non_error()).flatten().map(|t| (a, t))
+            upper.iter().all(proper).then(|| self.upper_glb(upper)).flatten().map(|t| (a, t))
         }).collect::<Option<_>>()?;
         self.instantiate_all(chosen, values, remaining)
     }
@@ -1533,7 +1542,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if self.vars[a].capture.is_some() {
                 self.vars[a].eq.push(value);
             } else {
-                self.add_eq(a, value).ok()?;
+                self.add_eq(a, value.clone()).ok()?;
+                // javac's `asSuper` takes the first bound of an intersection that has the class.
+                if matches!(value, Type::Intersection(_)) && self.vars[a].upper.iter().filter(|u| proper(u)).any(|u| {
+                    u.class_name().and_then(|name| self.supertype(&value, &name))
+                        .is_some_and(|s| matches!(s, Type::Parameterized(..)) && !self.assignable(&s, u))
+                }) {
+                    return None;
+                }
             }
         }
         let remaining: Vec<_> = remaining.iter().copied().filter(|&a| values[a].is_none()).collect();
@@ -2817,9 +2833,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let value = if upper.is_empty() {
                 object()
             } else {
-                types::glb(self.classes, upper)
-                    .non_error()
-                    .ok_or(Uninferred::Other)?
+                self.upper_glb(upper).ok_or(Uninferred::Other)?
             };
             values[a] = Some(value.clone());
             self.vars[a].eq.push(value);
@@ -3274,6 +3288,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         classes.push(t);
                     }
                 }
+                if node && self.recorded.is_some() {
+                    // javac compares a pending variable by the newest of its bounds. The closure of
+                    // another type has that variable's other bounds too, variables among them.
+                    let parents = || bounds.iter().filter_map(ivar)
+                        .filter(|&p| p != a && set.contains(&p) && !complete.contains(&p));
+                    let newest = |p: usize| self.vars[p].upper.iter().next_back();
+                    let inherited = |t: &Type| parents().filter_map(newest)
+                        .any(|u| proper(u) && self.assignable(u, t));
+                    classes.retain(|t| pending(t) || !inherited(t));
+                    if parents().any(|p| self.vars[p].upper.iter().filter_map(ivar)
+                            .any(|b| self.declared_parent(p) == Some(b) || newest(p).and_then(ivar) != Some(b)))
+                        && upper.iter().any(|t| !is_object(t) && !matches!(t, Type::Variable(..)) && !inherited(t))
+                    {
+                        return Err(Some(a));
+                    }
+                }
                 if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
                     let inherited = classes.len() == 2 && self.vars[a].upper.iter().filter_map(ivar).any(|p| {
                         p != a && (!self.diamond_argument || self.declared_parent(a) == Some(p))
@@ -3300,7 +3330,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let upper = if upper.is_empty() {
                     object()
                 } else {
-                    types::glb(self.classes, upper).non_error().ok_or(Some(a))?
+                    self.upper_glb(upper).ok_or(Some(a))?
                 };
                 let upper = if interfaces.is_empty() || !matches!(upper, Type::Variable(..)) {
                     upper

@@ -1074,8 +1074,9 @@ impl<'a> Candidate<'a> {
         found.get()
     }
 
-    pub(super) fn infers(&self) -> bool {
-        self.generic() && !self.fixed_parameters && !self.raw_receiver
+    /// Whether the type arguments are inferred, also together with those of an outer call.
+    pub(super) fn infers(&self, ctx: &Context<'_, '_>) -> bool {
+        self.generic() && (!self.fixed_parameters || ctx.solved()) && !self.raw_receiver
     }
 
     /// The declared type of argument `index` of a generic method.

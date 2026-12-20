@@ -17822,3 +17822,51 @@ class T {{
 }}"#));
     }
 }
+
+#[test]
+fn an_implicit_lambda_is_inferred_in_the_graph_of_its_call() {
+    let source = r#"package demo;
+import java.io.Serializable;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class Main {
+    static class Box<T> { Box(T t) {} }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T id(T t) { return t; }
+    static <T> List<T> va(T... ts) { return new ArrayList<>(Arrays.asList(ts)); }
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return null; }
+    static <A, B extends List<A> & Serializable> B inter(Function<String, List<A>> f) { return null; }
+    static <Q extends Integer> void variable() {
+        Q x = pick(1, k -> null);
+        System.out.println(x);
+    }
+    static void intersection() {
+        List<Box<Object>> x = run(() -> va(id(inter(k -> null))));
+        System.out.println(x);
+    }
+    static void returned(boolean b, List<? extends Number> ln, Box<String> bs) {
+        Object x = Stream.of(run(() -> {
+            if (b) return run(() -> { if (b) return ln.stream().toList(); return ln; });
+            return pick(1, k -> List.of(bs));
+        }), 1).toList();
+        System.out.println(x);
+    }
+    public static void main(String[] args) {
+        Main.<Integer>variable();
+        intersection();
+        returned(true, List.of(1), null);
+    }
+}"#;
+    assert_eq!(compare_program("implicit-lambda-graph", source), b"null\n[null]\n[[1], 1]\n");
+}
+
+#[test]
+fn an_implicit_lambda_in_the_graph_of_its_call_must_fit() {
+    both_reject("implicit-lambda-graph-bad-1", r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A, B extends A> B pick(A a, Function<String, List<B>> f) { return null; }
+    static <Q extends Integer> void m() { Q x = pick(1, k -> List.of("")); }
+}"#);
+}
