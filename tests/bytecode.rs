@@ -2661,3 +2661,16 @@ class Main {
     assert_eq!(compare_program("branch-argument-cast", source), b"l [l] [l] c\n");
     compare_methods("branch-argument-cast-code", source, &["m"]);
 }
+
+#[test]
+fn a_parenthesized_enum_switch_gives_its_consumer_type() {
+    let source = r#"package demo;
+class Main {
+    enum K { A, B }
+    static long cast(K k, Integer j) { return (long) (switch (k) { case A -> j; case B -> { int w = j; yield w; } }); }
+    static long sum(K k, long j) { return j + (switch (k) { case A -> 1; case B -> 2; }); }
+    static long plain(int k) { return (long) (switch (k) { case 1 -> 1; default -> 2; }); }
+    public static void main(String[] args) { System.out.println(cast(K.B, 3) + sum(K.A, 1) + plain(1)); }
+}"#;
+    compare_methods("grouped-enum-switch", source, &["cast", "sum", "plain"]);
+}

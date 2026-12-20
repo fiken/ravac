@@ -10782,8 +10782,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// The primitive type of a switch without `try` whose values javac's Gen generates for `pt`,
-    /// if that changes them.
-    fn coerced_switch_type(&self, switch: &Switch, pt: &Type) -> Result<Option<Type>> {
+    /// if that changes them. Parentheses reset `pt`, but Lower drops those around an enum switch.
+    fn coerced_switch_type(&self, switch: &Switch, pt: &Type, grouped: bool) -> Result<Option<Type>> {
         if self.probing_types || switch.has_try() {
             return Ok(None);
         }
@@ -10803,8 +10803,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .expr(&switch.selector)
             .ok();
         let plain = selector.is_some_and(|ty| {
-            !ty.reference()
-                || types::wrapper_primitive(&ty).is_some()
+            !grouped && (!ty.reference() || types::wrapper_primitive(&ty).is_some())
                 || ty.class_name().is_some_and(|name| {
                     self.classes
                         .get(&name)
@@ -10830,8 +10829,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<(Type, Type)> {
         // javac's `completeBinop` generates the operand for the operator's parameter type.
         if let (Some(at), Expr::Switch(switch)) = (coerce_at, rhs)
-            && at == switch.offset
-            && let Some(own) = self.coerced_switch_type(switch, &Type::Void)?
+            && let Some(own) = self.coerced_switch_type(switch, &Type::Void, at != switch.offset)?
         {
             let left = prepare_left(self, &left, &own)?;
             let context = YieldContext::Coerce(left.clone(), own.clone());

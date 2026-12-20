@@ -328,9 +328,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if ty.numeric()
             && let Expr::Switch(switch) = value
-            && !site.grouped
-            && site.operand == switch.offset
-            && let Some(own) = self.coerced_switch_type(switch, ty)?
+            && let Some(own) = self.coerced_switch_type(switch, ty, site.grouped || site.operand != switch.offset)?
         {
             self.switch_value(switch, YieldContext::Coerce(ty.clone(), own))?;
             self.instruction_annotations(annotations)?;
