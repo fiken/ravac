@@ -10497,8 +10497,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     let scope = self.locals.len();
                     let scoped_start = self.scoped_locals.len();
                     let short_value = matches!(expr, Expr::Or(..));
+                    // Lower keeps only `b` after a constant, and only `a` if it decides.
+                    let lowered = self.lowered_condition(a)?;
+                    self.lower_conditional = lowered == Some(!short_value);
                     let first = self.condition_jumps(a, short_value)?;
                     let failed_left = self.failed_value(a);
+                    let pruned = lowered == Some(short_value) && !self.code.alive();
+                    if pruned && !self.probing_types && self.pool.emitting {
+                        self.omit_dead_operand(b);
+                    }
+                    let dropped = pruned.then(|| {
+                        // Its bindings keep the slots TransPatterns declared.
+                        (self.pool.lambda_mark(), self.code.max_stack)
+                    });
                     let mut second = if let Some(left) = &left
                         && self
                             .condition_operand(b)
@@ -10514,6 +10525,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.scoped(scope, |s| s.condition_jumps(b, when_true))?
                     };
+                    if let Some((lambdas, max_stack)) = dropped {
+                        self.code.max_stack = max_stack;
+                        self.drop_pruned_lambdas(lambdas);
+                    }
                     if failed_left || self.failed_value(b) {
                         self.failed_value_site = Some(site.operator);
                     }

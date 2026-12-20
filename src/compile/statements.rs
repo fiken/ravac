@@ -691,6 +691,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
+                    self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;

@@ -557,6 +557,30 @@ impl Context<'_, '_> {
             }
         }
     }
+
+    /// `Lower` drops the operand a constant `&&` or `||` never reaches, in javac 24+ before
+    /// `LambdaToMethod` moves its lambda bodies.
+    pub(super) fn omit_dead_operand(&self, operand: &Expr) {
+        let mut pending = vec![vec![Statement {
+            offset: None,
+            kind: Stmt::Eval(operand.clone()),
+        }]];
+        while let Some(statements) = pending.pop() {
+            self.omit_dead_classes(&statements);
+            if self.classes.compiler_level < 24 {
+                break;
+            }
+            let mut lambdas = vec![];
+            collect_lambdas(&statements, &mut lambdas);
+            pending.extend(lambdas.into_iter().map(|lambda| match lambda.body {
+                LambdaBody::Value(value) => vec![Statement {
+                    offset: None,
+                    kind: Stmt::Eval(value.expr),
+                }],
+                LambdaBody::Block(body) => body,
+            }));
+        }
+    }
 }
 
 /// Anonymous and local classes in `statements`, outside lambda bodies: `LambdaToMethod` moved

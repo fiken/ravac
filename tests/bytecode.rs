@@ -2706,3 +2706,32 @@ class Main {
 }"#;
     common::compare_class_files("pruned-arms", &[("demo/Main.java", source)], &["demo.Main"]);
 }
+
+#[test]
+fn pruned_operands_leave_no_lambdas_or_classes() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static final boolean D = false;
+    static boolean or(List<String> l) { return true || l.stream().anyMatch(x -> x.isEmpty()); }
+    static boolean and(Object o) { return false && new Object() {}.equals(o); }
+    static void guarded(List<String> l, boolean b) { if (b && D && l.removeIf(x -> x.isEmpty())) l.clear(); else l.forEach(System.out::println); }
+    static void loop(List<String> l) { do { l = null; } while (D && l.isEmpty()); }
+    static void known(String s) { if ("a" != null && s == null) System.out.println(); }
+    public static void main(String[] args) {
+        guarded(new ArrayList<>(List.of("a")), true);
+        loop(null);
+        System.out.println(or(null) + " " + and(null));
+    }
+}"#;
+    let workspace = Workspace::new("pruned-operands");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["--release", "21", "-d", out, "Main.java"]));
+        let out = workspace.0.join(out);
+        assert!(!out.join("demo/Main$1.class").exists());
+        (execute(&out).stdout, methods(&out, "demo.Main"))
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}
