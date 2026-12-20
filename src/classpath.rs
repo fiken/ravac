@@ -1951,6 +1951,8 @@ pub struct Classes<'a> {
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
     pub track_keys: bool,
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
+    /// Duplicate declarations that probes found without reporting them.
+    pub hidden_duplicates: std::cell::Cell<usize>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
     pub plain_attr: RefCell<Vec<(usize, Option<usize>, crate::diagnostics::keys::Message)>>,
     /// Anonymous diamonds whose super call `check_anonymous_super_variables` has checked: the class,
@@ -2094,6 +2096,7 @@ impl<'a> Classes<'a> {
             bad_sources,
             // Caches, code generation state and settings.
             anonymous_checks: _,
+            hidden_duplicates: _,
             duplicate_methods: _,
             where_clauses: _,
             disambiguate_tvars: _,
@@ -2218,6 +2221,7 @@ impl<'a> Classes<'a> {
             generate_failed: Default::default(),
             track_keys: false,
             plain_failure: Default::default(),
+            hidden_duplicates: Default::default(),
             preview_errors: Default::default(),
             plain_attr: Default::default(),
             anonymous_checks: Default::default(),

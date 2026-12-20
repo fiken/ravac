@@ -6457,3 +6457,22 @@ class X {{{members}
     );
     assert_eq!(compare_diagnostics("capture-fixed-parameter-valid", &[("X.java", &valid)], &[]), "");
 }
+
+#[test]
+fn a_failed_diamond_keeps_the_duplicates_in_an_implicit_lambda_of_its_argument() {
+    compare_diagnostics(
+        "diamond-lambda-duplicates",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static class Num<N extends Number> { Num(Collection<? extends N> c) { } }
+    static <T extends Number> void num(Collection<? extends T> c) { }
+    void a() { Object v = new Num<>(List.of("a").stream().filter(v -> true).toList()); }
+    void b() { Object v = new Num<>(List.of("a").stream().filter(s -> { int v = 1; return true; }).toList()); }
+    void c(Object o) { Object v = new Num<>(List.of("a").stream().filter(s -> o instanceof String v).toList()); }
+    void d() { Object v = new Num<>(List.of("a").stream().filter(v -> { return x; }).toList()); }
+    void e() { String v = ""; num(List.of("a").stream().filter(v -> true).toList()); }
+    void f() { Object v = new Num<>(List.of(1).stream().filter(v -> true).toList()); }
+}"#)],
+        &[],
+    );
+}

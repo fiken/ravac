@@ -2191,6 +2191,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.classes.plain_attr_error(offset, message, || {
                 crate::diagnostics::duplicate_variable(name, kind, &symbol, initializer, true)
             });
+        } else {
+            self.classes.hidden_duplicates.set(self.classes.hidden_duplicates.get() + 1);
         }
         Ok(())
     }
@@ -2228,6 +2230,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("duplicate local '{name}'"));
         };
         if self.probing_types {
+            self.classes.hidden_duplicates.set(self.classes.hidden_duplicates.get() + 1);
             return Ok(());
         }
         if binding

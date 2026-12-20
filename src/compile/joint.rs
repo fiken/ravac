@@ -66,6 +66,7 @@ struct State {
     depth: (i32, usize),
     locals: usize,
     failed_value: Option<usize>,
+    hidden_duplicates: usize,
     site: usize,
 }
 
@@ -136,6 +137,7 @@ impl Context<'_, '_> {
             depth: self.code.operands(),
             locals: self.locals.len(),
             failed_value: self.failed_value_site,
+            hidden_duplicates: self.classes.hidden_duplicates.get(),
             site,
         }
     }
@@ -147,6 +149,7 @@ impl Context<'_, '_> {
             _ => true,
         }) && !self.forced_target_errors.contains(&before.site)
             && self.diagnostic_count() == before.diagnostics
+            && self.classes.hidden_duplicates.get() == before.hidden_duplicates
             && self.classes.plain_attr.borrow().len() == before.attribution
             && self.classes.plain_failure.borrow().is_some() == before.failure
     }
