@@ -1090,6 +1090,14 @@ impl<'a> Candidate<'a> {
         })
     }
 
+    /// The erasure of parameter `index` if it is declared as a type variable.
+    fn variable_erasure(&self, index: usize) -> Option<Type> {
+        let (_, declared) = crate::signature::warning_parameters(self.binary_signature.as_deref()?)?;
+        let hidden = self.method.params.len().checked_sub(declared.len())?;
+        matches!(declared.get(index)?, Type::Variable(..))
+            .then(|| self.method.params[hidden + index].1.erased())
+    }
+
     /// Gives the type parameters in `merged` their instantiations in the parameters and the result.
     fn apply_merged(&mut self, merged: &infer::MergedVariables, args: &[Expr]) {
         let method = self.method;
@@ -5516,6 +5524,12 @@ impl<'a> Context<'a, '_> {
                 continue;
             }
             for method in methods.iter_mut().filter(|m| !m.generic() && m.driver_inapplicable.is_none()) {
+                // A diamond infers a type parameter of its class from the erased type.
+                if matches!(receiver, ReceiverType::Diamond(_))
+                    && method.variable_erasure(i).is_some_and(|bound| infer::selected_fits(self, arg, &bound))
+                {
+                    continue;
+                }
                 let Some(formal) = method.params.get(i).or(method.params.last()) else { continue };
                 // The parameters of a diamond are instantiated from the erased types.
                 let raw = !matches!(receiver, ReceiverType::Diamond(_)) && matches!(arg, Expr::Call(..))

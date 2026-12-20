@@ -17870,3 +17870,42 @@ class Main {
     static <Q extends Integer> void m() { Q x = pick(1, k -> List.of("")); }
 }"#);
 }
+
+#[test]
+fn a_diamond_takes_the_erased_type_of_a_nested_call() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { final T t; Box(T t) { this.t = t; } Box(Supplier<T> s) { t = s.get(); } }
+    static class Num<N extends Number> { Num(N n) {} }
+    static <A> A fixed(Supplier<Box<String>> s, A a) { return a; }
+    static <A> A result(Function<String, List<A>> f) { return f.apply("r").get(0); }
+    static void m(Box box, List<Integer> li) {
+        Box<Integer> x = new Box<>(fixed(() -> box, result(k -> li)));
+        Object y = new Box<>(fixed(() -> box, result(k -> List.of("s")))).t;
+        System.out.println(x.t + " " + y);
+    }
+    public static void main(String[] args) { m(new Box("raw"), List.of(1)); }
+}"#;
+    assert_eq!(compare_program("diamond-erased-nested", source), b"1 s\n");
+}
+
+#[test]
+fn a_diamond_checks_the_erased_type_of_a_nested_call_against_its_bound() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { }
+    static class Num<N extends Number> { Num(N n) {} }
+    static <A> A fixed(Supplier<Box<String>> s, A a) { return a; }
+    static <A> A result(Function<String, List<A>> f) { return null; }
+    static void m(Box box, List<Integer> li) { Object x = EXPR; }
+}"#;
+    for (i, expr) in [
+        "new Num<>(fixed(() -> box, result(k -> li)))",
+        "new ArrayList<>(fixed(() -> box, result(k -> List.of(li))))",
+    ].into_iter().enumerate() {
+        both_reject(&format!("diamond-erased-bad-{i}"), &source.replace("EXPR", expr));
+    }
+}

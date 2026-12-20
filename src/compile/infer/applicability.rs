@@ -4087,6 +4087,12 @@ pub(in crate::compile) fn selection_mismatch(
     Some(format!("(compiler.misc.no.conforming.assignment.exists: {reason})"))
 }
 
+/// Whether the type that `arg` has while a method is selected fits `bound`.
+pub(in crate::compile) fn selected_fits(ctx: &Context<'_, '_>, arg: &Expr, bound: &Type) -> bool {
+    is_object(bound) || applicability_solver(ctx.classes).selection_type(ctx, arg)
+        .is_some_and(|actual| ctx.convertible(&actual, bound, true).unwrap_or(false))
+}
+
 /// Why `arg` of type `actual` does not fit `formal` once its callbacks have been reduced.
 pub(in crate::compile) fn late_mismatch(
     ctx: &Context<'_, '_>,
