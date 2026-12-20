@@ -17954,3 +17954,20 @@ class Main {
         both_reject(&format!("nested-capture-proper-{i}"), &source.replace("EXPR", expr));
     }
 }
+
+#[test]
+fn a_diamond_takes_a_nested_capture_above_object() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { final T t; Box(T t) { this.t = t; } Box(Supplier<T> s) { t = s.get(); } }
+    static <A> List<? super A> sink(Function<String, A> f) { return new ArrayList<>(); }
+    public static void main(String[] args) {
+        Object x = new Box<>(sink(k -> null)).t;
+        var y = new Box<>(sink(k -> new Object()));
+        System.out.println(x + " " + y.t.add(""));
+    }
+}"#;
+    assert_eq!(compare_program("diamond-capture-object", source), b"[] true\n");
+}

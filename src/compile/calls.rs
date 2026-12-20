@@ -4759,6 +4759,11 @@ impl<'a> Context<'a, '_> {
             let typed = if fresh_site.is_some() || allocated {
                 typed.map(|_| target.clone())
             } else { typed };
+            let typed = if typed.is_ok() && self.diagnostics.is_none()
+                && let Some(reason) = selected.and_then(|m| self.unfit_result(receiver, arg, m))
+            {
+                Err(format!("incompatible types: {reason}").into())
+            } else { typed };
             self.array_target = previous;
             self.argument_selector = outer;
             self.fixed_generic_argument = fixed;
@@ -6064,7 +6069,14 @@ impl<'a> Context<'a, '_> {
                             };
                             (reason.clone(), suffix)
                         });
-                        if selected.forced_target_error {
+                        // The captured result fits a fixed target only because `? super Object`
+                        // leaves no capture.
+                        let collapsed = !functional_unchecked && !selected.unchecked_inference
+                            && !self.inferred_argument && !self.inferred_lambda
+                            && matches!(context, CallContext::Target(target) if self.convertible(
+                                &types::capture_at(self.classes, selected.result.clone(), CaptureSite::None), target, false,
+                            )?);
+                        if selected.forced_target_error || collapsed {
                             self.forced_target_errors.insert(paren);
                         } else {
                             self.forced_target_errors.remove(&paren);

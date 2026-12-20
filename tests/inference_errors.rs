@@ -6260,3 +6260,24 @@ class Main {
         assert_eq!(lines, ["11", "12", "13", "14"], "{errors}");
     }
 }
+
+#[test]
+fn a_capture_above_object_does_not_fit_a_parameter_of_object() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Main {
+    static <A> List<? super A> of(A a) { return null; }
+    static <A> List<? super A> erased(Supplier<? extends Iterable<? super A>> f) { return null; }
+    static void plain(List<Object> l) {}
+    static void wild(List<? super Object> l) {}
+    static void m(List raw, Object v, Optional<List<Object>> o) {
+        wild(of(v));
+        plain(erased(() -> raw));
+        o.orElseGet(() -> erased(() -> raw));
+        plain(of(v));
+        o.orElse(of(v));
+    }
+}"#;
+    let errors = compare_diagnostics("capture-above-object", &[("Main.java", source)], &[]);
+    assert_eq!(errors.matches("compiler.err.").count(), 2, "{errors}");
+}

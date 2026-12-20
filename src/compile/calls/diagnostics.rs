@@ -2375,6 +2375,17 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
+    /// Why no instance of the result of the call `arg` conforms to its fixed parameter of `method`.
+    pub(super) fn unfit_result(&self, receiver: ReceiverType, arg: &Expr, method: &Candidate<'_>) -> Option<&str> {
+        let Expr::Call(_, _, _, None, Some(site)) = arg else { return None };
+        let inferred = method.generic() && !method.fixed_parameters || matches!(receiver, ReceiverType::Diamond(_));
+        if inferred || !self.forced_target_errors.contains(&site.arguments) {
+            return None;
+        }
+        let (reason, _) = self.target_errors.get(&site.arguments)?;
+        reason.starts_with("(compiler.misc.infer.no.conforming.instance.exists:").then_some(&**reason)
+    }
+
     pub(super) fn report_poly_applicability(
         &mut self,
         owner: &'a Class,
@@ -2387,10 +2398,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let fixed = || {
             let Expr::Call(_, _, _, None, Some(site)) = &args[index] else { return None };
-            self.target_errors.get(&site.arguments).map(|(reason, _)| reason).filter(|reason| {
+            self.target_errors.get(&site.arguments).map(|(reason, _)| &**reason).filter(|reason| {
                 self.forced_target_errors.contains(&site.arguments)
                     && reason.starts_with("(compiler.misc.inferred.do.not.conform.to.eq.bounds:")
-            }).cloned()
+            }).or_else(|| self.unfit_result(receiver, &args[index], method)).map(String::from)
         };
         let Some(reason) =
             infer::nested_applicability_failure(self, method, receiver.ty(), &args[index], index).or_else(fixed)
