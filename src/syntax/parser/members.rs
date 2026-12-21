@@ -1539,15 +1539,13 @@ impl<'a> Parser<'a> {
                 vec![]
             } else if flags & NATIVE != 0 {
                 if self.peek() == "{" {
-                    self.declaration_errors
-                        .push((name_offset, DeclarationError::NativeBody));
                     self.block()?;
                 } else {
                     self.need(";")?;
                 }
                 vec![]
             } else if flags & ABSTRACT != 0 {
-                if is_interface && self.peek() == "{" {
+                if self.peek() == "{" {
                     self.block()?;
                 } else {
                     self.need(";")?;

@@ -9087,6 +9087,17 @@ impl<'a, 'p> Context<'a, 'p> {
         let dead = self.finals.dead && !self.final_locals.contains_key(name);
         let first = (self.finals.unassigned.contains(name) || blank_final || dead)
             && self.finals.local_writes.insert(name.to_owned());
+        // javac's `isAssignableAsBlankFinal` is false for all variables of a compact constructor.
+        if blank_final
+            && offset.is_some()
+            && self
+                .lexical_method
+                .source_span
+                .as_deref()
+                .is_some_and(|s| s.compact_constructor)
+        {
+            return self.assignment_error(AssignmentError::FinalLocal, name, offset);
+        }
         if first && !blank_final {
             self.first_writes
                 .push((name.to_owned(), self.next_loop, self.finals.first_repeating_loop));

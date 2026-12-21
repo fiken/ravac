@@ -221,6 +221,7 @@ pub enum DeclarationError {
     OrphanedLabel(&'static str),
     SwitchCaseUnexpectedStatement,
     NativeBody,
+    AbstractBody,
     StaticReceiver,
     StaticImportOwner,
     AnnotationMemberType,
@@ -269,6 +270,7 @@ pub enum DeclarationError {
     CatchWithoutTry,
     /// Variable declaration where javac requires a statement, as in `if (b) int x;`.
     VariableNotAllowed,
+    ClassNotAllowed,
     /// Method or lambda whose parameters are checked before the rest of the declaration.
     VoidParameter(usize),
     RestrictedType(String, RestrictedUse),
@@ -467,6 +469,7 @@ impl DeclarationError {
                 Self::Expected(kinds).message(raw)
             }
             (Self::VariableNotAllowed, _) => diag!(raw, "compiler.err.variable.not.allowed"),
+            (Self::ClassNotAllowed, _) => diag!(raw, "compiler.err.class.not.allowed"),
             (Self::EnumConstantExpected, _) => diag!(raw, "compiler.err.enum.constant.expected"),
             (Self::EnumConstantNotExpected, _) => {
                 diag!(raw, "compiler.err.enum.constant.not.expected")
@@ -610,6 +613,7 @@ impl DeclarationError {
                 frag!(raw, "compiler.misc.type.req.class.array")
             ),
             (Self::NativeBody, _) => diag!(raw, "compiler.err.native.meth.cant.have.body"),
+            (Self::AbstractBody, _) => diag!(raw, "compiler.err.abstract.meth.cant.have.body"),
             (Self::StaticReceiver, _) => diag!(
                 raw,
                 "compiler.err.non-static.cant.be.ref",
@@ -1146,6 +1150,7 @@ pub enum BodyError {
     LocalInStatic(String),
     TypeArity(bounds::TypeArity),
     ExpectedVariable,
+    AssignedThis,
     AnnotationValue(crate::annotation::ValueError),
     InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
     MissingQualifier(MissingQualifier),
@@ -1329,6 +1334,7 @@ impl BodyError {
         let printer = || TypePrinter::new(classes);
         let unqualified = |ty: &Type| TypePrinter::new(classes).qualified(false).print(ty);
         match self {
+            Self::AssignedThis => msg!("compiler.err.cant.assign.val.to.this"),
             Self::ExpectedVariable => {
                 msg!(
                     "compiler.err.unexpected.type",
@@ -1635,6 +1641,7 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::AssignedThis => return "compiler.err.cant.assign.val.to.this".into(),
             Self::ExpectedVariable => return "compiler.err.unexpected.type: kindname.variable, kindname.value".into(),
             Self::TypeArity(error) => return error.message(classes, true),
             Self::InvalidReferenceReceiver(error) => return error.message(classes, true),

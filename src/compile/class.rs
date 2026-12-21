@@ -897,10 +897,15 @@ pub fn compile_shared<'a>(
                 let error = DeclarationError::DefaultOutsideAnnotation;
                 declaration_error(&mut diagnostics, span.name, &error)?;
             }
-            if method.flags & ABSTRACT != 0 && class.flags & INTERFACE != 0 && span.body != span.end
-            {
-                let error = DeclarationError::InterfaceMethodBody;
-                declaration_error(&mut diagnostics, span.body, &error)?;
+            if method.flags & (ABSTRACT | NATIVE) != 0 && span.body != span.end {
+                let (offset, error) = if method.flags & NATIVE != 0 {
+                    (span.name, DeclarationError::NativeBody)
+                } else if class.flags & INTERFACE != 0 {
+                    (span.body, DeclarationError::InterfaceMethodBody)
+                } else {
+                    (span.name, DeclarationError::AbstractBody)
+                };
+                declaration_error(&mut diagnostics, offset, &error)?;
             }
         }
         let mut uncaught = vec![];

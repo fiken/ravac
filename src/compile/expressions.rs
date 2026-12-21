@@ -509,7 +509,11 @@ impl<'a, 'p> Context<'a, 'p> {
             let ty = self.expr(target)?;
             self.discard(&ty);
             if !self.failed_value(target) {
-                self.case_error(site.left, BodyError::ExpectedVariable)?;
+                let error = match target {
+                    Expr::This(_) | Expr::EnclosingThis(..) => BodyError::AssignedThis,
+                    _ => BodyError::ExpectedVariable,
+                };
+                self.case_error(site.left, error)?;
             }
             if let Some(r) = rhs {
                 self.check_erroneous_initializer(r)?;

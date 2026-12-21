@@ -512,6 +512,26 @@ impl<'a> Parser<'a> {
             self.report_syntax_error(here, DeclarationError::IllegalStartOfStatement);
             return Ok(vec![]);
         }
+        let start = self.pos;
+        let mut class = start;
+        loop {
+            class = self.after_annotations(class);
+            if !matches!(self.words[class].1, "final" | "abstract" | "strictfp") {
+                break;
+            }
+            class += 1;
+        }
+        self.pos = class;
+        let declares = matches!(self.peek(), "class" | "enum" | "interface")
+            || self.record_declaration_start();
+        self.pos = start;
+        if declares {
+            let mut body = vec![];
+            self.block_statement(&mut body)?;
+            self.declaration_errors
+                .push((self.words[class].0, DeclarationError::ClassNotAllowed));
+            return Ok(body);
+        }
         let stmt = self.statement()?;
         let first = match &stmt.kind {
             Stmt::Locals(locals) => locals.first().map(|s| &s.kind),
