@@ -3010,6 +3010,47 @@ class Main {
 }
 
 #[test]
+fn anonymous_class_names_follow_attribution_order_in_every_argument_shape() {
+    let shapes = [
+        "two(() -> new Main() {}, new Main() {});",
+        "two(() -> { if (on) { return new Main() {}; } return null; }, new Main() {});",
+        "two(switch (args.length) { case 0 -> { yield new Main() {}; } default -> null; }, new Main() {});",
+        "two(on ? new Main() {} : null, new Main() {});",
+        "two((new Main() {}), new Main() {});",
+        "print(new Object[] { new Main() {} }.equals(new Main() {}));",
+        "print(new Object[] { () -> new Main() {}, null }.equals(new Main() {}));",
+        "new Main() {}.self.two(null, new Main() {});",
+        "new Main(new Main(null) {}) {}.two(null, null);",
+        "if (on) { two(null, new Main() {}); } two(new Main() {}, null);",
+        "Object a = new Main() {}, b = id(new Main() {}); two(a, b);",
+        "class Local { Object a = id(new Main() {}); void run() { two(a, new Main() {}); } } new Local().run();",
+        "for (Object o = id(new Main() {}); o != null; o = null) { two(o, new Main() {}); }",
+    ];
+    for (i, shape) in shapes.iter().enumerate() {
+        let src = format!(
+            r#"package demo;
+import java.util.function.Supplier;
+class Main {{
+    static boolean on = true;
+    Main self = this;
+    Main() {{}}
+    Main(Object o) {{ print(o); }}
+    static Object id(Object o) {{ return o; }}
+    static void print(Object o) {{ System.out.println(o == null ? "" : o.getClass().getName()); }}
+    static void two(Supplier<?> a, Object b) {{ print(a == null ? null : a.get()); print(b); }}
+    static void two(Object a, Object b) {{ print(a); print(b); }}
+    public static void main(String[] args) {{
+        {shape}
+    }}
+}}"#
+        );
+        // An array holding a lambda needs a functional element type.
+        let src = src.replace("new Object[] { () ->", "new Supplier[] { () ->");
+        compare_program(&format!("anonymous-argument-shape-{i}"), &src);
+    }
+}
+
+#[test]
 fn an_outer_creation_can_precede_the_first_anonymous_body() {
     let src = r#"package demo;
 class Main {

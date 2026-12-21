@@ -237,6 +237,104 @@ pub fn anonymous_class(words: &[Word<'_>], new: usize) -> bool {
     words[j].1 == "{"
 }
 
+/// Whether an argument can change the numbering of anonymous classes. That takes two of them in
+/// one call chain or creation, one of them in an argument. May return true when it cannot.
+pub fn anonymous_order_matters(words: &[Word<'_>]) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        /// Whether `{` after the closing parenthesis starts a class or method body.
+        Parens { body: bool },
+        Array,
+        Block,
+        Body,
+    }
+    /// Counts anonymous classes. `chain` and `argument` cover the current statement only.
+    struct Group {
+        kind: Kind,
+        all: usize,
+        chain: usize,
+        argument: bool,
+    }
+    impl Group {
+        fn new(kind: Kind) -> Self {
+            Self { kind, all: 0, chain: 0, argument: false }
+        }
+        fn end_statement(&mut self) {
+            self.chain = 0;
+            self.argument = false;
+        }
+        fn nested(&self) -> bool {
+            matches!(self.kind, Kind::Parens { .. } | Kind::Array)
+        }
+    }
+    let mut open: Vec<Group> = vec![];
+    let mut group = Group::new(Kind::Block);
+    let mut before = "";
+    let mut body = false;
+    for (i, &(_, word)) in words.iter().enumerate() {
+        let kind = match word {
+            "(" => Some(Kind::Parens {
+                body: !matches!(
+                    before,
+                    "if" | "while" | "for" | "switch" | "catch" | "synchronized" | "try"
+                ),
+            }),
+            "[" => Some(Kind::Parens { body: false }),
+            "{" => Some(match before {
+                ")" if body => Kind::Body,
+                "]" | "=" | "," | "{" => Kind::Array,
+                _ => Kind::Block,
+            }),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            open.push(std::mem::replace(&mut group, Group::new(kind)));
+        } else if matches!(word, ")" | "]" | "}") {
+            let Some(outer) = open.pop() else { return true };
+            let inner = std::mem::replace(&mut group, outer);
+            match inner.kind {
+                Kind::Body => {
+                    group.all += 1;
+                    group.chain += 1;
+                }
+                Kind::Parens { .. } => {
+                    group.all += inner.all;
+                    group.chain += inner.all;
+                    group.argument |= inner.all > 0;
+                }
+                Kind::Array => {
+                    group.all += inner.all;
+                    group.chain += inner.chain;
+                    group.argument |= inner.argument;
+                }
+                Kind::Block => {
+                    group.all += inner.all;
+                    if group.nested() {
+                        group.chain += inner.all;
+                        group.argument |= inner.all > 0;
+                    } else {
+                        group.end_statement();
+                    }
+                }
+            }
+            if group.argument && group.chain > 1 {
+                return true;
+            }
+            if inner.kind == Kind::Body
+                && !group.nested()
+                && words.get(i + 1).is_none_or(|next| next.1 != ".")
+            {
+                group.end_statement();
+            }
+            body = inner.kind == Kind::Parens { body: true };
+        } else if word == ";" && !matches!(group.kind, Kind::Parens { .. }) {
+            group.end_statement();
+        }
+        before = word;
+    }
+    !open.is_empty()
+}
+
 impl<'a> Deref for Words<'a> {
     type Target = [Word<'a>];
 

@@ -180,6 +180,7 @@ impl<'a> Parser<'a> {
             .filter(|w| matches!(w.1, "new" | "enum"))
             .nth(1)
             .is_some()
+            && words::anonymous_order_matters(words)
         {
             let mut probe = self.source.parser(self.lookup, &|_, _, _| Ok(()));
             probe.anonymous_order = AnonymousOrder::Collect(vec![]);
