@@ -985,3 +985,18 @@ fn finalizers_ignore_assignments_in_dead_code_that_leaves_the_try() {
     let raw = compare_diagnostics("live-exit-assignment", &[("T.java", live)], &[]);
     assert!(raw.contains("var.might.already.be.assigned"), "{raw}");
 }
+
+#[test]
+fn a_try_with_only_dropped_code_before_its_exit_keeps_the_handler() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        done: { try { if (false) c = 1; break done; } finally { c = 4; } }
+        done: { try { int y; break done; } catch (Error e) { c = 2; } }
+        try { int y; if (false) c = 1; } catch (Error e) { c = 3; }
+    }
+    public static void main(String[] args) { f(true); System.out.println(c); }
+}"#;
+    compare_instructions("dropped-try-code", source, &["demo.Main"]);
+}
