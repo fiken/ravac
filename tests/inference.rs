@@ -18107,3 +18107,23 @@ class Main {
 }"#;
     assert_eq!(compare_program("branching-argument-selector", source), b"60\n");
 }
+
+#[test]
+fn a_chained_generic_call_makes_a_conditional_a_poly_expression() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+class Main {
+    static Long count(List<String> l) { return l == null ? 0L : l.stream().collect(Collectors.counting()); }
+    static Integer last(boolean b, List<String> l) {
+        return b ? l.stream().collect(Collectors.collectingAndThen(Collectors.toList(), v -> null)) : 1;
+    }
+    public static void main(String[] args) {
+        System.out.println(count(null) + " " + count(List.of("a")) + " " + last(true, List.of()) + " " + last(false, null));
+    }
+}"#;
+    assert_eq!(compare_program("chained-generic-conditional", source), b"0 1 null 1\n");
+    both_reject("chained-generic-conditional-target", r#"import java.util.*;
+import java.util.stream.*;
+class T { long m(boolean b, List<String> l) { return b ? 1 : l.stream().collect(Collectors.collectingAndThen(Collectors.toList(), v -> 1)); } }"#);
+}

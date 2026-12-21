@@ -2486,7 +2486,11 @@ impl<'a> Context<'a, '_> {
         let Expr::Call(receiver, name, args, _, _) = expr else {
             return None;
         };
-        let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
+        let Some(methods) = self.argument_methods(receiver.as_deref(), name, args).ok()? else {
+            let (_, methods) = infer::invoked_methods(self, receiver.as_deref(), name, args)?;
+            return (!methods.is_empty() && methods.iter().all(Candidate::method_variable_result))
+                .then_some(false);
+        };
         let mut results = methods.iter().map(|m| {
             if let Some(result) = m.boolean_or_numeric_result() {
                 return Some(result);
