@@ -846,6 +846,7 @@ fn capture_factory(ctx: &Context<'_, '_>, mut arg: &Expr, capture: Option<&Type>
 /// invocation context's target type, when there is one.
 fn invocation(
     sources: Option<(&Context<'_, '_>, &[Expr])>,
+    failed_nested: Option<&Cell<Option<usize>>>,
     classes: &Classes<'_>,
     owner: &Class,
     receiver: Option<&Type>,
@@ -894,8 +895,20 @@ fn invocation(
         Some(Some(types)) => types.clone(),
         _ => vec![actual.clone()],
     };
+    // javac propagates the bounds of nested result variables after those of all arguments. The
+    // order is known if the other arguments are standalone.
+    let nested: Vec<bool> = match sources {
+        Some((ctx, args)) if args.len() == actual.len() && actual.iter().any(Type::mentions_member) => {
+            let nested: Vec<bool> = std::iter::zip(args, actual).map(|(arg, ty)| nested_variable(ctx, arg, ty)).collect();
+            let known = nested.contains(&true)
+                && std::iter::zip(args, &nested).all(|(arg, &n)| n || !poly_argument(ctx, arg));
+            if known { nested } else { vec![] }
+        }
+        _ => vec![],
+    };
     let place = |i: usize, actual: &Type| match sources {
         Some((ctx, args)) if args.get(i).is_some_and(|arg| rebuilt_result(ctx, arg, actual)) => REBUILT + i as u32,
+        _ if nested.get(i) == Some(&true) => PROPAGATED + i as u32,
         _ => i as u32,
     };
     // Applicability by strict/loose invocation, then by variable arity.
@@ -996,6 +1009,7 @@ fn invocation(
             .flat_map(|(_, ty)| std::iter::once(ty).chain(ty.direct_arguments()))
             .cloned()
             .collect();
+        solver.nested_variables = std::iter::zip(actual, &nested).filter(|(_, n)| **n).map(|(ty, _)| ty.clone()).collect();
     }
     let unchecked = solver.unchecked;
     let mut unchecked_bounds = solver.unchecked_bounds;
@@ -1075,7 +1089,12 @@ fn invocation(
             }
         }
     }
-    let mut values = target_values.or_else(|| solver.solve())?;
+    let Some(mut values) = target_values.or_else(|| solver.solve()) else {
+        if let Some(failed) = failed_nested {
+            failed.set(solver.nested_failure.as_ref().and_then(|l| actual.iter().zip(&nested).position(|(t, &n)| n && t == l)));
+        }
+        return None;
+    };
     // In dep(K, V...) with V extends K, a nullary factory or a
     // generic factory called with null can supply a fresh K. Without
     // actual elements the target fixes V even if the key has already
@@ -1570,6 +1589,52 @@ pub(in crate::compile) fn branch_types(ctx: &Context<'_, '_>, arg: &Expr, ty: &T
         _ => true,
     };
     (known && usable).then_some(types)
+}
+
+/// Whether the type `ty` of `arg` is the instantiation of a nested call's result variable that
+/// javac infers with the enclosing call: the variable has a single source of lower bounds, which
+/// javac propagates after the bounds of all arguments, and needs no eager instantiation
+/// (JLS 18.5.2.1).
+pub(in crate::compile) fn nested_variable(ctx: &Context<'_, '_>, arg: &Expr, ty: &Type) -> bool {
+    let Expr::Call(receiver, name, inputs, None, _) = arg else {
+        return false;
+    };
+    fn wildcarded(t: &Type) -> bool {
+        match t {
+            Type::Parameterized(_, args) => args.iter().any(wildcard),
+            Type::Member(outer, inner) => wildcarded(outer) || wildcarded(inner),
+            _ => false,
+        }
+    }
+    if !nested_result(ctx, arg, ty) || wildcarded(ty) {
+        return false;
+    }
+    let branch = |e: &Expr| matches!(e, Expr::Conditional(..) | Expr::Switch(_) | Expr::Null);
+    let Ok(Some(methods)) = ctx.argument_methods(receiver.as_deref(), name, inputs) else {
+        return false;
+    };
+    !methods.is_empty() && methods.iter().all(|m| {
+        let Type::Variable(variable, _) = &m.result else { return false };
+        let Some((formals, _)) = m.method.binary_signature.as_deref().and_then(crate::signature::formals) else {
+            return false;
+        };
+        if m.method.flags & VARARGS != 0 || m.params.len() != inputs.len()
+            || !formals.iter().any(|(n, _)| **n == **variable)
+        {
+            return false;
+        }
+        let mentions = |t: &Type| t.contains_variable(&|v| matches!(v, Type::Variable(n, _) if n == variable));
+        let mut sources = m.params.iter().zip(inputs).filter(|(p, _)| mentions(p));
+        match (sources.next(), sources.next()) {
+            (Some((Type::Variable(..), input)), None) => !branch(input),
+            (Some((Type::Parameterized(supplier, args), Expr::Lambda(l))), None)
+                if &**supplier == "java/util/function/Supplier" && matches!(args.as_slice(), [Type::Variable(..)]) =>
+            {
+                matches!(specificity::lambda_results(l).as_slice(), [r] if !branch(r))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Whether `arg` is a poly expression in an invocation context (JLS 15.2).
@@ -4234,7 +4299,7 @@ pub(in crate::compile) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
-    invocation(None, classes, owner, receiver, method, actual, context, false)
+    invocation(None, None, classes, owner, receiver, method, actual, context, false)
 }
 
 /// `from_arguments` for a call that is an argument of an enclosing invocation.
@@ -4248,7 +4313,28 @@ pub(in crate::compile) fn from_arguments_in(
     context: CallContext,
     argument: bool,
 ) -> Option<generics::InferredCall> {
-    invocation(Some((ctx, sources)), ctx.classes, owner, receiver, method, actual, context, argument)
+    invocation(Some((ctx, sources)), None, ctx.classes, owner, receiver, method, actual, context, argument)
+}
+
+/// The argument whose nested result variable fails when javac's `lub` instantiates the variable
+/// of its formal (see `nested_variable`), with the name of that variable.
+pub(in crate::compile) fn nested_variable_failure(
+    ctx: &Context<'_, '_>,
+    sources: &[Expr],
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    actual: &[Type],
+) -> Option<(usize, String)> {
+    let failed = Cell::new(None);
+    if invocation(Some((ctx, sources)), Some(&failed), ctx.classes, owner, receiver, method, actual, CallContext::Discard, false).is_some() {
+        return None;
+    }
+    let index = failed.get()?;
+    let Expr::Call(receiver, name, inputs, _, _) = sources.get(index)? else { return None };
+    let methods = ctx.argument_methods(receiver.as_deref(), name, inputs).ok()??;
+    let Type::Variable(variable, _) = &methods.first()?.result else { return None };
+    Some((index, variable.to_string()))
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,

@@ -3564,3 +3564,27 @@ public class Main {
 }"#,
     );
 }
+
+#[test]
+fn nested_result_variables_fail_with_the_newest_enclosing_type() {
+    common::compare_diagnostics(
+        "nested-result-enclosing-type",
+        &[("Main.java", &common::enclosing_types(r#"
+    static <T> T third(T a, T b, T c) { return c; }
+    static <T> T pick(T a, T b) { return a; }
+    static void m(boolean b, Out<String>.In<String> x, Out<Integer>.In<String> w, Out<Integer>.Plain[] pa, Out<?>.Plain[] pb, Out<String>.Plain[] pc) {
+        last(id(x), id(w));
+        Object o = last(id(x), w);
+        third(id(pa), pb, pa);
+        last(run(() -> pa), pb);
+        last(id(pb), pa);
+        last(pa, run(() -> pb));
+        third(id(pa), pa, pb);
+        third(pa, id(pb), id(pa));
+        last(pick(pa, pb), pb);
+        last(id(pa), pick(pb, pb));
+        List.of(run(() -> pa), run(() -> pc), id(pb), b ? id(pa) : pa);
+    }"#))],
+        &[],
+    );
+}

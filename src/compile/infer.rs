@@ -225,6 +225,11 @@ pub(super) struct Solver<'c, 'l, 'e> {
     containment: bool,
     /// Types of typed arguments that stand for an inference variable of a nested call.
     nested_results: Vec<Type>,
+    /// Typed arguments that stand for the bare result variable of a nested call, which javac
+    /// bounds by the variable of their formal and so infers in the same graph node.
+    nested_variables: Vec<Type>,
+    /// The bound of `nested_variables` that failed the variable of the formal.
+    nested_failure: Option<Type>,
     /// The argument being reduced, which orders the lower bounds it gives.
     position: Option<u32>,
     /// The methods whose type parameters the variables stand for, when a diagnostic names them.
@@ -319,6 +324,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             jls: false,
             remapped_end: 0,
             nested_results: vec![],
+            nested_variables: vec![],
+            nested_failure: None,
             position: None,
             lifted_calls: None,
             merges: None,

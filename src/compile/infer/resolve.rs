@@ -530,6 +530,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if taken || !propagated && lower.iter().all(|t| position(t).is_some()) {
             return lub;
         }
+        // The node of a nested result variable fails with javac's `lub`.
+        if lower.iter().any(|t| self.nested_variables.contains(t)) && lower.iter().all(|t| position(t).is_some()) {
+            return lub;
+        }
         if let Some(top) = top {
             return Some(top.clone());
         }
@@ -1980,6 +1984,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                         }
                                         // `reportBoundError` for a fresh variable's bound.
                                         Uninferred::Upper(failed) => self.uninferred_bounds(failed),
+                                        Uninferred::Lower(_, l, _) if self.nested_variables.contains(&l) => {
+                                            self.nested_failure = Some(l);
+                                        }
                                         Uninferred::Other | Uninferred::Lower(..) => {}
                                     }
                                     return None;
@@ -2930,6 +2937,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // javac checks the variables of a merged graph node in reverse discovery order.
         for &a in set.iter().rev() {
             let value = values[a].clone().ok_or(Uninferred::Other)?;
+            // javac makes the nested variable fresh as well, and its proper lower bound fails.
+            if let Some(l) = self.nested_variables.iter().find(|l| self.vars[a].lower.contains(l)) {
+                return Err(Uninferred::Lower(a, l.clone(), value));
+            }
             let lower: Vec<Type> = self.vars[a].lower.iter().cloned().collect();
             for l in lower {
                 if self.subtype(&substitute(&l, &values), &value).is_err() {

@@ -1313,6 +1313,17 @@ impl Context<'_, '_> {
         }) {
             return Ok(Some(reason));
         }
+        if !method.fixed_parameters
+            && let Some(actual) = args.iter().map(|arg| arg.ty.clone()).collect::<Option<Vec<_>>>()
+            && let Some(sources) = args.iter().map(|arg| arg.expr.cloned()).collect::<Option<Vec<_>>>()
+            && let Some((index, variable)) =
+                infer::nested_variable_failure(self, &sources, method.owner, receiver, method.method, &actual)
+        {
+            let lower = TypePrinter::new(self.classes).print(&actual[index]);
+            return Ok(Some(Inapplicable::from(format!(
+                "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {variable}, {lower})"
+            ))));
+        }
         let class = method
             .owner
             .signature
@@ -3817,6 +3828,47 @@ impl<'a> Context<'a, '_> {
                 && let Some(failure) = infer::plain_reference_failure(self, method, receiver.ty(), args)
             {
                 return self.report_plain_bounds(method, args, known, pos, failure);
+            }
+            if self.pool.emitting
+                && let RejectedCandidates::Overloads([method]) = candidates
+                && !method.fixed_parameters
+                && !method.imported
+                && let Some(known) = known
+                && self.call_candidates(owner, receiver.ty(), &method.name, None, MethodAccess::All)?.len() == 1
+                && let Some((index, variable)) =
+                    infer::nested_variable_failure(self, args, method.owner, receiver.ty(), method.method, known)
+            {
+                let mut clauses = WhereClauses::default();
+                let declaration = Declaration(method.owner, Some(method.method));
+                clauses.formals(self.classes, declaration);
+                let fresh = Type::Variable(
+                    format!("{}0.{variable}", crate::syntax::FRESH_VARIABLE).into(),
+                    Type::Object("java/lang/Object".into()).into(),
+                );
+                let fresh = clauses.plain_fresh(self.classes, &fresh, 0, declaration);
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                names.add_class(self.classes, &method.owner.name);
+                for ty in known.iter().chain(&method.params) {
+                    names.add(self.classes, ty);
+                }
+                let mut printer = TypePrinter::new(self.classes).plain().names(&names);
+                let reason = messages::text(
+                    "compiler.misc.inferred.do.not.conform.to.lower.bounds",
+                    &[&printer.print(&fresh), &printer.print(&known[index])],
+                );
+                let mut text = msg!(
+                    "compiler.err.cant.apply.symbol",
+                    messages::kind(false, "method"),
+                    method.name,
+                    printer.print_types(&method.params),
+                    printer.print_types(known),
+                    messages::kind(false, method.owner.diagnostic_kind()),
+                    printer.class_name(&method.owner.name),
+                    reason.replace('\n', "\n  ")
+                );
+                text.push_str(&clauses.render_plain(self.classes));
+                self.plain_call_error(pos, text, "compiler.err.cant.apply.symbol")?;
+                return Ok(true);
             }
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) | RejectedCandidates::Selected(method) = candidates

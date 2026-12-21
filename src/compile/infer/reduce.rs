@@ -41,6 +41,10 @@ pub(super) struct Deferred<'e> {
 /// javac reduces a stuck callback after the other arguments.
 pub(super) const STUCK: u32 = u32::MAX;
 
+/// The first position of lower bounds that javac propagates from the result variable of a nested
+/// call, after those of all arguments.
+pub(super) const PROPAGATED: u32 = 1 << 29;
+
 /// The first position of lower bounds that mentioned a variable of a nested call, which javac
 /// re-adds as the newest ones when that variable is solved (`UndetVar.substBounds`).
 pub(super) const REBUILT: u32 = 1 << 30;
