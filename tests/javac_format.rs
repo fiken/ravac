@@ -721,3 +721,38 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_split_arguments_after_lambda_text() {
+    let ours = errors_like_javac(
+        "javac-format-collected-lambda-brackets",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    void take(BiFunction<String, String, Integer> f, int x) {}
+    void take(BinaryOperator<String> f, long x) {}
+    void put(Supplier<String> f, int x) {}
+    void put(Function<String, String> f, long x) {}
+    void m() {
+        take((a, b) -> Integer.valueOf(a.length()), "s");
+        take((String a, String b) -> a.length(), "s");
+        put(() -> "(", "s");
+        put(() -> "{(}", "s");
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("compiler."), "{ours}");
+    accepted(
+        "javac-format-collected-lambda-brackets-valid",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    void take(BiFunction<String, String, Integer> f, int x) {}
+    void take(BinaryOperator<String> f, long x) {}
+    void m() { take((String a, String b) -> a.length(), 1); put(() -> "(", 1); }
+    void put(Supplier<String> f, int x) {}
+}
+"#,
+    );
+}

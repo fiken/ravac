@@ -93,20 +93,9 @@ fn argument(arg: &str) -> String {
 
 /// Whether the parenthesis that opens `arg` closes at its end.
 fn closes_at_end(arg: &str) -> bool {
-    let mut depth = 0;
-    for (i, c) in arg.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i == arg.len() - 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    scan(arg)
+        .find(|&(_, b, depth)| b == b')' && depth == 0)
+        .is_some_and(|(i, ..)| i == arg.len() - 1)
 }
 
 /// Captured and intersection types inside a type, which the rich formatter names `CAP#1` and
@@ -231,79 +220,76 @@ fn details_start(text: &str) -> Option<usize> {
     if !text.ends_with('}') {
         return None;
     }
-    let mut depth = 0i32;
     let bytes = text.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 && bytes.get(i + 1) == Some(&b'{') => {
-                let inner = &text[i + 2..text.len() - 1];
-                if balanced(inner) {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    scan(text)
+        .find(|&(i, b, depth)| {
+            b == b',' && depth == 0 && bytes.get(i + 1) == Some(&b'{')
+                && balanced(&text[i + 2..text.len() - 1])
+        })
+        .map(|(i, ..)| i)
 }
 
 fn balanced(text: &str) -> bool {
-    let mut depth = 0i32;
-    for b in text.bytes() {
-        match b {
-            b'(' | b'{' => depth += 1,
-            b')' | b'}' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
+    let mut last = 0;
+    for (_, _, depth) in scan(text) {
+        if depth < 0 {
+            return false;
         }
+        last = depth;
     }
-    depth == 0
+    last == 0
 }
 
-/// Splits `text` at each `separator` outside parentheses and braces.
+/// Splits `text` at each `separator` outside parentheses, braces and literals.
 fn split<'t>(text: &'t str, separator: &str) -> Vec<&'t str> {
     let mut parts = vec![];
-    let mut depth = 0i32;
     let mut start = 0;
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    let mut quote = None;
-    let mut shortened = false;
-    while i < bytes.len() {
-        // An argument that javac shortened has lost the other half of its brackets and quotes.
-        if bytes[i..].starts_with(b"[...]") {
-            (depth, quote, shortened) = (0, None, true);
-            i += 5;
-            continue;
+    for (i, _, depth) in scan(text) {
+        if i >= start && depth == 0 && text.as_bytes()[i..].starts_with(separator.as_bytes()) {
+            parts.push(&text[start..i]);
+            start = i + separator.len();
         }
-        match (quote, bytes[i]) {
-            (Some(_), b'\\') => i += 1,
-            (Some(q), b) if b == q => quote = None,
-            (Some(_), _) => {}
-            (None, b @ (b'"' | b'\'')) if !shortened => quote = Some(b),
-            (None, b'(' | b'{') => depth += 1,
-            (None, b')' | b'}') => depth = (depth - 1).max(0),
-            _ if depth == 0 && bytes[i..].starts_with(separator.as_bytes()) => {
-                parts.push(&text[start..i]);
-                i += separator.len();
-                start = i;
-                shortened = false;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
     }
     if start < text.len() || !parts.is_empty() {
         parts.push(&text[start..]);
     }
     parts
+}
+
+/// The bytes of `text` outside quoted literals, each with the depth of parentheses and braces
+/// after it.
+fn scan(text: &str) -> impl Iterator<Item = (usize, u8, i32)> + '_ {
+    let bytes = text.as_bytes();
+    let (mut i, mut depth, mut quote) = (0, 0i32, None);
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            // Pretty shortens a long argument to its first ten characters, `[...]` and its last
+            // five, which lose the other half of their brackets and quotes.
+            if bytes[i..].starts_with(b"[...]") {
+                (depth, quote) = (0, None);
+                i += 5;
+                i += text[i..].chars().take(5).map(char::len_utf8).sum::<usize>();
+                continue;
+            }
+            let (at, b) = (i, bytes[i]);
+            i += 1;
+            match (quote, b) {
+                (Some(_), b'\\') => i += 1,
+                (Some(q), _) if b == q => quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => quote = Some(b),
+                (None, _) => {
+                    match b {
+                        b'(' | b'{' => depth += 1,
+                        b')' | b'}' => depth -= 1,
+                        _ => {}
+                    }
+                    return Some((at, b, depth));
+                }
+            }
+        }
+        None
+    })
 }
 
 #[cfg(test)]
@@ -317,6 +303,18 @@ mod tests {
         assert_eq!(key, "compiler.err.cant.apply.symbols");
         assert_eq!(args, ["kindname.method", "m", "int"]);
         assert_eq!(details, ["(a: b)", "(c: d, e)"]);
+    }
+
+    #[test]
+    fn skips_brackets_of_shortened_and_quoted_arguments() {
+        let (_, args, details) = parse(
+            "compiler.err.cant.apply.symbols: kindname.method, take, (a,b)->Int[...]th()),String,{(a: b),(c: d)}",
+        );
+        assert_eq!(args, ["kindname.method", "take", "(a,b)->Int[...]th()),String"]);
+        assert_eq!(details, ["(a: b)", "(c: d)"]);
+        let (_, args, details) = parse("k: x, ()->\"(\",String,{(a: '}')}");
+        assert_eq!(args, ["x", "()->\"(\",String"]);
+        assert_eq!(details, ["(a: '}')"]);
     }
 
     #[test]
