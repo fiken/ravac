@@ -372,7 +372,8 @@ impl Context<'_, '_> {
             return None;
         }
         let source = &self.classes.diagnostic_sources.get(self.class.name.as_str())?.text;
-        let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let contextual = self.classes.compiler_level >= 25;
+        let simple = |text: &str| crate::syntax::simple_text(text, contextual);
         let text = match expr {
             Expr::Lambda(lambda) => {
                 let params = if lambda.explicit_types.is_empty() {
@@ -381,17 +382,14 @@ impl Context<'_, '_> {
                     let head = source.get(lambda.offset..lambda.body_offset)?;
                     let head = head[..head.rfind("->")?].trim();
                     let inner = head.strip_prefix('(')?.strip_suffix(')')?;
-                    format!("({})", collapse(inner))
+                    format!("({})", simple(inner))
                 };
                 let body = match &lambda.body {
                     LambdaBody::Value(_) => {
-                        let end = token_end(source, lambda.body_end)?;
-                        collapse(source.get(lambda.body_offset..end)?)
+                        let end = lambda.body_end + crate::syntax::token_length(source.get(lambda.body_end..)?);
+                        simple(source.get(lambda.body_offset..end)?)
                     }
-                    LambdaBody::Block(_) => {
-                        let inner = collapse(source.get(lambda.body_offset + 1..lambda.body_end)?);
-                        if inner.is_empty() { "{ }".into() } else { format!("{{ {inner} }}") }
-                    }
+                    LambdaBody::Block(_) => simple(source.get(lambda.body_offset..=lambda.body_end)?),
                 };
                 format!("{params}->{body}")
             }
@@ -403,11 +401,11 @@ impl Context<'_, '_> {
                     name += source[name..].find('>')? + 1;
                     name += source[name..].len() - source[name..].trim_start().len();
                 }
-                source.get(*start..token_end(source, name)?)?.split_whitespace().collect()
+                simple(source.get(*start..token_end(source, name)?)?)
             }
             _ => return None,
         };
-        Self::short_expression(escape_literals(&text))
+        Self::short_expression(text)
     }
 
     fn probe_arguments<'e>(
@@ -5189,30 +5187,4 @@ fn passes_itself(ty: &Type) -> bool {
         Type::Member(outer, inner) => passes_itself(outer) && passes_itself(inner),
         _ => !wildcard_array(ty),
     }
-}
-
-/// Pretty prints the characters of string and character literals outside printable ASCII as
-/// unicode escapes.
-fn escape_literals(text: &str) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(text.len());
-    let mut quote = None;
-    let mut escaped = false;
-    for c in text.chars() {
-        match quote {
-            Some(_) if escaped => escaped = false,
-            Some(_) if c == '\\' => escaped = true,
-            Some(q) if c == q => quote = None,
-            None if c == '"' || c == '\'' => quote = Some(c),
-            _ => {}
-        }
-        if quote.is_some() && !c.is_ascii() {
-            for unit in c.encode_utf16(&mut [0; 2]) {
-                write!(out, "\\u{unit:04x}").unwrap();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }

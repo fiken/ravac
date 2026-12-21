@@ -861,3 +861,48 @@ class P<T> {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_print_lambda_literals_as_javac_pretty() {
+    let ours = errors_like_javac(
+        "javac-format-collected-lambda-literals",
+        "L.java",
+        r#"import java.util.function.*;
+class L {
+    void take(Supplier<Object> f, int x) {}
+    void take(Function<String, String> f, long x) {}
+    void m() {
+        take(() -> """
+            """, "s");
+        take(() -> "\101", "s");
+        take(() -> /* c */ "x" // d
+            , "s");
+        take(() -> "a"+"b", "s");
+        take(() -> "x" + 1 + "y" + "z", "s");
+        take(() -> 1/*x*/+/*y*/2, "s");
+        take(() -> '"', "s");
+        take(() -> '\'', "s");
+        take(() -> "😀æ", "s");
+        take(() -> """
+            a\tb
+              c""", "s");
+        take(() -> .5f, "s");
+        take(x -> { /* k */ return x; }, "s");
+        take(x -> (String)x, "s");
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-collected-lambda-literals-valid",
+        "L.java",
+        r#"import java.util.function.*;
+class L {
+    void take(Supplier<Object> f, int x) {}
+    void m() { take(() -> """
+            a""" + "\101" /* c */, 1); }
+}
+"#,
+    );
+}
