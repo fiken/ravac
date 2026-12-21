@@ -374,3 +374,65 @@ class A {
 "#,
     );
 }
+
+/// Compiles `source` in both formats, which must give `raw` and `plain`.
+fn errors_as(workspace: &str, file: &str, source: &str, raw: &str, plain: &str) {
+    let w = Workspace::new(workspace);
+    std::fs::write(w.0.join(file), source).unwrap();
+    for (flag, expected) in [(Some("-XDrawDiagnostics"), raw), (None, plain)] {
+        let mut command = ravac();
+        command.current_dir(&w.0).args(flag).args(["-d", "out", file]);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+    }
+}
+
+// JDK 25 output; javac 21 loses the position of these errors.
+#[test]
+fn an_implicit_lambda_parameter_reports_the_bounds_of_its_inferred_type() {
+    let error = |line: u32, column: usize, text: &str| {
+        format!(
+            "A.java:{line}: error: type argument CAP#1 is not within bounds of type-variable D\n{text}\n{}^\n  where D,O are type-variables:\n    D extends O declared in class Out.Dep\n    O extends Object declared in class Out\n  where CAP#1 is a fresh type-variable:\n    CAP#1 extends Object super: Integer from capture of ? super Integer\n",
+            " ".repeat(column - 1),
+        )
+    };
+    let plain = error(8, 32, "        use(r.new Dep<>(null), w -> w.d.hashCode());")
+        + &error(9, 44, "        Optional.of(r.new Dep<>(null)).map(x -> x.d).ifPresent(y -> {});")
+        + "2 errors\n";
+    errors_as(
+        "javac-format-implicit-parameter-bounds",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static class Out<O> { class Dep<D extends O> { D d; Dep(D d) {} } }
+    static <X> void use(X x, Consumer<X> c) {}
+    void m(Out<? super Integer> r) {
+        var v = r.new Dep<>(null);
+        use(r.new Dep<>(null), w -> w.d.hashCode());
+        Optional.of(r.new Dep<>(null)).map(x -> x.d).ifPresent(y -> {});
+    }
+}
+"#,
+        "A.java:8:32: compiler.err.not.within.bounds: compiler.misc.type.captureof: 1, ? super java.lang.Integer, D\n\
+A.java:9:44: compiler.err.not.within.bounds: compiler.misc.type.captureof: 1, ? super java.lang.Integer, D\n2 errors\n",
+        &plain,
+    );
+    accepted(
+        "javac-format-implicit-parameter-bounds-valid",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static class Out<O> { class Dep<D extends O> { D d; Dep(D d) {} } }
+    static <X> void use(X x, Consumer<X> c) {}
+    void m(Out<Number> q, Out<? extends Number> e) {
+        use(q.new Dep<>(1), w -> w.d.hashCode());
+        Optional.of(q.new Dep<>(2.0)).map(x -> x.d).ifPresent(y -> {});
+        Optional.of(e).map(o -> o.hashCode());
+    }
+}
+"#,
+    );
+}

@@ -2173,10 +2173,17 @@ impl<'a> Context<'a, '_> {
         }
         for (i, (n, t)) in method.params.iter().enumerate() {
             let parameter = i.checked_sub(capture_count);
-            if parameter.is_some() {
+            let offset = parameter.and_then(|i| lambda.parameter_offsets.get(i).copied());
+            // javac validates the inferred type of an implicit parameter at the parameter.
+            if let Some(at) = offset.filter(|_| lambda.explicit_types.is_empty()) {
+                let mut sites = vec![];
+                if inner.diagnostics.is_some() {
+                    super::outer_applications(t, at, &mut sites);
+                }
+                super::validate_type(t, self.classes, &mut sites.iter().peekable(), &mut inner.diagnostics)?;
+            } else if parameter.is_some() {
                 check_type(t, self.classes)?;
             }
-            let offset = parameter.and_then(|i| lambda.parameter_offsets.get(i).copied());
             inner.declare_validated_at(n, t, offset)?;
             if parameter.is_some_and(|i| lambda.erroneous_parameters.contains(&i)) {
                 inner.mark_erroneous_local(inner.locals.len() - 1);

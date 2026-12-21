@@ -92,7 +92,12 @@ fn standalone_argument(arg: &Expr) -> bool {
 }
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
-    validate_type(ty, classes, &mut [].iter().peekable(), &mut None)
+    let checked = validate_type(ty, classes, &mut [].iter().peekable(), &mut None);
+    // javac checks the bounds of written types. An inferred type with a capture was not written.
+    if checked.as_ref().is_err_and(|e| e.starts_with("type argument ")) && ty.contains_capture() {
+        return Ok(());
+    }
+    checked
 }
 
 fn check_declared_type(
@@ -236,6 +241,7 @@ fn validate_type(
                         use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
                         let mut clauses = WhereClauses::default();
                         clauses.variable(classes, formal, Declaration(class, None));
+                        clauses.visit(classes, arg, Declaration(class, None));
                         clauses.render(classes)
                     } else {
                         String::new()
