@@ -104,12 +104,14 @@ impl<'a> Words<'a> {
     }
 
     /// Finds blocks that can be parsed later (see `Parser::deferrable_body`) on the tokenizing
-    /// thread, saving the parser a scan of each method body.
-    pub fn index_blocks(&mut self) {
+    /// thread, saving the parser a scan of each method body. Returns whether the file has a
+    /// `q.new I() {}`, whose parent is resolved by compiling the class around it.
+    pub fn index_blocks(&mut self) -> bool {
         let words: &[Word<'a>] = self;
         if words.len() > u32::MAX as usize {
-            return;
+            return false;
         }
+        let mut qualified = false;
         let mut blocks: Vec<(u32, u32)> = Vec::new();
         let mut open: Vec<u32> = Vec::new();
         // Number of open blocks, counted from the outside, that contain something preventing
@@ -140,7 +142,10 @@ impl<'a> Words<'a> {
                     b'@' | b'_' | b'&' => true,
                     _ => false,
                 },
-                3 => word == "new" && anonymous_class(words, i),
+                3 if word == "new" && anonymous_class(words, i) => {
+                    qualified |= i > 0 && words[i - 1].1 == ".";
+                    true
+                }
                 4 => word == "enum",
                 5 => word == "class" && (i == 0 || words[i - 1].1 != "."),
                 6 => word == "assert" || word == "record",
@@ -153,6 +158,7 @@ impl<'a> Words<'a> {
         }
         blocks.shrink_to_fit();
         self.blocks = Some(blocks);
+        qualified
     }
 
     /// End of the block opening at `open` if deferrable. Outer `None` means blocks have not been
@@ -191,8 +197,8 @@ impl<'a> Words<'a> {
 }
 
 /// A grouped name used as a qualifier needs its opening position during declaration
-/// checks. Catch ordinary names here so a single `(value).method()` need not restart
-/// the whole build. More complex field accesses can still use the eager retry.
+/// checks. Catch them here so a single `(value).method()` need not restart the whole
+/// build. Some other expressions ending in a field access match too.
 pub fn grouped_qualifier(words: &[Word<'_>], close: usize) -> bool {
     if !matches!(words.get(close + 1), Some((_, "." | "::"))) {
         return false;
@@ -205,10 +211,31 @@ pub fn grouped_qualifier(words: &[Word<'_>], close: usize) -> bool {
         match words[end - 2].1 {
             "(" => return end == 2 || !super::identifier(words[end - 3].1),
             "." => end -= 2,
-            _ => break,
+            _ => return false,
+        }
+        if !super::identifier(words[end - 1].1) {
+            return opens_group(words, end);
         }
     }
     false
+}
+
+/// Whether the parenthesis around the token before `end` groups an expression, unlike the
+/// arguments of a call.
+fn opens_group(words: &[Word<'_>], end: usize) -> bool {
+    let mut depth = 0usize;
+    for i in (0..end).rev() {
+        match words[i].1 {
+            ")" => depth += 1,
+            "(" if depth == 0 => {
+                return i == 0
+                    || !super::identifier(words[i - 1].1) && !matches!(words[i - 1].1, "this" | "super");
+            }
+            "(" => depth -= 1,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// `new T(…) {` starts an anonymous class. An array initializer `new T[] {` does not. A token list

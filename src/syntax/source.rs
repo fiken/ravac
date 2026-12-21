@@ -264,8 +264,8 @@ impl<'a> Source<'a> {
     /// Called when the token list becomes immutable.
     pub fn seal(&mut self) {
         self.words.seal();
-        if self.defer_bodies {
-            self.words.index_blocks();
+        if self.defer_bodies && self.words.index_blocks() {
+            self.defer_bodies = false;
         }
     }
 

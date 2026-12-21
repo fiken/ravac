@@ -253,6 +253,8 @@ fn grouped_name_qualifiers_do_not_restart_deferred_builds() {
             String text;
             int size(String value) { return (value).length(); }
             Runnable printer(Extra e) { return ((e.text))::trim; }
+            int own() { return (this.text).length() + (Extra.this.text).length(); }
+            int element(Extra[] all, int i) { return (all[i].text).length() + ((String) (all[i].text)).length(); }
         }"#,
     );
     assert_eq!(build.code, Some(0));
@@ -784,4 +786,18 @@ fn deprecated_overrides_in_children_match_serial() {
     let (build, _) = compare_options(&workspace, &["-Xlint:deprecation"], &files);
     assert_eq!(build.code, Some(0), "{}", build.stderr);
     assert_eq!(build.stderr.matches("[deprecation]").count(), 2, "{}", build.stderr);
+}
+
+#[test]
+fn qualified_anonymous_classes_do_not_restart_deferred_builds() {
+    let (build, stats) = run(
+        "deferred_qualified_anonymous",
+        r#"class Extra {
+            class Inner { int value() { return 1; } }
+            Object make(Extra e) { return e.new Inner() { int value() { return 2; } }; }
+        }"#,
+    );
+    assert_eq!(build.code, Some(0));
+    assert!(deferred_count(&stats) > 10, "{stats}");
+    assert!(!stats.contains("restarted"), "{stats}");
 }

@@ -54,7 +54,7 @@ pub fn deferring() -> bool {
 pub fn finish(result: crate::syntax::Result<Outcome>) -> crate::syntax::Result<Outcome> {
     if DEFERRING.swap(false, Ordering::Relaxed) {
         crate::console::release(false);
-        if let Ok(Outcome::Restart(Reason::Regenerate)) = result {
+        if let Ok(Outcome::Restart(Reason::Regenerate | Reason::QualifiedParents)) = result {
             return result;
         }
         return Ok(Outcome::Restart(Reason::Deferred));

@@ -175,7 +175,7 @@ pub fn compile(
         Vec::new()
     };
     // The qualifier q determines the member type in q.new I() {}. Resolve it before binding names
-    // in the class body.
+    // in the class body. Files with such a class have no deferred bodies.
     let unresolved: Vec<_> = units
         .iter()
         .filter(|c| {
@@ -183,7 +183,7 @@ pub fn compile(
                 && !qualified_parents.contains_key(&c.name)
         })
         .collect();
-    if defer && (!rejected.is_empty() || !unresolved.is_empty()) {
+    if defer && !rejected.is_empty() {
         return Ok(Outcome::Restart(Reason::Deferred));
     }
     if rejected.is_empty() && !unresolved.is_empty() {
