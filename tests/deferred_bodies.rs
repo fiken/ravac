@@ -104,12 +104,12 @@ fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
 }
 
 /// In a successful build, a crashed child leaves its files to the parent. The output stays the same
-/// and only time is lost.
+/// and only time is lost. A restart kills the children of earlier rounds.
 fn assert_children_succeeded(build: &Build, stats: &str) {
     if build.code != Some(0) {
         return;
     }
-    if let Some(line) = stats.lines().find(|line| line.contains("abnormal exits")) {
+    if let Some(line) = stats.lines().rfind(|line| line.contains("abnormal exits")) {
         assert!(line.ends_with("abnormal exits 0"), "{line}");
     }
 }
@@ -731,4 +731,57 @@ fn killed_child_leaves_no_temporary_files() {
         killed
     });
     assert!(killed, "no temporary file was seen during compilation");
+}
+
+/// Builds the files with three children, eagerly and serially. Returns the first build, whose
+/// diagnostics and output the others must match, and its statistics.
+fn compare_options(workspace: &Workspace, options: &[&str], files: &[&str]) -> (Build, String) {
+    let mut builds = [
+        &[("RAVAC_JOBS", "3")][..],
+        &[("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "0")],
+        &[("RAVAC_JOBS", "1"), ("RAVAC_DEFER", "0")],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, env)| {
+        let mut compiler = ravac_with(env);
+        compiler.args(options);
+        let mut result = build(workspace, compiler, &format!("out-{i}"), files);
+        let (stats, stderr): (Vec<_>, Vec<_>) =
+            result.stderr.lines().partition(|line| line.starts_with("ravac-jobs:"));
+        let stats = stats.join("\n");
+        result.stderr = stderr.join("\n");
+        assert_children_succeeded(&result, &stats);
+        (result, stats)
+    });
+    let first = builds.next().unwrap();
+    for (other, _) in builds {
+        assert_eq!(first.0.code, other.code);
+        assert_eq!(first.0.stderr, other.stderr);
+        assert!(first.0.classes == other.classes, "class files differ");
+    }
+    first
+}
+
+fn write_all(workspace: &Workspace, sources: &[(&str, &str)]) {
+    for (path, source) in sources {
+        let file = workspace.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+}
+
+/// Overrides of interface methods are ordered by descending index, from `usize::MAX`.
+#[test]
+fn deprecated_overrides_in_children_match_serial() {
+    let workspace = Workspace::new("deferred_deprecated_overrides");
+    write_all(&workspace, &[
+        ("Old.java", "public interface Old { @Deprecated void first(); @Deprecated void second(); }"),
+        ("A.java", "public abstract class A implements Old { public void second() { } public void first() { } }"),
+        ("B.java", "@SuppressWarnings(\"removal\") class B { void f() { Thread.currentThread().stop(); } }"),
+    ]);
+    let files = ["Old.java", "A.java", "B.java"];
+    let (build, _) = compare_options(&workspace, &["-Xlint:deprecation"], &files);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert_eq!(build.stderr.matches("[deprecation]").count(), 2, "{}", build.stderr);
 }

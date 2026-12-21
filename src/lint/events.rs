@@ -12,7 +12,10 @@ impl Writer {
     }
 
     pub(super) fn option(&mut self, value: Option<usize>) {
-        self.number(value.map_or(0, |v| v + 1));
+        self.flag(value.is_some());
+        if let Some(value) = value {
+            self.number(value);
+        }
     }
 
     pub(super) fn flag(&mut self, value: bool) {
@@ -35,7 +38,7 @@ impl Reader<'_> {
     }
 
     pub(super) fn option(&mut self) -> Option<Option<usize>> {
-        Some(self.number()?.checked_sub(1))
+        Some(if self.flag()? { Some(self.number()?) } else { None })
     }
 
     pub(super) fn byte(&mut self) -> Option<u8> {
