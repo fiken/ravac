@@ -756,3 +756,26 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_number_type_variables_only_when_the_message_repeats_them() {
+    let ours = errors_like_javac(
+        "javac-format-collected-unique-type-variable",
+        "Q3.java",
+        r#"class Q3<T> {
+    <T> T conv(T t) { return null; }
+    void m(T t) { String s = this.<Integer>conv(t); }
+}
+"#,
+    );
+    assert!(!ours.contains("T#"), "{ours}");
+    accepted(
+        "javac-format-collected-unique-type-variable-valid",
+        "Q3.java",
+        r#"class Q3<T> {
+    <T> T conv(T t) { return null; }
+    void m(T t) { Integer s = this.<Integer>conv(1); }
+}
+"#,
+    );
+}

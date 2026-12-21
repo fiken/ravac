@@ -178,9 +178,14 @@ fn captures(raw: &str) -> String {
 }
 
 /// Names `compiler.misc.type.var: T, 1`, a type variable that shares its name with another,
-/// `T#1` as the rich formatter does.
+/// `T#1` as the rich formatter does. Like javac, it numbers only the names that the where
+/// clauses list more than once, which a simplified message may no longer do.
 fn type_vars(raw: &str) -> String {
     const KEY: &str = "compiler.misc.type.var: ";
+    let clauses = raw
+        .lines()
+        .find(|l| l.starts_with("- compiler.misc.where.description.typevar"));
+    let numbered = |name: &str| clauses.is_none_or(|c| c.contains(&format!("{KEY}{name}, ")));
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find(KEY) {
@@ -195,8 +200,10 @@ fn type_vars(raw: &str) -> String {
             continue;
         }
         out.push_str(&tail[..name]);
-        out.push('#');
-        out.push_str(&digits[..n]);
+        if numbered(&tail[..name]) {
+            out.push('#');
+            out.push_str(&digits[..n]);
+        }
         rest = &digits[n..];
     }
     out.push_str(rest);
@@ -315,6 +322,12 @@ mod tests {
         let (_, args, details) = parse("k: x, ()->\"(\",String,{(a: '}')}");
         assert_eq!(args, ["x", "()->\"(\",String"]);
         assert_eq!(details, ["(a: '}')"]);
+    }
+
+    #[test]
+    fn numbers_only_names_the_where_clauses_repeat() {
+        let raw = "x: compiler.misc.type.var: T, 1, compiler.misc.type.var: U, 2\n- compiler.misc.where.description.typevar.1: T,compiler.misc.type.var: U, 1,compiler.misc.type.var: U, 2,{}";
+        assert!(type_vars(raw).starts_with("x: T, U#2\n"));
     }
 
     #[test]
