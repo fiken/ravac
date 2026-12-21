@@ -614,8 +614,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             shown.iter().map(|b| {
                 if let Some((clauses, caller)) = context {
                     self.named(&clauses.caller_type(self.classes, b, caller))
-                } else {
+                } else if plain {
                     self.named(b)
+                } else {
+                    self.named(&self.caller_labels(b))
                 }
             }).collect::<Vec<_>>()
         };
@@ -930,6 +932,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         crate::diagnostics::TypePrinter::new(self.classes)
             .print(&Type::Variable(name.into(), object().into()))
+    }
+
+    /// The type variables of an argument's bound under the labels its caller sees them by,
+    /// which the inference variables of the same name do not share.
+    fn caller_labels(&self, t: &Type) -> Type {
+        let Some(names) = self.classes.simple_names() else {
+            return t.clone();
+        };
+        let names = names.borrow();
+        if names.caller_variables.is_empty() {
+            return t.clone();
+        }
+        crate::syntax::map_variables(t, &|name, bound| {
+            let (_, label) = names.caller_variables.iter().find(|(n, _)| n == name)?;
+            Some(Type::Variable(label.as_str().into(), bound.clone().into()))
+        })
     }
 
     pub(super) fn named(&self, t: &Type) -> Type {

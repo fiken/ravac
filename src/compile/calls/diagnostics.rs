@@ -4869,7 +4869,9 @@ impl<'a> Context<'a, '_> {
                 None
             } else {
                 // The reason names the type variables of its generic candidate.
-                let _names = m.generic().then(|| clauses.scope_for(self.classes, &|name| member_scope(m, name)));
+                let _names = m.generic().then(|| {
+                    clauses.call_scope_for(self.classes, &|name| member_scope(m, name), Some(caller))
+                });
                 self.applicability_reason(
                     m,
                     receiver,

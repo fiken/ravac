@@ -27,6 +27,8 @@ pub(crate) struct SimpleNames {
     pub scoped_variables: Vec<(String, String)>,
     /// Labels of the type parameters of classes, by class and name.
     pub class_variables: Vec<(String, String, String)>,
+    /// Labels of the type variables that the caller of an inapplicable method sees.
+    pub caller_variables: Vec<(String, String)>,
     symbols: HashMap<String, Option<String>>,
     captures: Vec<CapturedType>,
 }

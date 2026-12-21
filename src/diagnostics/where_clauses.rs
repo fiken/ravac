@@ -297,12 +297,34 @@ impl<'a> WhereClauses<'a> {
         classes: &'s Classes<'_>,
         scope: &impl Fn(&str) -> Declaration<'s>,
     ) -> Option<NameScope<'s>> {
+        self.call_scope_for(classes, scope, None)
+    }
+
+    /// `scope_for` a method's candidate, which also labels the variables that `caller` sees for
+    /// the bounds its arguments give.
+    pub fn call_scope_for<'s>(
+        &self,
+        classes: &'s Classes<'_>,
+        scope: &impl Fn(&str) -> Declaration<'s>,
+        caller: Option<Declaration<'s>>,
+    ) -> Option<NameScope<'s>> {
         if !classes.disambiguate_tvars.get() || self.variables.is_empty() {
             return None;
         }
         NameScope::enter(classes, |names| {
             names.scoped_variables.clear();
             names.class_variables.clear();
+            names.caller_variables.clear();
+            for (i, (name, _, owner)) in self.variables.iter().enumerate() {
+                if let Some(caller) = caller
+                    && let Some(label) = self.label(i)
+                    && caller
+                        .parameter(classes, name)
+                        .is_some_and(|(found, _)| owner.declared(found))
+                {
+                    names.caller_variables.push((name.clone(), label));
+                }
+            }
             for (i, (name, _, owner)) in self.variables.iter().enumerate() {
                 if let Some(label) = self.label(i)
                     && let Origin::Declared(Declaration(class, None)) = owner

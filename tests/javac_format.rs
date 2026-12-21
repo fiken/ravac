@@ -827,3 +827,37 @@ fn collected_plain_errors_number_the_inference_variable_of_a_bound_error() {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_name_argument_bounds_by_the_caller_type_variables() {
+    errors_like_javac(
+        "javac-format-collected-caller-bounds",
+        "K.java",
+        r#"class K<E> {
+    class In<E> { <E> E get(E e, In<E> i) { return e; } }
+    void m(In<String> in, E e) {
+        in.get(e, in);
+    }
+}
+class P<T> {
+    <T> void gen(T t, P<T> p) {}
+    void m() { gen(1, this); }
+}
+"#,
+    );
+    accepted(
+        "javac-format-collected-caller-bounds-valid",
+        "K.java",
+        r#"class K<E> {
+    class In<E> { <E> E get(E e, In<E> i) { return e; } }
+    void m(In<E> in, E e) {
+        in.get(e, in);
+    }
+}
+class P<T> {
+    <T> void gen(T t, P<T> p) {}
+    void m(T t) { gen(t, this); }
+}
+"#,
+    );
+}
