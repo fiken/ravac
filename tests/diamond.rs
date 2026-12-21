@@ -2364,3 +2364,52 @@ class Main {
         &[],
     );
 }
+
+#[test]
+fn sibling_diamonds_of_inner_classes_take_the_target_of_the_enclosing_call() {
+    let output = compare_program(
+        "diamond-sibling-inner-classes",
+        r#"package demo;
+        import java.util.*;
+        import java.util.stream.*;
+        public class Main<Z> {
+            static class Out<T> { class In<E> { E e; In(E e) { this.e = e; } In() {} } }
+            class Own<E> { E e; Own(E e) { this.e = e; } Own() {} }
+            static <X> X pick(X a, X b) { return b; }
+            void run(Out<String> o, Main<String> g, boolean c) {
+                List<Out<String>.In<String>> a = List.of(o.new In<>("a"), o.new In<>());
+                List<Out<String>.In<String>> b = Arrays.asList(o.new In<>(), o.new In<>());
+                Stream<Out<String>.In<String>> s = Stream.of(o.new In<>(), o.new In<>("b"));
+                Out<String>.In<String> d = c ? o.new In<>() : o.new In<>("d");
+                Out<String>.In<String> e = pick(o.new In<>(), o.new In<>("e"));
+                List<Main<String>.Own<String>> f = List.of(g.new Own<>("f"), g.new Own<>());
+                List<Own<String>> h = List.of(new Own<>("h"), new Own<>());
+                List<Out<String>.In<String>> i = List.of(o.new In<>("i"), o.new In<>() { });
+                System.out.println(a.get(0).e + b.size() + s.count() + d.e + e.e + f.get(0).e
+                    + h.get(0).e + i.get(0).e);
+            }
+            public static void main(String[] args) {
+                new Main<String>().run(new Out<>(), new Main<>(), false);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"a22defhi\n");
+    compare_diagnostics(
+        "diamond-sibling-inner-classes-invalid",
+        &[(
+            "A.java",
+            r#"import java.util.*;
+class A {
+    static class Out<T> { class In<E> { In(E e) {} In() {} } }
+    void m(Out<String> o) {
+        List<Out<String>.In<Integer>> a = List.of(o.new In<>("a"), o.new In<>());
+        var b = List.of(o.new In<>("b"), o.new In<>());
+        List<Out<String>.In<String>> c = b;
+        for (Out<String>.In<String> d : List.of(o.new In<>(), o.new In<>("d"))) { }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

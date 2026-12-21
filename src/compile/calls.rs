@@ -3388,6 +3388,7 @@ impl<'a> Context<'a, '_> {
                         | Expr::Conditional(..)
                         | Expr::Switch(_)
                 )
+                || arg.uses_diamond() && matches!(arg, Expr::MemberNew(..))
             {
                 match self.poly_expression_argument(
                     owner,
@@ -4581,7 +4582,8 @@ impl<'a> Context<'a, '_> {
             .or_else(|| Some(param.clone()))
             .filter(|t| {
                 matches!(t, Type::Parameterized(..) | Type::Intersection(_))
-                    || independent_diamond && matches!(t, Type::Member(..))
+                    || matches!(t, Type::Member(..)) && arg.uses_diamond()
+                        && (independent_diamond || matches!(context, CallContext::Target(_)))
                     || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
                     || matches!(t, Type::Object(name) if name != "java/lang/Object"
                         // Object can still trigger eager inference when sibling
