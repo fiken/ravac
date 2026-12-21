@@ -2556,10 +2556,10 @@ impl<'a> Context<'a, '_> {
             {
                 true
             }
+            // Only the branches of a conditional are captured.
             Some(formal) if formal.direct_wildcard().is_some() => {
-                specificity::all_results(arg, &mut |part| {
-                    infer::poly(part) || self.variable_call(part)
-                })
+                matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                    || infer::poly(arg) || self.variable_call(arg)
             }
             _ => false,
         }

@@ -18089,3 +18089,21 @@ class T {{
 }}"#));
     }
 }
+
+#[test]
+fn a_branching_argument_is_not_captured_against_a_wildcard_formal() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <A extends Comparable<? super A>> A max(Collection<? extends A> c) { return Collections.max(c); }
+    static <A> A first(List<? extends A> l) { return l.get(0); }
+    static int select(boolean b, List<Integer> l, List<Integer> m) {
+        switch (max(b ? l : m)) { case 1: return 10; case 3: return 30; }
+        return switch (first(switch (l.size()) { case 1 -> m; default -> l; })) { case 2 -> 20; default -> 0; };
+    }
+    public static void main(String[] args) {
+        System.out.println(select(true, List.of(1), List.of(2)) + select(false, List.of(1), List.of(3)) + select(false, List.of(4), List.of(2)));
+    }
+}"#;
+    assert_eq!(compare_program("branching-argument-selector", source), b"60\n");
+}
