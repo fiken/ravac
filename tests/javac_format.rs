@@ -561,3 +561,24 @@ class Pø {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_print_lambdas_as_javac() {
+    let ours = errors_like_javac(
+        "javac-format-collected-lambda-text",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static void take(Runnable r, int x) {}
+    static void take(Supplier<String> r, long x) {}
+    void m() {
+        Object o = Collections.max(5, (a, b) -> "ø".length());
+        Object p = Collections.max(5, (a, b) -> 'é');
+        take(() -> "ü", "s");
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+}

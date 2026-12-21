@@ -376,7 +376,7 @@ impl Context<'_, '_> {
         let text = match expr {
             Expr::Lambda(lambda) => {
                 let params = if lambda.explicit_types.is_empty() {
-                    format!("({})", lambda.params.join(", "))
+                    format!("({})", lambda.params.join(","))
                 } else {
                     let head = source.get(lambda.offset..lambda.body_offset)?;
                     let head = head[..head.rfind("->")?].trim();
@@ -407,7 +407,7 @@ impl Context<'_, '_> {
             }
             _ => return None,
         };
-        Self::short_expression(text)
+        Self::short_expression(escape_literals(&text))
     }
 
     fn probe_arguments<'e>(
@@ -5170,4 +5170,30 @@ fn passes_itself(ty: &Type) -> bool {
         Type::Member(outer, inner) => passes_itself(outer) && passes_itself(inner),
         _ => !wildcard_array(ty),
     }
+}
+
+/// Pretty prints the characters of string and character literals outside printable ASCII as
+/// unicode escapes.
+fn escape_literals(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    let mut quote = None;
+    let mut escaped = false;
+    for c in text.chars() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+        if quote.is_some() && !c.is_ascii() {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(out, "\\u{unit:04x}").unwrap();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
