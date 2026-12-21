@@ -681,3 +681,43 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn a_callback_bounds_failure_follows_the_errors_in_its_arguments() {
+    let ours = errors_like_javac(
+        "javac-format-callback-bounds-after-arguments",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T app(String s, Function<String, T> f) { return null; }
+    void m() {
+        int x = 0; List<String> r = Arrays.asList(run(() -> app("", x -> "a")));
+    }
+    void n() {
+        List<CharSequence> v = Arrays.asList(run(() -> app("", v -> "a")));
+    }
+    void o(List<String> ls) {
+        ls.stream().map(s -> run(() -> app(s, s -> s)));
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-callback-bounds-after-arguments-valid",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T app(String s, Function<String, T> f) { return f.apply(s); }
+    void m(List<String> ls) {
+        int y = 0; List<String> r = Arrays.asList(run(() -> app("", x -> "a")), "b");
+        ls.stream().map(s -> run(() -> app(s, v -> v))).forEach(System.out::println);
+    }
+}
+"#,
+    );
+}

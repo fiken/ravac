@@ -5305,10 +5305,15 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         };
         if let Some((reason, plain)) = infer::callback_failure(self, method, receiver, args, check) {
+            // javac reports the errors in the arguments, such as in their lambda bodies, first.
+            let before = self.classes.plain_attr.borrow().len();
+            self.diagnose_argument_expressions(args, false);
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(plain) = plain {
                 let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
-                self.classes.plain_attr_error(paren, message, raw);
+                let order = self.classes.plain_attr.borrow()[before..].iter().map(|(o, ..)| *o).fold(paren, usize::max);
+                let message = self.classes.diagnostic_message(message, raw);
+                self.classes.plain_attr.borrow_mut().push((order, Some(paren), message));
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
