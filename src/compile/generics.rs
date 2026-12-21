@@ -792,6 +792,11 @@ fn argument_bindings(
     }
 }
 
+/// javac's `checkValidGenericType`, which does not look into the type arguments.
+fn well_formed(ctx: &Context<'_, '_>, ty: &Type) -> bool {
+    types::Relations::new(ctx.classes).first_incompatible(ty).is_none()
+}
+
 pub(super) fn explicit_lambda_target(
     ctx: &Context<'_, '_>,
     target: &Type,
@@ -799,7 +804,7 @@ pub(super) fn explicit_lambda_target(
 ) -> Option<Type> {
     let ground = explicit_lambda_parameterization(ctx, target, declared)?;
     (types::assignable(ctx.classes, &ground, target).ok()?
-        && check_type(&ground, ctx.classes).is_ok())
+        && well_formed(ctx, &ground))
     .then_some(ground)
 }
 
@@ -820,7 +825,7 @@ pub(super) fn explicit_lambda_problem(
 ) -> Option<(String, bool)> {
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
     let ground = match explicit_lambda_ground(ctx, target, declared)? {
-        Some(ground) if check_type(&ground, ctx.classes).is_ok() => ground,
+        Some(ground) if well_formed(ctx, &ground) => ground,
         _ => {
             return Some((
                 format!(

@@ -6184,9 +6184,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 ));
                             }
                             if let Some(types) = types {
-                                for arg in &types.args {
-                                    check_type(arg, self.classes)?;
-                                }
+                                self.check_type_arguments(types)?;
                             }
                             // TransTypes casts the erased `Object` result to the array type
                             // only where the target needs it.
@@ -6341,9 +6339,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x57, -1);
             }
             if let Some(types) = types {
-                for arg in &types.args {
-                    check_type(arg, self.classes)?;
-                }
+                self.check_type_arguments(types)?;
             }
             return self.polymorphic_call(method, args, site, context);
         }
@@ -6369,11 +6365,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.retain_solved_overload(&mut candidates, site);
         self.prune_overloads(&mut candidates, args);
         if let Some(types) = types {
-            if !matches!(self.joint, Joint::Solved(_)) {
-                for arg in &types.args {
-                    check_type(arg, self.classes)?;
-                }
-            }
+            self.check_type_arguments(types)?;
             let rejected = candidates
                 .extract_if(.., |m| {
                     !m.fixed_parameters
@@ -10386,6 +10378,26 @@ impl<'a, 'p> Context<'a, 'p> {
             site,
             self.diagnostics.as_deref_mut(),
         )
+    }
+    fn check_type_arguments(&mut self, types: &InvocationTypes) -> Result<()> {
+        if self.probing_types {
+            return Ok(());
+        }
+        let sites = types
+            .sites
+            .first()
+            .zip(self.class.source.as_ref())
+            .and_then(|(&at, source)| source.type_application(&TypeUseSite::Arguments(at)));
+        let mut sites = sites.map_or(&[][..], |s| &s[..]).iter().peekable();
+        for arg in &types.args {
+            if sites.len() == 0 {
+                check_type(arg, self.classes)?;
+            } else {
+                let mut diagnostics = self.diagnostics.as_deref_mut();
+                validate_type(arg, self.classes, &mut sites, &mut diagnostics)?;
+            }
+        }
+        Ok(())
     }
     fn primitive_pattern_error(&mut self, site: usize, error: BodyError) -> Result<()> {
         let error = if self.classes.compiler_level < 23

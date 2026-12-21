@@ -418,9 +418,12 @@ impl<'a> Parser<'a> {
                             let ty = if void {
                                 Type::Void
                             } else {
-                                self.declared_prefix(&mut positioned)?
+                                self.locate_type_arguments(None, |p| {
+                                    p.declared_prefix(&mut positioned)
+                                })?
                             };
                             self.scoping_annotations(type_start, &ty, &mut annotations, true)?;
+                            let type_end = self.words[self.pos].0;
                             let (dims, spread) = if void && self.peek() != "..." {
                                 (0, false)
                             } else {
@@ -442,6 +445,7 @@ impl<'a> Parser<'a> {
                             } else {
                                 // javac attributes the lambda with an erroneous parameter type.
                                 let end = self.words[self.pos].0;
+                                self.copy_type_arguments(type_end, end);
                                 let mut erroneous = false;
                                 for issue in &mut self.checks.enter_issues[parameter_enter..] {
                                     erroneous |= issue.recover_local_type(end);
@@ -1754,7 +1758,9 @@ impl<'a> Parser<'a> {
                     if let Expr::TypeQualifier(ty, site) = &mut expr
                         && !ty.direct_arguments().is_empty()
                     {
-                        *site = self.type_position(first, qualifier_end);
+                        let moved = self.type_position(first, qualifier_end);
+                        let start = std::mem::replace(site, moved);
+                        self.move_qualifier(start, moved);
                     }
                     let constructor = match &expr {
                         Expr::ScopedName(_, Type::Object(name), _) => Some(name.as_str()),
@@ -1772,7 +1778,9 @@ impl<'a> Parser<'a> {
                         && self.words[first].1 != "@"
                         && !ty.direct_arguments().is_empty()
                     {
-                        *site = self.type_position(first, qualifier_end);
+                        let moved = self.type_position(first, qualifier_end);
+                        let start = std::mem::replace(site, moved);
+                        self.move_qualifier(start, moved);
                     }
                     self.name()?
                 };

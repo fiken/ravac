@@ -75,6 +75,14 @@ impl Parser<'_> {
         }
     }
 
+    /// Moves the type arguments of a method reference's qualifier to its final position.
+    pub(super) fn move_qualifier(&mut self, from: usize, to: usize) {
+        let sites = &mut self.checks.type_applications;
+        if let Some(written) = sites.remove(&TypeUseSite::Qualifier(from)) {
+            sites.insert(TypeUseSite::Qualifier(to), written);
+        }
+    }
+
     fn record_application(&mut self, ty: &Type, open: Option<usize>, arguments: Vec<usize>) {
         if !arguments.is_empty()
             && let Some(open) = open
@@ -1915,6 +1923,7 @@ impl Parser<'_> {
         let mut sites = vec![];
         let mut args = vec![];
         let mut annotations = vec![];
+        let mut applications = vec![];
         loop {
             let index =
                 u16::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
@@ -1933,11 +1942,20 @@ impl Parser<'_> {
                 return Err(crate::messages::msg!("compiler.err.illegal.start.of.type"));
             }
             let start = self.words[self.pos].0;
-            let ty = self.positioned_type_at(&mut annotations, kind, true, Some(&mut site))?;
+            let (ty, written) = self.with_type_applications(self.locate_bounds, |p| {
+                p.positioned_type_at(&mut annotations, kind, true, Some(&mut site))
+            })?;
+            applications.extend(written);
             self.warnings.identity_type(&ty, site, site);
             sites.push(site);
             args.push(self.reference_argument(start, ty));
             if self.take(">") {
+                if !applications.is_empty() {
+                    let site = TypeUseSite::Arguments(sites[0]);
+                    self.checks
+                        .type_applications
+                        .insert(site, applications.into());
+                }
                 return Ok(InvocationTypes {
                     args,
                     annotations,

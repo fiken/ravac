@@ -2182,7 +2182,7 @@ impl<'a> Context<'a, '_> {
                 }
                 super::validate_type(t, self.classes, &mut sites.iter().peekable(), &mut inner.diagnostics)?;
             } else if parameter.is_some() {
-                check_type(t, self.classes)?;
+                inner.check_declared_type(t, offset.map(TypeUseSite::At))?;
             }
             inner.declare_validated_at(n, t, offset)?;
             if parameter.is_some_and(|i| lambda.erroneous_parameters.contains(&i)) {
@@ -4747,7 +4747,9 @@ impl<'a> Context<'a, '_> {
                 let value = self.expr(&Expr::Name(name.to_string(), Some(*offset)))?;
                 return Ok((value, false, None));
             }
-            check_type(ty, self.classes)?;
+            if !self.probing_types {
+                self.check_declared_type(ty, Some(TypeUseSite::Qualifier(*offset)))?;
+            }
             return Ok((ty.clone(), true, None));
         }
         let qualifier = if name == "<init>" {

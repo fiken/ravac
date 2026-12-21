@@ -386,16 +386,23 @@ impl<'a> Parser<'a> {
         if reference && (end != name_end || primitive) {
             self.allow_restricted_type = self.peek() == "yield";
             self.restricted_names = RestrictedNames::Unchecked;
-            let ty = self.positioned_type(
-                reference_annotations,
-                TypeTarget::Reference { constructor: false },
-                false,
-            )?;
+            let (ty, applications) = self.with_type_applications(self.locate_bounds, |p| {
+                p.positioned_type(
+                    reference_annotations,
+                    TypeTarget::Reference { constructor: false },
+                    false,
+                )
+            })?;
             let site = if matches!(ty, Type::Array(..)) && !ty.reifiable() {
                 self.words[type_end].0
             } else {
                 start
             };
+            if !applications.is_empty() {
+                self.checks
+                    .type_applications
+                    .insert(TypeUseSite::Qualifier(site), applications.into());
+            }
             return Ok(Some(Expr::TypeQualifier(ty, site)));
         }
         if self.unbound_member_reference(name_end) {

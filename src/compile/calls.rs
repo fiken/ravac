@@ -1532,9 +1532,7 @@ impl<'a> Context<'a, '_> {
                 method.erase();
             }
         } else if let Some(types) = explicit {
-            for arg in &types.args {
-                check_type(arg, self.classes)?;
-            }
+            self.check_type_arguments(types)?;
             let mut rejected = None;
             methods.retain_mut(|m| {
                 let declared = m.params.clone();

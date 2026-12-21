@@ -1615,6 +1615,10 @@ impl Pattern {
 pub enum TypeUseSite {
     At(usize),
     Parameter(usize, usize),
+    /// The type arguments of a call, by the first one.
+    Arguments(usize),
+    /// The qualifier type of a method reference.
+    Qualifier(usize),
 }
 
 pub type TypeApplications = HashMap<TypeUseSite, std::rc::Rc<[TypeApplication]>>;
