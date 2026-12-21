@@ -1372,3 +1372,36 @@ class Bad {
     );
     assert_eq!(diagnostics.matches("non-static.cant.be.ref").count(), 2);
 }
+
+#[test]
+fn block_lambda_results_are_typed_in_scope_to_pick_a_primitive_overload() {
+    let calls = [
+        "(String x) -> { int k = 1; return k; }",
+        "(String x) -> { int k = 1; return c ? k : 2; }",
+        "(String x) -> { Integer k = 1; return k; }",
+        "(String x) -> { if (o instanceof String s) return s.length(); return 0; }",
+        "(String x) -> { for (var y : new int[] {5}) return y; return c ? 1 : 2; }",
+        "(String x) -> { try { return x.length(); } catch (RuntimeException e) { return e.hashCode(); } }",
+        "(String x) -> { return x.length(); }",
+        // A deferred type in parentheses isn't primitive.
+        "(String x) -> { return (x.length()); }",
+        "(String x) -> { return (c ? 1 : 2); }",
+        "(String x) -> (c ? 1 : 2)",
+        "(String x) -> (1 + 2)",
+    ];
+    let calls: String = calls.iter().map(|call| format!("q({call});\n")).collect();
+    let output = compare_program(
+        "block-result-overloads",
+        &format!(
+            r#"package demo;
+import java.util.function.*;
+class Main {{
+    static <T> void q(Function<String, T> f) {{ System.out.print("F" + f.apply("ab")); }}
+    static void q(ToIntFunction<String> f) {{ System.out.print("I" + f.applyAsInt("ab")); }}
+    static void run(boolean c, Object o) {{ {calls} }}
+    public static void main(String[] args) {{ run(true, "abc"); }}
+}}"#
+        ),
+    );
+    assert_eq!(output, b"I1I1F1I3I5I2I2F2F1F1I3");
+}

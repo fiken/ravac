@@ -238,7 +238,7 @@ impl Context<'_, '_> {
             Expr::Switch(switch) => {
                 let mut error = None;
                 for group in &switch.groups {
-                    specificity::exit_expressions(&group.body, &mut |value| {
+                    specificity::exit_expressions(&group.body, &mut |value, _| {
                         if error.is_none() {
                             error = self.strict_polymorphic_result(
                                 &value.expr, value.offset.unwrap_or(offset), scopes,

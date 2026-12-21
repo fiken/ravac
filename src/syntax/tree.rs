@@ -1408,6 +1408,8 @@ pub struct Lambda {
     pub parameter_type_offsets: Vec<usize>,
     pub offset: usize,
     pub statement_error: Option<usize>,
+    /// The body is an expression in parentheses.
+    pub grouped_body: bool,
     pub body_offset: usize,
     /// End of the body (the closing `}` for a block).
     pub body_end: usize,

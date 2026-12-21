@@ -527,6 +527,7 @@ impl<'a> Context<'a, '_> {
                 parameter_type_offsets: vec![body; method.params.len()],
                 offset: body,
                 statement_error: None,
+                grouped_body: false,
                 body_offset: body,
                 body_end: body,
                 parameter_annotations: vec![vec![]; method.params.len()],
