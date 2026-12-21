@@ -2271,3 +2271,39 @@ public class Main {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn callbacks_not_pertinent_to_applicability_leave_constructors_ambiguous() {
+    compare_diagnostics(
+        "diamond-stuck-callback-ambiguous",
+        &[("T.java", r#"import java.util.function.*;
+class T {
+    static class K<A, B> { K(A a, B b) { } K(Function<String, A> a, B b) { } K(A a, Integer i) { } }
+    static <T> T run(Supplier<T> s) { return null; }
+    K<?, ?> a = new K<>((String k) -> k.length(), null);
+    K<?, ?> b = run(() -> new K<>(String::length, null));
+    static class L<A, B> { L(A a) { } L(Function<A, A> f, B b) { } L(A a, Integer i) { } }
+    Object c = new L<>(Object::toString, new L<>(k -> "s", 1));
+}"#)],
+        &[],
+    );
+    let source = r#"package demo;
+import java.util.function.*;
+public class Main {
+    static class K<A, B> {
+        String s;
+        K(A a, Integer i) { s = "plain " + a; }
+        K(Function<String, A> f, B b) { s = "function " + f.apply("abc") + " " + b; }
+    }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    public static void main(String[] args) {
+        Function<String, Integer> length = String::length;
+        System.out.println(new K<>(length, "b").s);
+        System.out.println(new K<>("x", 1).s);
+        K<Integer, Long> k = new K<>(s -> s.length(), 2L);
+        System.out.println(k.s);
+        System.out.println(run(() -> new K<>((String s) -> s.isEmpty(), 'c')).s);
+    }
+}"#;
+    compare_program("diamond-stuck-callback-selected", source);
+}

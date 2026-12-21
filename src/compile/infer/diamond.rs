@@ -356,7 +356,7 @@ fn diamond_uncached(
                 .map(|(index, solver, sig)| {
                     let mut attempt = solver.clone();
                     attempt
-                        .diamond_solution(ctx, args, sig, |known| defaults(*index, known))
+                        .applicable_diamond(ctx, args, sig, |known| defaults(*index, known))
                         .is_some()
                 })
                 .collect();
@@ -474,6 +474,19 @@ fn diamond_uncached(
         };
         let matched = contextual.is_some();
         let Some((values, solved_unchecked)) = contextual.or_else(standalone).or_else(fallback).or_else(uninferred) else {
+            if ambiguous.is_some() {
+                // javac reports the ambiguity and goes on with the first constructor.
+                return Some(Ok(Diamond {
+                    ty: Type::Error(None),
+                    constructor: Some(DiamondConstructor {
+                        index,
+                        ambiguous,
+                        varargs: expand,
+                        unchecked_params: None,
+                        unchecked: false,
+                    }),
+                }));
+            }
             if solver.diamond_retry
                 && matches!(solver.failure, Some((_, Bound::Upper, Bound::Upper)))
                 && let Some(reason) = solver.failure_message()
@@ -831,6 +844,16 @@ fn targeted_constructor(
     })
 }
 
+/// An ambiguous nested allocation is reported, and javac goes on with the first constructor.
+fn ambiguous_constructor(
+    ctx: &Context<'_, '_>,
+    allocation: &DiamondAllocation<'_, '_>,
+) -> Option<Option<DiamondConstructor>> {
+    let &DiamondAllocation { owner, inputs, anonymous, ref enclosing } = allocation;
+    let selected = diamond(ctx, owner, enclosing.as_ref(), None, inputs, anonymous).ok()??.constructor?;
+    selected.ambiguous.is_some().then_some(Some(selected))
+}
+
 impl<'e> Solver<'_, '_, 'e> {
     // A direct call can fix a class variable by a wildcard capture, as
     // in new C<>(first(xs), null). The applicability check and the
@@ -896,8 +919,30 @@ impl<'e> Solver<'_, '_, 'e> {
         sig: &MethodType,
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
+        self.solution_with(ctx, args, sig, uninferred, false)
+    }
+
+    /// JLS 18.5.1: resolution without the arguments not pertinent to applicability.
+    fn applicable_diamond(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        sig: &MethodType,
+        uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
+    ) -> Option<Vec<Type>> {
+        self.solution_with(ctx, args, sig, uninferred, true)
+    }
+
+    fn solution_with(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        args: &'e [Expr],
+        sig: &MethodType,
+        uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
+        pertinent_only: bool,
+    ) -> Option<Vec<Type>> {
         let before = self.clone();
-        self.reduced_diamond(ctx, args, sig, &uninferred).or_else(|| {
+        self.reduced_diamond(ctx, args, sig, &uninferred, pertinent_only).or_else(|| {
             // A nested call with a recursive bound is instantiated with fresh variables (JLS 18.4).
             let nested = self.vars.iter().enumerate().any(|(i, v)| !v.diamond_parameter && v.recursive_upper(i));
             if before.fresh_prefix.is_some() || !nested {
@@ -907,7 +952,7 @@ impl<'e> Solver<'_, '_, 'e> {
             self.fresh_prefix = Some(super::fresh_prefix(""));
             self.uninferred_nodes = true;
             self.diamond_retry = true;
-            self.reduced_diamond(ctx, args, sig, &uninferred)
+            self.reduced_diamond(ctx, args, sig, &uninferred, pertinent_only)
         })
     }
 
@@ -917,12 +962,13 @@ impl<'e> Solver<'_, '_, 'e> {
         args: &'e [Expr],
         sig: &MethodType,
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
+        pertinent_only: bool,
     ) -> Option<Vec<Type>> {
         // JLS 18.5.2.2: the functional arguments in dependency order.
         let nodes = args
             .iter()
             .zip(&sig.params)
-            .filter(|(arg, _)| poly(arg))
+            .filter(|(arg, param)| poly(arg) && (!pertinent_only || pertinent(ctx, arg, param)))
             .map(|(arg, param)| Deferred::outer(arg, param))
             .collect();
         let failed = self.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
@@ -1230,7 +1276,8 @@ impl<'e> Solver<'_, '_, 'e> {
     ) -> Option<Type> {
         let &DiamondAllocation { owner, inputs, .. } = allocation;
         let candidates = diamond_constructors(owner, inputs.values.len()).unwrap_or_default();
-        let selected = targeted_constructor(ctx, allocation, &candidates)?;
+        let selected = targeted_constructor(ctx, allocation, &candidates)
+            .or_else(|| ambiguous_constructor(ctx, allocation))?;
         self.lift_diamond_with(ctx, allocation, selected)
     }
 
