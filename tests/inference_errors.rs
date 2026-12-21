@@ -6510,3 +6510,31 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn fresh_variables_of_inner_class_lubs_stay_below_their_lower_bounds() {
+    let errors = compare_diagnostics(
+        "fresh-inner-lub",
+        &[("T.java", r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static class Out<O> { class In<A> { } class Plain { } }
+    static <T> T id(T t) { return t; }
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    @SafeVarargs static <T> T first(T... t) { return t[0]; }
+    static <T> T pick(T a, T b) { return a; }
+    void m(Out<Integer>.In<String> x, Out<String>.In<String> y, Out<Integer>.Plain p, Out<String>.Plain q,
+            Map.Entry<String, Out<Object>.In<String>> e, Map.Entry<String, Out<String>.In<String>> f) {
+        boolean a = first(id(y), x) == y;
+        Object b = first(x, run(() -> y));
+        first(e, run(() -> f)).toString();
+        pick(id(q), p).toString();
+        Object ok1 = first(x, y);
+        Object ok2 = pick(p, q);
+        Object ok3 = first(id(x), id(y));
+    }
+}"#)],
+        &[],
+    );
+    assert!(errors.contains("5 errors"), "{errors}");
+}

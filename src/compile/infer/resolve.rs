@@ -1973,9 +1973,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                     if !fresh {
                                         error = self
                                             .clone()
-                                            .uninferred_cycle(&set, values, true, CycleCheck::BoundsOnly)
+                                            .uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
                                             .err()
                                             .unwrap_or(Uninferred::Other);
+                                    }
+                                    if let Uninferred::Lower(_, l, _) = &error
+                                        && self.nested_variables.contains(l)
+                                    {
+                                        self.nested_failure = Some(l.clone());
+                                    }
+                                    if matches!(error, Uninferred::Lower(..) | Uninferred::Other) {
+                                        let mut first = self.clone();
+                                        first.first_lower = true;
+                                        if let Err(lower @ Uninferred::Lower(..)) =
+                                            first.uninferred_cycle(&set, values.clone(), true, CycleCheck::BoundsOnly)
+                                        {
+                                            error = lower;
+                                        }
                                     }
                                     match error {
                                         Uninferred::Eq(value, bound) => {
@@ -1984,10 +1998,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                         }
                                         // `reportBoundError` for a fresh variable's bound.
                                         Uninferred::Upper(failed) => self.uninferred_bounds(failed),
-                                        Uninferred::Lower(_, l, _) if self.nested_variables.contains(&l) => {
-                                            self.nested_failure = Some(l);
+                                        Uninferred::Lower(a, _, value) => {
+                                            let mut lower = Vec::new();
+                                            for t in self.vars[a].lower.iter().map(|t| substitute(t, &values)) {
+                                                if !lower.contains(&t) {
+                                                    lower.push(t);
+                                                }
+                                            }
+                                            self.uninferred_lower = Some(Box::new((value, lower)));
                                         }
-                                        Uninferred::Other | Uninferred::Lower(..) => {}
+                                        Uninferred::Other => {}
                                     }
                                     return None;
                                 }
@@ -2932,6 +2952,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     bounds = rest;
                 }
                 return Err(Uninferred::Upper((a, Some(bounds))));
+            }
+        }
+        // javac's incorporation checks a fresh variable against its proper lower bounds in the
+        // order of the inference context.
+        if self.first_lower {
+            let mut fresh = mentioning.clone();
+            fresh.sort_unstable();
+            for a in fresh {
+                let value = values[a].clone().ok_or(Uninferred::Other)?;
+                let lower = self.vars[a].lower.iter().find(|l| proper(l) && self.clone().subtype(l, &value).is_err());
+                if let Some(l) = lower {
+                    return Err(Uninferred::Lower(a, l.clone(), value));
+                }
             }
         }
         // javac checks the variables of a merged graph node in reverse discovery order.

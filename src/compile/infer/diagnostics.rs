@@ -551,6 +551,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 bounds.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(",")
             ));
         }
+        if let Some(conflict) = &self.uninferred_lower
+            && !plain
+            && self.failure.is_none()
+        {
+            let (inferred, bounds) = &**conflict;
+            return Some(format!(
+                "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {}, {})",
+                self.show(inferred),
+                bounds.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(",")
+            ));
+        }
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
         let captured = self.instantiated_captures();
@@ -4388,14 +4399,15 @@ pub(in crate::compile) fn unsolvable_bounds(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<String> {
-    if !args.iter().any(|arg| nested_calls(arg, 1))
+    // A fresh variable of a single nested call can also be below its own lower bound.
+    let shallow = !args.iter().any(|arg| nested_calls(arg, 1))
         && !(method.binary_signature.as_deref().is_some_and(|sig| sig.contains(":T"))
-            && (args.is_empty() || args.iter().any(|arg| nested_calls(arg, 0))))
-    {
+            && (args.is_empty() || args.iter().any(|arg| nested_calls(arg, 0))));
+    if shallow && !args.iter().any(|arg| nested_calls(arg, 0)) {
         return None;
     }
     rejection(ctx, method, receiver, args, true)
-        .filter(|r| r.unsolvable)?
+        .filter(|r| r.unsolvable && (!shallow || r.uninferred_conflict))?
         .reason
 }
 
@@ -5971,6 +5983,7 @@ impl Solver<'_, '_, '_> {
             reason: trial.failure_message(),
             plain,
             unsolvable: true,
+            uninferred_conflict: false,
         })
     }
 }

@@ -6959,6 +6959,8 @@ pub(in crate::compile) struct Rejection {
     /// The arguments fit, but javac finds no glb for the bounds of a variable
     /// (`instantiateAsUninferredVars`).
     pub(in crate::compile) unsolvable: bool,
+    /// A fresh variable of `instantiateAsUninferredVars` conflicts with a proper lower bound.
+    pub(in crate::compile) uninferred_conflict: bool,
 }
 
 impl<'e> Solver<'_, '_, 'e> {
@@ -7159,6 +7161,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     unsolvable: attempt.uninferred_upper
                         && matches!(attempt.failure, Some((i, Bound::Upper, Bound::Upper))
                             if i >= self.vars.len()),
+                    uninferred_conflict: false,
                 };
                 continue;
             }
@@ -7183,6 +7186,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     reason: failed.failure_message(),
                     plain: failed.plain_reference_bounds(i, None, &params, None),
                     unsolvable: true,
+                    uninferred_conflict: false,
                 };
                 continue;
             }
@@ -7221,6 +7225,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         reason: Some(reason),
                         plain: attempt.plain_reference_bounds(i, Some(&fresh), declared, source),
                         unsolvable: true,
+                        uninferred_conflict: false,
                     };
                     continue;
                 }
@@ -7239,6 +7244,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     )),
                     plain: attempt.plain_dependent_mismatch(Some(index), declared, &actual, &fresh, vararg, None),
                     unsolvable: true,
+                    uninferred_conflict: false,
                 };
                 continue;
             }
@@ -7282,6 +7288,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     reason: attempt.failure_message(),
                     plain: attempt.plain_reference_bounds(i, None, &params, actual),
                     unsolvable: true,
+                    uninferred_conflict: false,
                 };
                 continue;
             }
@@ -7300,6 +7307,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     reason: attempt.failure_message(),
                     plain: attempt.plain_reference_bounds(i, None, &params, None),
                     unsolvable: true,
+                    uninferred_conflict: false,
                 };
                 continue;
             }
@@ -7420,7 +7428,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     })
                 })
             {
-                rejection = Rejection { reason: Some(reason), plain, unsolvable: true };
+                rejection = Rejection { reason: Some(reason), plain, unsolvable: true, uninferred_conflict: false };
                 continue;
             }
             if values.is_some() {
@@ -7484,7 +7492,9 @@ impl<'e> Solver<'_, '_, 'e> {
             rejection = Rejection {
                 reason: if solvable { None } else { failed.failure_message() },
                 plain: None,
-                unsolvable: node.uninferred_upper || lifted || node.uninferred_failure.is_some(),
+                unsolvable: node.uninferred_upper || lifted || node.uninferred_failure.is_some()
+                    || !solvable && failed.uninferred_lower.is_some(),
+                uninferred_conflict: !solvable && failed.uninferred_lower.is_some(),
             };
         }
         Some(Err(rejection))

@@ -147,6 +147,10 @@ pub(super) struct Solver<'c, 'l, 'e> {
     upper_glb_failure: bool,
     /// An instantiation that fails an equality bound after `instantiateAsUninferredVars`.
     uninferred_failure: Option<Box<(Type, Vec<Type>)>>,
+    /// A fresh variable of `instantiateAsUninferredVars` below one of its proper lower bounds.
+    uninferred_lower: Option<Box<(Type, Vec<Type>)>>,
+    /// Report the first fresh variable of the context that is below a lower bound.
+    first_lower: bool,
     /// A fresh variable of `instantiateAsUninferredVars` whose bound has no glb.
     uninferred_upper: bool,
     /// Keep `Object` upper bounds, which javac lists in a bound error.
@@ -292,6 +296,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked_bounds: false,
             upper_glb_failure: false,
             uninferred_failure: None,
+            uninferred_lower: None,
+            first_lower: false,
             uninferred_upper: false,
             keep_object: false,
             variable_supertypes: false,
