@@ -642,3 +642,42 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn a_lambda_result_call_completes_its_ready_callbacks_before_joining() {
+    let ours = errors_like_javac(
+        "javac-format-ready-callback-result",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T app(String s, Function<String, T> f) { return null; }
+    void m() {
+        List<String> r = Arrays.asList(run(() -> app("", x -> "a")));
+    }
+    void n() {
+        List<String> s = List.of(run(() -> app("", x -> "a")));
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-ready-callback-result-valid",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static <T> T run(Supplier<T> s) { return s.get(); }
+    static <T> T app(String s, Function<String, T> f) { return f.apply(s); }
+    void m(List<String> ls) {
+        List<String> r = Arrays.asList(run(() -> app("", x -> "a")), "b");
+        List<Object> s = Arrays.asList((Object) run(() -> app("", x -> "a")));
+        String t = run(() -> app("", x -> "a"));
+        List<Integer> u = ls.stream().map(v -> run(() -> app(v, w -> w.length()))).toList();
+    }
+}
+"#,
+    );
+}

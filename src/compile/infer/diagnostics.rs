@@ -4499,18 +4499,7 @@ pub(in crate::compile) fn callback_failure(
     }
     let raw = solver.failure_message()?;
     let plain = if ctx.diagnostics.is_none() {
-        let clauses = if !check_upper {
-            solver.trace.as_mut()?.methods = solver.origins.take()?;
-            solver.failure_clauses_with_labels(true)
-        } else {
-            None
-        };
-        let mut reason = solver.format_failure(false, true)?;
-        if let Some(clauses) = clauses {
-            reason = reason.replace('\n', "\n    ");
-            reason.push_str(&clauses.render_plain(solver.classes));
-        }
-        Some(reason)
+        Some(solver.plain_failure(!check_upper)?)
     } else {
         None
     };
@@ -4518,6 +4507,22 @@ pub(in crate::compile) fn callback_failure(
 }
 
 impl Solver<'_, '_, '_> {
+    /// The plain text of the failure, with the where clauses of its variables if `clauses`.
+    fn plain_failure(&mut self, clauses: bool) -> Option<String> {
+        let clauses = if clauses {
+            self.trace.as_mut()?.methods = self.origins.take()?;
+            self.failure_clauses_with_labels(true)
+        } else {
+            None
+        };
+        let mut reason = self.format_failure(false, true)?;
+        if let Some(clauses) = clauses {
+            reason = reason.replace('\n', "\n    ");
+            reason.push_str(&clauses.render_plain(self.classes));
+        }
+        Some(reason)
+    }
+
     /// javac erases a call for its implicit lambda only once it has selected the enclosing method.
     /// An erased type that no longer fits the array does not make that a variable-arity invocation.
     fn late_erasure_failure(
@@ -4539,7 +4544,7 @@ impl Solver<'_, '_, '_> {
             return None;
         }
         if let Some(reason) = check.failure_message() {
-            let plain = ctx.diagnostics.is_none().then(|| check.format_failure(false, true)).flatten();
+            let plain = ctx.diagnostics.is_none().then(|| check.plain_failure(true)).flatten();
             return Some((reason, plain));
         }
         let actual = ctx.evidence(arg)?;

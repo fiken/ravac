@@ -1895,7 +1895,17 @@ impl<'e> Solver<'_, '_, 'e> {
             expanded,
             |_, _, _| {},
         )?;
-        self.reduce_ready(ctx, deferred);
+        // javac completes the ready callbacks of a call that a lambda returns before that call
+        // joins the enclosing inference, which then sees the result of the call alone.
+        let plain_result = ivar(&result).is_some_and(|r| {
+            let var = &self.vars[r];
+            (first..end).contains(&r) && var.upper.iter().take(var.declared_upper_count).all(proper)
+        });
+        if lambda_result && plain_result && self.trace.is_some() && !self.overload_phase && !self.applicability_only {
+            self.reduce_ready_now(ctx, deferred, true);
+        } else {
+            self.reduce_ready(ctx, deferred);
+        }
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
@@ -1930,17 +1940,24 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Reduces the callbacks from `first` on whose inputs are known before `minimize` finds which
     /// variables stand for others. Only their results can make these differ.
     pub(super) fn reduce_ready(&mut self, ctx: &Context<'_, '_>, first: usize) {
-        if self.merges.is_none() {
-            return;
+        if self.merges.is_some() {
+            self.reduce_ready_now(ctx, first, false);
         }
+    }
+
+    /// With `checked`, a callback whose result needs an unchecked conversion stays deferred.
+    fn reduce_ready_now(&mut self, ctx: &Context<'_, '_>, first: usize, checked: bool) {
         for node in self.deferred.split_off(first) {
             let ready = ctx.functional_signature(&node.formal)
                 .is_ok_and(|(_, inputs, _)| inputs.iter().all(proper));
             let mut attempt = self.clone();
+            attempt.unchecked &= !checked;
             if ready && node.scopes
                 .with_scope(ctx, node.expr, |ctx| attempt.functional(ctx, node.expr, &node.formal))
                 .is_some()
+                && !(checked && attempt.unchecked)
             {
+                attempt.unchecked |= self.unchecked && checked;
                 *self = attempt;
             } else {
                 self.deferred.push(node);
