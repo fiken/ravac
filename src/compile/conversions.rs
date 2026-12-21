@@ -183,6 +183,9 @@ impl Context<'_, '_> {
                 Some(Expr::Call(_, _, _, _, Some(site))) => site.end,
                 Some(Expr::New(_, args, ..) | Expr::Anonymous(_, args)) => args.end,
                 Some(Expr::MemberNew(_, new)) => new.args.end,
+                Some(Expr::NewArray(_, lengths, _)) => {
+                    lengths.last().and_then(|n| n.offset).unwrap_or(offset)
+                }
                 _ => offset,
             };
             self.classes

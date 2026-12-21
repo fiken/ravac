@@ -807,6 +807,7 @@ impl<'u> Entered<'u> {
                 draw_diagnostics,
                 false,
                 None,
+                None,
                 module_report.and_then(|r| r.deferred.as_ref()),
             );
             return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(

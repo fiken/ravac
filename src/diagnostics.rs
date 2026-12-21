@@ -1255,6 +1255,20 @@ pub enum BodyError {
 }
 
 impl BodyDiagnostic {
+    /// The position of the `Flow` analyzer that reports this error.
+    pub fn flow_analyzer(&self) -> u8 {
+        match self.kind {
+            BodyError::MissingReturn
+            | BodyError::InitializerCompletion
+            | BodyError::SwitchFlow(_)
+            | BodyError::FlowBadClass(_)
+            | BodyError::UnreachableStatement => 1,
+            BodyError::Assignment(..) => 2,
+            BodyError::FlowException(_) => 3,
+            _ => 4,
+        }
+    }
+
     pub fn requires_flow_analysis(&self) -> bool {
         matches!(
             self.kind,

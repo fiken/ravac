@@ -226,6 +226,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             draw_diagnostics,
             schedule.is_some(),
             attribution,
+            diagnostics[before_attr.min(diagnostics.len())..].iter().map(|(file, pos, _)| (*file, *pos)).min(),
             module_report.and_then(|r| r.deferred.as_ref()),
         );
         lint.warning_count -= reserved;

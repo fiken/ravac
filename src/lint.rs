@@ -1405,6 +1405,7 @@ impl Lint {
         raw: bool,
         scheduled: bool,
         attribution: Option<AttributionOrder>,
+        first_error: Option<(usize, usize)>,
         module: Option<&ModuleNotes>,
     ) -> Report {
         let removal = self.removal_enabled(classes.compiler_level);
@@ -1487,7 +1488,9 @@ impl Lint {
                         } else {
                             crate::phases::Phase::Flow
                         },
-                        classes.entered_with_errors || self.werror && attr_warned,
+                        classes.entered_with_errors
+                            || self.werror && attr_warned
+                            || first_error.is_some_and(|error| error < (i, pos)),
                     )
                 {
                     continue;
@@ -1728,6 +1731,12 @@ impl Lint {
                                 } else if matches!(event.kind, WarningKind::PrimitivePattern { .. })
                                 {
                                     Some((usize::MAX - 1, event.offset))
+                                } else if flow
+                                    && !matches!(event.kind, WarningKind::ThisEscape { .. })
+                                {
+                                    let analyzer =
+                                        1 + usize::from(matches!(event.kind, WarningKind::UnusedResource(..)));
+                                    Some((analyzer, event.order().0))
                                 } else {
                                     None
                                 },

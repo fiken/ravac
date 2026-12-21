@@ -841,6 +841,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         | diagnostics::BodyError::ConstructorPlacement(_, order) => order,
                         _ => error.offset,
                     };
+                    if !attribution {
+                        message.attribution_order =
+                            Some((error.flow_analyzer().into(), error.offset));
+                    }
                     let entry = (file, sort_offset, message);
                     if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
                         capture_errors.push(entry);
@@ -1047,8 +1051,16 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         if !flow_errors.is_empty() || !capture_errors.is_empty() {
                             flow_ends.insert((file, site.end));
                         }
-                        for (_, order, _) in flow_errors.iter_mut().chain(&mut capture_errors) {
+                        let mut last = (0, 0);
+                        for (_, order, message) in flow_errors.iter_mut().chain(&mut capture_errors) {
                             *order = site.end;
+                            // Flow's own order, among the warnings of the same analyzer.
+                            if let Some(at) = &mut message.attribution_order {
+                                if at.0 == last.0 {
+                                    at.1 = at.1.max(last.1);
+                                }
+                                last = *at;
+                            }
                         }
                     }
                     diagnostics.append(&mut flow_errors);
