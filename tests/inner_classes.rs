@@ -3588,3 +3588,49 @@ fn nested_result_variables_fail_with_the_newest_enclosing_type() {
         &[],
     );
 }
+
+#[test]
+fn member_classes_bounded_by_an_enclosing_variable_implement_generic_supertypes() {
+    common::compare_program(
+        "member-bounded-by-enclosing-variable",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main<O> {
+    class Dep<D extends O> implements Supplier<D> { D d; public D get() { return d; } }
+    abstract static class AB<X> { abstract X w(); }
+    class Ext<D extends O> extends AB<D> { D d; D w() { return d; } }
+    class It<D extends O> implements Iterator<D>, Comparable<It<D>> {
+        public boolean hasNext() { return false; }
+        public D next() { return null; }
+        public int compareTo(It<D> o) { return 0; }
+    }
+    class Two<P extends O> { class Fn<D extends P> implements Function<D, P> { public P apply(D d) { return d; } } }
+    public static void main(String[] args) {
+        Main<String> m = new Main<>();
+        Main<String>.Dep<String> d = m.new Dep<>();
+        d.d = "dep";
+        Supplier<String> s = d;
+        Main<String>.Ext<String> e = m.new Ext<>();
+        e.d = "ext";
+        AB<String> ab = e;
+        Function<String, CharSequence> f = new Main<CharSequence>().new Two<CharSequence>().new Fn<String>();
+        System.out.println(s.get() + " " + ab.w() + " " + f.apply("fn") + " " + m.new It<String>().hasNext());
+    }
+}"#,
+    );
+    common::compare_diagnostics(
+        "member-bounded-by-enclosing-variable-invalid",
+        &[(
+            "Main.java",
+            r#"import java.util.function.*;
+class Main<O> {
+    class Wrong<D extends O> implements Supplier<D> { public O get() { return null; } }
+    class Missing<D extends O> implements Supplier<D> { }
+    class Swapped<D extends O> implements Function<D, O> { public D apply(O o) { return null; } }
+    void m() { Main<String>.Wrong<Integer> w = null; }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -380,7 +380,26 @@ pub(crate) fn instance_type_in(
                 },
             )
     } else {
-        class.declaration_type()
+        let declared = class.declaration_type();
+        match (&declared, outer.as_ref(), class.signature.as_deref()) {
+            // A bound that names a variable of the enclosing instance needs that instance.
+            (Type::Object(_), Some((owner, site)), Some(signature)) if signature.starts_with('<') => {
+                bindings(classes, owner, site)
+                    .ok()
+                    .and_then(|vars| {
+                        crate::signature::scoped_parameters(signature, &|name| {
+                            vars.get(name).cloned()
+                        })
+                    })
+                    .map_or(declared, |params| {
+                        Type::Parameterized(
+                            class.name.clone().into(),
+                            params.into_iter().map(|(_, ty)| ty).collect(),
+                        )
+                    })
+            }
+            _ => declared,
+        }
     };
     if let Some((_, parent)) = outer
         && !matches!(parent, Type::Object(_))
