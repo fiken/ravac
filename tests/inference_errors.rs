@@ -6538,3 +6538,40 @@ class T {
     );
     assert!(errors.contains("5 errors"), "{errors}");
 }
+
+/// javac shows the uninstantiated result of a nested call with a stuck callback.
+fn without_arguments(output: &str) -> String {
+    output
+        .lines()
+        .map(|line| match (line.find("Box<T>, "), line.find(", kindname.class")) {
+            (Some(start), Some(end)) => format!("{}{}", &line[..start + 8], &line[end..]),
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn fresh_recursive_results_conflict_with_their_equality_bounds() {
+    let errors = common::compare_diagnostics_by(
+        "fresh-recursive-eq",
+        &[("Fresh.java", r#"import java.util.function.*;
+class Fresh {
+    static class Box<A> { }
+    static <A extends Comparable<A>> Box<A> mk() { return null; }
+    static <A extends Comparable<A>> Box<A> sup(Supplier<A> s) { return null; }
+    static <A extends Comparable<A>> Box<A> fun(Function<String, A> f) { return null; }
+    static <T> T un(Box<T> b) { return null; }
+    void m() {
+        un(mk()).hashCode();
+        un(sup(String::new)).hashCode();
+        un(fun(k -> k)).hashCode();
+        un(sup(() -> "s")).hashCode();
+        un(fun((String k) -> k)).hashCode();
+    }
+}"#)],
+        &[],
+        without_arguments,
+    );
+    assert!(errors.contains("3 errors"), "{errors}");
+}

@@ -4399,7 +4399,7 @@ pub(in crate::compile) fn unsolvable_bounds(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<String> {
-    // A fresh variable of a single nested call can also be below its own lower bound.
+    // A fresh variable of a single nested call can also conflict with its own lower or eq bounds.
     let shallow = !args.iter().any(|arg| nested_calls(arg, 1))
         && !(method.binary_signature.as_deref().is_some_and(|sig| sig.contains(":T"))
             && (args.is_empty() || args.iter().any(|arg| nested_calls(arg, 0))));

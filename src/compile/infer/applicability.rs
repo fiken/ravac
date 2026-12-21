@@ -6959,7 +6959,8 @@ pub(in crate::compile) struct Rejection {
     /// The arguments fit, but javac finds no glb for the bounds of a variable
     /// (`instantiateAsUninferredVars`).
     pub(in crate::compile) unsolvable: bool,
-    /// A fresh variable of `instantiateAsUninferredVars` conflicts with a proper lower bound.
+    /// A fresh variable of `instantiateAsUninferredVars` conflicts with a proper lower or
+    /// equality bound.
     pub(in crate::compile) uninferred_conflict: bool,
 }
 
@@ -7494,7 +7495,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 plain: None,
                 unsolvable: node.uninferred_upper || lifted || node.uninferred_failure.is_some()
                     || !solvable && failed.uninferred_lower.is_some(),
-                uninferred_conflict: !solvable && failed.uninferred_lower.is_some(),
+                uninferred_conflict: !solvable
+                    && (failed.uninferred_lower.is_some() || node.uninferred_failure.is_some()),
             };
         }
         Some(Err(rejection))
