@@ -752,12 +752,17 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut compatible = true;
         for output in outputs {
-            // The capture matters only where the result variable has other bounds.
+            // javac captures the result of a generic reference (JLS 18.2.1). Where its captured
+            // variables are not yet known, the result itself stands for the capture.
             if self.recorded.is_none() && ivar(&result).is_some() && wildcarded(&output) && !proper(&output)
-                && matches!(arg, Expr::MethodReference(..))
+                && let Expr::MethodReference(base, ..) = arg
             {
-                let mut attempt = self.clone();
-                if attempt.compatible(&output, &result).is_ok() {
+                let mut captured = self.clone();
+                let fits = captured
+                    .capture(ctx, output.clone(), reference_result_site(base))
+                    .is_some_and(|c| captured.compatible(&c, &result).is_ok());
+                let mut attempt = if fits { captured } else { self.clone() };
+                if fits || attempt.compatible(&output, &result).is_ok() {
                     *self = attempt;
                     continue;
                 }

@@ -18057,3 +18057,35 @@ public class Main {
 }"#;
     compare_class_files("equal-bound-instances", &[("demo/Main.java", source)], &["demo.Main"]);
 }
+
+#[test]
+fn a_generic_reference_result_is_captured_without_other_bounds() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+class Main {
+    static <A> List<? extends A> ext(A a) { return List.of(a); }
+    public static void main(String[] args) {
+        List<? extends List<? extends String>> a = Stream.of("x").map(Main::ext).toList();
+        Stream<List<? extends String>> b = Stream.of("y").map(Main::ext);
+        Optional<List<? extends String>> c = Optional.of("z").map(Main::ext);
+        List<List<? extends String>> d = Stream.of("w").<List<? extends String>>map(Main::ext).toList();
+        List<String> e = Stream.of("v").map(Main::ext).flatMap(List::stream).collect(Collectors.toList());
+        System.out.println(a + " " + b.toList() + " " + c.get() + " " + d + " " + e);
+    }
+}"#;
+    assert_eq!(compare_program("captured-reference-without-bounds", source), b"[[x]] [[y]] [z] [[w]] [v]\n");
+    for body in [
+        "List<List<? extends String>> a = Stream.of(\"\").map(T::ext).toList();",
+        "List<Class<? extends String>> a = Stream.of(\"\").map(T::cls).toList();",
+        "var a = Stream.of(\"\").map(T::ext).toList(); List<List<? extends String>> b = a;",
+    ] {
+        both_reject("captured-reference-without-bounds-invalid", &format!(r#"import java.util.*;
+import java.util.stream.*;
+class T {{
+    static <A> List<? extends A> ext(A a) {{ return null; }}
+    static <A> Class<? extends A> cls(A a) {{ return null; }}
+    void m() {{ {body} }}
+}}"#));
+    }
+}
