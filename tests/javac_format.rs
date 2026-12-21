@@ -286,46 +286,48 @@ class A {
     );
 }
 
-/// Compiles `source` in both formats, which must give javac's text apart from notes.
-fn errors_like_javac_but_notes(workspace: &str, file: &str, source: &str) -> String {
-    let w = Workspace::new(workspace);
-    std::fs::write(w.0.join(file), source).unwrap();
-    let mut plain = String::new();
-    for raw in [true, false] {
-        let stderr = |mut command: std::process::Command| {
-            if raw {
-                command.arg("-XDrawDiagnostics");
-            }
-            let output = command.current_dir(&w.0).args(["-d", "out", file]).output().unwrap();
-            assert_eq!(output.status.code(), Some(1));
-            let text = String::from_utf8(output.stderr).unwrap();
-            text.lines()
-                .filter(|l| !l.starts_with("Note: ") && !l.starts_with("- compiler.note"))
-                .map(|l| format!("{l}\n"))
-                .collect::<String>()
-        };
-        let ours = stderr(ravac());
-        assert_eq!(ours, stderr(jdk("javac")));
-        plain = ours;
-    }
-    plain
-}
-
 #[test]
 fn a_diamond_with_a_raw_qualifier_validates_no_inferred_arguments() {
-    let ours = errors_like_javac_but_notes(
+    let ours = errors_like_javac(
         "javac-format-raw-qualifier-diamond",
         "A.java",
         r#"class A {
-    static class Out<O> { class Dep<D extends O> { Dep() {} Dep(D d) {} Dep(D d, O o) {} } }
+    static class Out<O> {
+        class Dep<D extends O> { Dep() {} Dep(D d) {} Dep(D d, O o) {} }
+        class Mul<M extends java.util.List<? extends O>> { Mul(M m) {} }
+    }
+    static void ov(Object o) {}
+    static void ov(Out<?>.Dep<?> o) {}
+    static void ov(Out<?>.Mul<?> o) {}
     void m(Out r) {
         Out<? extends Number>.Dep<? extends Number> v = r.new Dep<>("s");
         Out<? extends Number>.Dep<? extends Number> w = r.new Dep<>(1);
+        Out<? extends Number>.Dep<? extends Number> x = r.new Dep<>(1, 2, 3);
+        ov(r.new Dep<>(1));
     }
 }
 "#,
     );
     assert!(!ours.contains("ravac"), "{ours}");
+    // javac's plain text adds where clauses to the reasons, which ravac leaves out.
+    common::compare_diagnostics(
+        "javac-format-raw-qualifier-diamond-targets",
+        &[(
+            "A.java",
+            r#"class A {
+    static class Out<O> { class Dep<D extends O> { Dep() {} Dep(D d) {} Dep(D d, O o) {} } }
+    void m(Out r) {
+        Out<String>.Dep<String> x = r.new Dep<>();
+        Out<String>.Dep<String> y = r.new Dep<>(null);
+        java.util.function.Supplier<String> z = r.new Dep<>();
+        String s = r.new Dep<>(1, 2);
+        Object t = r.new Dep<>("t");
+    }
+}
+"#,
+        )],
+        &[],
+    );
     accepted(
         "javac-format-raw-qualifier-diamond-valid",
         "A.java",
@@ -338,6 +340,51 @@ fn a_diamond_with_a_raw_qualifier_validates_no_inferred_arguments() {
 }
 "#,
     );
+}
+
+#[test]
+fn an_unchecked_diamond_after_a_raw_qualifier_fits_any_target() {
+    let w = Workspace::new("javac-format-raw-qualifier-unchecked-diamond");
+    std::fs::write(
+        w.0.join("A.java"),
+        r#"import java.util.List;
+class A {
+    static class Out<O> { List<O> os; class In<P> { In(List<? extends O> l, P p) {} } }
+    void m(Out r) {
+        String v = r.new In<>(r.os, "p");
+        Out<String>.In<String> w = r.new In<>(r.os, "p");
+    }
+}
+"#,
+    )
+    .unwrap();
+    let output = ravac().current_dir(&w.0).args(["-XDrawDiagnostics", "-d", "out", "A.java"]).output().unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    // javac also notes the unchecked call, which ravac leaves out.
+    assert!(
+        errors.starts_with(
+            "A.java:5:22: compiler.err.improperly.formed.type.inner.raw.param\n\
+             A.java:6:38: compiler.err.improperly.formed.type.inner.raw.param\n"
+        ) && errors.ends_with("2 errors\n"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_raw_qualified_diamond_with_a_mismatched_argument_reports_it_in_plain_text() {
+    let ours = errors_like_javac(
+        "javac-format-raw-qualifier-diamond-mismatch",
+        "A.java",
+        r#"import java.util.List;
+class A {
+    static class Out<O> { class One<P> { P p; One(List<P> l) {} } }
+    void m(Out r) {
+        r.new One<>(Object::toString).p.hashCode();
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
 }
 
 #[test]

@@ -1445,6 +1445,37 @@ impl Context<'_, '_> {
         .map(|inferred| qualify_diamond(allocation.enclosing.as_ref(), inferred.ty))
     }
 
+    /// Why the diamond of `owner` after a raw qualifier does not fit `target`. The class keeps
+    /// the type variables of its enclosing `declared` class, and its type the raw `outer` one.
+    pub(in crate::compile) fn raw_qualified_diamond_reason(
+        &self,
+        owner: &Class,
+        declared: &Type,
+        outer: &str,
+        inputs: &InvocationArgs,
+        target: &Type,
+    ) -> Option<String> {
+        let allocation = DiamondAllocation {
+            owner,
+            inputs,
+            anonymous: false,
+            enclosing: Some(declared.clone()),
+        };
+        let mut solver = Solver::new(self.classes);
+        solver.merges = Some(Box::default());
+        let result = solver.lift_diamond(self, &allocation)?;
+        let error = solver.return_compatible(&result, target).err()?;
+        let shown = match result {
+            Type::Member(_, leaf) => Type::Member(Box::new(Type::Object(outer.into())), leaf),
+            result => result,
+        };
+        let reason = solver.result_mismatch(error, &shown, target, false);
+        let name = crate::diagnostics::TypePrinter::new(self.classes).class_name(&owner.name);
+        Some(format!(
+            "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {name}), {reason})"
+        ))
+    }
+
     pub(in crate::compile) fn diamond_conversion_reason(
         &self,
         arg: &Expr,

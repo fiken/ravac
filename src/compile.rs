@@ -7534,6 +7534,15 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let anonymous_diamond = diamond && anonymous.is_some();
+        if diamond
+            && anonymous.is_none()
+            && erroneous_qualifier
+            && let Some(Type::Object(outer)) = &parent
+            && let Some(ty) = self.raw_qualified_diamond(inner, outer, target, args)?
+        {
+            self.truncate_locals(scope);
+            return Ok(ty);
+        }
         let mut failed_diamond = false;
         let (leaf, constructor) = if diamond {
             let inference_target = match (&parent, target) {
@@ -7770,6 +7779,54 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.truncate_locals(scope);
         Ok(result)
+    }
+
+    /// javac's diamond after a raw qualifier keeps the type variables of the enclosing class,
+    /// so an argument for one of them fits no constructor. javac reports that where it reported
+    /// the qualifier, which hides it, and the creation is erroneous. Otherwise the raw enclosing
+    /// type fits no target of a parameterized one.
+    fn raw_qualified_diamond(
+        &mut self,
+        inner: &Class,
+        outer: &str,
+        target: Option<&Type>,
+        args: &InvocationArgs,
+    ) -> Result<Option<Type>> {
+        let declared = self.classes.get(outer)?.declaration_type();
+        let inferred = infer::diamond(self, inner, Some(&declared), None, args, false);
+        // An unchecked conversion erases the type, which fits any target.
+        if let Ok(Some(d)) = &inferred && d.constructor.as_ref().is_some_and(|c| c.unchecked) {
+            return Ok(None);
+        }
+        if !matches!(inferred, Ok(Some(_))) {
+            // An argument of the one constructor of its arity that fails with the erased enclosing
+            // type arguments too fails as before, where javac's plain text moves it to the argument.
+            let arity = |m: &&Method| {
+                let n = m.params.len().saturating_sub(types::hidden_parameters(inner, m));
+                m.name == "<init>"
+                    && if m.flags & VARARGS != 0 { n <= args.values.len() + 1 } else { n == args.values.len() }
+            };
+            if let Type::Parameterized(name, params) = &declared
+                && inner.methods.iter().filter(arity).count() == 1
+            {
+                let erased = Type::Parameterized(name.clone(), params.iter().map(Type::erased).collect());
+                if !matches!(infer::diamond(self, inner, Some(&erased), None, args, false), Ok(Some(_))) {
+                    return Ok(None);
+                }
+            }
+            if !self.probing_types {
+                self.diagnose_argument_expressions(&args.values, false);
+            }
+            self.failed_value_site = Some(args.offset);
+            self.code.op(0x01, 1);
+            return Ok(Some(Type::Error(None)));
+        }
+        let Some(message) =
+            target.and_then(|t| self.raw_qualified_diamond_reason(inner, &declared, outer, args, t))
+        else {
+            return Ok(None);
+        };
+        self.rejected_diamond(inner, target, args, message).map(Some)
     }
 
     /// Whether `qualifier` gives its member class `inner` a raw enclosing type.

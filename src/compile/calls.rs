@@ -2861,6 +2861,8 @@ impl<'a> Context<'a, '_> {
                     || matches!(self.evidence(arg), Some(Type::Null | Type::Error(_)))
             }
             Expr::Call(Some(base), ..) | Expr::Index(base, ..) => self.erroneous_argument(base),
+            // A diamond after a raw qualifier that fits no constructor.
+            Expr::MemberNew(..) => arg.uses_diamond() && matches!(self.evidence(arg), Some(Type::Error(_))),
             _ => false,
         }
     }
