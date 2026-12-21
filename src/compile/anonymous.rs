@@ -650,6 +650,16 @@ impl<'a> Context<'a, '_> {
             }
             if self.pool.emitting
                 && !self.probing_types
+                && qualifier.is_none()
+                && unchecked_params.is_none()
+                && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
+                && let Some(message) =
+                    self.ambiguous_anonymous_super(class, parent, receiver, &method.params, raw, site)?
+            {
+                self.case_error(site, BodyError::AnonymousConstructor { message, after_super: site + 1 })?;
+            }
+            if self.pool.emitting
+                && !self.probing_types
                 && unchecked_params.is_none()
                 && let Some(receiver @ (Type::Parameterized(..) | Type::Member(..))) = receiver
                 && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
@@ -1012,6 +1022,58 @@ impl<'a> Context<'a, '_> {
         let index = self.pool.method(binary, "<init>", &descriptor);
         self.code.indexed(0xb7, index, -1 - slots);
         Ok(Type::Object(binary.into()))
+    }
+
+    /// The ambiguity of the super call in the constructor that javac adds to an anonymous class,
+    /// which passes on the parameters of the chosen constructor.
+    fn ambiguous_anonymous_super(
+        &self,
+        class: &'a Class,
+        parent: &'a Class,
+        receiver: Option<&Type>,
+        params: &[Type],
+        raw: bool,
+        site: usize,
+    ) -> Result<Option<String>> {
+        let mut pool = Pool::default();
+        let mut errors = vec![];
+        let mut probe = Context::new(class, self.classes, self.method, &mut pool);
+        probe.method_owners = self.method_owners.clone();
+        probe.probing_types = true;
+        probe.diagnostics = Some(&mut errors);
+        let mut inputs = Vec::new();
+        for (i, ty) in params.iter().enumerate() {
+            let name = format!("<super-parameter-{i}>");
+            probe.declare(&name, ty)?;
+            inputs.push(Expr::Name(name, None));
+        }
+        let Ok(Some(mut candidates)) = probe.constructor_candidates(
+            parent,
+            receiver,
+            &inputs,
+            None,
+            None,
+            calls::ConstructorUse::Super { raw },
+        ) else {
+            return Ok(None);
+        };
+        if candidates.len() < 2 {
+            return Ok(None);
+        }
+        let _ = probe.select(
+            parent,
+            calls::ReceiverType::Lexical(receiver),
+            &mut candidates,
+            &inputs,
+            CallContext::Infer,
+            Some(site),
+            calls::ArgumentCheck::Applicability,
+        );
+        drop(probe);
+        Ok(errors.into_iter().find_map(|e| match e.kind {
+            BodyError::Invocation(m) if m.starts_with("compiler.err.ref.ambiguous") => Some(m),
+            _ => None,
+        }))
     }
 
     fn trace_super_constructor(

@@ -2307,3 +2307,29 @@ public class Main {
 }"#;
     compare_program("diamond-stuck-callback-selected", source);
 }
+
+#[test]
+fn anonymous_constructors_resolve_their_super_call_again() {
+    compare_diagnostics(
+        "anonymous-super-ambiguous",
+        &[(
+            "Main.java",
+            r#"class Main {
+    static class K<A, B> { K(K<? extends A, ? extends B> k, B b) {} K(A a, Integer... b) {} }
+    static class R { R(Object o, Object p) {} R(String a, String... s) {} }
+    void m(K rawk, Object o, K<String, Integer> ks, String s) {
+        Object a = new K<>(rawk) {};
+        Object b = new K<K, Object>(rawk) {};
+        Object c = new K<>(rawk);
+        Object d = new K<>(o) {};
+        Object e = new K<>(ks) {};
+        Object f = new K<>(rawk, 1) {};
+        Object g = new R(s) {};
+        Object h = new R(s, "a", "b") {};
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
