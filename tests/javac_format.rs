@@ -170,3 +170,50 @@ Note: Some messages have been simplified; recompile with -Xdiags:verbose to get 
     let output = ravac().current_dir(&w.0).args(["-d", "out", "C.java"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn plain_errors_found_while_collecting_diagnostics_show_lambda_arguments() {
+    let ours = plain_errors_like_javac(
+        "javac-format-collected-lambda",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static class Box<T> {}
+    static <T extends List<?>> Box<T> bl(Supplier<T> f) { return null; }
+    static <T> T id(T t) { return t; }
+    void m() { new Box<>() { Object z = id(bl(() -> 1)); }; }
+}
+"#,
+    );
+    assert_eq!(
+        ours,
+        r#"A.java:7: error: method bl in class A cannot be applied to given types;
+    void m() { new Box<>() { Object z = id(bl(() -> 1)); }; }
+                                           ^
+  required: Supplier<T>
+  found:    ()->1
+  reason: inference variable T has incompatible bounds
+    upper bounds: List<?>
+    lower bounds: Integer
+  where T is a type-variable:
+    T extends List<?> declared in method <T>bl(Supplier<T>)
+1 error
+"#
+    );
+    let ours = plain_errors_like_javac(
+        "javac-format-collected-reference",
+        "B.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class B {
+    static class Box<T> {}
+    static <T extends List<?>> Box<T> bl(Function<String, T> f) { return null; }
+    static <T> T id(T t) { return t; }
+    void m() { new Box<>() { Object z = id(bl(String::length)); Object y = id(bl((String s) -> s.length())); }; }
+}
+"#,
+    );
+    assert!(ours.contains("  found:    String::length\n"), "{ours}");
+    assert!(ours.contains("  found:    (String s)[...]gth()\n"), "{ours}");
+}

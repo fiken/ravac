@@ -2202,6 +2202,11 @@ impl<'a> Classes<'a> {
         }
     }
 
+    /// Whether raw diagnostics are made to be rendered as plain text, inside `rich_raw`.
+    pub fn plain_from_raw(&self) -> bool {
+        self.rich.get()
+    }
+
     /// Runs `f` with raw diagnostics formatted like javac's rich formatter, with simple names
     /// and where clauses, so that they can be rendered as plain text.
     pub fn rich_raw<T>(&self, f: impl FnOnce() -> T) -> T {

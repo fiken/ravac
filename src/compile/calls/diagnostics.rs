@@ -81,6 +81,29 @@ fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) 
         .join(",")
 }
 
+/// The end of the token at `start`.
+fn token_end(source: &str, start: usize) -> Option<usize> {
+    let rest = source.get(start..)?;
+    let first = rest.chars().next()?;
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let len = if ident(first) {
+        rest.find(|c: char| !ident(c)).unwrap_or(rest.len())
+    } else if first == '"' || first == '\'' {
+        let mut escaped = false;
+        1 + rest[1..]
+            .char_indices()
+            .find(|&(_, c)| {
+                let end = !escaped && c == first;
+                escaped = !escaped && c == '\\';
+                end
+            })
+            .map_or(rest.len() - 1, |(i, c)| i + c.len_utf8())
+    } else {
+        first.len_utf8()
+    };
+    Some(start + len)
+}
+
 /// Reason a candidate is inapplicable, following javac's `MethodCheckDiag` categories.
 #[derive(Clone)]
 struct Inapplicable {
@@ -342,6 +365,51 @@ impl Context<'_, '_> {
         }
     }
 
+    /// A lambda or method reference argument as javac's `Pretty.toSimpleString` shows it in plain
+    /// text, from its source.
+    fn argument_text(&self, expr: &Expr) -> Option<String> {
+        if !self.classes.plain_from_raw() {
+            return None;
+        }
+        let source = &self.classes.diagnostic_sources.get(self.class.name.as_str())?.text;
+        let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = match expr {
+            Expr::Lambda(lambda) => {
+                let params = if lambda.explicit_types.is_empty() {
+                    format!("({})", lambda.params.join(", "))
+                } else {
+                    let head = source.get(lambda.offset..lambda.body_offset)?;
+                    let head = head[..head.rfind("->")?].trim();
+                    let inner = head.strip_prefix('(')?.strip_suffix(')')?;
+                    format!("({})", collapse(inner))
+                };
+                let body = match &lambda.body {
+                    LambdaBody::Value(_) => {
+                        let end = token_end(source, lambda.body_end)?;
+                        collapse(source.get(lambda.body_offset..end)?)
+                    }
+                    LambdaBody::Block(_) => {
+                        let inner = collapse(source.get(lambda.body_offset + 1..lambda.body_end)?);
+                        if inner.is_empty() { "{ }".into() } else { format!("{{ {inner} }}") }
+                    }
+                };
+                format!("{params}->{body}")
+            }
+            Expr::MethodReference(_, _, start, _) => {
+                let colons = *start + source.get(*start..)?.find("::")?;
+                let mut name = colons + 2;
+                name += source[name..].len() - source[name..].trim_start().len();
+                if source[name..].starts_with('<') {
+                    name += source[name..].find('>')? + 1;
+                    name += source[name..].len() - source[name..].trim_start().len();
+                }
+                source.get(*start..token_end(source, name)?)?.split_whitespace().collect()
+            }
+            _ => return None,
+        };
+        Self::short_expression(text)
+    }
+
     fn probe_arguments<'e>(
         &self,
         args: &'e [Expr],
@@ -361,7 +429,11 @@ impl Context<'_, '_> {
                     _ => None,
                 };
                 let (ty, display) = if let Some(pos) = offset {
-                    (None, Some(ArgumentDisplay::Text(position(pos)?)))
+                    let text = match self.argument_text(expr) {
+                        Some(text) => text,
+                        None => position(pos)?,
+                    };
+                    (None, Some(ArgumentDisplay::Text(text)))
                 } else {
                     let ty = known
                         .and_then(|types| types.get(i))
