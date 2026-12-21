@@ -3096,3 +3096,26 @@ fn nullable_record_fallback_reads_the_component_as_often_as_host_javac() {
         }"#,
     );
 }
+
+#[test]
+fn a_local_after_a_for_loop_clears_its_pattern_variable() {
+    for source in [
+        (
+            "Q3.java",
+            r#"class Q3 { static void a(Object o) { for (; !(o instanceof Long l);) { } long q = 1;
+    q += l; } static void d(Object o) { for (; !(o instanceof Long l);) { } int q; q = 1;
+    long r = l; } static void g(Object o) { while (!(o instanceof Long l)) { }
+    long r = l; } static void i(Object o) { for (int i = 0; !(o instanceof Long l);
+    i++) { } long r = l; long s = 5; System.out.println(l + s); }
+    public static void main(String[] a) { i(4L); } }"#,
+        ),
+        (
+            "N02.java",
+            r#"import java.util.function.*;
+class N02 { static void m(Object o) { int n=0; for (; !(o instanceof Long l); n++) { }
+    long q = l; } }"#,
+        ),
+    ] {
+        common::compare_diagnostics("cleared-pattern-variable", &[source], &[]);
+    }
+}

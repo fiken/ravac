@@ -1504,3 +1504,233 @@ class Main {
 }"#,
     );
 }
+
+#[test]
+fn misplaced_operands_are_reported_at_their_position() {
+    for source in [
+        (
+            "L1.java",
+            r#"class L1 { void m(int k, int[] a, String s) { if (1) {} while ("a") {} do {} while (1);
+    for (; 1;) {} } }"#,
+        ),
+        (
+            "L3.java",
+            r#"class L3 { void m(int k, int[] a, String s) { int q = a["1"]; a["2"] = 1; a[s]++;
+    a[1L] += 2; int[] z = new int["x"]; z = new int[s]; z = new int[2L][1.0][]; } }"#,
+        ),
+        (
+            "L5.java",
+            r#"class L5 { void m(int k, int[] a, String s) { int q = a.foo; a.foo = 1; a.foo++; a.foo();
+    a.length(); a.length = 3; int u = a.length.x; int[] v = null; } }"#,
+        ),
+        (
+            "N2.java",
+            r#"class N2 { void m(int[] a, Integer i, Long l, Object o, char c, byte b) {
+    int q = a[i] + a[c] + a[b]; q = a[l]; q = a[o]; q = a[this]; q = a[null]; q = a[v()];
+    q = a[true]; q = a[(1.0)]; q = a[a]; q = a[new int[1]]; q = a[nope]; q = a[nope()];
+    q = a[1 == 2]; q = a[o instanceof String]; q = a[() -> 1]; q = a[N2::new];
+    q = a[q == 1 ? 1 : 2]; q = a[q == 1 ? 1 : "x"]; if (this) {} if (null) {}
+    if (new int[1]) {} if (nope) {} if (nope()) {} if ((1)) {} if (o) {}
+    if (() -> true) {} if (q = 1) {} if (q + 1) {} while (v()) {} } void v() {}
+    static void s() { if (this) {} } }"#,
+        ),
+        (
+            "N3.java",
+            r#"class N3 { int[][] g; void m(int[] a, Object o, int k) { a["x"]++; ++a["x"]; a["x"] += 1;
+    a[k][0] = 1; g[k]["x"] = 1; g["y"]["x"]++; k[0]["x"] = 1; "s"[0] = 1; int z = "s"[0];
+    int y = null[0]; int[][] u = {{1}, {"x"}, 3}; int[] w = {1L}; new int[1]["x"] = 2;
+    o[0] = 1; int c = o[1]; long d = a[0][0]; } }"#,
+        ),
+        (
+            "M1.java",
+            r#"class M1 { int k = 1; int a = k ? 1 : 2; int b = 1 ? 1 : 2; int c = switch (k) {
+    case 1 -> "x"; default -> 1; }; int d = switch (k) { case "x" -> 1; default -> 1; };
+    int e = switch (k) { default -> { yield "y"; } }; int f = switch (k) { case 1 -> {
+    return 1; } default -> 1; }; boolean g = switch (k) { default -> 1; };
+    int[] h = {1, "x"}; int[] i = {{1}}; int j = {1}; int[] l = new int[]{"x"};
+    int[][] n = {1}; }"#,
+        ),
+        (
+            "O4.java",
+            r#"class O4 { void m(boolean b) { synchronized (null) {} synchronized (b ? null : null) {}
+    synchronized (nope) {} synchronized (nope()) {} synchronized (new Nope()) {}
+    synchronized ((Object) null) {} } int f(int k) { return switch (v()) { default -> 1;
+    }; } void v() {} }"#,
+        ),
+    ] {
+        compare_diagnostics("misplaced-operands", &[source], &[]);
+    }
+}
+
+#[test]
+fn returns_and_initializers_are_reported_at_their_position() {
+    for source in [
+        (
+            "L6.java",
+            r#"class L6 { int a() { return; } int b() { return "x"; } void c() { return 1; }
+    boolean d() { return 1; } Integer e() { return 1L; } long f() { return 1.0; }
+    char g(int i) { return i; } String h() { return 1; } int i() { return null; } L6() {
+    return 2; } { return; } static { return; } static { return 1; } { return 3; } }"#,
+        ),
+        (
+            "I1.java",
+            r#"class I1 { static { throw new RuntimeException(); } static { while (true); }
+    static int x = 1; { throw new RuntimeException(); } int y = 2; { while (true); }
+    static { int q; } }"#,
+        ),
+        (
+            "I2.java",
+            r#"class I2 { static { if (true) throw new RuntimeException(); } static { return; }
+    static int z = "a"; { return; } I2() { int q = "b"; } int w = "c"; }"#,
+        ),
+        (
+            "I3.java",
+            r#"class I3 { static { return; } static { while (true); } static int x = 1; }"#,
+        ),
+    ] {
+        compare_diagnostics("misplaced-returns", &[source], &[]);
+    }
+}
+
+#[test]
+fn inaccessible_super_members_are_reported() {
+    for source in [
+        (
+            "M2.java",
+            r#"class M2 { static abstract class P { abstract void q(); void r() {} private void s() {}
+    private int t; private static void u() {} static void v() {} private void w(int i) {}
+    } static class C extends P { void q() { super.q(); super.s(); super.t = 1;
+    int z = super.t; super.u(); super.v(); super.w(1); super.nope(); int y = super.nope;
+    super.r(1); } } }"#,
+        ),
+        (
+            "M3.java",
+            r#"class M3P { private void s() {} private int t; private static void u() {}
+    private void w(int i) {} private void w(String i) {} } class M3 extends M3P {
+    void q() { super.s(); super.t = 1; int z = super.t; super.u(); super.w(1);
+    super.w(null); s(); this.s(); Runnable r = super::s; Runnable r2 = () -> super.s(); }
+    int f = super.g(); int g = super.t; M3() { super.s(); } static void z() { super.s(); } }"#,
+        ),
+    ] {
+        compare_diagnostics("private-super-member", &[source], &[]);
+    }
+}
+
+#[test]
+fn bodies_of_abstract_methods_and_writes_to_this_are_rejected() {
+    for source in [
+        (
+            "R1b.java",
+            r#"abstract class R1b { abstract void a() { } abstract int b(int p) throws Exception {
+    return 1; } native void d() {} }
+interface R1i { void a() {} default void c() {} }
+enum R1e { A { void m() {} }; abstract void m() {} }"#,
+        ),
+        (
+            "R2b.java",
+            r#"class R2b { void m() { this = null; R2b.this = this; Runnable r = () -> { this = null; };
+    } Object f = (this = null) == null; }"#,
+        ),
+    ] {
+        compare_diagnostics("abstract-bodies", &[source], &[]);
+    }
+}
+
+#[test]
+fn blank_finals_cannot_be_assigned_in_compact_constructors() {
+    for source in [
+        (
+            "R5.java",
+            r#"record R5(int x) { R5 { final int y; y = 2; final int z = 1; z = 2; int w; w = 1;
+    Runnable r = () -> { final int k; k = 1; }; new Object() { void q() { final int u;
+    u = 1; } }; x = 3; } R5(String s) { this(1); final int y; y = 2; } static {
+    final int a; a = 1; } }"#,
+        ),
+        (
+            "R6.java",
+            r#"record R6(int x) { R6 { final int y; if (x > 1) y = 2; else y = 3; for (final int k; ;
+    ) { k = 1; break; } } }"#,
+        ),
+    ] {
+        compare_diagnostics("compact-constructor-finals", &[source], &[]);
+    }
+}
+
+#[test]
+fn class_bodies_are_checked_after_a_failed_superclass_constructor() {
+    for source in [
+        (
+            "S1.java",
+            r#"class S1 { static void t() { class A { static void m() { class L extends A {
+    Object f = new A(); Object g() { return new A(); } A h; } new A(); class K {
+    Object f = new A(); { new A(); } K() { new A(); } K(int i) { this(); new A(); } }
+    Object o = new Object() { Object z = new A(); }; } } } }"#,
+        ),
+        (
+            "S3.java",
+            r#"class S3 { class A { static void m() { class L extends A { Object f = new A(); } } }
+    static void t() { class B {} class C { static B b = new B(); static void m() {
+    new B(); } class D { Object x = new B(); } static class E { Object x = new B(); } } } }"#,
+        ),
+    ] {
+        compare_diagnostics("failed-super-call", &[source], &[]);
+    }
+}
+
+#[test]
+fn type_arguments_of_calls_and_references_are_checked_against_bounds() {
+    for source in [
+        (
+            "R4.java",
+            r#"import java.util.*; import java.util.function.*; class R4 {
+    static class G<T extends Number> { <U> G(U u) {} G() {} static <A, B> void s(A a) {}
+    class N<Q extends CharSequence> {} } static <A, B> void s(A a) {} <T> void i() {}
+    void m(R4 o) { R4.<G<String>, G<Object>>s(null); o.<G<Integer>>i();
+    o.<List<G<String>>>i(); Object x = new <G<String>>G<Integer>(null);
+    Supplier<?> a = G<String>::new; Supplier<List<?>> b = ArrayList<G<String>>::new;
+    BiConsumer<?, ?> c = (G<String> g, List<G<Object>>[] h) -> {};
+    Consumer<G<?>> d = (G<?> g) -> {}; Consumer<?> e = (G<String>.N<String> g) -> {};
+    Function<?, ?> f = R4::<G<String>>st; i(); this.<Integer>i(); }
+    static <T> Object st(Object o) { return o; }
+    Object fld = (Consumer<Object>) z -> R4.<G<String>, String>s(null); {
+    Object p = List.of(R4.<G<String>>st(1), R4.<G<Integer>>st(1)); } }"#,
+        ),
+        (
+            "N106.java",
+            r#"import java.util.function.*;
+class N106 { static class G<T extends Number> { } <T extends G<?>> void id(T t) {}
+    void m() { this.<G<String>>id(null); Supplier<?> s = G<String>::new;
+    Consumer<?> c = (G<String> g) -> {}; int x = "a"; } }"#,
+        ),
+    ] {
+        compare_diagnostics("bounds-of-uses", &[source], &[]);
+    }
+}
+
+#[test]
+fn local_classes_in_constructor_arguments_need_an_enclosing_instance() {
+    for source in [
+        (
+            "P1.java",
+            r#"class P1 { P1(Object o) {} P1(java.util.function.Supplier<Object> s, int i) {}
+    static class B extends P1 { B(int i) { super(() -> { class L {} return new L();
+    }, 1); } B() { this(switch (1) { default -> { record R() {} yield new R(); } }); }
+    B(Object o) { super(switch (1) { default -> { enum E { A } interface I {}
+    yield new I() {}; } }); } B(String s) { super(switch (1) { default -> { class L {
+    class N {} } yield new L().new N(); } }); } B(long s) { super(() -> { class L {
+    Object n() { return new L(); } } class M extends L {} return new M() {}; }, 1); }
+    B(char c) { this(new Object() { Object q() { class L {} return new L(); } }); }
+    B(byte c) { this(new Object() { Object q = new Object() { Object z() { class L {}
+    return new L(); } }; }); } B(short c) { super(switch (c) { default -> { class L {}
+    java.util.function.Supplier<Object> s = L::new; yield s; } }); } } }"#,
+        ),
+        (
+            "P2.java",
+            r#"class P2 { P2(Object o) {} P2(int i) { this(switch (i) { default -> { class L {
+    L(int q) {} int z() { return i; } } yield new L(2).z(); } }, 1); }
+    P2(Object o, int k) {} }"#,
+        ),
+    ] {
+        compare_diagnostics("local-class-in-arguments", &[source], &[]);
+    }
+}

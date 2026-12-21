@@ -979,3 +979,19 @@ class L {
 "#,
     );
 }
+
+#[test]
+fn plain_errors_continue_after_the_first_of_a_class() {
+    for source in [
+        r#"class A {
+    static class P { private void s() {} }
+    static class C extends P { void q() { super.s(); int i = "a"; if (1) {} } }
+    int a() { return; }
+    abstract void b() {}
+}"#,
+        "import java.util.*;\nclass A { void m(List<?> l, List<? extends Number> n) { Number a = l.get(0); String s = n.get(0); } }\n",
+        "class A { static class SAM { void m(); } interface F { void a(); void b(); } F f = () -> {}; Object o = new F(); }\n",
+    ] {
+        plain_errors_like_javac("javac-format-continue", "A.java", source);
+    }
+}
