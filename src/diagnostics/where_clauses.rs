@@ -302,7 +302,13 @@ impl<'a> WhereClauses<'a> {
         }
         NameScope::enter(classes, |names| {
             names.scoped_variables.clear();
+            names.class_variables.clear();
             for (i, (name, _, owner)) in self.variables.iter().enumerate() {
+                if let Some(label) = self.label(i)
+                    && let Origin::Declared(Declaration(class, None)) = owner
+                {
+                    names.class_variables.push((class.name.clone(), name.clone(), label));
+                }
                 if let Some(label) = self.label(i)
                     && scope(name)
                         .parameter(classes, name)

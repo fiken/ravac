@@ -25,6 +25,8 @@ pub(crate) struct SimpleNames {
     abbreviate_captures: bool,
     pub variables: Vec<(String, Type, String)>,
     pub scoped_variables: Vec<(String, String)>,
+    /// Labels of the type parameters of classes, by class and name.
+    pub class_variables: Vec<(String, String, String)>,
     symbols: HashMap<String, Option<String>>,
     captures: Vec<CapturedType>,
 }
@@ -163,6 +165,13 @@ impl SimpleNames {
 
     pub fn capture_index(&self, capture: &CapturedType) -> Option<usize> {
         self.captures.iter().position(|c| c == capture)
+    }
+
+    pub fn class_variable(&self, class: &str, name: &str) -> Option<&str> {
+        self.class_variables
+            .iter()
+            .find(|(c, v, _)| c == class && v == name)
+            .map(|(_, _, label)| label.as_str())
     }
 
     pub fn variable(&self, name: &str, bound: &Type) -> Option<&str> {

@@ -779,3 +779,29 @@ fn collected_plain_errors_number_type_variables_only_when_the_message_repeats_th
 "#,
     );
 }
+
+#[test]
+fn plain_errors_name_the_outer_type_variables_of_a_member_type_by_their_class() {
+    errors_like_javac(
+        "javac-format-member-type-variables",
+        "K.java",
+        r#"class K<E> {
+    class In<E> { <E> E get(E e, In<E> i) { return e; } }
+    void m(In<String> in, E e) {
+        in.get(e);
+    }
+}
+"#,
+    );
+    accepted(
+        "javac-format-member-type-variables-valid",
+        "K.java",
+        r#"class K<E> {
+    class In<E> { <E> E get(E e, In<E> i) { return e; } }
+    void m(In<String> in, E e) {
+        String s = in.get("s", in);
+    }
+}
+"#,
+    );
+}

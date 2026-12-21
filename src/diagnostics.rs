@@ -2236,7 +2236,7 @@ impl<'a> TypePrinter<'a> {
                 } else {
                     simple.into()
                 };
-                format!("{}.{member}", self.print(outer))
+                format!("{}.{member}", self.print_outer(outer))
             }
             Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE) => {
                 name.rsplit('.').next().unwrap().to_owned()
@@ -2334,6 +2334,34 @@ impl<'a> TypePrinter<'a> {
             Type::Null if self.plain => crate::messages::text("compiler.misc.type.null", &[]),
             Type::Null => "compiler.misc.type.null".into(),
         }
+    }
+
+    /// The enclosing type of a member type. When its arguments are the type parameters of
+    /// its class, they name those parameters, which the member's own may shadow.
+    fn print_outer(&mut self, outer: &'a Type) -> String {
+        if let Type::Parameterized(class, args) = outer
+            && let Some(names) = self.classes.simple_names()
+            && !names.borrow().class_variables.is_empty()
+            && let Some(declared) = self.classes.find(class).ok().flatten()
+            && let Some((formals, _)) =
+                declared.signature.as_deref().and_then(crate::signature::formals)
+            && formals.len() == args.len()
+            && formals
+                .iter()
+                .zip(args)
+                .all(|((name, _), arg)| matches!(arg, Type::Variable(v, _) if **v == **name))
+        {
+            let names = names.borrow();
+            let args = formals
+                .iter()
+                .map(|(name, _)| {
+                    names.class_variable(&declared.name, name).unwrap_or(name).to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            return format!("{}<{args}>", self.class_name(class));
+        }
+        self.print(outer)
     }
 
     fn parameterized(&mut self, name: String, args: &'a [Type]) -> String {
