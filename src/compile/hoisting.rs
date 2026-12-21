@@ -255,6 +255,7 @@ fn visit_children(expr: &Expr, mut visit: impl FnMut(Child<'_>)) {
         | Expr::Increment(value, ..)
         | Expr::ReferenceCast(_, value, ..)
         | Expr::Unary(_, value, _)
+        | Expr::Misplaced(value, _)
         | Expr::Field(value, ..) => visit(E(value)),
         Expr::Matches(value, pattern, _) => {
             visit(E(value));

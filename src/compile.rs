@@ -360,7 +360,9 @@ fn value_site(expr: &Expr) -> Option<usize> {
         | Expr::And(.., site)
         | Expr::Or(.., site)
         | Expr::Unary(_, _, site) => Some(site.operator),
-        Expr::Increment(.., offset) | Expr::Erroneous(offset, _, _) => Some(*offset),
+        Expr::Increment(.., offset)
+        | Expr::Erroneous(offset, _, _)
+        | Expr::Misplaced(_, offset) => Some(*offset),
         Expr::InvalidWrite(.., site) => Some(site.operator),
         Expr::Assign(_, _, offset) => Some(*offset),
         Expr::Lambda(lambda) => Some(lambda.offset),
@@ -1944,14 +1946,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 std::mem::take(&mut self.finals.local_writes),
             );
             let mut blocks = self.class.initializer_blocks.iter().peekable();
+            let mut falls = true;
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
-                    self.initializer(&block.body, block.offset)?;
+                    if !falls {
+                        self.unreachable_statement(Some(block.offset))?;
+                    }
+                    falls = self.initializer(&block.body, block.offset)?;
                 }
                 let Some(field) = self.class.fields.get(index) else {
                     break;
                 };
                 if let Some(init) = &field.initializer {
+                    if !std::mem::replace(&mut falls, true) {
+                        self.unreachable_statement(field.offset)?;
+                    }
                     let before = self.analyzing().then(|| self.snapshot());
                     // javac positions the assignment at the field name.
                     self.source_line(field.offset.or(init.offset));
@@ -2577,6 +2586,26 @@ impl<'a, 'p> Context<'a, 'p> {
         self.coerce_erased_read(expr, ty)?;
         self.convert(&actual, ty)
     }
+    fn checked_index(&mut self, index: &Expr) -> Result<()> {
+        self.checking_operand(|s| {
+            let actual = s.deferring_read(index, |s| s.target_expr(index, &Type::Int))?;
+            s.coerce_erased_read(index, &Type::Int)?;
+            s.convert_at(&actual, &Type::Int, value_site(index), Some(index))
+        })
+    }
+    /// Checks an operand against its own type, not the one an enclosing lambda or conditional
+    /// is checked against.
+    fn checking_operand<T>(&mut self, check: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let first = self.diagnostic_count();
+        let result = check(self);
+        let classes = self.classes;
+        for error in self.diagnostics.iter_mut().flat_map(|d| d.iter_mut()).skip(first) {
+            if let BodyError::TypeMismatch(..) = error.kind {
+                error.kind = BodyError::Invocation(error.raw_message(classes));
+            }
+        }
+        result
+    }
     fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         self.checked_assignment_at(expr, ty, None)
     }
@@ -3088,7 +3117,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
         let alive = self.code.alive();
-        let otherwise = self.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))?;
+        let otherwise = self.checking_operand(|s| {
+            s.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))
+        })?;
         let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
@@ -4292,6 +4323,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     {
                         self.recover_access_error(offset, error)?;
                         self.code.op(0x57, -1);
+                        return Ok(Member::Missing);
+                    }
+                    if !ty.reference()
+                        && ty != Type::Null
+                        && let Some(offset) = offset
+                    {
+                        self.case_error(offset, BodyError::Dereference(ty.clone()))?;
+                        self.discard(&ty);
                         return Ok(Member::Missing);
                     }
                     let ty = types::capture_receiver(self.classes, ty, base);
@@ -6247,7 +6286,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         let missing_access = candidates.is_empty()
-            && !super_call
             && (self.diagnostics.is_some()
                 || site.is_some() && self.pool.emitting && !self.probing_types);
         if missing_access {
@@ -9145,12 +9183,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Type::Array(element, _) => element.as_ref(),
             Type::Error(_) => {
                 self.discard(&array);
-                self.checked_expr(index, &Type::Int)?;
+                self.checked_index(index)?;
                 self.discard(&Type::Int);
                 return Ok(None);
             }
             Type::Null if self.discard_failed_value(base, &array) => {
-                self.checked_expr(index, &Type::Int)?;
+                self.checked_index(index)?;
                 self.discard(&Type::Int);
                 return Ok(None);
             }
@@ -9159,7 +9197,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
                 }
                 self.discard(&array);
-                self.checked_expr(index, &Type::Int)?;
+                self.checked_index(index)?;
                 self.discard(&Type::Int);
                 return Ok(None);
             }
@@ -9169,7 +9207,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(array_part) = self.abstract_rval(base, start, &array)?
         {
             let start = self.code.position();
-            self.checked_expr(index, &Type::Int)?;
+            self.checked_index(index)?;
             if let Some(index_part) = self.abstract_rval(index, start, &Type::Int)? {
                 array_part.load(self)?;
                 index_part.load(self)?;
@@ -9180,11 +9218,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if index.branches_on_stack() {
             self.code.hold_below(vec![Held::Value(stack.clone())])?;
-            let value = self.checked_expr(index, &Type::Int);
+            let value = self.checked_index(index);
             self.code.release(1);
             value?;
         } else {
-            self.checked_expr(index, &Type::Int)?;
+            self.checked_index(index)?;
         }
         Ok(Some((element.clone(), stack)))
     }
@@ -9457,7 +9495,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.in_initializer_block = false;
         if !normal {
             self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {
-                "initializer must complete normally".into()
+                msg!("compiler.err.initializer.must.be.able.to.complete.normally")
             })?;
         }
         Ok(normal)
@@ -9508,6 +9546,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 let offset = match &first.kind {
                     Stmt::Local(local, _) => Some(local.name_offset),
+                    Stmt::StaticBlock(offset, ..) => Some(*offset),
+                    Stmt::InitStatic(index, _) => self.class.fields[*index].offset,
                     _ => statement.offset,
                 };
                 if !unreachable {
@@ -10911,7 +10951,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 let false_bindings = condition.recovered_bindings(false);
                 self.source_line(Some(offsets.start));
                 self.lower_conditional = true;
-                let otherwise = self.condition_jumps(condition, reverse)?;
+                let otherwise =
+                    self.checking_operand(|s| s.condition_jumps(condition, reverse))?;
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let yes_branch = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(reverse)].value;

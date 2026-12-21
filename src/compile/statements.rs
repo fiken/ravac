@@ -550,11 +550,16 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Option<LocatedExpr>,
         parenthesized: Option<usize>,
     ) -> Result<bool> {
-        if self.in_initializer_block && self.method.name == "<init>" {
+        let initializer = match self.method.name.as_str() {
+            "<clinit>" => true,
+            "<init>" => self.in_initializer_block || self.initializing_field.is_some(),
+            _ => false,
+        };
+        if initializer && self.lambda_site.is_none() {
             return self.invalid_exit(
                 stmt.offset,
                 "ret.outside.meth",
-                "return in instance initializer",
+                "return in initializer",
             );
         }
         if self.before_super && self.method.name == "<init>" {
@@ -580,13 +585,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 BodyError::MethodDeclaration("compiler.err.invalid.canonical.constructor.in.record: (compiler.misc.compact), <init>, (compiler.misc.canonical.cant.have.return.statement)".into()),
             );
             return Ok(true);
-        }
-        if self.method.name == "<clinit>" {
-            return self.invalid_exit(
-                stmt.offset,
-                "ret.outside.meth",
-                "return in static initializer",
-            );
         }
         self.check_return_finals(stmt.offset);
         let ty = &self.method.ret;
@@ -641,7 +639,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
                 self.code.default_value(ty);
             }
-            (_, None) => return Err(crate::messages::msg!("compiler.misc.missing.ret.val")),
+            (_, None) => {
+                let Some(at) = stmt.offset else {
+                    return Err(crate::messages::msg!("compiler.misc.missing.ret.val"));
+                };
+                self.case_error(at, BodyError::MissingReturnValue(ty.clone()))?;
+                self.code.default_value(ty);
+            }
             (_, Some(expr)) if self.inferred_returns.is_some() => {
                 let actual = self.probe_return(&expr.expr)?;
                 // A void result bounds the return type like an expression body's.

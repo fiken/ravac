@@ -803,7 +803,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("assert") {
             self.has_assertion = true;
-            let condition = self.expr(0)?;
+            let condition = self.condition()?;
             let detail = if self.take(":") {
                 Some(self.expr(0)?)
             } else {
@@ -1018,7 +1018,7 @@ impl<'a> Parser<'a> {
             let condition = if self.peek() == ";" {
                 None
             } else {
-                Some(self.expr(0)?)
+                Some(self.condition()?)
             };
             self.need(";")?;
             let updates = if self.peek() == ")" {
@@ -1036,7 +1036,7 @@ impl<'a> Parser<'a> {
             let body = self.flow_arm()?;
             self.need("while")?;
             self.need("(")?;
-            let condition = self.expr(0)?;
+            let condition = self.condition()?;
             self.need(")")?;
             self.accept_semicolon()?;
             return Ok(Stmt::DoWhile(body, condition));
@@ -1045,7 +1045,7 @@ impl<'a> Parser<'a> {
             let is_loop = self.peek() == "while";
             self.pos += 1;
             self.need("(")?;
-            let condition = self.expr(0)?;
+            let condition = self.condition()?;
             let closed = self.take(")");
             if !closed {
                 self.report_syntax_error(self.previous_end(), DeclarationError::ConditionEnd);
@@ -1804,6 +1804,10 @@ impl<'a> Parser<'a> {
         } else {
             self.expr(0)
         }
+    }
+    fn condition(&mut self) -> Result<Expr> {
+        let mut at = 0;
+        Ok(self.expr_at(0, &mut at)?.as_condition(at))
     }
     fn statement_expressions(&mut self) -> Result<Vec<Statement>> {
         let mut exprs = vec![];

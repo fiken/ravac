@@ -1717,6 +1717,8 @@ pub enum Expr {
     /// javac's `JCErroneous` at this position. The parser reported an error and the expression has
     /// the error type. The flag preserves diamond for argument deferral.
     Erroneous(usize, Box<[Expr]>, bool),
+    /// A value at this position whose type the context can never accept, as in `if (1)`.
+    Misplaced(Box<Expr>, usize),
     InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
     New(Type, Box<InvocationArgs>, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
@@ -1743,6 +1745,36 @@ pub struct CastSite {
 impl Expr {
     pub(super) fn erroneous(site: usize) -> Self {
         Self::Erroneous(site, Box::default(), false)
+    }
+
+    fn misplaced(self, at: usize, invalid: impl FnOnce(&Self) -> bool) -> Self {
+        let unpositioned = matches!(
+            self,
+            Self::Long(_)
+                | Self::Float(_)
+                | Self::Double(_)
+                | Self::String(_)
+                | Self::Null
+                | Self::This(_)
+                | Self::EnclosingThis(..)
+                | Self::NewArray(..)
+                | Self::ArrayInit(..)
+        );
+        if unpositioned || invalid(&self) {
+            Self::Misplaced(Box::new(self), at)
+        } else {
+            self
+        }
+    }
+
+    pub(super) fn as_condition(self, at: usize) -> Self {
+        self.misplaced(at, |e| matches!(e, Self::Int(_) | Self::Char(_)))
+    }
+
+    pub(super) fn as_index(self, at: usize) -> Self {
+        self.misplaced(at, |e| {
+            matches!(e, Self::Boolean(_) | Self::InstanceOf(..) | Self::Matches(..))
+        })
     }
 
     pub fn qualifier_variable(&self) -> Option<&Type> {
@@ -2047,6 +2079,7 @@ impl Expr {
             | Self::Increment(value, ..)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
+            | Self::Misplaced(value, _)
             | Self::Matches(value, Pattern::Bind(..), _) => value.branches(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.branches()),
             Self::InvalidWrite(lhs, rhs, _) => {
@@ -2112,6 +2145,7 @@ impl Expr {
             | Self::Increment(value, ..)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
+            | Self::Misplaced(value, _)
             | Self::Matches(value, ..) => value.any_operand(f),
             Self::NewArray(_, lengths, _) => any(&mut lengths.iter().map(|n| &n.expr)),
             Self::InvalidWrite(lhs, rhs, _) => {
@@ -2156,6 +2190,7 @@ impl Expr {
             | Self::Increment(value, ..)
             | Self::MethodReference(value, ..)
             | Self::InstanceOf(value, ..)
+            | Self::Misplaced(value, _)
             | Self::Matches(value, ..) => value.contains_switch(),
             Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.contains_switch()),
             Self::InvalidWrite(lhs, rhs, _) => {

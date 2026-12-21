@@ -1401,7 +1401,8 @@ impl<'a> Parser<'a> {
             }
             if self.take("[") {
                 *offset = self.words[self.pos - 1].0;
-                let index = self.expr(0)?;
+                let mut at = 0;
+                let index = self.expr_at(0, &mut at)?.as_index(at);
                 self.need("]")?;
                 expr = Expr::Index(Box::new(expr), Box::new(index), *offset);
                 continue;

@@ -1211,6 +1211,7 @@ pub enum BodyError {
         clauses: String,
     },
     MissingLambdaReturn(Type, Option<usize>),
+    MissingReturnValue(Type),
     FunctionalTarget(String),
     IncompatibleLambdaParameters(usize),
     IncompatibleLambdaBlock,
@@ -1366,6 +1367,10 @@ impl BodyError {
                     "compiler.misc.incompatible.ret.type.in.lambda",
                     msg!("compiler.misc.missing.ret.val", printer().print(result))
                 )
+            ),
+            Self::MissingReturnValue(result) => msg!(
+                "compiler.err.prob.found.req",
+                msg!("compiler.misc.missing.ret.val", printer().print(result))
             ),
             Self::ConstructorQualifier(found) => {
                 msg!(
@@ -1720,6 +1725,12 @@ impl BodyError {
             }
             BodyError::IncompatibleLambdaParameters(_) => return "compiler.err.prob.found.req: (compiler.misc.incompatible.arg.types.in.lambda)".into(),
             BodyError::IncompatibleLambdaBlock => return "compiler.err.lambda.body.neither.value.nor.void.compatible".into(),
+            BodyError::MissingReturnValue(result) => {
+                return format!(
+                    "compiler.err.prob.found.req: (compiler.misc.missing.ret.val: {})",
+                    TypePrinter::new(classes).print(result)
+                );
+            }
             BodyError::MissingLambdaReturn(result, _) => return format!("compiler.err.prob.found.req: {}", missing_lambda_return(classes, result)),
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),

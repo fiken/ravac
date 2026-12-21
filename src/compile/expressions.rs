@@ -103,6 +103,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Error(None))
             }
+            Expr::Misplaced(value, _) => self.unfolded_expr(value),
             Expr::New(owner, args, diamond, annotations) => {
                 self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
             }
@@ -225,7 +226,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if stacked && i > 0 {
                 self.code.hold_below(vec![Held::Value(Type::Int); i])?;
             }
-            let value = self.located_assignment(length, &Type::Int);
+            let value = self.checking_operand(|s| s.located_assignment(length, &Type::Int));
             if stacked && i > 0 {
                 self.code.release(i);
             }

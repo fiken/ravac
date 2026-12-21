@@ -595,7 +595,8 @@ impl Context<'_, '_> {
     ) -> Result<bool> {
         let scope = self.locals.len();
         let mut ty = self.materialized_expr(monitor)?;
-        if !ty.reference() {
+        let null = ty == Type::Null && !self.failed_value(monitor) && !erroneous_value(monitor, &ty);
+        if !ty.reference() || null {
             let Some(site) = offset else {
                 return Err("synchronized requires a reference".into());
             };

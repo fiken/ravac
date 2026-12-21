@@ -3060,12 +3060,12 @@ impl Context<'_, '_> {
                     .flat_map(|g| &g.labels)
                     .all(|l| matches!(l, CaseLabel::Default(_)))
             {
-                self.case_error(
+                self.lower_error(
                     switch.selector_offset,
                     BodyError::MethodDeclaration(
                         "compiler.err.operator.cant.be.applied: <*nullchk*>, void".into(),
                     ),
-                )?;
+                );
             }
         }
         if ty == Type::Void && !void_selector {
@@ -3114,6 +3114,9 @@ impl Context<'_, '_> {
             }
             let slot = self.declare(&selector_name, &ty)?;
             self.code.store(slot, &ty)?;
+            if void_selector {
+                self.code.op(0x57, -1);
+            }
             slot
         };
         // javac's selector variable has the type that the read left on the stack.
