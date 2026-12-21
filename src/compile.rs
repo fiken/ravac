@@ -7513,6 +7513,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some((offset, DeclarationError::MissingMemberArguments)) => (None, Some(offset)),
             error => (error, None),
         };
+        let erroneous_qualifier = error.is_some();
         if let Some((offset, error)) = error
             && !self.probing_types
         {
@@ -7668,15 +7669,19 @@ impl<'a, 'p> Context<'a, 'p> {
         let sites = &application[..];
         // Inference has checked the bounds of a diamond's own arguments.
         let validated = match &qualified {
-            Type::Member(outer, _) if diamond && anonymous.is_none() => outer,
-            ty => ty,
+            Type::Member(outer, _) if diamond && anonymous.is_none() => Some(&**outer),
+            // javac validates no inferred arguments, and none follow a raw qualifier.
+            _ if diamond && anonymous.is_none() && erroneous_qualifier => None,
+            ty => Some(ty),
         };
-        validate_type(
-            validated,
-            self.classes,
-            &mut sites.iter().peekable(),
-            &mut self.diagnostics.as_deref_mut(),
-        )?;
+        if let Some(validated) = validated {
+            validate_type(
+                validated,
+                self.classes,
+                &mut sites.iter().peekable(),
+                &mut self.diagnostics.as_deref_mut(),
+            )?;
+        }
         if let Some(offset) = missing_arguments
             && !self.probing_types
         {

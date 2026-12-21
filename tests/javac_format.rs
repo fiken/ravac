@@ -285,3 +285,57 @@ class A {
 "#,
     );
 }
+
+/// Compiles `source` in both formats, which must give javac's text apart from notes.
+fn errors_like_javac_but_notes(workspace: &str, file: &str, source: &str) -> String {
+    let w = Workspace::new(workspace);
+    std::fs::write(w.0.join(file), source).unwrap();
+    let mut plain = String::new();
+    for raw in [true, false] {
+        let stderr = |mut command: std::process::Command| {
+            if raw {
+                command.arg("-XDrawDiagnostics");
+            }
+            let output = command.current_dir(&w.0).args(["-d", "out", file]).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let text = String::from_utf8(output.stderr).unwrap();
+            text.lines()
+                .filter(|l| !l.starts_with("Note: ") && !l.starts_with("- compiler.note"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        let ours = stderr(ravac());
+        assert_eq!(ours, stderr(jdk("javac")));
+        plain = ours;
+    }
+    plain
+}
+
+#[test]
+fn a_diamond_with_a_raw_qualifier_validates_no_inferred_arguments() {
+    let ours = errors_like_javac_but_notes(
+        "javac-format-raw-qualifier-diamond",
+        "A.java",
+        r#"class A {
+    static class Out<O> { class Dep<D extends O> { Dep() {} Dep(D d) {} Dep(D d, O o) {} } }
+    void m(Out r) {
+        Out<? extends Number>.Dep<? extends Number> v = r.new Dep<>("s");
+        Out<? extends Number>.Dep<? extends Number> w = r.new Dep<>(1);
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-raw-qualifier-diamond-valid",
+        "A.java",
+        r#"class A {
+    static class Out<O> { class Dep<D extends O> { Dep(D d) {} } }
+    void m(Out<Number> q) {
+        Out<Number>.Dep<Integer> v = q.new Dep<>(1);
+        Object w = q.new Dep<>(2.0);
+    }
+}
+"#,
+    );
+}
