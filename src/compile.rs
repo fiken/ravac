@@ -4392,8 +4392,8 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.attribution_error(
                             offset.unwrap_or(site),
                             BodyError::InaccessibleMember(
-                                self.classes.qualified_name(first),
-                                self.classes.qualified_name(
+                                self.classes.symbol_name(first),
+                                self.classes.symbol_name(
                                     member.enclosing.as_deref().unwrap_or(&owner.name),
                                 ),
                                 member.flags,
@@ -7364,8 +7364,8 @@ impl<'a, 'p> Context<'a, 'p> {
                         && let Some(enclosing) = &owner.enclosing
                     {
                         Some(BodyError::InaccessibleEnclosingType(
-                            self.classes.qualified_name(&owner.name),
-                            self.classes.qualified_name(enclosing),
+                            self.classes.symbol_name(&owner.name),
+                            self.classes.symbol_name(enclosing),
                         ))
                     } else {
                         inaccessible_site = Some(owner);
@@ -7407,7 +7407,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 found.is_none().then(|| {
                     if inaccessible_site.is_some() {
-                        let name = self.classes.qualified_name(&owner.name);
+                        let name = self.classes.symbol_name(&owner.name);
                         return (*type_site, format!("compiler.err.doesnt.exist: {name}"));
                     }
                     let kind = if owner.flags & INTERFACE != 0 {
@@ -7454,8 +7454,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(site) = inaccessible_site {
             self.flush_qualifier(&mut base_code)?;
             let error = BodyError::InaccessibleEnclosingType(
-                self.classes.qualified_name(&binary),
-                self.classes.qualified_name(inner.enclosing.as_deref().unwrap_or(&site.name)),
+                self.classes.symbol_name(&binary),
+                self.classes.symbol_name(inner.enclosing.as_deref().unwrap_or(&site.name)),
             );
             self.recover_access_error(*type_site, error)?;
             self.diagnose_argument_expressions(&args.values, false);
@@ -8405,7 +8405,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if owner.flags & 0x0600 != 0 || (owner.flags & ENUM != 0 && !enum_constant) {
             if owner.flags & 0x0600 != 0 && self.diagnostics.is_some() && !self.probing_types {
-                let name = self.classes.qualified_name(&owner.name);
+                let name = self.classes.symbol_name(&owner.name);
                 self.case_error(
                     args.offset,
                     BodyError::Invocation(format!(

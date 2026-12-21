@@ -1787,7 +1787,7 @@ fn bounded_lambda_input(
         text
     } else {
         format!("compiler.err.cant.apply.symbol: kindname.method, {}, {x}, {name}, kindname.{}, {}, {reason}",
-            m.name, m.owner.diagnostic_kind(), ctx.classes.qualified_name(&m.owner.name))
+            m.name, m.owner.diagnostic_kind(), ctx.classes.symbol_name(&m.owner.name))
     };
     Some(LinkedFailure::Input(call.selector, text))
 }

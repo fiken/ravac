@@ -74,10 +74,10 @@ impl Context<'_, '_> {
         } {
             enclosing = self.classes.get(parent)?;
             if !self.type_accessible(enclosing)? {
-                let member = self.classes.qualified_name(name);
+                let member = self.classes.symbol_name(name);
                 let owner = self
                     .classes
-                    .qualified_name(class.enclosing.as_deref().unwrap());
+                    .symbol_name(class.enclosing.as_deref().unwrap());
                 return Ok(Some(BodyError::InaccessibleEnclosingType(member, owner)));
             }
         }

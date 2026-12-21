@@ -110,7 +110,11 @@ pub(super) fn descriptor_conflict(
     methods: &[(&Class, &Method)],
     raw: bool,
 ) -> Result<String> {
-    let symbol = classes.display_name(&interface.name, raw);
+    let symbol = if raw {
+        classes.symbol_name(&interface.name)
+    } else {
+        classes.display_name(&interface.name, false).into()
+    };
     let symbol = if raw {
         &symbol
     } else {
@@ -301,8 +305,8 @@ fn clash(
 ) -> String {
     let left = a.signature(classes, receiver).unwrap();
     let right = b.signature(classes, receiver).unwrap();
-    let owner = classes.qualified_name(&a.owner.name);
-    let other = classes.qualified_name(&b.owner.name);
+    let owner = classes.symbol_name(&a.owner.name);
+    let other = classes.symbol_name(&b.owner.name);
     if !raw {
         return format!(
             "{owner}.{} and {other}.{} clash after type erasure",
@@ -330,7 +334,7 @@ fn clash(
         } else {
             "class"
         };
-        let name = classes.qualified_name(&site.name);
+        let name = classes.symbol_name(&site.name);
         format!(
             "compiler.err.name.clash.same.erasure.no.override.1: {kind}, {}, {pair}",
             name.rsplit('.').next().unwrap()

@@ -580,12 +580,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
             if !draw_diagnostics
                 && !rich
-                && let Err(err) = &output
-                && classes
-                    .plain_failure
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|(_, m)| !err.ends_with(&m.text))
+                && output.is_err()
             {
                 diagnostics::plain::collect(&class.name);
             }
@@ -782,7 +777,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 {
                     error.kind.plain_message(&classes)
                 } else if rich {
-                    classes.rich_raw(|| diagnostics::plain::render(&error.raw_message(&classes)))
+                    classes.rich_raw(|| {
+                        let clauses = error.mismatch_clauses(&classes, class);
+                        diagnostics::plain::render(&(error.raw_message(&classes) + &clauses))
+                    })
                 } else {
                     error.raw_message(&classes)
                 };

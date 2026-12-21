@@ -18,7 +18,6 @@ javac plug-ins and tools that reach into javac internals (Lombok, Error Prone an
 
 Other gotchas:
 
-- Without `-XDrawDiagnostics`, ravac stops type-checking a method body at its first error, so it can report fewer errors than javac.
 - Class files are not byte-identical to javac's. Constant pool order and some instruction sequences differ.
 - Java 25 is the newest supported version.
 - Windows is untested. If ravac works there, it compiles serially.

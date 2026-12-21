@@ -539,7 +539,7 @@ fn diamond_uncached(
                     && !proper(&partial)
                     && checked.ill_formed_target(ctx, &partial, true)
                 {
-                    let diamond = ctx.classes.qualified_name(&owner.name);
+                    let diamond = ctx.classes.symbol_name(&owner.name);
                     let names = checked
                         .vars
                         .iter()

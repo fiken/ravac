@@ -1265,6 +1265,27 @@ impl BodyDiagnostic {
     pub fn raw_message(&self, classes: &Classes<'_>) -> String {
         self.kind.raw_message(classes)
     }
+
+    /// The where clauses of a type mismatch in the body of `class`.
+    pub fn mismatch_clauses(&self, classes: &Classes<'_>, class: &crate::syntax::Class) -> String {
+        let types: Vec<_> = match &self.kind {
+            BodyError::TypeMismatch(from, to)
+            | BodyError::LambdaReturn(from, to, _)
+            | BodyError::Incomparable(from, to) => vec![from, to],
+            BodyError::Operator(_, operands) => operands.iter().collect(),
+            _ => return String::new(),
+        };
+        let method = class.methods.iter().find(|m| {
+            m.source_span
+                .as_deref()
+                .is_some_and(|s| (s.start..s.end).contains(&self.offset))
+        });
+        let mut clauses = where_clauses::WhereClauses::default();
+        for ty in types {
+            clauses.visit(classes, ty, where_clauses::Declaration(class, method));
+        }
+        clauses.render(classes)
+    }
 }
 
 pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> String {

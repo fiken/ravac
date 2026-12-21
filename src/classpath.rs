@@ -3199,6 +3199,15 @@ impl<'a> Classes<'a> {
         self.display_name(binary, true)
     }
 
+    /// A class symbol in a raw diagnostic, simplified inside `rich_raw`.
+    pub fn symbol_name(&self, binary: &str) -> String {
+        if self.simple_names().is_some() {
+            crate::diagnostics::TypePrinter::new(self).class_name(binary)
+        } else {
+            self.qualified_name(binary)
+        }
+    }
+
     pub fn display_name(&self, binary: &str, qualified: bool) -> String {
         let mut name = binary;
         let mut members = Vec::new();

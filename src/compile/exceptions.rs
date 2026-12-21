@@ -268,8 +268,8 @@ impl Context<'_, '_> {
                         };
                         let msg = format!(
                             "compiler.err.multicatch.types.must.be.disjoint: {}, {}",
-                            self.classes.qualified_name(small),
-                            self.classes.qualified_name(large)
+                            self.classes.symbol_name(small),
+                            self.classes.symbol_name(large)
                         );
                         self.exception_error(
                             alternative.offset,
@@ -281,7 +281,7 @@ impl Context<'_, '_> {
                     } else if sub {
                         let msg = format!(
                             "compiler.err.except.already.caught: {}",
-                            self.classes.qualified_name(exception)
+                            self.classes.symbol_name(exception)
                         );
                         self.flow_issue(
                             Some(catch.site(alternative)),
@@ -427,7 +427,7 @@ impl Context<'_, '_> {
                     if matched.is_empty() {
                         let msg = format!(
                             "compiler.err.except.never.thrown.in.try: {}",
-                            self.classes.qualified_name(name)
+                            self.classes.symbol_name(name)
                         );
                         self.flow_issue(Some(offset), BodyError::FlowException(msg), || {
                             format!("{name} is never thrown in try block")

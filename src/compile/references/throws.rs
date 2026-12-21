@@ -113,7 +113,7 @@ impl<'a> Context<'a, '_> {
                     crate::diagnostics::print_types(self.classes, &params)
                 );
                 let parent = crate::diagnostics::method_symbol(self.classes, method, &method.name);
-                let interface = self.classes.qualified_name(&owner.name);
+                let interface = self.classes.symbol_name(&owner.name);
                 let class = self.classes.nest_host(self.class)?.name.replace('/', ".");
                 let relation = format!(
                     "(compiler.misc.cant.implement: {name}, compiler.misc.anonymous.class: {class}$, {parent}, {interface})"

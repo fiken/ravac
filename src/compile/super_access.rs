@@ -114,8 +114,8 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 if let Some(other) = redundant {
-                    let name = self.classes.qualified_name(name);
-                    let other = self.classes.qualified_name(other);
+                    let name = self.classes.symbol_name(name);
+                    let other = self.classes.symbol_name(other);
                     self.case_error(
                         offset,
                         BodyError::Invocation(format!(
@@ -348,7 +348,7 @@ impl<'a> Context<'a, '_> {
             return Ok(Some(format!(
                 "compiler.err.abstract.cant.be.accessed.directly: kindname.method, {}, {}",
                 crate::diagnostics::method_symbol(self.classes, method, name),
-                self.classes.qualified_name(&method.owner.name),
+                self.classes.symbol_name(&method.owner.name),
             )));
         }
         if target.owner.flags & INTERFACE == 0 || method.owner.name == "java/lang/Object" {
@@ -378,9 +378,9 @@ impl<'a> Context<'a, '_> {
                 {
                     return Ok(Some(format!(
                         "compiler.err.illegal.default.super.call: {}, (compiler.misc.overridden.default: {}, {})",
-                        self.classes.qualified_name(&target.owner.name),
+                        self.classes.symbol_name(&target.owner.name),
                         crate::diagnostics::method_symbol(self.classes, method, name),
-                        self.classes.qualified_name(parent),
+                        self.classes.symbol_name(parent),
                     )));
                 }
             }

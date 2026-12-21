@@ -710,14 +710,14 @@ impl SelectedCall<'_, '_> {
                 caller.name.replace('/', ".")
             )
         } else {
-            classes.qualified_name(&caller.name)
+            classes.symbol_name(&caller.name)
         };
         let kind = caller.diagnostic_kind();
         let reason =
             format!("(compiler.misc.inaccessible.varargs.type: {ty}, kindname.{kind}, {origin})");
         let method = self.method;
         if diamond {
-            let owner = classes.qualified_name(&method.owner.name);
+            let owner = classes.symbol_name(&method.owner.name);
             format!(
                 "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {owner}), {reason})"
             )
@@ -730,7 +730,7 @@ impl SelectedCall<'_, '_> {
                 (
                     "constructor",
                     classes
-                        .qualified_name(&method.owner.name)
+                        .symbol_name(&method.owner.name)
                         .rsplit('.')
                         .next()
                         .unwrap()

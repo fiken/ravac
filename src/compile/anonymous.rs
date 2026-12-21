@@ -508,7 +508,7 @@ impl<'a> Context<'a, '_> {
                             site.offset,
                             BodyError::Invocation(format!(
                                 "compiler.err.abstract.cant.be.instantiated: {}",
-                                self.classes.qualified_name(&base.name)
+                                self.classes.symbol_name(&base.name)
                             )),
                         )?;
                     }

@@ -2891,7 +2891,7 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
-                let class = self.classes.qualified_name(&declaring.name);
+                let class = self.classes.symbol_name(&declaring.name);
                 let reason = match method.flags & (PRIVATE | PROTECTED) {
                     PRIVATE => format!("report.access: {symbol}, private, {class}"),
                     PROTECTED => format!("report.access: {symbol}, protected, {class}"),
@@ -2915,7 +2915,7 @@ impl<'a> Context<'a, '_> {
             format!(
                 "kindname.method, {}, {}",
                 crate::diagnostics::method_symbol(self.classes, m, name),
-                self.classes.qualified_name(&m.owner.name)
+                self.classes.symbol_name(&m.owner.name)
             )
         };
         ReferenceError::Invalid(format!(
@@ -3240,7 +3240,7 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         if owner.flags & (ABSTRACT | INTERFACE) != 0 {
-            let name = self.classes.qualified_name(&owner.name);
+            let name = self.classes.symbol_name(&owner.name);
             Some(format!(
                 "compiler.err.abstract.cant.be.instantiated: {name}"
             ))
@@ -3286,7 +3286,7 @@ impl<'a> Context<'a, '_> {
         if self.classes.compiler_level >= 23 {
             return Some("compiler.err.non-static.cant.be.ref: kindname.variable, this".into());
         }
-        let qualified = self.classes.qualified_name(&owner.name);
+        let qualified = self.classes.symbol_name(&owner.name);
         let name = qualified.rsplit('.').next().unwrap_or(&qualified);
         let args = crate::diagnostics::print_types(self.classes, params);
         let outer = crate::diagnostics::print_types(self.classes, &[Type::Object(outer.into())]);
