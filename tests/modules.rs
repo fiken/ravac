@@ -3389,6 +3389,20 @@ fn single_module_sources_must_be_in_an_input_or_generated_source_location() {
     ]);
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_module_sources_are_located_by_their_target() {
+    let w = Workspace::new("module-source-links");
+    write(&w.0, "src/module-info.java", "module m {}");
+    write(&w.0, "src/p/A.java", "package p; public class A {}");
+    write(&w.0, "other/q/B.java", "package q; public class B {}");
+    std::fs::create_dir_all(w.0.join("src/q")).unwrap();
+    std::os::unix::fs::symlink(w.0.join("other/q/B.java"), w.0.join("src/q/B.java")).unwrap();
+    std::os::unix::fs::symlink(w.0.join("src/p"), w.0.join("other/p")).unwrap();
+    rejected(&w, "file", &["-sourcepath", "src", "src/p/A.java", "src/q/B.java"]);
+    accepted(&w, "directory", &["-sourcepath", "src", "other/p/A.java"]);
+}
+
 #[test]
 fn compiling_a_patch_requires_its_target_module() {
     let w = Workspace::new("patch-missing-module");

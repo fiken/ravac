@@ -16,6 +16,12 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
+/// Also true if the directory cannot be read.
+fn has_links(dir: &Path) -> bool {
+    let link = |entry: std::io::Result<std::fs::DirEntry>| entry?.file_type().map(|t| t.is_symlink());
+    std::fs::read_dir(dir).map_or(true, |mut entries| entries.any(|e| link(e).unwrap_or(true)))
+}
+
 /// A named module with an explicit source path cannot take unrelated
 /// inputs from outside its source, patch and generated-source locations.
 pub fn check_locations(
@@ -26,9 +32,14 @@ pub fn check_locations(
 ) -> Result<Report> {
     let roots: Vec<_> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
     let mut report = Report::default();
+    let within = |file: &Path| roots.iter().any(|root| file.starts_with(root));
+    // Resolving every file is slow. Without links in its directory, a file is where the
+    // directory is.
+    let mut dirs = HashMap::default();
     for path in files {
-        let file = canonical(path);
-        if !roots.iter().any(|root| file.starts_with(root)) {
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let inside = *dirs.entry(dir).or_insert_with(|| within(&canonical(dir)) && !has_links(dir));
+        if !inside && !within(&canonical(path)) {
             let text = load(path)?;
             let message = diag!(raw, "compiler.err.file.sb.on.source.or.patch.path.for.module");
             report.errors.push(super::located(path, &text, 0, &message, raw));
