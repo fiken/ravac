@@ -466,3 +466,38 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn a_diamond_after_a_raw_qualifier_needs_no_target() {
+    let ours = errors_like_javac(
+        "javac-format-raw-qualifier-diamond-untargeted",
+        "A.java",
+        r#"class A {
+    static class Out<O> { class Dep<D extends O> { D d; Dep() {} } class Mul<M extends java.util.List<? extends O>> { Mul() {} } }
+    static class Sub<X> extends Out<java.util.List<X>> {}
+    static <X> X id(X x) { return x; }
+    void m(Out r, Sub s) {
+        var v = id(r.new Mul<>());
+        String.valueOf(r.new Dep<>());
+        Object w = r.new Dep<>().d;
+        String.valueOf(s.new Mul<>());
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-raw-qualifier-diamond-untargeted-valid",
+        "A.java",
+        r#"class A {
+    static class Out<O> { class Dep<D extends O> { D d; Dep() {} } }
+    static <X> X id(X x) { return x; }
+    void m(Out<Number> r) {
+        var v = id(r.new Dep<>());
+        String.valueOf(r.new Dep<>());
+        Number w = r.new Dep<>().d;
+    }
+}
+"#,
+    );
+}

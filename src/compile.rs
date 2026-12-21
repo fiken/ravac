@@ -7751,7 +7751,18 @@ impl<'a, 'p> Context<'a, 'p> {
             let qualifier = Some((base_code, receiver.clone()));
             let unchecked = constructor.as_ref().is_some_and(|c| c.unchecked);
             let before = self.diagnostic_count();
-            let ty = self.construct(&binary, args, false, expected, qualifier, constructor)?;
+            let ty = match self.construct(&binary, args, false, expected, qualifier, constructor) {
+                // javac infers the class from the bounds of its parameters after the raw qualifier.
+                Err(e) if diamond
+                    && erroneous_qualifier
+                    && self.diagnostics.is_some()
+                    && e == msg!("compiler.err.cant.apply.diamond", binary) =>
+                {
+                    self.failed_value_site = Some(*type_site);
+                    Type::Object(binary.clone().into())
+                }
+                ty => ty?,
+            };
             if failed_diamond && self.diagnostic_count() > before {
                 self.failed_value_site = Some(*type_site);
             }
