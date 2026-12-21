@@ -1,5 +1,5 @@
 //! Control flow, definite assignment and conditional evaluation.
-use crate::common::{Workspace, compare_diagnostics, compare_program, execute, jdk, success};
+use crate::common::{Workspace, compare_diagnostics, compare_instructions, compare_program, execute, jdk, success};
 use std::{fs, process::Command};
 
 #[test]
@@ -955,4 +955,33 @@ fn boolean_branches_preserve_assignment_and_short_circuit_effects() {
         }"#,
     );
     assert_eq!(output, b"7\n4\n18\n");
+}
+
+#[test]
+fn finalizers_ignore_assignments_in_dead_code_that_leaves_the_try() {
+    let output = compare_program(
+        "dead-exit-assignments",
+        r#"package demo;
+        class Main {
+            static boolean yields(int i, boolean b) {
+                final int x;
+                return switch (i) {
+                    default -> {
+                        try {
+                            yield false ? switch (i) { default -> { yield b && (x = i) > 0; } } : b;
+                        } finally { x = 4; System.out.println(x); }
+                    }
+                };
+            }
+            static void breaks(int i) {
+                final int x;
+                done: { try { if (false) { x = i; break done; } } finally { x = 5; } System.out.println(x); }
+            }
+            public static void main(String[] args) { System.out.println(yields(1, true)); breaks(2); }
+        }"#,
+    );
+    assert_eq!(output, b"4\ntrue\n5\n");
+    let live = "class T { void f(int i, boolean b) { final int x; done: { try { if (b) { x = i; break done; } } finally { b = false; } return; } x = 5; } }";
+    let raw = compare_diagnostics("live-exit-assignment", &[("T.java", live)], &[]);
+    assert!(raw.contains("var.might.already.be.assigned"), "{raw}");
 }

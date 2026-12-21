@@ -689,9 +689,6 @@ impl Context<'_, '_> {
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
-        for (_, _, state) in &self.resources[index].branches {
-            self.finals.merge(state.clone());
-        }
         let cleanup_entry = self.finals.clone();
         let finalizer_writes = self.final_write_sites.len();
         let falls = if empty {

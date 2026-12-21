@@ -540,6 +540,8 @@ impl FinalAssignments {
         self.definite.extend(path.definite.iter().cloned());
         self.unassigned
             .retain(|n| path.unassigned.contains(n) || !entry.unassigned.contains(n));
+        self.possible.extend(path.possible.iter().cloned());
+        self.local_writes.extend(path.local_writes.iter().cloned());
     }
 
     fn differs(&self, other: &Self) -> bool {
