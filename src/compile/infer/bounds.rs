@@ -810,6 +810,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if ivar(&t) == Some(a) || self.vars[a].upper.contains(&t) {
             return Ok(());
         }
+        // The wildcard bound below an uncaptured qualifier has no glb with another bound.
+        let var = &self.vars[a];
+        if proper(&t)
+            && var.upper.iter().take(var.declared_upper_count).any(|u| wildcard(u) && !matches!(u, Type::Extends(b) if **b == t))
+            && !var.eq.iter().any(wildcard)
+        {
+            self.vars[a].upper.push(t);
+            return self.bound_error(a, Bound::Upper, Bound::Upper);
+        }
         if self.trace.is_none()
             && !self.keep_object
             && is_object(&t)

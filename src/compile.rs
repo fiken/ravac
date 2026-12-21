@@ -7547,6 +7547,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             };
             failed_diamond = inferred.is_none();
+            // A qualifier that javac does not capture can leave a wildcard as a type argument,
+            // which javac's `checkClassType` rejects unless an enclosing call infers it.
+            if !self.probing_types
+                && !self.propagated(Some(args.offset))
+                && let Some(wildcard) = inferred
+                    .as_ref()
+                    .filter(|d| !d.constructor.as_ref().is_some_and(|c| c.unchecked))
+                    .and_then(|d| d.ty.direct_wildcard())
+            {
+                self.report_body_error(args.diamond.unwrap_or(*type_site), BodyError::ExactTypeRequired(wildcard.clone()))?;
+                self.diagnose_argument_expressions(&args.values, false);
+                self.code.op(0x01, 1);
+                self.truncate_locals(scope);
+                return Ok(Type::Error(None));
+            }
             let target = match target {
                 Some(Type::Member(_, leaf)) => Some(leaf.as_ref()),
                 other => other,

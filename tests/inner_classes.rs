@@ -3521,3 +3521,46 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn uncaptured_qualifiers_leave_wildcards_in_diamonds() {
+    common::compare_diagnostics(
+        "uncaptured-qualifier-diamond-wildcards",
+        &[("T.java", r#"import java.util.*;
+class T {
+    static class Out<O> { class Dep<A extends O> { Dep() { } Dep(List<A> l) { } } }
+    void m(boolean b, int n, Out<? extends Number> w, Out<? extends Number>[] arr, Out<?>[] any) {
+        (b ? w : w).new Dep<>();
+        Object o = arr[0].new Dep<>();
+        Object p = new Object[] { (switch (n) { default -> w; }).new Dep<>() };
+        arr[0].new Dep<>(List.of());
+        any[0].new Dep<>(new ArrayList<>());
+        java.util.function.Supplier<Object> s = () -> arr[0].new Dep<>();
+    }
+}"#)],
+        &[],
+    );
+    common::compare_program(
+        "uncaptured-qualifier-diamond-inferred",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static class Out<O> { class Dep<A extends O> { A a; Dep() { } Dep(List<A> l) { a = l.isEmpty() ? null : l.get(0); } } }
+    static class Fix extends Out<String> { }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Out<? extends Number> w = new Out<Integer>();
+        Out<? extends Number>[] arr = new Out[] { w };
+        Fix[] fixes = { new Fix() };
+        List raw = List.of(1);
+        System.out.println(w.new Dep<>().a);
+        System.out.println(List.of(arr[0].new Dep<>()).size());
+        System.out.println(fixes[0].new Dep<>(List.of("s")).a);
+        System.out.println(arr[0].new Dep<>(raw).a);
+        var d = w.new Dep<>(List.of());
+        Number a = d.a;
+        System.out.println(a);
+    }
+}"#,
+    );
+}
