@@ -217,3 +217,27 @@ class B {
     assert!(ours.contains("  found:    String::length\n"), "{ours}");
     assert!(ours.contains("  found:    (String s)[...]gth()\n"), "{ours}");
 }
+
+#[test]
+fn plain_bound_errors_explain_the_type_variable() {
+    let ours = plain_errors_like_javac(
+        "javac-format-collected-bounds",
+        "A.java",
+        r#"class A {
+    class Out<O> { class Dep<T extends O> {} }
+    void m(Out<Number> r) { Out<Number>.Dep<Object> v = null; }
+}
+"#,
+    );
+    assert_eq!(
+        ours,
+        r#"A.java:3: error: type argument Object is not within bounds of type-variable T
+    void m(Out<Number> r) { Out<Number>.Dep<Object> v = null; }
+                                            ^
+  where T,O are type-variables:
+    T extends O declared in class A.Out.Dep
+    O extends Object declared in class A.Out
+1 error
+"#
+    );
+}

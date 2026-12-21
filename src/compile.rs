@@ -232,10 +232,18 @@ fn validate_type(
             for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
                 if i == index || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
                 {
+                    let clauses = if classes.where_clauses.get() {
+                        use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+                        let mut clauses = WhereClauses::default();
+                        clauses.variable(classes, formal, Declaration(class, None));
+                        clauses.render(classes)
+                    } else {
+                        String::new()
+                    };
                     errors.push(BodyDiagnostic {
                         offset: site.arguments[i],
                         kind: BodyError::MethodDeclaration(format!(
-                            "compiler.err.not.within.bounds: {printed}, {formal}"
+                            "compiler.err.not.within.bounds: {printed}, {formal}{clauses}"
                         )),
                     });
                 }
