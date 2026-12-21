@@ -337,22 +337,22 @@ pub(crate) fn check_interface_bounds(
 ) -> Result<()> {
     // `bindings` gives a supertype the formal's bound for `?`, while javac substitutes a `?` that
     // knows its bound. `written` keeps the `?`.
-    let mut pending: Vec<_> = bounds.iter().rev().map(|ty| (ty.clone(), ty.clone())).collect();
+    let mut pending: Vec<_> = bounds.iter().rev().map(|ty| (ty.clone(), ty.clone(), false)).collect();
     // An intersection's class bound is its superclass, which comes after the interfaces.
     if let Some(name) = bounds.first().and_then(Type::class_name)
         && classes.find(&name)?.is_some_and(|class| class.flags & INTERFACE == 0)
     {
         pending.rotate_right(1);
     }
-    let mut seen = HashMap::<String, (Type, Type)>::default();
-    while let Some((ty, written)) = pending.pop() {
+    let mut seen = HashMap::<String, (Type, Type, bool)>::default();
+    while let Some((ty, written, erased)) = pending.pop() {
         let Some(name) = ty.class_name() else {
             continue;
         };
         let Some(class) = classes.find(&name)? else {
             continue;
         };
-        if let Some((previous, left)) = seen.get(name.as_ref()) {
+        if let Some((previous, left, was_erased)) = seen.get(name.as_ref()) {
             if class.flags & INTERFACE != 0
                 && !types::same_instantiation(classes, previous, &ty)?
                 && !same_written(classes, (previous, left), (&ty, &written))?
@@ -368,7 +368,17 @@ pub(crate) fn check_interface_bounds(
                 // javac's log keeps only the first error at a position.
                 return Ok(());
             }
-            seen.insert(name.into_owned(), (ty, written));
+            if *was_erased == erased {
+                seen.insert(name.into_owned(), (ty, written, erased));
+                continue;
+            }
+        }
+        // Every supertype of a raw type is erased, also above a class without parameters.
+        if erased || types::has_erased_supertypes(classes, class, &ty)? {
+            let parents = class.interfaces.iter().chain(&class.parent);
+            let parents: Vec<_> = parents.map(|name| Type::Object(name.as_str().into())).collect();
+            pending.extend(parents.into_iter().rev().map(|ty| (ty.clone(), ty, true)));
+            seen.insert(name.into_owned(), (ty, written, erased));
             continue;
         }
         let parents = class_bounds(classes, class, &ty)?;
@@ -384,8 +394,8 @@ pub(crate) fn check_interface_bounds(
             None if ty == written => parents.clone(),
             None => class_bounds(classes, class, &written)?,
         };
-        seen.insert(name.into_owned(), (ty, written));
-        pending.extend(parents.into_iter().zip(written_parents).rev());
+        seen.insert(name.into_owned(), (ty, written, erased));
+        pending.extend(parents.into_iter().zip(written_parents).map(|(ty, w)| (ty, w, false)).rev());
     }
     Ok(())
 }
