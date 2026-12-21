@@ -805,3 +805,25 @@ fn plain_errors_name_the_outer_type_variables_of_a_member_type_by_their_class() 
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_number_the_inference_variable_of_a_bound_error() {
+    errors_like_javac(
+        "javac-format-collected-bound-variable",
+        "P.java",
+        r#"class P<T> {
+    <T> void gen(T t, P<T> p) {}
+    void m(P<String> p) { gen(1, p); }
+}
+"#,
+    );
+    accepted(
+        "javac-format-collected-bound-variable-valid",
+        "P.java",
+        r#"class P<T> {
+    <T> void gen(T t, P<T> p) {}
+    void m(P<String> p) { gen("s", p); }
+}
+"#,
+    );
+}

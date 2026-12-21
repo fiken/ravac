@@ -695,17 +695,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let key = "compiler.misc.incompatible.bounds";
             return Some(text(key, &[&var.name, &first_bounds, &second_bounds]));
         }
+        let name = self.variable_label(&var.name);
         Some(if first == second {
             format!(
                 "(compiler.misc.incompatible.{}.bounds: {}, {})",
                 key(first),
-                var.name,
+                name,
                 printer.print_types(&first_bounds)
             )
         } else {
             format!(
                 "(compiler.misc.incompatible.bounds: {}, (compiler.misc.{}.bounds: {}), (compiler.misc.{}.bounds: {}))",
-                var.name,
+                name,
                 key(first),
                 printer.print_types(&first_bounds),
                 key(second),
@@ -919,6 +920,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 types::glb(self.classes, upper).non_error()
             })
             .collect()
+    }
+
+    /// A variable's name as the rich formatter shows it, numbered when the message has
+    /// another variable of that name.
+    fn variable_label(&self, name: &str) -> String {
+        if !self.classes.disambiguate_tvars.get() {
+            return name.to_owned();
+        }
+        crate::diagnostics::TypePrinter::new(self.classes)
+            .print(&Type::Variable(name.into(), object().into()))
     }
 
     pub(super) fn named(&self, t: &Type) -> Type {
