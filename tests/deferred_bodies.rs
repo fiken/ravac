@@ -825,3 +825,80 @@ fn restarted_module_builds_fork_again() {
     let (build, _) = compare_options(&workspace, &["-Xlint:all"], &files);
     assert_eq!(build.code, Some(1), "{}", build.stderr);
 }
+
+#[test]
+fn lint_warnings_in_deferred_bodies_match_eager_parsing() {
+    let workspace = Workspace::new("deferred_lint");
+    write_all(&workspace, &[
+        ("Old.java", "public interface Old { @Deprecated void first(); @Deprecated void second(); }"),
+        ("Raw.java", r#"import java.util.*;
+class Raw {
+    List field;
+    List method(Map m) {
+        Map<List, Map<Set, String>> nested = new HashMap<List, Map<Set, String>>();
+        Object o = (List) m.get(new ArrayList());
+        for (Map.Entry e : (Set<Map.Entry>) m.entrySet()) { o = e; }
+        return o instanceof Set ? null : new ArrayList();
+    }
+}"#),
+        ("Override.java", r#"public abstract class Override implements Old {
+    @java.lang.Override public void first() { java.util.List l = null; }
+    @java.lang.Override public void second() { Thread.currentThread().stop(); }
+}"#),
+        ("Escape.java", r#"public class Escape {
+    static final java.util.List<Object> ALL = new java.util.ArrayList<>();
+    public Escape() { register(1); }
+    private void register(int i) { add(i, (this)); if (i > 1) helper(); }
+    private void helper() { ALL.add(this); }
+    public void add(int i, Object o) { }
+}"#),
+        ("Docs.java", r#"public class Docs {
+    /** Method. */ public int a() { /** Dangling. */ return 1; }
+    /** One. */ /** Two. */ public int b() { return 2; }
+    public int c() { return 3; } /** After. */
+}"#),
+    ]);
+    let files = ["Old.java", "Raw.java", "Override.java", "Escape.java", "Docs.java"];
+    for (options, expected) in [
+        (&["-Xlint:rawtypes"][..], &["[rawtypes]"][..]),
+        (&["-Xlint:classfile"], &[]),
+        (&["-Xlint:all"], &["[rawtypes]", "[this-escape]", "[deprecation]", "[unchecked]"]),
+        (&["-Xlint:all", "-Werror"], &["[rawtypes]"]),
+    ] {
+        let (build, stats) = compare_options(&workspace, options, &files);
+        assert_eq!(build.code, Some(i32::from(options.contains(&"-Werror"))), "{}", build.stderr);
+        for warning in expected {
+            assert!(build.stderr.contains(warning), "{options:?} {warning}\n{}", build.stderr);
+        }
+        if build.code == Some(0) {
+            assert!(deferred_count(&stats) > 3, "{options:?}\n{stats}");
+            assert!(!stats.contains("restarted"), "{options:?}\n{stats}");
+        }
+    }
+}
+
+#[test]
+fn classfile_warnings_follow_the_eager_load_order() {
+    let workspace = Workspace::new("deferred_classfile");
+    let missing = "public @interface Gone { int value(); }";
+    write_all(&workspace, &[
+        ("lib/Gone.java", missing),
+        ("lib/L1.java", "@Gone(1) public class L1 { public static int f() { return 1; } }"),
+        ("lib/L2.java", "@Gone(2) public class L2 { public static int f() { return 2; } }"),
+        ("lib/L3.java", "@Gone(3) public class L3 { }"),
+        ("A.java", "class A { int f() { return L2.f(); } }"),
+        ("B.java", "class B { L3 field; int f() { return L1.f(); } }"),
+        ("C.java", "class C { int f() { return 1; } int g() { return f(); } }"),
+    ]);
+    let compiled = jdk("javac").current_dir(workspace.0.join("lib"))
+        .args(["--release", "21", "-d", "../bin", "Gone.java", "L1.java", "L2.java", "L3.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    fs::remove_file(workspace.0.join("bin/Gone.class")).unwrap();
+    let options = ["-cp", "bin", "-Xlint:classfile"];
+    let (build, stats) = compare_options(&workspace, &options, &["A.java", "B.java", "C.java"]);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert_eq!(build.stderr.matches("Cannot find annotation method").count(), 3, "{}", build.stderr);
+    assert!(deferred_count(&stats) > 0, "{stats}");
+    assert!(stats.contains("restarted"), "{stats}");
+}

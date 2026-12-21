@@ -1574,7 +1574,7 @@ impl<'a> Parser<'a> {
                     let (body, delegates) = self.record_constructor_body()?;
                     record_delegates = delegates;
                     body
-                } else if let Some(end) = self.deferrable_body(constructor && is_enum) {
+                } else if let Some(end) = self.deferrable_body(constructor && (is_enum || self.source.eager_constructors)) {
                     let scope = body_scope.get_or_insert_with(|| {
                         Rc::new(BodyScope {
                             package: self.package.clone(),
@@ -1596,6 +1596,7 @@ impl<'a> Parser<'a> {
                         parameterized_context: self.parameterized_context,
                         classes_entered: self.classes_entered,
                     });
+                    self.skip_body_docs(end);
                     self.pos = end;
                     deferred = true;
                     vec![]
@@ -1844,9 +1845,13 @@ impl<'a> Parser<'a> {
     /// End of the current method body if it can be parsed later without affecting anything outside
     /// it. Classes affect naming and numbering, and annotations and `assert` also prevent deferral.
     /// This token-based estimate is checked by `Source::parse_bodies`.
-    fn deferrable_body(&self, enum_constructor: bool) -> Option<usize> {
+    fn deferrable_body(&self, eager: bool) -> Option<usize> {
+        self.deferrable_block(eager).filter(|&end| self.body_without_docs(end))
+    }
+
+    fn deferrable_block(&self, eager: bool) -> Option<usize> {
         if !self.source.defer_bodies
-            || enum_constructor
+            || eager
             || self.in_local_class
             || self.block_depth != 0
             || self.initializer_depth != 0

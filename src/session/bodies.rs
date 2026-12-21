@@ -230,6 +230,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
         if probing && crate::options::env().jobs_stats {
             eprintln!("ravac-jobs: checking implicit source dependencies");
         }
+        let keeps_load_order = defer && lint.keeps_load_order();
+        if keeps_load_order && classes.load_order_matters() {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
+        }
         let group_ends = group_ends(&units, &sequence, &classes);
         let jobs = parallel::jobs(files);
         // Build before fork so children share the tables.
@@ -284,7 +288,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 stream,
             }
         });
-        if defer && matches!(split, parallel::Split::Serial) && early.is_none() {
+        if defer && matches!(split, parallel::Split::Serial)
+            && (early.is_none() || classes.this_escape.is_some())
+        {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
         }
         if late_annotations && (split.is_parent() || early.is_some()) {
@@ -379,7 +385,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         .classes
                         .forgive_annotation_members(&mut now.classes, &classes);
                     let carried = (sendable && before == now)
-                        .then(|| lint::events::encode(added, unchecked_notes, &classes))
+                        .then(|| {
+                            let raw_order = &warnings[$file].raw_order;
+                            lint::events::encode(added, unchecked_notes, raw_order, &classes)
+                        })
                         .flatten();
                     match carried {
                         Some(bytes) if !bytes.is_empty() => split.carry($file, bytes),
@@ -484,7 +493,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             if split.skips(file) {
                 if let Some(bytes) = split.take_carried(file) {
-                    let events = lint::events::decode(&bytes).ok_or("invalid worker message")?;
+                    let raw_order = &mut warnings[file].raw_order;
+                    let events = lint::events::decode(&bytes, raw_order)
+                        .ok_or("invalid worker message")?;
                     warnings[file].events.extend(events);
                 }
                 if let Some(calls) = &classes.this_escape {
@@ -516,9 +527,22 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     .then(|| std::mem::take(&mut deferred_bodies[file]));
                 let bodies = taken.as_ref().unwrap_or(&deferred_bodies[file]);
                 let group = &units[file_units[file].clone()];
-                let filled = reparse.fill_bodies(file, &classes, group, bodies, &warnings[file])?;
+                let before = split.is_child().then(|| classes.noise());
+                let mut filled =
+                    reparse.fill_bodies(file, &classes, group, bodies, &warnings[file])?;
+                // Loading a class can leave state for the parent too.
+                if let Some(before) = before {
+                    let mut now = classes.noise();
+                    before.forgive_annotation_members(&mut now, &classes);
+                    filled = filled.filter(|_| before == now);
+                }
                 match filled {
-                    Some(events) => body_events = events,
+                    Some((events, raw_order)) => {
+                        body_events = events;
+                        if !raw_order.is_empty() {
+                            warnings[file].raw_order.extend(raw_order);
+                        }
+                    }
                     None if split.is_child() => {
                         split.dirty(file);
                         continue;
@@ -1151,6 +1175,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
         }
         console::phase("bodies");
+        if keeps_load_order && classes.load_order_matters() {
+            split.abort();
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
+        }
         if track_sources && binary.discovering() {
             session.source_requests.set(requested);
         }
@@ -1228,8 +1256,8 @@ pub struct Reparse<'a> {
 }
 
 impl Reparse<'_> {
-    /// Parses deferred bodies in the file and fills them in `group`. Returns body type-use
-    /// warnings, or `None` if the parent needed to see another result.
+    /// Parses deferred bodies in the file and fills them in `group`. Returns warnings about types
+    /// in the bodies, or `None` if the parent needed to see another result.
     fn fill_bodies(
         &self,
         file: usize,
@@ -1237,54 +1265,8 @@ impl Reparse<'_> {
         group: &[Class],
         bodies: &[syntax::DeferredBody],
         file_warnings: &lint::SourceWarnings,
-    ) -> Result<Option<Vec<lint::Warning>>> {
-        let declared = self.declared;
-        let lookup = syntax::Lookup {
-            body: None,
-            import_roots: self.import_roots,
-            historical_signatures: classes.historical_signatures(),
-            verify_builtins: classes.no_system,
-            bad_class: &|n| classes.is_bad_class(n),
-            bad_sources: &classes.bad_sources,
-            print_type: &|t| diagnostics::TypePrinter::new(classes).print(t),
-            arity: &|n| classes.class_arity(n),
-            parameters: &|n| classes.class_parameters(n),
-            has_package: &|p| classes.has_package(p, true),
-            check_package: &|p| classes.check_package(p),
-            check_import: &|p| classes.check_import(p),
-            package_type: &|n, mode| declared.package_type(classes, n, mode),
-            project: &|ty, owner, entering| types::as_super_in_header(classes, ty, owner, entering),
-            flags: &|name| declared.type_flags(classes, name),
-            superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
-            inner_depth: &|name| declared.inner_depth(classes, name),
-            member: &|o, n| classes.member_type(o, n),
-            import_member: None,
-            static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
-        };
-        let Ok(source) = syntax::Source::for_bodies(
-            &self.texts[file],
-            self.release,
-            self.compiler_release,
-            self.names,
-            bodies,
-        ) else {
-            return Ok(None);
-        };
-        let mut checks = syntax::SourceChecks::default();
-        let mut warnings = lint::SourceWarnings::new(
-            self.rawtypes,
-            self.serial,
-            self.compiler_release,
-            classes.lint_identity,
-        );
-        let Some(parsed) = source.parse_bodies(
-            &lookup,
-            self.qualified_parents,
-            bodies,
-            &mut checks,
-            self.draw_diagnostics || diagnostics::plain::collected_count() > 0,
-            &mut warnings,
-        ) else {
+    ) -> Result<Option<(Vec<lint::Warning>, lint::RawOrder)>> {
+        let Some((parsed, mut checks, mut warnings)) = self.parse(file, classes, bodies) else {
             return Ok(None);
         };
         // Access checks for type names. Anything else is an error for the parent to report.
@@ -1315,18 +1297,100 @@ impl Reparse<'_> {
             };
             method.body.fill(statements);
         }
-        let _ = info.bodies.set(syntax::unicode::BodySites {
-            type_applications: checks.type_applications,
-            call_arguments: checks.call_arguments,
-            grouped_arguments: checks.grouped_arguments,
-        });
+        let _ = info.bodies.set(body_sites(checks));
+        let raw_order = std::mem::take(&mut warnings.raw_order);
         let mut events = warnings.body_type_events(file_warnings, classes);
         events.append(&mut empty_ifs);
         events.append(&mut classes.warnings.borrow_mut());
         if !classes.preview_errors.borrow().is_empty() {
             return Ok(None);
         }
-        Ok(Some(events))
+        Ok(Some((events, raw_order)))
+    }
+
+    /// Fills one body in the parent after a child compiled its file, for the this-escape analysis.
+    /// Returns the positions in it.
+    pub fn refill(
+        &self,
+        file: usize,
+        classes: &Classes<'_>,
+        method: &syntax::Method,
+        bodies: &[syntax::DeferredBody],
+    ) -> syntax::unicode::BodySites {
+        let body = method
+            .source_span
+            .as_deref()
+            .and_then(|span| bodies.iter().position(|b| b.offset == span.body))
+            .and_then(|i| self.parse(file, classes, &bodies[i..=i]));
+        let (mut statements, checks, _) = body.expect("a child parsed the body");
+        method.body.fill(statements.remove(0));
+        body_sites(checks)
+    }
+
+    fn parse(
+        &self,
+        file: usize,
+        classes: &Classes<'_>,
+        bodies: &[syntax::DeferredBody],
+    ) -> Option<(Vec<Vec<syntax::Statement>>, syntax::SourceChecks, lint::SourceWarnings)> {
+        let declared = self.declared;
+        let lookup = syntax::Lookup {
+            body: None,
+            import_roots: self.import_roots,
+            historical_signatures: classes.historical_signatures(),
+            verify_builtins: classes.no_system,
+            bad_class: &|n| classes.is_bad_class(n),
+            bad_sources: &classes.bad_sources,
+            print_type: &|t| diagnostics::TypePrinter::new(classes).print(t),
+            arity: &|n| classes.class_arity(n),
+            parameters: &|n| classes.class_parameters(n),
+            has_package: &|p| classes.has_package(p, true),
+            check_package: &|p| classes.check_package(p),
+            check_import: &|p| classes.check_import(p),
+            package_type: &|n, mode| declared.package_type(classes, n, mode),
+            project: &|ty, owner, entering| types::as_super_in_header(classes, ty, owner, entering),
+            flags: &|name| declared.type_flags(classes, name),
+            superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
+            inner_depth: &|name| declared.inner_depth(classes, name),
+            member: &|o, n| classes.member_type(o, n),
+            import_member: None,
+            static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
+        };
+        let Ok(source) = syntax::Source::for_bodies(
+            &self.texts[file],
+            self.release,
+            self.compiler_release,
+            self.names,
+            bodies,
+        ) else {
+            return None;
+        };
+        let mut checks = syntax::SourceChecks::default();
+        let mut warnings = lint::SourceWarnings::new(
+            self.rawtypes,
+            self.serial,
+            self.compiler_release,
+            classes.lint_identity,
+        );
+        let Some(parsed) = source.parse_bodies(
+            &lookup,
+            self.qualified_parents,
+            bodies,
+            &mut checks,
+            self.draw_diagnostics || diagnostics::plain::collected_count() > 0,
+            &mut warnings,
+        ) else {
+            return None;
+        };
+        Some((parsed, checks, warnings))
+    }
+}
+
+fn body_sites(checks: syntax::SourceChecks) -> syntax::unicode::BodySites {
+    syntax::unicode::BodySites {
+        type_applications: checks.type_applications,
+        call_arguments: checks.call_arguments,
+        grouped_arguments: checks.grouped_arguments,
     }
 }
 

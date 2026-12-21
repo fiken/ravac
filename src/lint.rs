@@ -380,12 +380,14 @@ impl Deferral {
     }
 }
 
+/// Where javac's Validator visits raw types that it does not visit in source order.
+pub(crate) type RawOrder = crate::hash::HashMap<usize, usize>;
+
 /// Sizes of `SourceWarnings` state other than `events`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WarningNoise {
     identity_types: usize,
     serial_fields: usize,
-    raw_order: usize,
     preview_imports: usize,
     expression_annotations: usize,
     used_types: usize,
@@ -404,7 +406,7 @@ pub(crate) struct SourceWarnings {
     pub serial: bool,
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
-    pub raw_order: crate::hash::HashMap<usize, usize>,
+    pub raw_order: RawOrder,
     pub events: Vec<Warning>,
     pub preview_imports: Vec<(String, usize)>,
     expression_annotations: crate::hash::HashMap<usize, api::ExpressionAnnotation>,
@@ -421,7 +423,6 @@ impl SourceWarnings {
         let Self {
             identity_types,
             serial_fields,
-            raw_order,
             preview_imports,
             expression_annotations,
             used_types,
@@ -430,6 +431,8 @@ impl SourceWarnings {
             suppressed,
             pending,
             events: _,
+            // Set by the parser. Bodies parsed later send it with their raw types.
+            raw_order: _,
             compiler_level: _,
             check_identity: _,
             serial: _,
@@ -438,7 +441,6 @@ impl SourceWarnings {
         WarningNoise {
             identity_types: identity_types.len(),
             serial_fields: serial_fields.len(),
-            raw_order: raw_order.len(),
             preview_imports: preview_imports.len(),
             expression_annotations: expression_annotations.len(),
             used_types: used_types.len(),
@@ -450,21 +452,23 @@ impl SourceWarnings {
         }
     }
 
-    /// Whether parsing deferred bodies produced only type uses, reported via `body_type_events`.
+    /// Whether parsing deferred bodies produced only raw types and type uses, reported via
+    /// `body_type_events`.
     pub fn only_type_uses(&self) -> bool {
         [
             self.serial_fields.len(),
-            self.raw_order.len(),
             self.preview_imports.len(),
             self.expression_annotations.len(),
             self.top_levels.len(),
             self.deferred_type_uses.len(),
             self.suppressed.len(),
             self.pending.len(),
-            self.events.len(),
         ]
         .iter()
         .all(|&len| len == 0)
+            && self.events.iter().all(|w| {
+                matches!(&w.kind, WarningKind::RawType(_, annotations) if annotations.is_empty())
+            })
     }
 
     pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
@@ -1327,10 +1331,14 @@ impl Lint {
             .report_truncation(self.warning_count, "warning");
     }
 
-    /// Whether method bodies can be parsed after the declarations. Raw type checks need the body
-    /// tokens during parsing, and class file warnings follow the order classes load in.
-    pub fn defers_bodies(&self) -> bool {
-        !self.enabled(Category::Rawtypes, false) && !self.enabled(Category::Classfile, false)
+    /// Whether warnings can depend on the order classes load in, which deferred bodies change.
+    /// Such builds restart without deferral, and without the classes already loaded, when
+    /// `Classes::load_order_matters`.
+    pub fn keeps_load_order(&self) -> bool {
+        self.enabled(Category::Rawtypes, false)
+            || self.enabled(Category::Classfile, false)
+            || self.enabled(Category::ThisEscape, false)
+            || self.enabled(Category::DanglingDocComments, false)
     }
 
     pub fn enabled(&self, category: Category, default: bool) -> bool {

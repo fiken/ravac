@@ -262,6 +262,7 @@ pub fn compile(
         module.as_ref(),
         emit_descriptor,
         &printable,
+        &reparse,
         &locate,
         lint,
     )? {

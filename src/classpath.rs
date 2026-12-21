@@ -1751,6 +1751,43 @@ impl Libraries {
         self.pending_source_count() != 0
     }
 
+    /// Whether no class has been looked up, so that `forget_classes` restores this state.
+    pub fn untouched(&mut self) -> bool {
+        let noise = self.noise();
+        self.loaded.as_mut().is_empty()
+            && self.missing.layers().iter().all(|names| names.borrow().is_empty())
+            && self.path.borrow().sources.requested.is_empty()
+            && [
+                noise.preview_classes,
+                noise.pending_sources,
+                noise.unknown_target_classes,
+                noise.annotation_members,
+                noise.newer_classes,
+                noise.bad_classes,
+                noise.legacy_packages,
+            ]
+            .iter()
+            .all(|&n| n == 0)
+    }
+
+    /// Forgets loaded classes and requested sources, so that the next round loads them in its own
+    /// order.
+    pub fn forget_classes(&mut self) {
+        // Addresses of the classes may live on in caches.
+        std::mem::forget(std::mem::take(&mut self.loaded));
+        self.missing.clear();
+        self.class_path_hidden.clear();
+        self.legacy_packages.get_mut().clear();
+        self.unknown_target_classes.get_mut().clear();
+        self.annotation_members.get_mut().clear();
+        self.newer_classes.get_mut().clear();
+        self.bad_classes = FrozenMap::default();
+        let path = self.path.get_mut();
+        path.preview_classes.clear();
+        path.sources.requested.clear();
+        path.sources.pending.clear();
+    }
+
     /// Grows when a loaded class file is invalid and changes the result of `is_bad_class`.
     pub fn bad_class_count(&self) -> usize {
         self.bad_classes.len()
@@ -1832,6 +1869,8 @@ impl ClassNoise {
     pub fn forgive_annotation_members(&self, now: &mut ClassNoise, classes: &Classes<'_>) {
         let from = self.libraries.annotation_members;
         if now.libraries.annotation_members > from && classes.quiet_annotation_members(from) {
+            // Looking up the annotations may have left something else.
+            *now = classes.noise();
             now.libraries.annotation_members = from;
         }
     }

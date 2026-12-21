@@ -1196,8 +1196,10 @@ fn compile_inputs(
     let mut source_names = crate::hash::HashSet::default();
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
+    let keeps_load_order = lint.keeps_load_order();
     let mut defer_allowed = !signatures_only && header_names.is_none()
-        && (header_dir.is_none() || cfg!(unix) && !full_headers);
+        && (header_dir.is_none() || cfg!(unix) && !full_headers)
+        && (!keeps_load_order || libraries.untouched());
     let mut restarted = false;
     let mut replay = false;
     loop {
@@ -1254,8 +1256,13 @@ fn compile_inputs(
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
                 defer_allowed = false;
-                restarted = true;
-                replay = libraries.discovering();
+                if keeps_load_order {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                } else {
+                    restarted = true;
+                    replay = libraries.discovering();
+                }
                 if options::env().jobs_stats {
                     eprintln!("ravac-jobs: restarted without deferred bodies");
                 }
@@ -1328,6 +1335,7 @@ fn compile_inputs(
             };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
+        defer_allowed &= !keeps_load_order;
         replay |= restarted;
         // The typical single discovery round has no further use for tokens.
         cache_tokens = previous_inputs != 0;

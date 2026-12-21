@@ -238,24 +238,34 @@ impl Classes<'_> {
         detail.ok().flatten().unwrap_or_else(|| error.into())
     }
 
-    /// Whether the binary classes recorded from `from` on reference only members of classes
-    /// already in memory, so that `report_annotation_members` reports nothing for them.
+    /// Whether `report_annotation_members` reports nothing for the binary classes recorded from
+    /// `from` on. Loads the annotations, which can record more classes.
     pub(super) fn quiet_annotation_members(&self, from: usize) -> bool {
-        let recorded = self.annotation_members.borrow();
-        recorded.get(from..).is_some_and(|added| {
-            added.iter().all(|binary| {
-                self.source_class(&binary.owner).is_some()
-                    || binary.references.members.iter().all(|(ty, name)| {
-                        self.source_class(ty)
-                            .or_else(|| self.loaded(ty))
-                            .is_some_and(|c| {
-                                c.methods
-                                    .iter()
-                                    .any(|m| m.name == *name && m.params.is_empty())
-                            })
+        let next = |i| self.annotation_members.borrow().get(i).cloned();
+        (from..).map_while(next).all(|binary| {
+            self.source_class(&binary.owner).is_some()
+                || binary.references.members.iter().all(|(ty, name)| {
+                    self.find(ty).ok().flatten().is_some_and(|c| {
+                        c.methods
+                            .iter()
+                            .any(|m| m.name == *name && m.params.is_empty())
                     })
-            })
+                })
         })
+    }
+
+    /// Whether the round has something to report, or sources to compile, in the order classes
+    /// were loaded.
+    pub fn load_order_matters(&self) -> bool {
+        if !self.quiet_annotation_members(0) || self.has_unknown_targets() {
+            return true;
+        }
+        let noise = self.libraries.noise();
+        noise.pending_sources
+            + noise.preview_classes
+            + noise.newer_classes
+            + noise.bad_classes
+            > 0
     }
 
     pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) {

@@ -1,7 +1,7 @@
 //! Lint warnings sent from child to parent. Variants with types are sent as printed unchecked
 //! warnings or not at all, which marks the file dirty.
 
-use super::{Warning, WarningKind};
+use super::{RawOrder, Warning, WarningKind};
 
 #[derive(Default)]
 pub(crate) struct Writer(pub(super) Vec<u8>);
@@ -66,6 +66,7 @@ impl Reader<'_> {
 pub(crate) fn encode(
     events: &[Warning],
     unchecked_notes: bool,
+    raw_order: &RawOrder,
     classes: &crate::classpath::Classes<'_>,
 ) -> Option<Vec<u8>> {
     let mut out = Writer::default();
@@ -112,6 +113,7 @@ pub(crate) fn encode(
             WarningKind::RawType(name, annotations) if annotations.is_empty() => {
                 out.0.push(17);
                 out.text(name);
+                out.option(raw_order.get(&event.offset).copied());
                 continue;
             }
             WarningKind::UnsafeVarargsUse(name) => {
@@ -163,7 +165,7 @@ pub(crate) fn encode(
     Some(out.0)
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
+pub(crate) fn decode(bytes: &[u8], raw_order: &mut RawOrder) -> Option<Vec<Warning>> {
     let mut input = Reader(bytes);
     let mut events = Vec::new();
     while !input.0.is_empty() {
@@ -186,7 +188,13 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
             14 => WarningKind::RedundantLocalType,
             15 => WarningKind::UncheckedNote(input.number()?),
             16 => WarningKind::Serial(super::serial::Diagnostic::decode(&mut input)?),
-            17 => WarningKind::RawType(input.text()?, Vec::new()),
+            17 => {
+                let name = input.text()?;
+                if let Some(anchor) = input.option()? {
+                    raw_order.insert(offset, anchor);
+                }
+                WarningKind::RawType(name, Vec::new())
+            }
             18 => WarningKind::Unchecked(Box::new(super::RenderedUnchecked {
                 text: input.text()?,
                 order: (input.number()?, input.number()?, input.number()?),

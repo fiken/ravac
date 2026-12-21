@@ -1,7 +1,7 @@
 //! The round's report: ordering and printing diagnostics, then handing clean class files to the
 //! write step.
 
-use super::bodies::Bodies;
+use super::bodies::{Bodies, Reparse};
 use super::write::Outputs;
 use super::{Locate, Session};
 use crate::classpath::Classes;
@@ -35,6 +35,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         module: Option<&module::Checked<'_>>,
         emit_descriptor: bool,
         printable: &[Source<'_>],
+        reparse: &Reparse<'_>,
         locate: &Locate<'_>,
         lint: &mut Lint,
     ) -> Result<ControlFlow<Outcome, Finished<'c, 'd>>> {
@@ -134,6 +135,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 &calls.borrow(),
                 &mut warnings[..count],
                 &escape_hosts,
+                &|file, method| {
+                    reparse.refill(file, classes, method, &deferred_bodies[file])
+                },
                 |file, class| {
                     let package = class.name.rsplit_once('/').map_or("", |(p, _)| p);
                     if let Some(exports) = exports {
