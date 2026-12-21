@@ -88,6 +88,12 @@ impl Classes<'_> {
 
     /// The class itself or the first of its supertypes that cannot be loaded.
     pub fn bad_supertype(&self, name: &str) -> Result<Option<String>> {
+        if let Some(missing) = self.missing_supertype_of(name)? {
+            return Ok(Some(missing));
+        }
+        if self.bad_classes.is_empty() {
+            return Ok(None);
+        }
         let mut pending = vec![name];
         let mut seen = crate::hash::HashSet::default();
         while let Some(name) = pending.pop() {
@@ -175,9 +181,10 @@ impl Classes<'_> {
 
     /// Like `pass_bad_class` where javac asks for all supertypes. Whether one of them is bad.
     pub fn pass_supertypes(&self, name: &str) -> Result<bool> {
-        if !self.bad_classes.is_empty()
-            && let Some(bad) = self.bad_supertype(name)?
-        {
+        if let Some(bad) = self.bad_supertype(name)? {
+            if !self.is_bad_class(&bad) {
+                return Err(super::completion::unknown_class_error(&bad));
+            }
             self.passed_bad_class.replace(Some(bad));
             return Ok(true);
         }
@@ -214,9 +221,12 @@ impl Classes<'_> {
         Ok((self.find(name)?.is_some() && self.is_bad_class(name)).then(|| name.to_owned()))
     }
 
+    /// The message for a class that cannot be loaded or is missing.
     pub fn bad_class_message(&self, name: &str, raw: bool) -> String {
-        let class = self.loaded(name).unwrap();
-        let BadClassFile::Malformed { member, path } = self.bad_classes.get(name).unwrap() else {
+        let (Some(class), Some(bad)) = (self.loaded(name), self.bad_classes.get(name)) else {
+            return crate::diagnostics::missing_class_message(self, name, raw);
+        };
+        let BadClassFile::Malformed { member, path } = bad else {
             return crate::diagnostics::completion_failure(&self.display_name(name, raw), raw);
         };
         let cause = match member {

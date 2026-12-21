@@ -84,6 +84,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     split,
                 },
         } = self;
+        // javac's exit code after a crash.
+        let failure = ExitCode::from(if classes.generate_crashed.get() { 4 } else { 1 });
         lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);
         if binary.discovering() {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
@@ -393,7 +395,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 output::write_files(&[module.class_file(binary, &classes, dest)?])?;
             }
             if lint.error_count != 0 {
-                return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
+                return Ok(ControlFlow::Break(Outcome::Done(failure)));
             }
             return Ok(ControlFlow::Break(Outcome::Done(ExitCode::SUCCESS)));
         }
@@ -492,7 +494,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             if has_located_errors || error_count > lint.error_limit.0 {
                 lint.error_count = error_count;
             }
-            return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
+            return Ok(ControlFlow::Break(Outcome::Done(failure)));
         }
         if !binary.stop.allows(Phase::Generate, false) {
             return Ok(ControlFlow::Break(Outcome::Done(ExitCode::SUCCESS)));

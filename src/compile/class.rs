@@ -1,6 +1,7 @@
 //! Class-level compilation: members in javac's order, constructors, encoding.
 
 use super::*;
+use crate::classpath::completion::{unknown_class, unknown_class_error};
 
 fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
     let Some(site) = &class.hierarchy_sites else {
@@ -598,6 +599,13 @@ pub fn compile_shared<'a>(
             declaration_error(&mut diagnostics, offset, &error)?;
         }
     }
+    while let Some((offset, name)) = missing::inherited_class(class, &inherited, classes)? {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(unknown_class_error(&name));
+        };
+        classes.recover_supertype(&name, false);
+        errors.push(BodyDiagnostic { offset, kind: BodyError::BadClass(name) });
+    }
     let header_start = diagnostics.as_deref().map_or(0, |errors| errors.len());
     let clashes::ClashDiagnostics {
         mut issues,
@@ -780,7 +788,18 @@ pub fn compile_shared<'a>(
                 continue;
             }
             classes.get(exception)?;
-            if !classes.is_subtype(exception, "java/lang/Throwable")? {
+            let throwable = classes.is_subtype(exception, "java/lang/Throwable");
+            if let Err(error) = &throwable
+                && let Some((name, _)) = unknown_class(error)
+                && let Some(errors) = diagnostics.as_deref_mut()
+                && let Some(span) = method.source_span.as_deref()
+            {
+                let name = classes.missing_class_name(name).to_owned();
+                classes.recover_supertype(&name, false);
+                errors.push(BodyDiagnostic { offset: span.name, kind: BodyError::BadClass(name) });
+                continue;
+            }
+            if !throwable? {
                 // javac's Attr.visitMethodDef checks each thrown type against Throwable.
                 let site = method
                     .source_span
@@ -1083,6 +1102,17 @@ pub fn compile_shared<'a>(
     let mut bodies: Vec<_> = bodies.chain(pool.synthetic_bodies()).collect();
     // javac adds `<clinit>` last.
     bodies.sort_by_key(|(method, _)| method.name == "<clinit>");
+    let mut missing = false;
+    for (_, code) in &mut bodies {
+        let mut failures = classes.generate_failures.borrow_mut();
+        for failure in code.take_missing_parameters() {
+            missing = true;
+            failures.push(failure);
+        }
+    }
+    if missing {
+        return Ok(None);
+    }
     for (method, code) in bodies {
         if code.exceeds_size_limit()? {
             let offset = if code.lambda_site.is_none() {

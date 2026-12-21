@@ -6,15 +6,13 @@
    "compare": {
     "javac_classes": 2693,
     "identical": 0,
-    "different": 2692,
-    "only_javac": [
-     "org/apache/lucene/search/VectorScorer$1.class"
-    ],
+    "different": 2693,
+    "only_javac": [],
     "only_ravac": []
    },
    "jvm_verify": {
     "ok": true,
-    "output": "JVM verified 2691 class files"
+    "output": "JVM verified 2692 class files"
    }
   }
  },
@@ -24,6 +22,6 @@
   "run": 8781,
   "failures": 0,
   "errors": 0,
-  "skipped": 268
+  "skipped": 266
  }
 }

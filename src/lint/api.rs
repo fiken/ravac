@@ -13,6 +13,9 @@ pub struct Deprecation {
     pub annotation_scan: bool,
     /// From an override of a deprecated method. Not sent between processes.
     pub overriding: bool,
+    /// The missing annotation class that javac needs to print the symbol, and the class
+    /// declaration where it reports that for an override. Not sent between processes.
+    pub missing: Option<(String, Option<usize>)>,
     symbol: Symbol,
     pub removal: bool,
 }
@@ -124,6 +127,7 @@ impl Deprecation {
             },
             annotation_scan: input.flag()?,
             overriding: false,
+            missing: None,
             symbol: match input.byte()? {
                 0 => Symbol::Class(input.text()?),
                 1 => Symbol::Field(input.text()?, input.text()?),
@@ -166,6 +170,7 @@ impl Deprecation {
         Self {
             annotation_scan: false,
             overriding: false,
+            missing: None,
             processing_order: None,
             order: None,
             symbol,
@@ -260,6 +265,7 @@ impl RoundDeprecations {
                     order: None,
                     annotation_scan: false,
                     overriding: false,
+                    missing: None,
                     processing_order: Some(order),
                     removal,
                     symbol: Symbol::Class(symbol.replace('.', "/")),
@@ -845,10 +851,10 @@ fn symbol_use(
             Symbol::Printed(symbol, owner)
         }
     };
-    Some(Deprecation::new(
-        symbol,
-        &method.annotations,
-        owner,
-        classes,
-    ))
+    let mut usage = Deprecation::new(symbol, &method.annotations, owner, classes);
+    if usage.removal {
+        let missing = classes.missing_parameter_annotation(owner, method).ok().flatten();
+        usage.missing = missing.map(|name| (name, None));
+    }
+    Some(usage)
 }

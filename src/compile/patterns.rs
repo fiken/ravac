@@ -661,7 +661,12 @@ impl<'a> Context<'a, '_> {
         };
         let owner = self.object(declared.clone())?;
         for component in owner.components.iter().flatten() {
-            if let Some(name) = self.classes.bad_signature_type(&component.ty)? {
+            let unusable = if owner.binary_on_class_path {
+                self.classes.missing_class_of(&component.ty)?
+            } else {
+                self.classes.bad_signature_type(&component.ty)?
+            };
+            if let Some(name) = unusable {
                 self.case_error(offset, BodyError::BadClass(name))?;
             }
         }

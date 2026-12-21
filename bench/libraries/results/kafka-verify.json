@@ -32,7 +32,7 @@
  "tests": {
   "build_ok": true,
   "log": "work/libraries/kafka/tests.log",
-  "run": 20037,
+  "run": 20036,
   "failures": 0,
   "errors": 0,
   "skipped": 25

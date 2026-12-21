@@ -1621,6 +1621,8 @@ pub type TypeApplications = HashMap<TypeUseSite, std::rc::Rc<[TypeApplication]>>
 
 pub struct TypeApplication {
     pub ty: Type,
+    /// The position of `<`.
+    pub open: usize,
     pub arguments: Vec<usize>,
 }
 

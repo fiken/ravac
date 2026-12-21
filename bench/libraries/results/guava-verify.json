@@ -19,7 +19,7 @@
  "tests": {
   "build_ok": true,
   "log": "work/libraries/guava/tests.log",
-  "run": 1738922,
+  "run": 1734942,
   "failures": 0,
   "errors": 0,
   "skipped": 519

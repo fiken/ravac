@@ -271,6 +271,7 @@ pub(crate) fn check_inheritance(
                     };
                     pending.push((base, false, source));
                 } else if class.source.is_none()
+                    && source.anonymous.is_none()
                     && (class.parent.as_ref() == Some(dependency)
                         || class.interfaces.contains(dependency))
                     && classes.recover_supertype(dependency, class.interfaces.contains(dependency))
@@ -280,7 +281,7 @@ pub(crate) fn check_inheritance(
                     missing_supers.push((
                         file,
                         offset,
-                        BodyError::MissingClassFile(dependency.clone()),
+                        BodyError::BadClass(dependency.clone()),
                     ));
                 }
             }

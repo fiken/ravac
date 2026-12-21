@@ -810,6 +810,7 @@ impl Code {
             *pc = offsets[*pc];
             keep
         });
+        self.missing_parameters.retain(|(pc, _)| live[*pc]);
         for &(start, _, _) in &self.folded {
             live[start] = false;
         }

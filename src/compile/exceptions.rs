@@ -72,6 +72,19 @@ impl Context<'_, '_> {
         })
     }
     pub(super) fn escape(&mut self, event: Thrown) -> Result<()> {
+        // javac's Flow asks first whether the exception is checked.
+        if let Some(name) = event.ty.class_name()
+            && !self.classes.recover_missing
+            && let Some(missing) = self.classes.missing_supertype_of(&name)?
+        {
+            let missing = self.classes.missing_class_name(&missing).to_owned();
+            if self.diagnostics.is_none() || self.probing_types {
+                return Err(crate::classpath::completion::unknown_class_error(&missing));
+            }
+            if let Some(offset) = event.offset {
+                return self.flow_issue(Some(offset), BodyError::FlowBadClass(missing), String::new);
+            }
+        }
         if let Some(events) = &mut self.thrown {
             if !events.contains(&event) {
                 events.push(event)

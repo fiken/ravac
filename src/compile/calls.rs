@@ -1,5 +1,6 @@
 mod abstracts;
 mod diagnostics;
+mod missing;
 use super::*;
 use abstracts::{AbstractArity, MethodGroups};
 use std::ops::ControlFlow;
@@ -3425,7 +3426,7 @@ impl<'a> Context<'a, '_> {
             if let Some(offset) = offset
                 && let Some(missing) = self.missing_class_path_argument(arg, &ty, false)?
             {
-                self.case_error(offset, BodyError::MissingClassFile(missing))?;
+                self.case_error(offset, BodyError::BadClass(missing))?;
             }
             if matches!(context, CallContext::Evidence) && arg.branches() {
                 // The type probe needs only a value of the branch's type on the stack.
@@ -5183,6 +5184,8 @@ impl<'a> Context<'a, '_> {
             ArgumentCheck::Invocation { originals: Some(source), .. } => source,
             _ => args,
         };
+        self.missing_class_in_call(owner, methods, original)?;
+        let whole = self.classes.missing_supertype.get();
         if let [method] = &*methods
             && (self.branch_call_errors.is_some() || self.diagnostics.is_some()
                 || self.pool.emitting && !self.probing_types)
@@ -5272,6 +5275,10 @@ impl<'a> Context<'a, '_> {
             if self.report_linked_argument(owner, receiver, methods, original, check)? {
                 return Ok(None);
             }
+        }
+        // The search came upon a class with a missing supertype.
+        if !whole && self.classes.missing_supertype.get() {
+            self.missing_class_in_call(owner, methods, original)?;
         }
         let selected = selected?;
         Ok(selected.map(|call| call.attach(methods)))

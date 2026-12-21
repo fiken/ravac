@@ -84,9 +84,9 @@
  "tests": {
   "build_ok": true,
   "log": "work/libraries/netty/tests.log",
-  "run": 56943,
+  "run": 42901,
   "failures": 0,
   "errors": 0,
-  "skipped": 5371
+  "skipped": 3085
  }
 }

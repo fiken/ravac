@@ -75,12 +75,14 @@ impl Parser<'_> {
         }
     }
 
-    fn record_application(&mut self, ty: &Type, arguments: Vec<usize>) {
+    fn record_application(&mut self, ty: &Type, open: Option<usize>, arguments: Vec<usize>) {
         if !arguments.is_empty()
+            && let Some(open) = open
             && let Some(sites) = &mut self.type_applications
         {
             sites.push(TypeApplication {
                 ty: ty.clone(),
+                open,
                 arguments,
             });
         }
@@ -1049,7 +1051,7 @@ impl Parser<'_> {
         } else {
             self.named_member(start, end, &annotated_names, value, application)?
         };
-        self.record_application(&value, positions);
+        self.record_application(&value, application, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
         if !invalid || unresolved {
             self.scoping_annotations(start, &ty, annotations, false)?;
@@ -1357,7 +1359,7 @@ impl Parser<'_> {
             } else {
                 self.member_of(&value, member, selection, application)?
             };
-            self.record_application(&value, positions);
+            self.record_application(&value, application, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
                 // Parser errors keep their order.

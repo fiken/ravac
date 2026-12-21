@@ -45,7 +45,7 @@ impl Context<'_, '_> {
                 self.inferring = outer;
                 let ty = ty?;
                 if let Some(missing) = self.missing_class_path_argument(expr, &ty, true)? {
-                    self.case_error(local.name_offset, BodyError::MissingClassFile(missing))?;
+                    self.case_error(local.name_offset, BodyError::BadClass(missing))?;
                 }
                 self.coerce_erased_read(expr, &ty)?;
                 // A value that already produced an error has javac's error type and produces no

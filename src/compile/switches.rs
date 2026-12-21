@@ -369,7 +369,7 @@ impl Context<'_, '_> {
         )
     }
 
-    pub(super) fn case_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
+    pub(super) fn case_error(&mut self, offset: usize, mut kind: BodyError) -> Result<()> {
         if let BodyError::SwitchFlow(message) = kind {
             return self.flow_issue(Some(offset), kind, || message.into());
         }
@@ -379,6 +379,15 @@ impl Context<'_, '_> {
         {
             self.attribution_error(offset, kind);
             return Ok(());
+        }
+        if let BodyError::BadClass(name) = &mut kind {
+            *name = self.classes.missing_class_name(name).to_owned();
+        }
+        if let BodyError::BadClass(name) = &kind
+            && self.diagnostics.is_none()
+            && self.classes.find(name)?.is_none()
+        {
+            return Err(crate::classpath::completion::unknown_class_error(name));
         }
         let error = BodyDiagnostic { offset, kind };
         if let Some(errors) = self.diagnostics.as_deref_mut() {
@@ -979,6 +988,7 @@ impl Context<'_, '_> {
         {
             self.attribution_error(switch.selector_offset, BodyError::PatternSwitchDisabled);
         }
+        self.check_unboxing(ty, self.attribution_site.unwrap_or(switch.selector_offset))?;
         let enhanced = handles_null || patterns || !legacy_selector;
         let mut enum_cases = vec![];
         let mut ordinary = vec![];

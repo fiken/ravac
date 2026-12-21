@@ -606,7 +606,7 @@ impl Context<'_, '_> {
         let &(next, first_site) = terms.peek().unwrap();
         let mut ty = self.deferring_read(first, |s| s.first_add_operand(first, next))?;
         if let Some(missing) = self.missing_class_path_argument(first, &ty, false)? {
-            self.case_error(first_site.operator, BodyError::MissingClassFile(missing))?;
+            self.case_error(first_site.operator, BodyError::BadClass(missing))?;
         }
         if self
             .erased_read
@@ -807,8 +807,9 @@ impl Context<'_, '_> {
             _ => {
                 let ty = self.deferring_read(expr, |s| s.expr(expr))?;
                 if let Some(missing) = self.missing_class_path_argument(expr, &ty, false)? {
-                    self.case_error(site.operator, BodyError::MissingClassFile(missing))?;
+                    self.case_error(site.operator, BodyError::BadClass(missing))?;
                 }
+                self.check_unboxing(&ty, site.operator)?;
                 self.concat_read(expr, ty)?
             }
         };

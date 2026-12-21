@@ -2,6 +2,7 @@ mod annotation_members;
 mod archive;
 mod bad_class;
 mod class_path;
+pub mod completion;
 use bad_class::{BadClassFile, BadMember};
 pub(crate) use class_path::ClassPath;
 mod header_order;
@@ -1820,6 +1821,7 @@ pub struct ClassNoise {
     reported_pattern_features: u8,
     preview_uses: usize,
     generate_failed: bool,
+    generate_failures: usize,
     compressed_diagnostics: bool,
     qualified_parents: usize,
     preview_errors: usize,
@@ -1926,6 +1928,10 @@ pub struct Classes<'a> {
     /// Like `nerrs` in javac's `Gen`, suppress further string limit diagnostics after the first
     /// limit error.
     pub generate_failed: std::cell::Cell<bool>,
+    /// Calls that javac's `Gen` cannot generate.
+    pub generate_failures: RefCell<Vec<crate::classfile::MissingParameter>>,
+    /// javac's `Gen` crashed after such a call.
+    pub generate_crashed: std::cell::Cell<bool>,
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
     /// javac's `Lower.accessed` symbols by top-level class, which number access methods.
     pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
@@ -2033,6 +2039,12 @@ pub struct Classes<'a> {
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     /// A bad class whose supertypes a search asked for. javac fails to complete it there.
     passed_bad_class: RefCell<Option<String>>,
+    /// Whether a method, by address, mentions a missing class.
+    missing_signatures: RefCell<HashMap<usize, bool>>,
+    /// Classes of the class path without missing supertypes.
+    whole_classes: RefCell<HashSet<String>>,
+    /// A search for a supertype ended at a missing class.
+    pub missing_supertype: std::cell::Cell<bool>,
     source: HashMap<&'a str, &'a Class>,
 }
 
@@ -2086,6 +2098,8 @@ impl<'a> Classes<'a> {
             reported_pattern_features,
             preview_uses,
             generate_failed,
+            generate_failures,
+            generate_crashed: _,
             compressed_diagnostics,
             qualified_parents,
             preview_errors,
@@ -2170,6 +2184,9 @@ impl<'a> Classes<'a> {
             member_names: _,
             local_parents: _,
             passed_bad_class: _,
+            missing_signatures: _,
+            missing_supertype: _,
+            whole_classes: _,
             source: _,
         } = self;
         ClassNoise {
@@ -2177,6 +2194,7 @@ impl<'a> Classes<'a> {
             reported_pattern_features: reported_pattern_features.get(),
             preview_uses: preview_uses.borrow().len(),
             generate_failed: generate_failed.get(),
+            generate_failures: generate_failures.borrow().len(),
             compressed_diagnostics: compressed_diagnostics.get(),
             qualified_parents: qualified_parents.as_ref().map_or(0, |p| p.borrow().len()),
             preview_errors: preview_errors.borrow().len(),
@@ -2257,6 +2275,8 @@ impl<'a> Classes<'a> {
             reported_pattern_features: Default::default(),
             preview_uses: Default::default(),
             generate_failed: Default::default(),
+            generate_failures: Default::default(),
+            generate_crashed: Default::default(),
             track_keys: false,
             plain_failure: Default::default(),
             hidden_duplicates: Default::default(),
@@ -2325,6 +2345,9 @@ impl<'a> Classes<'a> {
             member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
             passed_bad_class: Default::default(),
+            missing_signatures: Default::default(),
+            missing_supertype: Default::default(),
+            whole_classes: Default::default(),
             source: HashMap::default(),
         }
     }
@@ -2980,23 +3003,6 @@ impl<'a> Classes<'a> {
             });
         }
         Ok(result)
-    }
-
-    fn is_subtype_uncached(&self, source: &str, target: &str) -> Result<bool> {
-        let mut pending = vec![source];
-        let mut visited = HashSet::default();
-        while let Some(name) = pending.pop() {
-            if name == target || target == "java/lang/Object" {
-                return Ok(true);
-            }
-            if name == "java/lang/Object" || !visited.insert(name) {
-                continue;
-            }
-            let class = self.get(name)?;
-            pending.extend(class.parent.as_deref());
-            pending.extend(class.interfaces.iter().map(String::as_str));
-        }
-        Ok(false)
     }
 
     /// Before modules, completing a package also enters its parents.

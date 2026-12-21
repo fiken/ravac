@@ -30,6 +30,7 @@ pub(crate) use hierarchy::{
 pub(crate) use inner_statics::check_inner_statics;
 mod hoisting;
 mod memo;
+mod missing;
 mod merged_cases;
 mod operators;
 mod patterns;
@@ -226,6 +227,20 @@ fn validate_type(
                 matches!(arg, Type::Variable(variable, bound)
                     if **variable == **formal && bound.lexical_owner() == Some(&**name))
             });
+        if !implied && class.binary_on_class_path {
+            for mut bound in formals.iter().flat_map(|(_, bounds)| bounds.iter().copied()) {
+                if let Some(bound) = crate::signature::read_placeholders(&mut bound)
+                    && let Some(name) = classes.missing_class_of(&bound)?
+                {
+                    let name = classes.missing_class_name(&name).to_owned();
+                    let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
+                        return Err(crate::classpath::completion::unknown_class_error(&name));
+                    };
+                    errors.push(BodyDiagnostic { offset: site.open, kind: BodyError::BadClass(name) });
+                    return Ok(());
+                }
+            }
+        }
         if !implied && let Some(index) = invalid_type_bound(classes, ty, &formals) {
             let arg = &args[index];
             let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
@@ -278,6 +293,7 @@ fn outer_applications(ty: &Type, site: usize, out: &mut Vec<TypeApplication>) {
                 }
                 out.push(TypeApplication {
                     ty: ty.clone(),
+                    open: site,
                     arguments: vec![site; args.len()],
                 });
             }
@@ -291,6 +307,7 @@ fn outer_applications(ty: &Type, site: usize, out: &mut Vec<TypeApplication>) {
             }
             out.push(TypeApplication {
                 ty: ty.clone(),
+                open: site,
                 arguments: vec![site; args.len()],
             });
         }
@@ -1527,6 +1544,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let explicit_call = body
                 .first()
                 .filter(|s| matches!(s.kind, Stmt::Super(..) | Stmt::This(_)));
+            let mut invoked = None;
             let (owner_name, qualifier, args, last_arg, positions) = match body {
                 [
                     Statement {
@@ -1800,24 +1818,29 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     let Some(mut call) =
                         self.with_argument_positions((positions, call_paren), |this| {
-                            this.select(
+                            // javac reports an implicit `super()` at the constructor body.
+                            let site = if explicit_super || this_call {
+                                constructor_site.or(access_site)
+                            } else {
+                                access_site
+                            };
+                            let selected = this.select(
                                 owner,
                                 calls::ReceiverType::Lexical(Some(&receiver)),
                                 &mut candidates,
                                 args,
                                 CallContext::Infer,
-                                // javac reports an implicit `super()` at the constructor body.
-                                if explicit_super || this_call {
-                                    constructor_site.or(access_site)
-                                } else {
-                                    access_site
-                                },
+                                site,
                                 calls::ArgumentCheck::Invocation {
                                     originals: Some(input_args),
                                     unchecked: saved.unchecked,
                                     explicit: None,
                                 },
-                            )
+                            );
+                            match selected {
+                                Err(error) if this.report_missing_class(&error, access_site) => Ok(None),
+                                selected => selected,
+                            }
                         })?
                     else {
                         // javac attributes the rest of the body after a failed `super(...)`.
@@ -1865,6 +1888,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     call.packed = saved.packed;
                     call.stack_arguments(std::mem::take(&mut saved.code), below);
                     call.emit_arguments(self, offset, last_arg)?;
+                    invoked = Some((method.method, owner));
                     self.constructor_call(owner, method)?
                 }
             };
@@ -1879,6 +1903,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             let init = self.pool.method(owner_name, "<init>", &desc);
             self.code.indexed(0xb7, init, -1 - arity);
+            if let Some((method, owner)) = invoked {
+                self.note_missing_parameters(method, owner, access_site)?;
+            }
         }
         self.code.initialized_this_at = self.code.position();
         if delegating {
@@ -2542,11 +2569,34 @@ impl<'a, 'p> Context<'a, 'p> {
         self.checked_assignment_at(expr, ty, None)
     }
     fn checked_assignment_at(&mut self, expr: &Expr, ty: &Type, at: Option<usize>) -> Result<()> {
-        let actual = self.deferring_read(expr, |s| s.target_expr(expr, ty))?;
-        self.coerce_erased_read(expr, ty)?;
-        self.convert_assignment_at(&actual, ty, expr, at)
+        self.recover_missing_value(expr, ty, |s| {
+            let actual = s.deferring_read(expr, |s| s.target_expr(expr, ty))?;
+            s.coerce_erased_read(expr, ty)?;
+            s.convert_assignment_at(&actual, ty, expr, at)
+        })
+    }
+    /// Reports a class that is missing when `assign` checks `expr` against `ty`.
+    fn recover_missing_value(
+        &mut self,
+        expr: &Expr,
+        ty: &Type,
+        assign: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let operands = self.code.operands();
+        match assign(self) {
+            Err(error) if self.report_missing_class(&error, bad_class_site(expr)) => {
+                self.code.reset_operands(operands);
+                self.code.default_value(ty);
+                Ok(())
+            }
+            Err(error) => Err(crate::classpath::completion::locate(error, bad_class_site(expr))),
+            result => result,
+        }
     }
     fn return_value(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
+        self.recover_missing_value(&value.expr, ty, |s| s.checked_return_value(value, ty))
+    }
+    fn checked_return_value(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         let argument = self.lambda_argument;
         if !argument && !(self.inferred_lambda && matches!(value.expr, Expr::Call(..))) {
             return self.located_assignment(value, ty);
@@ -2682,7 +2732,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
-        self.field_assignment_value(value, ty, ty)?;
+        self.recover_missing_value(&value.expr, ty, |s| {
+            s.field_assignment_value(value, ty, ty).map(|_| ())
+        })?;
         self.report_passed_bad_class(bad_class_site(&value.expr).or(value.offset))
     }
     fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
@@ -3125,7 +3177,13 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(offsets) = offsets
             && let Some(missing) = missing.or(self.missing_class_path_argument(no, &right, false)?)
         {
-            self.case_error(offsets.question, BodyError::MissingClassFile(missing))?;
+            self.case_error(offsets.question, BodyError::BadClass(missing))?;
+        }
+        if let Some(offsets) = offsets {
+            self.check_unboxing(&left, offsets.question)?;
+            if !left.reference() || types::unboxed(&left).is_some() {
+                self.check_unboxing(&right, offsets.question)?;
+            }
         }
         let right_failed = self.failed_value(no) || erroneous_value(no, &right);
         let right_errors = self.diagnostic_count() > errors;
@@ -4421,7 +4479,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 FieldUse::Qualifier(_, selector) => selector,
                 _ => site,
             };
-            self.case_error(site, BodyError::MissingClassFile(missing))?;
+            self.case_error(site, BodyError::BadClass(missing))?;
             return Ok(Member::Missing);
         }
         if !ty.direct_arguments().is_empty() {
@@ -5563,10 +5621,62 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn invocation_expr(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
-        match self.invocation_key(expr, context) {
+        let operands = self.code.operands();
+        let result = match self.invocation_key(expr, context) {
             Some(key) => self.typed_once(key, |ctx| ctx.invocation_value(expr, context)),
             None => self.invocation_value(expr, context),
+        };
+        self.recover_missing_class(result, expr, context, operands)
+    }
+
+    /// javac's `attribTree` reports a class that is missing at the innermost tree that needs it.
+    fn recover_missing_class(
+        &mut self,
+        result: Result<Type>,
+        expr: &Expr,
+        context: CallContext,
+        operands: (i32, usize),
+    ) -> Result<Type> {
+        match result {
+            Err(error) if self.report_missing_class(&error, bad_class_site(expr)) => {
+                self.code.reset_operands(operands);
+                let ty = self.failed_call_value(context, &Type::Null, None, None);
+                self.failed_value_site = value_site(expr);
+                Ok(ty)
+            }
+            Err(error) => Err(crate::classpath::completion::locate(error, bad_class_site(expr))),
+            result => result,
         }
+    }
+
+    /// javac's `Gen` completes the parameter classes of the called method.
+    fn note_missing_parameters(&mut self, method: &Method, owner: &Class, site: Option<usize>) -> Result<()> {
+        if !owner.binary_on_class_path || self.probing_types || !self.pool.emitting
+            || !self.classes.missing_in_signature(method)?
+        {
+            return Ok(());
+        }
+        let Some(offset) = site else { return Ok(()) };
+        for (_, ty) in &method.params {
+            if let Some(name) = self.classes.missing_class_of(&ty.erased())? {
+                let name = self.classes.missing_class_name(&name).to_owned();
+                self.code.missing_parameter(name, offset);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `error` comes from a missing class, which is reported.
+    fn report_missing_class(&mut self, error: &str, site: Option<usize>) -> bool {
+        if self.probing_types || self.diagnostics.is_none() || self.classes.recover_missing {
+            return false;
+        }
+        let Some((name, at)) = crate::classpath::completion::unknown_class(error) else { return false };
+        let Some(offset) = at.or(site).or(self.attribution_site) else { return false };
+        let name = self.classes.missing_class_name(name);
+        self.attribution_error(offset, BodyError::BadClass(name.to_owned()));
+        true
     }
 
     fn invocation_value(&mut self, expr: &Expr, context: CallContext) -> Result<Type> {
@@ -6097,7 +6207,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             && !self.probing_types =>
                     {
                         self.classes.recover_supertype(&missing, interface);
-                        self.attribution_error(site.selector, BodyError::MissingClassFile(missing));
+                        self.attribution_error(site.selector, BodyError::BadClass(missing));
                         return Ok(self.failed_call_value(
                             context,
                             &Type::Null,
@@ -6532,13 +6642,17 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Some(projected)
         });
-        if (projected.is_some() || method.owner.binary_on_class_path)
+        // A class file can give the type arguments of a platform supertype.
+        let inherited = !method.owner.binary_on_class_path
+            && matches!(&receiver_type, Some(Type::Object(name))
+                if self.classes.find(name)?.is_some_and(|c| c.binary_on_class_path));
+        if (projected.is_some() || inherited || method.owner.binary_on_class_path)
             && let Some(site) = site
             && let Some(missing) = self.classes.missing_binary_result(
-                if projected.is_some() { &result } else { &method.ret }
+                if projected.is_some() || inherited { &result } else { &method.ret }
             )?
         {
-            self.case_error(site.arguments, BodyError::MissingClassFile(missing))?;
+            self.case_error(site.arguments, BodyError::BadClass(missing))?;
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
         }
@@ -6713,6 +6827,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 delta,
             );
         }
+        self.note_missing_parameters(method.method, method.owner, site.map(|s| s.arguments))?;
         if result.descriptor() != method.ret.descriptor() {
             if matches!(context, CallContext::Discard) && !own_result {
                 return Ok(method.ret.erased());
@@ -7679,6 +7794,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if !type_positions.is_empty() {
             application.push(TypeApplication {
                 ty: qualified.clone(),
+                open: *type_site,
                 arguments: type_positions.clone(),
             });
         }
@@ -8358,6 +8474,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (desc, slots) = self.constructor_call(owner, method)?;
         let index = self.pool.method(&owner.name, "<init>", &desc);
         self.code.indexed(0xb7, index, -slots - 1);
+        self.note_missing_parameters(method.method, owner, Some(args.offset))?;
         if generics::needs_diamond(owner, receiver) {
             return generics::diamond_from_arguments(
                 self.classes,
@@ -8465,6 +8582,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
         crate::check_stack();
+        let operands = self.code.operands();
         let result = match self.typing_key(expr) {
             Some(key) => self.typed_once(key, |s| {
                 let ty = s.computed_expr(expr)?;
@@ -8474,7 +8592,7 @@ impl<'a, 'p> Context<'a, 'p> {
             None => self.computed_expr(expr),
         };
         self.report_passed_bad_class(bad_class_site(expr))?;
-        result
+        self.recover_missing_class(result, expr, CallContext::Infer, operands)
     }
 
     /// javac's `attribTree` reports a class that cannot be completed at the innermost tree.
@@ -10093,7 +10211,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => return Err("for-each requires an array or Iterable".into()),
         };
         if let Some(site) = self.attribution_site
-            && let Some(name) = self.classes.bad_signature_type(&element)?
+            && let Some(name) = self.classes.missing_class_of(&element)?
         {
             self.case_error(site, BodyError::BadClass(name))?;
         }
@@ -11187,7 +11305,7 @@ impl<'a, 'p> Context<'a, 'p> {
             operands(self)?
         };
         if let Some(missing) = missing.or(self.missing_class_path_argument(rhs, &declared_right, false)?) {
-            self.case_error(offset, BodyError::MissingClassFile(missing))?;
+            self.case_error(offset, BodyError::BadClass(missing))?;
         }
         if let Some(read) = self.take_erased_read(rhs)
             && !declared_right.reference()
@@ -11353,6 +11471,20 @@ impl<'a, 'p> Context<'a, 'p> {
         result
     }
 
+    /// javac fails only the first time to complete a class, and goes on with an empty one.
+    fn note_missing_classes(&self, reported: usize) {
+        if self.probing_types || self.lambda_site.is_some() {
+            return;
+        }
+        for error in self.diagnostics.iter().flat_map(|errors| errors.iter().skip(reported)) {
+            if let BodyError::BadClass(name) = &error.kind
+                && matches!(self.classes.find(name), Ok(None))
+            {
+                self.classes.recover_supertype(name, false);
+            }
+        }
+    }
+
     fn statement(&mut self, stmt: &Statement) -> Result<bool> {
         let site = match &stmt.kind {
             Stmt::Local(local, _) => Some(local.name_offset),
@@ -11361,6 +11493,8 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
+        let operands = self.code.operands();
+        let reported = self.diagnostics.as_deref().map_or(0, |errors| errors.len());
         let records = self.wide_records.len();
         let mut result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
@@ -11384,6 +11518,13 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if let Err(error) = self.report_passed_bad_class(value.or(site)) {
             result = Err(error);
         }
+        if let Err(error) = &result
+            && self.report_missing_class(error, value.or(site))
+        {
+            self.code.reset_operands(operands);
+            result = Ok(true);
+        }
+        self.note_missing_classes(reported);
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),

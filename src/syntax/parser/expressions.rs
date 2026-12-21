@@ -1117,6 +1117,7 @@ impl<'a> Parser<'a> {
                 if self.locate_bounds && !positions.is_empty() && !invalid {
                     applications.push(TypeApplication {
                         ty: ty.clone(),
+                        open: angle_offset,
                         arguments: positions,
                     });
                     self.checks

@@ -368,10 +368,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
             ($file:expr, $before:expr) => {
                 if let Some((events, before)) = $before {
                     let added = &warnings[$file].events[events..];
-                    let sendable = carries_deprecation
-                        || !added.iter().any(
-                            |w| matches!(&w.kind, lint::WarningKind::Deprecated(d) if d.overriding),
-                        );
+                    let sendable = !added.iter().any(|w| {
+                        matches!(&w.kind, lint::WarningKind::Deprecated(d)
+                            if d.missing.is_some() || d.overriding && !carries_deprecation)
+                    });
                     let mut now = noise!($file);
                     before
                         .classes
@@ -403,6 +403,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let lookups = compile::SharedLookups::default();
+        // By class, for the top-level class being compiled.
+        let mut generate_failures = vec![];
         compile::enter_module(session.module.map_or("", |m| &m.unit.declaration.name));
         let regenerated = compile::regenerated();
         // The file has been encoded. Its bodies will no longer be read.
@@ -473,7 +475,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             let class = &units[i];
             let file = origins[i];
-            if file >= emit_count || probing && previous.get(file) == Some(&false) {
+            if file >= emit_count || classes.generate_crashed.get()
+                || probing && previous.get(file) == Some(&false)
+            {
                 continue;
             }
             if split.skips(file) {
@@ -770,7 +774,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 }
                 sort_class_diagnostics |=
                     matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
-                let raw = if rich {
+                let raw = if rich
+                    && matches!(
+                        error.kind,
+                        diagnostics::BodyError::BadClass(_) | diagnostics::BodyError::FlowBadClass(_)
+                    )
+                {
+                    error.kind.plain_message(&classes)
+                } else if rich {
                     classes.rich_raw(|| diagnostics::plain::render(&error.raw_message(&classes)))
                 } else {
                     error.raw_message(&classes)
@@ -907,7 +918,69 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             nested_class_errors |= class.enclosing.is_some() && diagnostics.len() > before_class;
             settle!(file, before);
+            let failures = classes.generate_failures.take();
+            if !failures.is_empty() && !split.is_child() {
+                generate_failures.push(failures);
+            }
+            if !draw_diagnostics && !split.is_child() && lint.removal_enabled(classes.compiler_level) {
+                let suppressed = |offset| warnings[file].is_suppressed(lint::Category::Removal, offset);
+                let missing = warnings[file].events.iter().enumerate().find_map(|(i, w)| match &w.kind {
+                    lint::WarningKind::Deprecated(lint::api::Deprecation { missing: Some(missing), .. })
+                        if !suppressed(w.offset) && !bad_classes.contains(&missing.0) =>
+                    {
+                        Some((i, missing.0.clone(), w.offset, missing.1))
+                    }
+                    _ => None,
+                });
+                if let Some((index, name, offset, declaration)) = missing {
+                    warnings[file].events.remove(index);
+                    let offset = declaration.unwrap_or(offset);
+                    if let Some(sites) = class.hierarchy_sites.as_ref().filter(|_| declaration.is_some()) {
+                        // javac gives up on the class before its body.
+                        let body = sites.start..sites.end;
+                        warnings[file].events.retain(|w| !body.contains(&w.offset));
+                        let mut index = 0;
+                        diagnostics.retain(|(f, p, _)| {
+                            index += 1;
+                            index <= before_class || *f != file || !body.contains(p)
+                        });
+                    }
+                    let raw = classes.bad_class_message(&name, true);
+                    let mut entry = located(file, offset, classes.bad_class_message(&name, false));
+                    if track_keys {
+                        entry.2 = entry.2.with_raw(&raw);
+                    }
+                    diagnostics.push(entry);
+                    bad_classes.insert(name);
+                }
+            }
             if let Some(top) = group_ends[position] {
+                // javac generates a top-level class only if nothing has failed.
+                let failures = std::mem::take(&mut generate_failures).into_iter().next();
+                if diagnostics.is_empty() && errors.is_empty() && header_errors.is_empty()
+                    && flow_errors.is_empty() && capture_errors.is_empty() && scheduled_flow.is_empty()
+                    && erasure_errors.is_empty() && lower_errors.is_empty()
+                {
+                    if let Some(failure) = failures.into_iter().flatten().next() {
+                        if bad_classes.insert(failure.class.clone()) {
+                            classes.recover_supertype(&failure.class, false);
+                            let raw = classes.bad_class_message(&failure.class, true);
+                            let text = match draw_diagnostics {
+                                true => raw.clone(),
+                                false => classes.bad_class_message(&failure.class, false),
+                            };
+                            let mut entry = located(file, failure.offset, text);
+                            if track_keys {
+                                entry.2 = entry.2.with_raw(&raw);
+                            }
+                            if let Some(site) = &units[top].hierarchy_sites {
+                                entry.1 = site.end;
+                            }
+                            diagnostics.push(entry);
+                            classes.generate_crashed.set(failure.depth != 1);
+                        }
+                    }
+                }
                 let class = &units[top];
                 if let Some(mut entries) = member_errors.remove(&class.name) {
                     diagnostics.append(&mut entries);

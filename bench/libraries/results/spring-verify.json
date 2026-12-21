@@ -1,66 +1,66 @@
 {
-  "project": "spring",
-  "ref": "v7.1.0",
-  "modules": {
-    ":spring-core": {
-      "compare": {
-        "javac_classes": 1150,
-        "identical": 0,
-        "different": 1150,
-        "only_javac": [],
-        "only_ravac": []
-      },
-      "jvm_verify": {
-        "ok": true,
-        "output": "JVM verified 1150 class files"
-      }
-    },
-    ":spring-beans": {
-      "compare": {
-        "javac_classes": 465,
-        "identical": 0,
-        "different": 465,
-        "only_javac": [],
-        "only_ravac": []
-      },
-      "jvm_verify": {
-        "ok": true,
-        "output": "JVM verified 465 class files"
-      }
-    },
-    ":spring-context": {
-      "compare": {
-        "javac_classes": 846,
-        "identical": 0,
-        "different": 846,
-        "only_javac": [],
-        "only_ravac": []
-      },
-      "jvm_verify": {
-        "ok": true,
-        "output": "JVM verified 846 class files"
-      }
-    },
-    ":spring-web": {
-      "compare": {
-        "javac_classes": 1346,
-        "identical": 0,
-        "different": 1346,
-        "only_javac": [],
-        "only_ravac": []
-      },
-      "jvm_verify": {
-        "ok": true,
-        "output": "JVM verified 1346 class files"
-      }
-    }
+ "project": "spring",
+ "ref": "v7.1.0",
+ "modules": {
+  ":spring-core": {
+   "compare": {
+    "javac_classes": 1150,
+    "identical": 0,
+    "different": 1150,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 1150 class files"
+   }
   },
-  "tests": {
-    "build_ok": true,
-    "log": "work/libraries/spring/tests.log",
-    "run": 16168,
-    "failures": 0,
-    "errors": 0,
-    "skipped": 88
+  ":spring-beans": {
+   "compare": {
+    "javac_classes": 465,
+    "identical": 0,
+    "different": 465,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 465 class files"
+   }
+  },
+  ":spring-context": {
+   "compare": {
+    "javac_classes": 846,
+    "identical": 0,
+    "different": 846,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 846 class files"
+   }
+  },
+  ":spring-web": {
+   "compare": {
+    "javac_classes": 1346,
+    "identical": 0,
+    "different": 1346,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 1346 class files"
+   }
   }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/spring/tests.log",
+  "run": 16168,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 88
+ }
 }

@@ -464,6 +464,15 @@ struct OuterStore {
     pool_start: usize,
 }
 
+/// javac's `Gen` cannot describe a call because the class of a parameter is missing.
+#[derive(Clone)]
+pub struct MissingParameter {
+    pub class: String,
+    pub offset: usize,
+    /// The operands on the stack after the call.
+    pub depth: i32,
+}
+
 #[derive(Default)]
 pub struct Code {
     /// End of the synthetic assertion prologue at the start of <clinit>.
@@ -474,6 +483,8 @@ pub struct Code {
     /// differs from the intersection's erasure.
     read: Option<(usize, Type)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
+    /// Calls of methods whose descriptors name missing classes, by position.
+    missing_parameters: Vec<(usize, MissingParameter)>,
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
@@ -715,6 +726,9 @@ impl Code {
                 .into_iter()
                 .map(|(pc, usage)| (base + pc, usage)),
         );
+        self.missing_parameters.extend(expression.missing_parameters.into_iter().map(|(pc, missing)| {
+            (base + pc, MissingParameter { depth: depth + missing.depth, ..missing })
+        }));
         self.distant_jumps.extend(
             expression
                 .distant_jumps
@@ -753,6 +767,19 @@ impl Code {
         debug_assert!(self.depth >= 0);
         self.max_stack = (self.depth + self.held_width).max(self.max_stack);
     }
+    /// Notes a missing parameter class of the call just emitted.
+    pub fn missing_parameter(&mut self, class: String, offset: usize) {
+        if !self.dead {
+            let depth = self.depth + self.held_width;
+            let missing = MissingParameter { class, offset, depth };
+            self.missing_parameters.push((self.position() - 1, missing));
+        }
+    }
+
+    pub fn take_missing_parameters(&mut self) -> impl Iterator<Item = MissingParameter> + use<> {
+        std::mem::take(&mut self.missing_parameters).into_iter().map(|(_, missing)| missing)
+    }
+
     /// Removes a trailing one-byte push of `opcode` that ends the code, if there is one.
     pub fn retract_push(&mut self, opcode: u8) -> bool {
         let end = self.bytes.len();

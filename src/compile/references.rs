@@ -5083,7 +5083,7 @@ impl<'a> Context<'a, '_> {
         if !qualified
             && let Some(missing) = self.missing_class_path_argument(base, &owner_type, false)?
         {
-            return self.reference_diagnostic(offset, false, target, BodyError::MissingClassFile(missing));
+            return self.reference_diagnostic(offset, false, target, BodyError::BadClass(missing));
         }
         if functional.invalid_implementation {
             if !qualified {
@@ -5367,7 +5367,7 @@ impl<'a> Context<'a, '_> {
         if method.owner.binary_on_class_path
             && let Some(missing) = self.classes.missing_binary_result(&method.ret)?
         {
-            return self.reference_diagnostic(offset, qualified, target, BodyError::MissingClassFile(missing));
+            return self.reference_diagnostic(offset, qualified, target, BodyError::BadClass(missing));
         }
         // An inferred target can hold the capture of this reference's return type (JLS 18.2.1).
         if result != Type::Void

@@ -418,6 +418,9 @@ pub(super) fn deprecated_methods(
             continue;
         }
         usage.overriding = true;
+        if let Some((_, declaration)) = &mut usage.missing {
+            *declaration = Some(site.declaration);
+        }
         let offset = if own {
             implementation.site()
         } else {

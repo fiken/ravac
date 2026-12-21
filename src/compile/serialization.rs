@@ -131,6 +131,14 @@ impl<'a> Context<'a, '_> {
             for argument in target.direct_arguments() {
                 self.classes.pass_type_argument(argument)?;
             }
+            if descriptor.owner.binary_on_class_path {
+                let params = descriptor.method.params.iter().map(|(_, ty)| ty);
+                for ty in params.chain([&descriptor.method.ret]) {
+                    if let Some(name) = self.classes.missing_class_of(ty)? {
+                        return Err(crate::classpath::completion::unknown_class_at(&name, site));
+                    }
+                }
+            }
             let interface = self.object(target.clone())?;
             let serializable = self
                 .classes
