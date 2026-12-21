@@ -701,9 +701,7 @@ impl Context<'_, '_> {
         let Some(class) = self.classes.find(&owner)? else {
             return Ok((None, false));
         };
-        if !class.is_enum_declaration()
-            || self.classes.nest_host(class)?.name == self.classes.nest_host(self.class)?.name
-        {
+        if !class.is_enum_declaration() || self.knows_ordinals(class)? {
             return Ok((None, false));
         }
         let field = self.enum_map_field(&owner)?;
@@ -721,11 +719,26 @@ impl Context<'_, '_> {
         Ok((Some(slot), false))
     }
 
-    /// Switch keys for enum labels: ordinals for enums of this nest, otherwise `$SwitchMap` values.
+    /// Lower's `enumNamesFor`: the ordinals of enums in this nest are known, except in the body
+    /// of an enum constant.
+    fn knows_ordinals(&self, owner: &Class) -> Result<bool> {
+        if self.classes.nest_host(owner)?.name != self.classes.nest_host(self.class)?.name {
+            return Ok(false);
+        }
+        let Some(parent) = &self.class.parent else {
+            return Ok(true);
+        };
+        Ok(self
+            .classes
+            .find(parent)?
+            .is_none_or(|parent| !parent.is_enum_declaration()))
+    }
+
+    /// Switch keys for enum labels: known ordinals, otherwise `$SwitchMap` values.
     fn enum_keys(&mut self, labels: &[(usize, String)], owner: &str) -> Result<Vec<(i32, usize)>> {
         let host = self.classes.nest_host(self.class)?;
         let class = self.classes.get(owner)?;
-        if self.classes.nest_host(class)?.name == host.name
+        if self.knows_ordinals(class)?
             || !self.pool.emitting
             || labels.is_empty()
         {
@@ -764,7 +777,7 @@ impl Context<'_, '_> {
     ) -> Result<()> {
         let host = self.classes.nest_host(self.class)?;
         let class = self.classes.get(owner)?;
-        let direct = self.classes.nest_host(class)?.name == host.name || !self.pool.emitting;
+        let direct = self.knows_ordinals(class)? || !self.pool.emitting;
         let mut keys = if direct {
             let ordinals: HashMap<_, _> = class
                 .fields
