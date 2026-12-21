@@ -391,9 +391,6 @@ impl<'a> Context<'a, '_> {
                 args.offset,
                 BodyError::LocalInStatic(parent.local.as_ref().unwrap().name.clone()),
             )?;
-            self.diagnose_argument_expressions(&args.values, false);
-            self.code.op(0x01, 1);
-            return Ok(Type::Object(binary.into()));
         }
         if self.reject_nongeneric_diamond(
             parent,

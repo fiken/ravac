@@ -1608,6 +1608,16 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 (args, qualifier)
             };
+            // javac attributes the rest of the body after a failed `super(...)`.
+            macro_rules! abandoned {
+                ($call:lifetime) => {{
+                    if self.diagnostics.is_none() || this_call {
+                        return Ok(None);
+                    }
+                    self.code.op(0x2a, 1);
+                    break $call (String::from("()V"), 0);
+                }};
+            }
             let (desc, arity) = if owner_name == "java/lang/Object"
                 && args.is_empty()
                 && qualifier.is_none()
@@ -1623,7 +1633,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         if self.diagnostics.is_none() && !self.classes.entered_with_errors {
                             return Err(format!("inaccessible superclass '{owner_name}'"));
                         }
-                        return Ok(None);
+                        abandoned!('call);
                     }
                     if self.crosses_static_member(owner, false)? {
                         self.case_error(
@@ -1635,7 +1645,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             .unwrap_or_default(),
                             BodyError::LocalInStatic(owner.local.as_ref().unwrap().name.clone()),
                         )?;
-                        return Ok(None);
+                        abandoned!('call);
                     }
                     let implicit_outer = if qualifier.is_none()
                         && let Some(required) = owner.outer_instance()
@@ -1652,12 +1662,12 @@ impl<'a, 'p> Context<'a, 'p> {
                                     site,
                                     BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
                                 );
-                                return Ok(None);
+                                abandoned!('call);
                             }
                             Some((_, true)) => {
                                 self.missing_instance(owner, required, site)?;
                                 if owner.local.is_none() || self.classes.compiler_level < 24 {
-                                    return Ok(None);
+                                    abandoned!('call);
                                 }
                                 None
                             }
@@ -1763,7 +1773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         calls::ConstructorUse::Super { raw: false },
                     )?
                     else {
-                        return Ok(None);
+                        abandoned!('call);
                     };
                     let mut saved = SavedCallArguments::default();
                     let input_args = args;
@@ -1781,7 +1791,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 )
                             })?
                         else {
-                            return Ok(None);
+                            abandoned!('call);
                         };
                         Some(params)
                     } else {
@@ -1849,7 +1859,6 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                         })?
                     else {
-                        // javac attributes the rest of the body after a failed `super(...)`.
                         if self.diagnostics.is_none() || this_call {
                             return Ok(None);
                         }
