@@ -374,7 +374,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let parent = self.classes.get(class.anonymous_parent())?;
-        if qualifier.is_none() && self.local_before_super_in_lambda(parent) {
+        if qualifier.is_none() && self.local_before_super(parent) {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
         } else if qualifier.is_none()
             && self.classes.compiler_level >= 24
@@ -1651,11 +1651,10 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// javac 22 and earlier reject a local class of a lambda in an explicit constructor call:
-    /// the lambda's class has no `this` yet.
-    fn local_before_super_in_lambda(&self, class: &Class) -> bool {
+    /// javac 22 and earlier reject a local class of a lambda or a switch expression in an explicit
+    /// constructor call: its enclosing instance is not constructed yet.
+    fn local_before_super(&self, class: &Class) -> bool {
         self.before_super
-            && self.lambda_site.is_some()
             && self.classes.compiler_level <= 22
             && class.local.is_some()
             && class.flags & STATIC == 0
@@ -1663,7 +1662,7 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
-        if self.local_before_super_in_lambda(class) {
+        if self.local_before_super(class) {
             return Ok(true);
         }
         if class.outer_instance().is_none()
