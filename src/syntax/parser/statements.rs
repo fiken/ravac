@@ -1864,12 +1864,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the statement from `first` is `a.b.` with a missing name.
+    fn unfinished_selection(&self, first: usize) -> bool {
+        self.pos > first + 1
+            && matches!(self.peek(), ";" | "}")
+            && self.words[self.pos - 1].1 == "."
+            && self.words[first..self.pos]
+                .iter()
+                .all(|w| w.1 == "." || w.1 == "this" || identifier(w.1))
+            && matches!(&self.syntax_error, Some((_, _, DeclarationError::Expected(tokens))) if tokens == &["<identifier>"])
+    }
+
     fn parse_statement_expression(&mut self) -> Result<Stmt> {
         let start = self.words[self.pos].0;
         let mut offset = start;
         let enclosing = self.statement_start.replace(start);
+        let first = self.pos;
         let expr = self.expr_at(0, &mut offset);
         self.statement_start = enclosing;
+        if expr.is_err() && self.unfinished_selection(first) {
+            let dot = self.words[self.pos - 1].0;
+            self.recover_syntax_error();
+            self.declaration_errors.push((
+                dot,
+                DeclarationError::NotStatement(self.words[self.pos].0),
+            ));
+            return Ok(Stmt::Eval(Expr::erroneous(dot)));
+        }
         let expr = expr?;
         let grouped = self.last_group == Some((start, self.pos));
         if grouped || !expr.statement_expression() {
