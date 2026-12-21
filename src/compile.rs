@@ -1046,6 +1046,8 @@ struct Context<'a, 'p> {
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
     lower_conditional: bool,
+    /// The next condition is an operand, which javac attributes without a target.
+    operand_condition: bool,
     /// The value whose state when false is wanted, and that state.
     false_outcome: Option<(usize, Option<FinalAssignments>)>,
     /// Checks the receiver of a constant field read by simple name without using it, as javac's
@@ -1199,6 +1201,7 @@ impl<'a, 'p> Context<'a, 'p> {
             dead_code: false,
             lower_condition: false,
             lower_conditional: false,
+            operand_condition: false,
             false_outcome: None,
             constant_receiver: false,
             early_lambda: false,
@@ -10731,6 +10734,7 @@ impl<'a, 'p> Context<'a, 'p> {
         when_true: bool,
         offset: Option<usize>,
     ) -> Result<ConditionBranch> {
+        let operand = std::mem::take(&mut self.operand_condition);
         let statement = std::mem::take(&mut self.lower_condition);
         if (statement || std::mem::take(&mut self.lower_conditional))
             && let Some(value) = self.lowered_condition(expr)?
@@ -10738,7 +10742,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // javac's Lower drops the condition. In an `if`, it also drops the untaken branch.
             let start = self.code.position();
             let (alive, max_stack) = (self.code.alive(), self.code.max_stack);
-            let mut branch = self.condition_jumps_lowered(expr, when_true, offset)?;
+            let mut branch = self.condition_jumps_lowered(expr, when_true, offset, operand)?;
             if self.code.discard_since(start) {
                 self.code.set_alive(alive);
                 self.code.max_stack = max_stack;
@@ -10749,13 +10753,23 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(branch);
         }
-        self.condition_jumps_lowered(expr, when_true, offset)
+        self.condition_jumps_lowered(expr, when_true, offset, operand)
+    }
+    /// Whether a conditional or switch without a target has type `Boolean`, so that Lower unboxes
+    /// its result instead of each arm.
+    fn boxed_condition(&self, expr: &Expr) -> bool {
+        specificity::all_results(expr, &mut |e| {
+            !matches!(e, Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..)
+                | Expr::InstanceOf(..) | Expr::Unary(..))
+        }) && self.probe_value_type(expr)
+            .is_some_and(|ty| ty.reference() && types::unboxed(&ty) == Some(Type::Boolean))
     }
     fn condition_jumps_lowered(
         &mut self,
         expr: &Expr,
         when_true: bool,
         offset: Option<usize>,
+        operand: bool,
     ) -> Result<ConditionBranch> {
         let start = self.code.position();
         let mut value_jump = false;
@@ -10791,12 +10805,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 jumps.push(self.jump_if(0x99, -1));
                 (jumps, true)
             }
-            Expr::Switch(switch) => return self.switch_condition(switch, when_true),
+            Expr::Switch(switch) if !(operand && self.boxed_condition(expr)) => {
+                return self.switch_condition(switch, when_true);
+            }
             Expr::Unary(UnaryOp::Not, value, site)
                 if !self
                     .condition_operand(value)
                     .is_some_and(|t| !operators::boolean(&t)) =>
             {
+                self.operand_condition = true;
                 let mut branch = self.condition_jumps(value, !when_true)?;
                 if self.failed_value(value) {
                     self.failed_value_site = Some(site.operator);
@@ -10828,6 +10845,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     // Lower keeps only `b` after a constant, and only `a` if it decides.
                     let lowered = self.lowered_condition(a)?;
                     self.lower_conditional = lowered == Some(!short_value);
+                    self.operand_condition = true;
                     let first = self.condition_jumps(a, short_value)?;
                     let failed_left = self.failed_value(a);
                     let pruned = lowered == Some(short_value) && !self.code.alive();
@@ -10851,6 +10869,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             primitive_boolean: true,
                         }
                     } else {
+                        self.operand_condition = true;
                         self.scoped(scope, |s| s.condition_jumps(b, when_true))?
                     };
                     if let Some((lambdas, max_stack)) = dropped {
@@ -10885,28 +10904,43 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !matches!(**yes, Expr::Null)
                     && !matches!(**no, Expr::Null)
                     && !(self.mistyped_condition(expr)
-                        && infer::standalone_conditional(self, yes, no)) =>
+                        && infer::standalone_conditional(self, yes, no))
+                    && !((operand || infer::standalone_conditional(self, yes, no))
+                        && self.boxed_condition(expr)) =>
             {
+                let nested = |e: &Expr| matches!(e, Expr::Conditional(..) | Expr::Switch(_));
+                let standalone = (nested(yes) || nested(no))
+                    && (operand || infer::standalone_conditional(self, yes, no));
                 let first = self.diagnostic_count();
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
+                // javac's genCond leaves the first arm on false and jumps on to the outcome.
+                let crossed = when_true && self.lowered_condition(condition)?.is_none();
                 self.source_line(Some(offsets.start));
                 self.lower_conditional = true;
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
-                let yes_branch = self.scoped(scope, |s| {
+                let mut yes_branch = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(reverse)].value;
-                    s.condition_jumps_at(yes, when_true, Some(offset))
+                    s.operand_condition = standalone;
+                    s.condition_jumps_at(yes, when_true && !crossed, Some(offset))
                 })?;
                 self.truncate_locals(scope);
-                let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
-                let end = self.code.jump(0xa7, 0);
+                let mut yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
+                if crossed {
+                    std::mem::swap(&mut yes_falls, &mut yes_branch.taken);
+                }
+                let mut end = vec![self.code.jump(0xa7, 0)];
+                if crossed {
+                    std::mem::swap(&mut end, &mut yes_branch.jumps);
+                }
                 self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
                 let mut result = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(!reverse)].value;
+                    s.operand_condition = standalone;
                     s.condition_jumps_at(no, when_true, Some(offset))
                 })?;
                 self.truncate_locals(scope);
@@ -10917,7 +10951,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 let clashed =
                     self.conditional_binding_clashes(condition, yes, no, offsets.question)?;
-                self.land(end)?;
+                self.land_all(end)?;
                 if clashed {
                     self.recover_bindings(expr, !when_true, scope, true);
                 }
@@ -10961,7 +10995,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 (vec![self.rejected_condition_jump(when_true)], true)
             }
             value => {
-                let ty = self.target_expr(value, &Type::Boolean)?;
+                let ty = if matches!(value, Expr::Conditional(..) | Expr::Switch(_))
+                    && (operand || matches!(value, Expr::Conditional(_, yes, no, _)
+                        if infer::standalone_conditional(self, yes, no)))
+                {
+                    self.expr(value)?
+                } else {
+                    self.target_expr(value, &Type::Boolean)?
+                };
                 if ty == Type::Void
                     && let Expr::Call(.., Some(site)) = value
                 {

@@ -1000,3 +1000,37 @@ class Main {
 }"#;
     compare_instructions("dropped-try-code", source, &["demo.Main"]);
 }
+
+#[test]
+fn conditionals_as_conditions_unbox_and_jump_like_javac() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static Boolean F = true;
+    static <A> A id(A a) { return a; }
+    static void operands(boolean b) {
+        if (!(b ? F : F)) c++;
+        if ((b ? id(b) : id(!b)) && b) c++;
+        if (!(b ? id(b) : null)) c++;
+        if (!(b ? (c > 1 ? id(b) : c > 2) : id(b))) c++;
+        if (!switch (c) { case 1 -> id(b); default -> F; }) c++;
+        if (b ? F : F) c++;
+        if (b ? id(b) : id(!b)) c++;
+    }
+    static <B extends Boolean> void variable(B x, B y) { if (!(c > 1 ? x : y)) c++; }
+    static int jumps(boolean b) {
+        int x;
+        do c++; while (b ? c < 9 : c < 5);
+        do { c++; if (c > 90) return 0; } while (!(b ? c > 20 && (x = c) > 0 : false));
+        assert b ? c > 1 : c > 2;
+        if (!(b ? c > 1 : c > 2) || b) c += 3;
+        return x + c;
+    }
+    public static void main(String[] args) {
+        operands(true); operands(false == args.length > 0);
+        variable(true, false);
+        System.out.println(c + " " + jumps(true) + " " + jumps(false));
+    }
+}"#;
+    compare_instructions("conditional-conditions", source, &["demo.Main"]);
+}
