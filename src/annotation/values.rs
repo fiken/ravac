@@ -65,6 +65,8 @@ pub(crate) enum Problem {
     InaccessibleField(String, String, u16),
     /// The location is the owner's kind and its name in raw and plain diagnostics.
     UnknownVariable(String, Option<(&'static str, String, String)>),
+    /// The member, its qualifying variable and the variable's type in raw and plain diagnostics.
+    UnknownOnVariable(String, String, String, String),
     MissingPackage(String),
     UnknownPackageClass(String, String),
     ForwardReference,
@@ -118,6 +120,14 @@ impl Problem {
                 let variable = messages::kind(false, "variable");
                 msg!("compiler.err.cant.resolve.location", variable, name, "", "", location)
             }
+            (Self::UnknownOnVariable(name, variable, ty, _), true) => format!(
+                "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location.1: kindname.variable, {variable}, {ty})"
+            ),
+            (Self::UnknownOnVariable(name, variable, _, ty), false) => {
+                let kind = messages::kind(false, "variable");
+                let location = msg!("compiler.misc.location.1", kind, variable, ty);
+                msg!("compiler.err.cant.resolve.location", kind, name, "", "", location)
+            }
             (Self::MissingPackage(package), _) => diag!(raw, "compiler.err.doesnt.exist", package),
             (Self::UnknownPackageClass(name, package), true) => format!(
                 "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.package, {package}, null)"
@@ -148,8 +158,9 @@ fn location(raw: bool, kind: &str, owner: &str) -> String {
 
 enum Member<'c> {
     Field(&'c Class, &'c Field),
-    /// A resolved field or expression that is not a static constant, such as `this.x`.
-    Value,
+    /// A resolved field or expression that is not a static constant, such as `this.x`, with
+    /// its type if known.
+    Value(Option<Type>),
     Unbound(usize, Problem),
     Missing(usize, Problem),
     /// The name resolves to something other than a type-qualified field. javac rejects it later.
@@ -651,7 +662,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                         }
                     }
                 }
-                Ok(Member::Value) => {}
+                Ok(Member::Value(_)) => {}
                 Ok(Member::Missing(offset, problem) | Member::Unbound(offset, problem)) => {
                     failure = Some((offset, problem))
                 }
@@ -699,9 +710,13 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             match expr {
                 Expr::Null => operand.ty = Some(Type::Null),
                 Expr::Name(..) | Expr::Field(..) => {
-                    if let Member::Field(_, field) = self.member(expr, scope)? {
-                        operand.ty = Some(field.ty.clone());
-                        operand.enum_constant = field.flags & ENUM != 0;
+                    match self.member(expr, scope)? {
+                        Member::Field(_, field) => {
+                            operand.ty = Some(field.ty.clone());
+                            operand.enum_constant = field.flags & ENUM != 0;
+                        }
+                        Member::Value(ty) => operand.ty = ty,
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -729,12 +744,15 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)
                 ) =>
             {
-                Ok(Member::Value)
+                Ok(Member::Value(None))
             }
             Expr::Field(base, name, offset) => {
                 let Some((Some(qualifier), _)) = crate::constant::member(expr) else {
                     return Ok(Member::Unknown);
                 };
+                if let Some(member) = self.variable_member(base, name, *offset, scope, context)? {
+                    return Ok(member);
+                }
                 let package = context.name.rsplit_once('/').map_or("", |p| p.0);
                 let owner = self
                     .classes
@@ -758,7 +776,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 let Some(owner) = owner else {
                     // An unknown package prefix is reported elsewhere.
                     return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
-                        Member::Field(..) | Member::Value => Member::Value,
+                        Member::Field(..) | Member::Value(_) => Member::Value(None),
                         missing @ Member::Missing(..) => missing,
                         unbound @ Member::Unbound(..)
                             if matches!(base.as_ref(), Expr::Name(..)) =>
@@ -819,6 +837,54 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         }
     }
 
+    /// `name` selected from `base` where `base` is a field, which hides a type of that name.
+    fn variable_member(
+        &self,
+        base: &Expr,
+        name: &str,
+        site: Option<crate::syntax::FieldSite>,
+        scope: Option<&'c Class>,
+        context: &'c Class,
+    ) -> Result<Option<Member<'c>>> {
+        let (variable, field) = match base {
+            Expr::Name(variable, _) if !self.is_local(variable) => {
+                (variable, self.field_in_scope(variable, scope, context).ok().flatten())
+            }
+            Expr::Field(outer, variable, _) if matches!(**outer, Expr::Name(..) | Expr::Field(..)) => {
+                match self.member(base, scope.map(|c| c.name.as_str())) {
+                    Ok(Member::Field(owner, field)) => (variable, Some((owner, field))),
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let Some((_, field)) = field else {
+            return Ok(None);
+        };
+        let ty = &field.ty;
+        let Some(class) = ty.class_name().filter(|_| !matches!(ty, Type::Array(..))) else {
+            return Ok(Some(Member::Value(None)));
+        };
+        let Some(owner) = self.classes.find(&class)? else {
+            return Ok(Some(Member::Unknown));
+        };
+        Ok(Some(match self.classes.search_field_from(owner, name, context)? {
+            FieldSearch::Inaccessible(..) => return Ok(None),
+            search => match search.unique(name)? {
+                Some((_, member)) => Member::Value(Some(member.ty.clone())),
+                None => Member::Missing(
+                    site.map_or(0, |site| site.selector),
+                    Problem::UnknownOnVariable(
+                        name.into(),
+                        variable.clone(),
+                        self.print(ty),
+                        crate::diagnostics::TypePrinter::new(self.classes).plain().print(ty),
+                    ),
+                ),
+            },
+        }))
+    }
+
     /// Whether `inner`, the qualifier of a qualifier, names a class or a value, so that javac
     /// does not read it as a package.
     fn qualifier_resolves(
@@ -858,34 +924,25 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         })
     }
 
-    fn simple(
-        &self,
-        name: &str,
-        offset: usize,
-        scope: Option<&'c Class>,
-        context: &'c Class,
-    ) -> Result<Member<'c>> {
-        let local = self.declared == Some(name)
+    fn is_local(&self, name: &str) -> bool {
+        self.declared == Some(name)
             || self
                 .parameters
                 .as_deref()
-                .is_some_and(|names| names.iter().any(|n| n == name));
-        // Locals are checked with the body, see `local_annotation_values`.
-        if self.body && (local || self.parameters.is_none()) {
-            return Ok(Member::Unknown);
-        }
-        // A parameter is no constant.
-        if local {
-            return Ok(Member::Value);
-        }
+                .is_some_and(|names| names.iter().any(|n| n == name))
+    }
+
+    fn field_in_scope(
+        &self,
+        name: &str,
+        scope: Option<&'c Class>,
+        context: &'c Class,
+    ) -> Result<Option<(&'c Class, &'c Field)>> {
         let mut current = scope;
         while let Some(class) = current {
-            if let Some((owner, field)) = self
-                .classes
-                .search_field_from(class, name, context)?
-                .unique(name)?
-            {
-                return Ok(Member::Field(owner, field));
+            let search = self.classes.search_field_from(class, name, context)?;
+            if let Some(found) = search.unique(name)? {
+                return Ok(Some(found));
             }
             current = class
                 .enclosing
@@ -893,7 +950,26 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 .map(|outer| self.classes.get(outer))
                 .transpose()?;
         }
-        if let Some((owner, field)) = self.classes.imported_field(context, name)? {
+        self.classes.imported_field(context, name)
+    }
+
+    fn simple(
+        &self,
+        name: &str,
+        offset: usize,
+        scope: Option<&'c Class>,
+        context: &'c Class,
+    ) -> Result<Member<'c>> {
+        let local = self.is_local(name);
+        // Locals are checked with the body, see `local_annotation_values`.
+        if self.body && (local || self.parameters.is_none()) {
+            return Ok(Member::Unknown);
+        }
+        // A parameter is no constant.
+        if local {
+            return Ok(Member::Value(None));
+        }
+        if let Some((owner, field)) = self.field_in_scope(name, scope, context)? {
             return Ok(Member::Field(owner, field));
         }
         let location = scope
