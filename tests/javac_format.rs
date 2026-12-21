@@ -550,6 +550,32 @@ fn a_diamond_after_a_raw_qualifier_needs_no_target() {
 }
 
 #[test]
+fn a_diamond_prefers_the_constructor_without_an_erasure_clash() {
+    common::compare_diagnostics(
+        "javac-format-diamond-clashing-constructors",
+        &[(
+            "A.java",
+            r#"import java.util.*;
+class K<A, B> { K(Object o, B b) {} K(A a, B b) {} }
+class L<A, B> { L(A a, B b) {} L(Object o, B b) {} }
+class M<A, B> { M(Object o, String s) {} M(String s, Object o) {} }
+class C {
+    void m() {
+        Object a = new K<>(List.of(1), null);
+        K<String, Integer> b = new K<>("s", 1);
+        List<K<String, Integer>> c = List.of(new K<>("s", new K<>(List.of(1), null)));
+        Object e = new L<>(List.of(1), null);
+        Object f = new L<>(new L<>(1, 2), 3);
+        Object g = new M<>(null, null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn a_diamond_with_several_candidates_needs_no_argument_types() {
     let source = r#"import java.util.*;
 import java.util.function.*;

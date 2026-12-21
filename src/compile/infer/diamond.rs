@@ -386,6 +386,14 @@ fn diamond_uncached(
             .unwrap_or(false))
         })
         .ok()?;
+        // javac's ambiguityError prefers a constructor without the CLASH flag of a reported
+        // erasure clash.
+        let unclashed = |i: &usize| ctx.classes.duplicate_method(owner, &owner.methods[candidates[*i].0]).is_none();
+        let maximal = if maximal.len() > 1 && !anonymous && maximal.iter().any(unclashed) {
+            maximal.into_iter().filter(unclashed).collect()
+        } else {
+            maximal
+        };
         let ambiguous = match maximal.as_slice() {
             [.., first, second] => Some((candidates[*first].0, candidates[*second].0)),
             _ => None,
