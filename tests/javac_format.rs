@@ -501,3 +501,39 @@ fn a_diamond_after_a_raw_qualifier_needs_no_target() {
 "#,
     );
 }
+
+#[test]
+fn a_diamond_with_several_candidates_needs_no_argument_types() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static class K<A, B> { <X extends B> K(List<X> a, A b) {} K(Function<A, A> f, B a) {} K(A a, Integer i) {} }
+    void m() {
+        Object a = new K<>(k -> { return k; }, k -> k, new K<>(k -> "s", 1) { });
+        Object b = new K<>(k -> { return k; }, k -> k, 1);
+    }
+}
+"#;
+    common::compare_diagnostics("javac-format-diamond-candidates-raw", &[("A.java", source)], &[]);
+    // javac's plain text adds where clauses to the ambiguity, which ravac leaves out.
+    let w = Workspace::new("javac-format-diamond-candidates");
+    std::fs::write(w.0.join("A.java"), source).unwrap();
+    let output = ravac().current_dir(&w.0).args(["-d", "out", "A.java"]).output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("cannot infer type arguments for K<>") && !text.contains("ravac"), "{text}");
+    accepted(
+        "javac-format-diamond-candidates-valid",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static class K<A, B> { <X extends B> K(List<X> a, A b) {} K(Function<A, A> f, B a) {} K(A a, Integer i) {} }
+    void m() {
+        K<String, String> a = new K<>((String s) -> s.trim(), "t");
+        K<String, Number> b = new K<>(List.of(1), "s");
+        K<String, Integer> c = new K<>("s", 2);
+    }
+}
+"#,
+    );
+}

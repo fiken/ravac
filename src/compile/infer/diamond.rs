@@ -844,6 +844,12 @@ fn targeted_constructor(
     })
 }
 
+/// Whether `expr` is an allocation with ambiguous constructors, which javac does not treat as
+/// erroneous.
+pub(in crate::compile) fn ambiguous_allocation(ctx: &Context<'_, '_>, expr: &Expr) -> bool {
+    ctx.diamond_allocation(expr).is_some_and(|a| ambiguous_constructor(ctx, &a).is_some())
+}
+
 /// An ambiguous nested allocation is reported, and javac goes on with the first constructor.
 fn ambiguous_constructor(
     ctx: &Context<'_, '_>,

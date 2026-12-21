@@ -4042,6 +4042,17 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         let Some(mut arguments) = self.diagnostic_arguments(args, known, pos) else {
+            // javac names no argument for a diamond with several candidates.
+            if matches!(receiver, ReceiverType::Diamond(_))
+                && matches!(candidates, RejectedCandidates::Overloads(methods) if methods.len() > 1)
+                && args.iter().any(|arg| infer::ambiguous_allocation(self, arg))
+            {
+                let name = TypePrinter::new(self.classes).class_name(&owner.name);
+                let message = format!("compiler.err.cant.apply.diamond: (compiler.misc.diamond: {name}), null");
+                self.case_error(pos, BodyError::Invocation(message))?;
+                self.diagnose_argument_expressions(args, false);
+                return Ok(true);
+            }
             return Ok(false);
         };
         if let Some((index, _)) = raw_failure {
