@@ -537,3 +537,27 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn collected_plain_errors_split_arguments_with_non_ascii_names() {
+    let ours = errors_like_javac(
+        "javac-format-collected-non-ascii",
+        "Pø.java",
+        r#"import java.util.*;
+class Pø {
+    static class Bøk {}
+    void m() { Object o = Collections.max(new Bøk()); }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac") && ours.contains("T#2"), "{ours}");
+    accepted(
+        "javac-format-collected-non-ascii-valid",
+        "Pø.java",
+        r#"import java.util.*;
+class Pø {
+    void m(List<String> bøk) { String o = Collections.max(bøk); }
+}
+"#,
+    );
+}

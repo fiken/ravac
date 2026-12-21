@@ -32,7 +32,7 @@ pub(crate) fn collect(class: &str) {
 /// The plain text of `raw`, a diagnostic such as `compiler.err.key: arg, (compiler.misc.key: arg)`
 /// followed by where clauses on lines that start with `- `.
 pub(crate) fn render(raw: &str) -> String {
-    let raw = captures(raw);
+    let raw = captures(&type_vars(raw));
     let mut lines = raw.split('\n');
     let mut text = diagnostic(lines.next().unwrap_or_default(), true);
     for line in lines {
@@ -188,6 +188,32 @@ fn captures(raw: &str) -> String {
     out
 }
 
+/// Names `compiler.misc.type.var: T, 1`, a type variable that shares its name with another,
+/// `T#1` as the rich formatter does.
+fn type_vars(raw: &str) -> String {
+    const KEY: &str = "compiler.misc.type.var: ";
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find(KEY) {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + KEY.len()..];
+        let name = tail.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(tail.len());
+        let digits = tail[name..].strip_prefix(", ").unwrap_or_default();
+        let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+        if name == 0 || n == 0 {
+            out.push_str(KEY);
+            rest = tail;
+            continue;
+        }
+        out.push_str(&tail[..name]);
+        out.push('#');
+        out.push_str(&digits[..n]);
+        rest = &digits[n..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Splits `key: arg, arg,{(detail),(detail)}` into the key, the arguments and the details.
 fn parse(raw: &str) -> (&str, Vec<&str>, Vec<&str>) {
     let Some((key, rest)) = raw.split_once(": ") else {
@@ -247,14 +273,27 @@ fn split<'t>(text: &'t str, separator: &str) -> Vec<&'t str> {
     let mut start = 0;
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut quote = None;
+    let mut shortened = false;
     while i < bytes.len() {
-        match bytes[i] {
-            b'(' | b'{' => depth += 1,
-            b')' | b'}' => depth -= 1,
-            _ if depth == 0 && text[i..].starts_with(separator) => {
+        // An argument that javac shortened has lost the other half of its brackets and quotes.
+        if bytes[i..].starts_with(b"[...]") {
+            (depth, quote, shortened) = (0, None, true);
+            i += 5;
+            continue;
+        }
+        match (quote, bytes[i]) {
+            (Some(_), b'\\') => i += 1,
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b @ (b'"' | b'\'')) if !shortened => quote = Some(b),
+            (None, b'(' | b'{') => depth += 1,
+            (None, b')' | b'}') => depth = (depth - 1).max(0),
+            _ if depth == 0 && bytes[i..].starts_with(separator.as_bytes()) => {
                 parts.push(&text[start..i]);
                 i += separator.len();
                 start = i;
+                shortened = false;
                 continue;
             }
             _ => {}

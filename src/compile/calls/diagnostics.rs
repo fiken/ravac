@@ -4851,6 +4851,8 @@ impl<'a> Context<'a, '_> {
             } else if fixed {
                 None
             } else {
+                // The reason names the type variables of its candidate.
+                let _names = clauses.scope_for(self.classes, &|name| member_scope(m, name));
                 self.applicability_reason(
                     m,
                     receiver,
