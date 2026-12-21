@@ -212,3 +212,31 @@ fn local_annotation_values_use_the_variable_scope() {
         &[],
     );
 }
+
+#[test]
+fn a_field_hides_a_type_in_an_annotation_value() {
+    for source in [
+        (
+            "T1.java",
+            r#"@interface AN { int value(); } class T1 { static class X { static final int C = 1; }
+    static class Y { int C; static final int D = 1; } static Y X; @AN(X.C) void m() {}
+    @AN(X.D) void n() {} @AN(T1.X.C) void o() {} static class Z extends X0 {
+    @AN(Q.C) int p; } static class X0 { static Y Q; } static class Q {
+    static final int C = 1; } }"#,
+        ),
+        (
+            "T3.java",
+            r#"@interface AN { int value(); } class T3 { static class X { static final int C = 1; }
+    static final Y X = null; static class Y { } @AN(X.C) void m() {} }
+    @AN(X3.C) class X3 { static X3 X3; static final int C = 1; @AN(X3.C) int z; }"#,
+        ),
+        (
+            "T10.java",
+            r#"import java.util.function.*;
+@interface AN { int value(); } class T10 { static class X { static final int C = 1; }
+    static class Y { int C; } static Y X; @AN(X.C) void m() {} }"#,
+        ),
+    ] {
+        compare_diagnostics("annotation-field-over-type", &[source], &[]);
+    }
+}

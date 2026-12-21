@@ -1574,3 +1574,42 @@ class Bad {
         );
     }
 }
+
+#[test]
+fn flow_warnings_follow_javacs_flow_analysis() {
+    for source in [
+        (
+            "W1.java",
+            r#"class W1 { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; } try { }
+    finally { return; } } }
+class W1b { void m(int i) { switch (i) { case 1: i++; case 2: i++; } } }"#,
+        ),
+        (
+            "W2.java",
+            r#"class W2 { void m(int i) { switch (i) { case 1: i++; case 2: i++; } } }
+class W2b { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; } } }"#,
+        ),
+        (
+            "W3.java",
+            r#"class W3 { int k; void m(int i) { switch (i) { case 1: i++; case 2: i++; }
+    while (true) {} } void n(int i) { while (true) {} int j; } void q(int i) { int u;
+    u++; switch (i) { case 1: i++; case 2: i++; } } }"#,
+        ),
+        (
+            "W4.java",
+            r#"class W4 { void m(int i) throws Exception { try (AutoCloseable c = null) { } int k; k++;
+    switch (i) { case 1: i++; case 2: i++; } throw new Exception(); } int p() { }
+    void z(int i) { switch (i) { case 1: i++; case 2: i++; }
+    try (java.io.StringReader r = null) { } } }"#,
+        ),
+        (
+            "W5.java",
+            r#"import java.util.*; class W5 { List<String> a = new ArrayList(); void m() {
+    List<String> l = new ArrayList(); List<String>[] k = new List[1];
+    k = new ArrayList[2]; List<String> z = (List) l; f(new List[3]); f((List[]) null); }
+    void f(List<String>[] x) {} List<String>[] g() { return new List[1]; } }"#,
+        ),
+    ] {
+        compare_diagnostics("flow-warning-order", &[source], &["-Xlint:all,-options"]);
+    }
+}

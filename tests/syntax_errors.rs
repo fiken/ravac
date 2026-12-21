@@ -1094,3 +1094,23 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn declarations_as_arms_and_unfinished_selections_are_rejected() {
+    for source in [
+        (
+            "R3.java",
+            r#"class R3 { void m(boolean b) { if (b) class A {} if (b) final class B { int x; }
+    else abstract class C { } for (;;) interface I {} } void n(boolean b) {
+    while (b) enum E { A } do record R(int x) {} while (b); if (b) @Deprecated class D {}
+    } void o() { x: class A {} } void p(int i) { switch (i) { case 1: class Z {} } } }"#,
+        ),
+        (
+            "X1.java",
+            r#"class X1 { int f; void m(X1 x) { x.; x.f.; this.; x.f = x.; x.m(x.); Runnable r = () -> {
+    x. }; if (true) x.; x. } }"#,
+        ),
+    ] {
+        compare_diagnostics("class-arm", &[source], &[]);
+    }
+}
