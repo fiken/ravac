@@ -339,3 +339,38 @@ fn a_diamond_with_a_raw_qualifier_validates_no_inferred_arguments() {
 "#,
     );
 }
+
+#[test]
+fn a_nested_lambda_redeclaring_a_parameter_reports_only_the_duplicate() {
+    let ours = errors_like_javac(
+        "javac-format-nested-duplicate-lambda",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+class A {
+    static <X, T> T app(X x, Function<X, T> f) { return null; }
+    void m() {
+        Object v = app(1, z -> Optional.of(1).map(z -> 1));
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-nested-duplicate-lambda-valid",
+        "A.java",
+        r#"import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+class A {
+    static <X, T> T app(X x, Function<X, T> f) { return null; }
+    static <T> T two(Function<T, T> a, Function<T, T> b) { return null; }
+    void m() {
+        Object v = app(1, z -> Optional.of(1).map(y -> z + y));
+        Integer w = two(x -> x, x -> x + 1);
+        List<Integer> l = Stream.of(1).map(x -> x + 1).filter(x -> x > 0).collect(Collectors.toList());
+    }
+}
+"#,
+    );
+}

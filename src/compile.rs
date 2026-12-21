@@ -2258,8 +2258,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if existing.is_none() && !self.forbidden_locals.contains(name) || erroneous {
             return Ok(());
         }
+        // A probe redeclares the variable like the body that reports the duplicate.
         let Some(offset) = offset else {
-            return Err(format!("duplicate local '{name}'"));
+            return Ok(());
         };
         if self.probing_types {
             self.classes.hidden_duplicates.set(self.classes.hidden_duplicates.get() + 1);
