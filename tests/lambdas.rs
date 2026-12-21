@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Workspace, compare_diagnostics, compare_program, execute, jdk, ravac, success};
+use common::{Workspace, compare_diagnostics, compare_instructions, compare_program, execute, jdk, ravac, success};
 use std::{fs, process::Command};
 
 #[test]
@@ -1404,4 +1404,20 @@ class Main {{
         ),
     );
     assert_eq!(output, b"I1I1F1I3I5I2I2F2F1F1I3");
+}
+
+#[test]
+fn a_nested_call_with_a_proper_result_casts_to_its_own_instantiation() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static <A> A id(A a) { return a; }
+    static <A> int plain(A a) { return 1; }
+    static <A extends Comparable<A>> String bounded(A a, A b) { return "" + a.compareTo(b); }
+    static <A> A get(Supplier<A> s) { return s.get(); }
+    public static void main(String[] args) {
+        System.out.println(id(plain(id(1))) + id(bounded(id("s"), id("t"))) + get(() -> bounded(id(2), 1)));
+    }
+}"#;
+    compare_instructions("proper-nested-result", source, &["demo.Main"]);
 }
