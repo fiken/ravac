@@ -1198,6 +1198,8 @@ fn compile_inputs(
     // would always restart in generation order.
     let mut defer_allowed = !signatures_only && header_names.is_none()
         && (header_dir.is_none() || cfg!(unix) && !full_headers);
+    let mut restarted = false;
+    let mut replay = false;
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1237,6 +1239,7 @@ fn compile_inputs(
                 duplicates: &[],
                 module: module.as_ref(),
                 defer_allowed,
+                replay,
             };
             session::compile(&session, &mut lint, &mut qualified_parents)
         }))
@@ -1251,6 +1254,8 @@ fn compile_inputs(
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
                 defer_allowed = false;
+                restarted = true;
+                replay = libraries.discovering();
                 if options::env().jobs_stats {
                     eprintln!("ravac-jobs: restarted without deferred bodies");
                 }
@@ -1258,8 +1263,9 @@ fn compile_inputs(
             }
             Ok(Outcome::Restart(Reason::CompleteBodies)) => continue,
             Ok(Outcome::Restart(Reason::OrderedOutput)) => {
-                debug_assert!(defer_allowed);
+                debug_assert!(!replay);
                 defer_allowed = false;
+                replay = true;
                 console::skip(console::printed() - printed);
                 continue;
             }
@@ -1322,6 +1328,7 @@ fn compile_inputs(
             };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
+        replay |= restarted;
         // The typical single discovery round has no further use for tokens.
         cache_tokens = previous_inputs != 0;
         previous_inputs = inputs.len();

@@ -801,3 +801,27 @@ fn qualified_anonymous_classes_do_not_restart_deferred_builds() {
     assert!(deferred_count(&stats) > 10, "{stats}");
     assert!(!stats.contains("restarted"), "{stats}");
 }
+
+/// A pattern guard starting with a grouped name still restarts the build.
+#[test]
+fn restarted_module_builds_fork_again() {
+    let workspace = Workspace::new("deferred_module_restart");
+    let guard = "class A { int f(Object o) { return switch (o) { case String s when (s).isEmpty() -> 1; default -> 2; }; } }";
+    write_all(&workspace, &[
+        ("module-info.java", "module m { }"),
+        ("p/A.java", &format!("package p; {guard}")),
+        ("p/B.java", "package p; class B { int f() { return 1; } }"),
+        ("p/C.java", "package p; class C { int f() { return 2; } }"),
+        ("p/D.java", "package p; class D { int f() { return 3; } }"),
+        ("bad/C.java", "package p; class C { int f() { return \"\"; } }"),
+    ]);
+    let files = ["module-info.java", "p/A.java", "p/B.java", "p/C.java", "p/D.java"];
+    let (build, stats) = compare_options(&workspace, &[], &files);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    let (_, second) = stats.split_once("restarted").expect(&stats);
+    assert!(second.contains("clean"), "{stats}");
+
+    let files = ["module-info.java", "p/A.java", "p/B.java", "bad/C.java", "p/D.java"];
+    let (build, _) = compare_options(&workspace, &["-Xlint:all"], &files);
+    assert_eq!(build.code, Some(1), "{}", build.stderr);
+}

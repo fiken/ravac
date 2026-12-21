@@ -104,13 +104,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 draw_diagnostics,
             )
         };
-        // -Xlint:rawtypes and -Xlint:classfile need eagerly parsed bodies
-        // but can still use the parallel writer. Only order header writes
-        // up front if this build cannot split or names can collide.
+        // Only order the writes up front if this build cannot split, has
+        // failed already or header names can collide.
         let files = inputs.len().min(emit_count);
         let can_split = splittable(binary, duplicates, draw_diagnostics, track_keys, false);
         let schedule_output = session.ordered_output && !defer
-            && (!session.defer_allowed || !can_split || !parallel::defers(files)
+            && (session.replay || !can_split || !parallel::defers(files)
+                || !diagnostics.is_empty() || !errors.is_empty()
+                || !header_errors.is_empty() || !pending.is_empty()
                 || session.header_dir.is_some() && super::native_headers::collides(units, classes));
         let mut schedule = binary
             .policy
@@ -215,6 +216,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         let previous = session.source_requests.take();
         let mut requested = Vec::new();
         let track_sources = schedule_output && can_split && !parallel
+            && (session.replay || !parallel::defers(files))
             && binary.policy.is_none() && session.header_dir.is_none() && emit_count == usize::MAX;
         let probing = track_sources && !previous.is_empty()
             && previous.iter().filter(|&&active| !active).count() * 2 >= files
