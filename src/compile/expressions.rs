@@ -465,7 +465,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 used.set(true);
             }
-            if self.finals.unassigned.remove(name) {
+            if self.finals.unassigned.remove(name) || self.cleared_by_declaration(name) {
                 self.assignment_error(AssignmentError::Uninitialized, name, expr.member_offset())?;
             } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
                 sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));

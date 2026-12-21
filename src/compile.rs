@@ -997,6 +997,9 @@ struct Context<'a, 'p> {
     /// First writes to locals that are not final: the name, `next_loop` and the state's
     /// `first_repeating_loop` at the write.
     first_writes: Vec<(String, usize, usize)>,
+    /// A pattern variable that a `for` loop introduces after it, with the later local that gets
+    /// the same `AssignAnalyzer` address.
+    cleared_bindings: Vec<(String, String)>,
     finals: FinalAssignments,
     serial_access: Option<crate::lint::serial::AccessScope>,
     capture_context: CaptureKind,
@@ -1167,6 +1170,7 @@ impl<'a, 'p> Context<'a, 'p> {
             next_loop: 0,
             final_write_sites: vec![],
             first_writes: vec![],
+            cleared_bindings: vec![],
             finals: FinalAssignments::default(),
             serial_access: None,
             capture_context: CaptureKind::InnerClass,
@@ -2027,6 +2031,14 @@ impl<'a, 'p> Context<'a, 'p> {
             (_, Some(index)) => self.class.fields[index].offset,
             (None, None) => None,
         }
+    }
+    /// Whether a later local cleared the assignment of a pattern variable, once.
+    fn cleared_by_declaration(&mut self, name: &str) -> bool {
+        let cleared = self.cleared_bindings.iter().position(|(binding, local)| {
+            binding == name
+                && (self.declaring.as_ref() == Some(local) || self.finals.unassigned.contains(local))
+        });
+        cleared.map(|i| self.cleared_bindings.remove(i)).is_some()
     }
     fn flow_issue(
         &mut self,
@@ -9474,7 +9486,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut falls_through = true;
         let mut unreachable = false;
         let dead_code = self.dead_code;
-        for statement in statements {
+        let cleared = self.cleared_bindings.len();
+        for (index, statement) in statements.iter().enumerate() {
             // javac adds a compact constructor's field assignments after flow analysis.
             if !falls_through
                 && statement.offset.is_none()
@@ -9522,11 +9535,18 @@ impl<'a, 'p> Context<'a, 'p> {
             // javac's genStat skips statements that start in dead code.
             let dead = !self.code.alive();
             self.code.skipped += u32::from(dead);
+            let writes = self.first_writes.len();
             let result = self.statement(statement);
+            if let Stmt::For(parts) = &statement.kind
+                && self.first_writes.len() == writes
+            {
+                self.cleared_bindings.extend(cleared_bindings(parts, &statements[index + 1..]));
+            }
             self.code.skipped -= u32::from(dead);
             falls_through = result? && !skipped;
             reachability?;
         }
+        self.cleared_bindings.truncate(cleared);
         self.dead_code = dead_code;
         Ok(falls_through
             && (!unreachable
@@ -11568,6 +11588,69 @@ impl<'a, 'p> Context<'a, 'p> {
         drop(helpers);
         Ok(self.pool.field(&name, ASSERTIONS_DISABLED, "Z"))
     }
+}
+
+/// `AssignAnalyzer.visitForLoop` resets `nextadr` after the loop, also past the pattern variables
+/// its condition introduces. The locals declared next reuse their addresses, and `newVar` makes
+/// the pattern variable unassigned until the local is. Pairs each such variable with its local.
+fn cleared_bindings(parts: &[Statement], rest: &[Statement]) -> Vec<(String, String)> {
+    let Some((Statement { kind: Stmt::Loop(Some(test), ..), .. }, init)) = parts.split_last()
+    else {
+        return vec![];
+    };
+    let introduced = test.bindings(false);
+    if introduced.is_empty() {
+        return vec![];
+    }
+    let patterns = |expr: &Expr, found: &std::cell::RefCell<Vec<(usize, String)>>| {
+        expr.any_operand(&|e| {
+            if let Expr::Matches(_, pattern, _) = e {
+                let mut locals = vec![];
+                pattern.collect_bindings(&mut locals, true);
+                let locals = locals.into_iter().map(|l| (l.name_offset, l.name.clone()));
+                found.borrow_mut().extend(locals);
+            }
+            false
+        });
+    };
+    // Appends the variables of consecutive declarations. False where another statement follows.
+    let declared = |statement: &Statement, names: &mut Vec<String>| {
+        let locals = match &statement.kind {
+            Stmt::Locals(locals) => locals.as_slice(),
+            _ => std::slice::from_ref(statement),
+        };
+        locals.iter().all(|s| {
+            let Stmt::Local(local, init) = &s.kind else {
+                return false;
+            };
+            names.push(local.name.clone());
+            let nested = std::cell::RefCell::new(vec![]);
+            if let Some(init) = init {
+                patterns(&init.expr, &nested);
+            }
+            nested.into_inner().is_empty()
+        })
+    };
+    let mut addresses = vec![];
+    if !init.iter().all(|s| !matches!(s.kind, Stmt::Local(..) | Stmt::Locals(_)) || declared(s, &mut addresses)) {
+        return vec![];
+    }
+    let tested = std::cell::RefCell::new(vec![]);
+    patterns(test, &tested);
+    let mut tested = tested.into_inner();
+    tested.sort();
+    addresses.extend(tested.into_iter().map(|(_, name)| name));
+    let mut later = vec![];
+    for statement in rest {
+        if later.len() >= addresses.len() || !declared(statement, &mut later) {
+            break;
+        }
+    }
+    addresses
+        .into_iter()
+        .zip(later)
+        .filter(|(name, _)| introduced.iter().any(|local| &local.name == name))
+        .collect()
 }
 
 /// javac's `Lower.checkConflicts` for a user field matching the name and type of a synthetic field
