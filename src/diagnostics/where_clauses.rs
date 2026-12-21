@@ -232,8 +232,11 @@ impl<'a> WhereClauses<'a> {
             .push((name.into(), (*bound).clone(), Origin::Declared(scope)));
         if let Some(method) = scope.1 {
             self.formals(classes, scope);
-            for (_, param) in &method.params {
-                self.visit(classes, param, scope);
+            // A loaded method declares its generic parameters in its signature.
+            let generic = method.binary_signature.as_deref().and_then(crate::signature::warning_parameters);
+            match generic {
+                Some((_, params)) => params.iter().for_each(|param| self.visit(classes, param, scope)),
+                None => method.params.iter().for_each(|(_, param)| self.visit(classes, param, scope)),
             }
             self.visit(classes, &method.ret, scope);
         }

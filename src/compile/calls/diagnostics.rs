@@ -4264,7 +4264,9 @@ impl<'a> Context<'a, '_> {
     /// A compact error inside a method reference triggers javac's simplified diagnostics note when
     /// the error is reported.
     pub(in crate::compile) fn note_compressed_reference(&self, text: &str) {
-        if text.contains(
+        // javac does not rewrite the candidates of cant.apply.symbols.
+        if !text.trim_start_matches("compiler.err.").starts_with("cant.apply.symbols:")
+            && text.contains(
             "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.prob.found.req:",
         ) {
             self.classes.compressed_diagnostics.set(true);

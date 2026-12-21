@@ -582,3 +582,26 @@ class A {
     );
     assert!(!ours.contains("ravac"), "{ours}");
 }
+
+#[test]
+fn collected_plain_errors_note_no_simplified_candidates() {
+    let ours = errors_like_javac(
+        "javac-format-collected-candidates",
+        "A.java",
+        r#"import java.util.*;
+class A {
+    void m() { Comparator<String> c = Comparator.comparing(String::length).thenComparing(Integer::compare); }
+}
+"#,
+    );
+    assert!(!ours.contains("simplified"), "{ours}");
+    accepted(
+        "javac-format-collected-candidates-valid",
+        "A.java",
+        r#"import java.util.*;
+class A {
+    void m() { Comparator<String> c = Comparator.comparing(String::length).thenComparing(String::compareTo); }
+}
+"#,
+    );
+}
