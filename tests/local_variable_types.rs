@@ -1169,3 +1169,22 @@ fn compare_code(name: &str, source: &str, signatures: &[&str]) {
     }
     assert_eq!(results[1], results[0]);
 }
+
+#[test]
+fn foreach_var_types_are_checked_against_their_bounds() {
+    let src = r#"import java.util.*;
+        class Main {
+            static class Out<O> { class Dep<A extends O> { O outer; Dep() { } Dep(List<A> l) { } } }
+            static void m(Out<? extends Number> w, Out<Integer> wi, Out<? super Integer> ws, Out<?> wu) {
+                for (var q : List.of(w.new Dep<>(List.of()))) q.outer.intValue();
+                for (var q : List.of(wi.new Dep<>(List.of()))) q.outer.intValue();
+                for (var q : List.of(ws.new Dep<>())) { }
+                for (var q : List.of(wu.new Dep<>())) { }
+                for (Object q : List.of(w.new Dep<>())) { }
+                var l = List.of(w.new Dep<>(List.of()));
+                var d = l.get(0);
+            }
+        }
+    "#;
+    compare_diagnostics("foreach-var-bounds", &[("Main.java", src)], &[]);
+}

@@ -9823,7 +9823,35 @@ impl<'a, 'p> Context<'a, 'p> {
         if local.ty.is_none() && ty.enclosed_by_variable(true) {
             self.raw_enclosing_type(local.type_offset);
         }
+        // javac validates the type it gives an implicitly typed variable of the loop.
+        if local.ty.is_none() && self.pool.emitting && !self.probing_types && self.variables_in_scope(ty) {
+            let mut applications = vec![];
+            outer_applications(ty, local.type_offset, &mut applications);
+            let mut errors = vec![];
+            let raw = self.diagnostics.is_some();
+            validate_type(ty, self.classes, &mut applications.iter().peekable(), &mut raw.then_some(&mut errors))?;
+            for error in errors {
+                let kind = if self.classes.compiler_level <= 21 {
+                    BodyError::ImplicitParameterType(Box::new(error.kind))
+                } else {
+                    error.kind
+                };
+                self.attribution_error(error.offset, kind);
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the type variables of `ty` are declared in the classes around this one.
+    fn variables_in_scope(&self, ty: &Type) -> bool {
+        let mut visible = true;
+        crate::syntax::map_variable_bounds(ty, &mut |_, bound| {
+            visible &= bound.lexical_owner().is_some_and(|owner| {
+                owner == &*self.class.name || self.lexically_encloses(owner).unwrap_or(false)
+            });
+            None
+        });
+        visible
     }
 
     fn raw_enclosing_type(&mut self, offset: usize) {
