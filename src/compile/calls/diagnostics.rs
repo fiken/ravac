@@ -1283,6 +1283,17 @@ impl Context<'_, '_> {
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
+        if !method.fixed_parameters
+            && let Some(actual) = args.iter().map(|arg| arg.ty.clone()).collect::<Option<Vec<_>>>()
+            && let Some(sources) = args.iter().map(|arg| arg.expr.cloned()).collect::<Option<Vec<_>>>()
+            && let Some((index, variable)) =
+                infer::nested_variable_failure(self, &sources, method.owner, receiver, method.method, &actual)
+        {
+            let lower = TypePrinter::new(self.classes).print(&actual[index]);
+            return Ok(Some(Inapplicable::from(format!(
+                "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {variable}, {lower})"
+            ))));
+        }
         if let Some(reason) = &method.driver_inapplicable {
             return Ok(Some(Inapplicable::from(reason.clone())));
         }
@@ -1312,17 +1323,6 @@ impl Context<'_, '_> {
                 .or_else(|| arg.nested_error.clone())
         }) {
             return Ok(Some(reason));
-        }
-        if !method.fixed_parameters
-            && let Some(actual) = args.iter().map(|arg| arg.ty.clone()).collect::<Option<Vec<_>>>()
-            && let Some(sources) = args.iter().map(|arg| arg.expr.cloned()).collect::<Option<Vec<_>>>()
-            && let Some((index, variable)) =
-                infer::nested_variable_failure(self, &sources, method.owner, receiver, method.method, &actual)
-        {
-            let lower = TypePrinter::new(self.classes).print(&actual[index]);
-            return Ok(Some(Inapplicable::from(format!(
-                "(compiler.misc.inferred.do.not.conform.to.lower.bounds: {variable}, {lower})"
-            ))));
         }
         let class = method
             .owner
