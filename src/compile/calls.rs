@@ -3978,9 +3978,9 @@ impl<'a> Context<'a, '_> {
             && !self.probing_types
             && !methods.iter().any(|m| {
                 let declared = &m.method.params;
-                declared
-                    .get(index.min(declared.len().saturating_sub(1)))
-                    .is_some_and(|(_, ty)| matches!(ty, Type::Variable(..)))
+                // javac defers a lambda for a type variable to the check phase.
+                (declared.len() == args.len() || m.flags & VARARGS != 0)
+                    && declared.get(index).is_some_and(|(_, ty)| matches!(ty, Type::Variable(..)))
             })
             && args.iter().enumerate().any(|(i, other)| i != index && self.speculatively_erroneous(other))
         {

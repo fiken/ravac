@@ -436,3 +436,33 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn a_lambda_beyond_every_constructor_arity_beside_an_erroneous_argument_is_only_recovered() {
+    let ours = errors_like_javac(
+        "javac-format-erroneous-beside-extra-lambda",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    static class K<A, B> { K(Supplier<A> a, B b) {} K(Function<A, B> f, A a) {} }
+    void m() {
+        Object v = new K<>(new Object(), new K<>() { }, k -> 1);
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-erroneous-beside-extra-lambda-valid",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    static class K<A, B> { K(Supplier<A> a, B b) {} K(Function<A, B> f, A a) {} }
+    void m() {
+        K<Integer, Integer> v = new K<>(() -> 1, 2);
+        K<String, Integer> w = new K<>(s -> s.length(), "s");
+    }
+}
+"#,
+    );
+}
