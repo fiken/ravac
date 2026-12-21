@@ -1,5 +1,5 @@
 use super::modules::Descriptor;
-use super::{Entry, HashMap, Path, Result, fs};
+use super::{Entry, PackageNames, HashMap, Path, Result, fs};
 
 /// Full `JAVA_VERSION` from the JDK's `release` file, such as `25.0.4`.
 pub(super) fn full_version(home: &Path) -> Option<String> {
@@ -26,13 +26,15 @@ pub(super) fn version(home: &Path) -> Result<u8> {
 pub(super) struct Signatures {
     entry: Entry,
     classes: HashMap<String, usize>,
+    packages: std::sync::OnceLock<PackageNames>,
 }
 
 impl Signatures {
-    pub(super) fn has_package(&self, prefix: &str, visible: impl Fn(&str) -> bool) -> bool {
-        self.classes.keys().any(|n| {
-            n.starts_with(prefix) && n.rsplit_once('/').is_some_and(|(package, _)| visible(package))
-        })
+    pub(super) fn has_package(&self, package: &str, visible: impl Fn(&str) -> bool) -> bool {
+        let packages = self.packages.get_or_init(|| {
+            PackageNames::new(self.classes.keys().filter_map(|n| Some(n.rsplit_once('/')?.0)))
+        });
+        packages.contains(package) && visible(package) || packages.inside(package).any(visible)
     }
 
     pub(super) fn open(home: &Path, release: u8, replaced: impl Fn(&str) -> bool) -> Result<(Self, Vec<Descriptor>)> {
@@ -88,7 +90,7 @@ impl Signatures {
             let bytes = archive.read(index)?;
             descriptors.push(Descriptor::decode(&bytes)?);
         }
-        Ok((Self { entry, classes }, descriptors))
+        Ok((Self { entry, classes, packages: Default::default() }, descriptors))
     }
 
     pub(super) fn file_name(&mut self, name: &str) -> Result<Option<&str>> {

@@ -515,9 +515,32 @@ fn in_parallel<T: Send, R: Send>(buckets: Vec<Vec<T>>, f: impl Fn(T) -> R + Sync
     })
 }
 
+/// Package names in order, to find those inside another package.
+struct PackageNames(Vec<Box<str>>);
+
+impl PackageNames {
+    fn new<'n>(names: impl Iterator<Item = &'n str>) -> Self {
+        let mut names: Vec<_> = names.collect();
+        names.sort_unstable();
+        names.dedup();
+        Self(names.into_iter().map(Into::into).collect())
+    }
+
+    fn contains(&self, package: &str) -> bool {
+        self.0.binary_search_by(|name| (**name).cmp(package)).is_ok()
+    }
+
+    fn inside(&self, package: &str) -> impl Iterator<Item = &str> {
+        let prefix = format!("{package}/");
+        let first = self.0.partition_point(|name| **name < *prefix);
+        self.0[first..].iter().map(|name| &**name).take_while(move |name| name.starts_with(&prefix))
+    }
+}
+
 #[derive(Default)]
 struct ArchiveIndex {
     packages: HashMap<Box<str>, Vec<usize>>,
+    names: std::sync::OnceLock<PackageNames>,
     directories: Vec<usize>,
 }
 
@@ -3114,7 +3137,6 @@ impl<'a> Classes<'a> {
     }
 
     pub fn has_package(&self, package: &str, include_subpackages: bool) -> Result<bool> {
-        let prefix = format!("{package}/");
         if self.source_package(package, include_subpackages) {
             return Ok(true);
         }
@@ -3128,7 +3150,7 @@ impl<'a> Classes<'a> {
         // also provides it. This applies equally to ct.sym and the JDK image.
         let visible = |p: &str| modules.is_none_or(|m| !m.hides(p));
         if let Some(signatures) = &path.signatures
-            && signatures.has_package(&prefix, |p| (p == package || include_subpackages) && visible(p))
+            && signatures.has_package(package, |p| (p == package || include_subpackages) && visible(p))
         {
             return Ok(true);
         }
@@ -3155,10 +3177,14 @@ impl<'a> Classes<'a> {
             .packages
             .get(package)
             .is_some_and(|entries| exists(package, entries))
-            || include_subpackages
-                && index.packages.iter().any(|(p, entries)| {
-                    p.starts_with(&prefix) && entries[0] < self.system_count && visible(p)
-                })
+            || include_subpackages && {
+                let names = index.names.get_or_init(|| {
+                    PackageNames::new(index.packages.keys().map(|name| &**name))
+                });
+                names
+                    .inside(package)
+                    .any(|p| index.packages[p][0] < self.system_count && visible(p))
+            }
         {
             return Ok(true);
         }

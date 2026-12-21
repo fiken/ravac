@@ -56,6 +56,7 @@ pub(super) struct SourcePath {
     roots: Vec<usize>,
     forward: HashMap<usize, HashSet<String>>,
     archives_indexed: bool,
+    archive_packages: HashSet<String>,
     packages: HashSet<String>,
     files: HashMap<String, usize>,
     pub(super) requested: HashSet<String>,
@@ -99,6 +100,7 @@ impl SourcePath {
             roots,
             forward: HashMap::default(),
             archives_indexed: false,
+            archive_packages: HashSet::default(),
             packages: HashSet::default(),
             files: HashMap::default(),
             requested: HashSet::default(),
@@ -137,6 +139,10 @@ impl SourcePath {
                     }
                     for member in archive.names() {
                         if let Some(binary) = member.strip_suffix(".java") {
+                            let package = ArchiveIndex::package(binary);
+                            if !self.archive_packages.contains(package) {
+                                self.archive_packages.insert(package.to_owned());
+                            }
                             self.files.entry(binary.to_owned()).or_insert(order);
                         }
                     }
@@ -149,11 +155,7 @@ impl SourcePath {
 
     pub fn has_package(&mut self, entries: &mut [Entry], package: &str) -> Result<bool> {
         self.index_archives(entries)?;
-        if self
-            .files
-            .keys()
-            .any(|name| ArchiveIndex::package(name) == package)
-        {
+        if self.archive_packages.contains(package) {
             return Ok(true);
         }
         for &i in &self.roots {
