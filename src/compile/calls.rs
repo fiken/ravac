@@ -2864,6 +2864,19 @@ impl<'a> Context<'a, '_> {
             _ => false,
         }
     }
+    /// Whether javac's speculative attribution gives `arg` the error type before the enclosing
+    /// call is resolved. A diamond with stuck arguments fails only later, against its target.
+    fn speculatively_erroneous(&self, arg: &Expr) -> bool {
+        match arg {
+            Expr::New(_, new, _, _) | Expr::Anonymous(_, new)
+                if new.diamond.is_some() && new.values.iter().any(infer::functional_result) =>
+            {
+                new.values.iter().any(|v| self.speculatively_erroneous(v))
+            }
+            _ => infer::erroneous_arguments(self, std::slice::from_ref(arg)),
+        }
+    }
+
     fn ambiguous_call(
         &mut self,
         offset: Option<usize>,
@@ -3956,6 +3969,30 @@ impl<'a> Context<'a, '_> {
             } else {
                 targets.retain(|ty| self.accepts_target(arg, ty));
             }
+        }
+        // No candidate applies, which javac leaves unreported beside an erroneous argument.
+        // It still attributes the lambda body for recovery.
+        if targets.is_empty()
+            && let Expr::Lambda(lambda) = arg
+            && (self.diagnostics.is_some() || self.pool.emitting)
+            && !self.probing_types
+            && !methods.iter().any(|m| {
+                let declared = &m.method.params;
+                declared
+                    .get(index.min(declared.len().saturating_sub(1)))
+                    .is_some_and(|(_, ty)| matches!(ty, Type::Variable(..)))
+            })
+            && args.iter().enumerate().any(|(i, other)| i != index && self.speculatively_erroneous(other))
+        {
+            self.check_untyped_lambda_body(lambda, &[]);
+            self.code.op(0x01, 1);
+            errors.erroneous = true;
+            actual.push(Type::Error(None));
+            code.push(ArgumentCode {
+                code: self.code.take(),
+                erased_read: self.take_erased_read(arg),
+            });
+            return Ok(TypedArgument::Recorded);
         }
         let (param, selected) = match targets.as_slice() {
             [ty] => (*ty, None),

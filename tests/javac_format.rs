@@ -241,3 +241,47 @@ fn plain_bound_errors_explain_the_type_variable() {
 "#
     );
 }
+
+/// Like `plain_errors_like_javac`, and the raw diagnostics must match too.
+fn errors_like_javac(workspace: &str, file: &str, source: &str) -> String {
+    common::compare_diagnostics(&format!("{workspace}-raw"), &[(file, source)], &[]);
+    plain_errors_like_javac(workspace, file, source)
+}
+
+/// Compiles `source`, which javac accepts.
+fn accepted(workspace: &str, file: &str, source: &str) {
+    let w = Workspace::new(workspace);
+    std::fs::write(w.0.join(file), source).unwrap();
+    let output = ravac().current_dir(&w.0).args(["-d", "out", file]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn a_lambda_without_an_applicable_constructor_beside_an_erroneous_argument_is_only_recovered() {
+    let ours = errors_like_javac(
+        "javac-format-erroneous-beside-lambda",
+        "A.java",
+        r#"class A {
+    static class K<A, B> { K(String s, B b) {} K(A a) {} }
+    void m() {
+        Object v = new K<>(k -> nope, new K<>() { });
+        Object w = new K<>(k -> { int x = "s"; return 1; }, new K<>());
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-erroneous-beside-lambda-valid",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    static class K<A, B> { K(String s, B b) {} K(A a) {} }
+    void m() {
+        Object v = new K<>("s", new K<>(1) { });
+        Object w = new K<Function<String, Integer>, Integer>(k -> k.length());
+    }
+}
+"#,
+    );
+}
