@@ -654,7 +654,7 @@ impl<'a> Context<'a, '_> {
                 && unchecked_params.is_none()
                 && let Some(site) = class.hierarchy_sites.as_ref().map(|s| s.declaration)
                 && let Some(message) =
-                    self.ambiguous_anonymous_super(class, parent, receiver, &method.params, raw, site)?
+                    self.ambiguous_anonymous_super(class, parent, receiver, method, raw, site)?
             {
                 self.case_error(site, BodyError::AnonymousConstructor { message, after_super: site + 1 })?;
             }
@@ -1031,10 +1031,18 @@ impl<'a> Context<'a, '_> {
         class: &'a Class,
         parent: &'a Class,
         receiver: Option<&Type>,
-        params: &[Type],
+        method: &calls::Candidate<'a>,
         raw: bool,
         site: usize,
     ) -> Result<Option<String>> {
+        // javac's constructor keeps the type parameters of a generic constructor.
+        let declared = if method.generic() && !method.raw_receiver {
+            let supertype = receiver.filter(|t| matches!(t, Type::Parameterized(..) | Type::Member(..)));
+            method.declared_parameters(self.classes, supertype).ok().flatten()
+        } else {
+            None
+        };
+        let params = declared.as_ref().unwrap_or(&method.params);
         let mut pool = Pool::default();
         let mut errors = vec![];
         let mut probe = Context::new(class, self.classes, self.method, &mut pool);

@@ -2333,3 +2333,34 @@ fn anonymous_constructors_resolve_their_super_call_again() {
         &[],
     );
 }
+
+#[test]
+fn anonymous_super_calls_keep_the_type_parameters_of_a_generic_constructor() {
+    compare_diagnostics(
+        "anonymous-super-generic-constructor",
+        &[(
+            "Main.java",
+            r#"import java.util.*;
+class Main {
+    static class M { <U extends Number> M(U u, List<U> l) {} M(Integer i, Collection<?> l) {} }
+    static class N { <U extends Number> N(U u, List<U> l) {} N(String i, Collection<?> l) {} }
+    static class G<T> { <U extends T> G(U u, List<U> l) {} G(String t, Collection<?> l) {} }
+    static class K<A, B> { K(K<? extends A, ? extends B> k, B b) {} K(A a, Integer... b) {} }
+    static <X, Y extends K<X, ?>> X vy(Y... k) { return null; }
+    void m(List raw, K rawk) {
+        Object a = new M(1, List.of(2)) {};
+        Object b = new M(1, List.of(2));
+        Object c = new M(1, raw) {};
+        Object d = new N(1, List.of(2)) {};
+        Object e = new N(1, raw) {};
+        Object f = new G<Integer>(1, List.of(2)) {};
+        Object g = new G<>(1, List.of(2)) {};
+        Object h = new K<>(rawk, 1) {};
+        vy(new K<>(rawk) {}).hashCode();
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
