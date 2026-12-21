@@ -605,3 +605,40 @@ class A {
 "#,
     );
 }
+
+#[test]
+fn a_lambda_beside_an_argument_typed_by_its_syntax_is_inapplicable() {
+    let ours = errors_like_javac(
+        "javac-format-typed-beside-lambda",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    static class K<A, B> { K(String s, B b) {} K(A a) {} }
+    static void two(String s, Integer i) {} static void two(Function<String, String> f) {}
+    void m() {
+        Object r = new K<>(k -> 1, (Integer) nope);
+        Object s = new K<>(k -> 1, new int[nope]);
+        two(k -> k, (Runnable) () -> nope());
+        two(k -> k, nope);
+    }
+}
+"#,
+    );
+    assert!(!ours.contains("ravac"), "{ours}");
+    accepted(
+        "javac-format-typed-beside-lambda-valid",
+        "A.java",
+        r#"import java.util.function.*;
+class A {
+    static class K<A, B> { K(String s, B b) {} K(A a) {} }
+    static void two(String s, Integer i) {} static void two(Function<String, String> f) {}
+    void m(Object o) {
+        Object r = new K<>("s", (Integer) o);
+        Object s = new K<Function<String, Integer>, int[]>(k -> 1);
+        two(k -> k + "x");
+        two("s", (Integer) o);
+    }
+}
+"#,
+    );
+}

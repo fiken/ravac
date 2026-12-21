@@ -2864,6 +2864,17 @@ impl<'a> Context<'a, '_> {
             _ => false,
         }
     }
+    /// The type of an expression that javac takes from its syntax, even when its operands are
+    /// erroneous.
+    pub(super) fn syntactic_type(&self, arg: &Expr) -> Option<Type> {
+        let ty = match arg {
+            Expr::ReferenceCast(ty, ..) | Expr::NewArray(ty, ..) | Expr::ArrayInit(ty, ..) => ty,
+            Expr::New(ty, new, false, _) if new.diamond.is_none() => ty,
+            Expr::InstanceOf(..) | Expr::Matches(..) => return Some(Type::Boolean),
+            _ => return None,
+        };
+        self.classes.resolved_type(ty).unwrap_or(false).then(|| ty.clone())
+    }
     /// Whether javac's speculative attribution gives `arg` the error type before the enclosing
     /// call is resolved. A diamond with stuck arguments fails only later, against its target.
     fn speculatively_erroneous(&self, arg: &Expr) -> bool {
@@ -2873,6 +2884,7 @@ impl<'a> Context<'a, '_> {
             {
                 new.values.iter().any(|v| self.speculatively_erroneous(v))
             }
+            _ if self.syntactic_type(arg).is_some() => false,
             _ => infer::erroneous_arguments(self, std::slice::from_ref(arg)),
         }
     }

@@ -418,6 +418,9 @@ impl Context<'_, '_> {
         warnings: bool,
     ) -> Option<Vec<Argument<'e>>> {
         let mut position = self.argument_display_position(diagnostic);
+        // Beside a functional argument, javac resolves the call with the type that the syntax
+        // gives an argument with erroneous operands.
+        let functional = args.iter().any(|a| matches!(a, Expr::Lambda(_) | Expr::MethodReference(..)));
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
@@ -444,7 +447,7 @@ impl Context<'_, '_> {
                                 let mut pool = Pool::default();
                                 let mut probe = self.type_probe(&mut pool);
                                 probe.argument_warnings = warnings;
-                                probe.expr(expr).ok()
+                                probe.expr(expr).ok().or_else(|| self.syntactic_type(expr).filter(|_| functional))
                             }
                         });
                     // javac defers a poly conditional and displays its position.
@@ -1914,6 +1917,7 @@ impl<'a> Context<'a, '_> {
         let Some(actual) = self.probe_arguments(args, None, site.selector, self.pool.emitting) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
+        self.diagnose_syntactic_arguments(args);
         if matches!(ty, Some(Type::Variable(name, bound))
                 if bound.incomplete() || types::erroneous_class_formal(self.classes, name, bound))
             || args.iter().any(|arg| self.erroneous_argument(arg))
@@ -3844,6 +3848,16 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
+    /// javac attributes an argument typed by its syntax, reporting the errors of its operands,
+    /// before it resolves the call.
+    fn diagnose_syntactic_arguments(&mut self, args: &[Expr]) {
+        for arg in args {
+            if self.syntactic_type(arg).is_some() && self.evidence(arg).is_none() {
+                self.diagnose_argument_expressions(std::slice::from_ref(arg), false);
+            }
+        }
+    }
+
     pub(in crate::compile) fn report_inapplicable(
         &mut self,
         owner: &'a Class,
@@ -3890,6 +3904,7 @@ impl<'a> Context<'a, '_> {
                 return Ok(true);
             }
         }
+        self.diagnose_syntactic_arguments(args);
         if self.diagnostics.is_none() {
             if self.pool.emitting
                 && let RejectedCandidates::Overloads([method]) = candidates
