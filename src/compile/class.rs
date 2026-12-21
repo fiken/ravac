@@ -896,7 +896,13 @@ pub fn compile_shared<'a>(
                 } else {
                     (span.name, DeclarationError::AbstractBody)
                 };
-                declaration_error(&mut diagnostics, offset, &error)?;
+                let Some(errors) = diagnostics.as_deref_mut() else {
+                    return Err(error.message(false));
+                };
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::Invocation(error.message(true)),
+                });
             }
         }
         let mut uncaught = vec![];
