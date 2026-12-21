@@ -192,7 +192,7 @@ impl<'s> Parsed<'s> {
                         &index_local,
                         qualified_parents,
                         &mut source_checks[i],
-                        draw_diagnostics,
+                        draw_diagnostics || crate::diagnostics::plain::collected_count() > 0,
                         &mut warnings[i],
                         preludes[i].take(),
                         |offset, anchor, issue, member_enter| {

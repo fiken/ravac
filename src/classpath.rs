@@ -1902,9 +1902,13 @@ pub(crate) enum LowerStep {
 pub struct Classes<'a> {
     pub duplicate_methods: HashMap<(&'a str, usize), DuplicateMethod>,
     pub qualified_parents: Option<RefCell<HashMap<String, Type>>>,
-    pub where_clauses: bool,
-    pub disambiguate_tvars: bool,
-    pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
+    pub where_clauses: Cell<bool>,
+    pub disambiguate_tvars: Cell<bool>,
+    /// Simple names from `formatterOptions`. Read them through `simple_names`.
+    pub formatter_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
+    /// Raw diagnostics formatted like javac's rich formatter, to render them as plain text.
+    rich: Cell<bool>,
+    rich_names: OnceCell<RefCell<crate::diagnostics::names::SimpleNames>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub bad_sources: HashMap<String, BadSource>,
     /// Top-level source classes in a package of another module. javac enters them in the unnamed
@@ -2100,7 +2104,9 @@ impl<'a> Classes<'a> {
             duplicate_methods: _,
             where_clauses: _,
             disambiguate_tvars: _,
-            simple_names: _,
+            formatter_names: _,
+            rich: _,
+            rich_names: _,
             diagnostic_sources: _,
             hidden_sources: _,
             recover_missing: _,
@@ -2186,6 +2192,31 @@ impl<'a> Classes<'a> {
         }
     }
 
+    /// Simple names of javac's rich formatter, when raw diagnostics use them.
+    pub fn simple_names(&self) -> Option<&RefCell<crate::diagnostics::names::SimpleNames>> {
+        match self.formatter_names.as_deref() {
+            None if self.rich.get() => Some(self.rich_names.get_or_init(|| {
+                RefCell::new(crate::diagnostics::names::SimpleNames::new(true))
+            })),
+            names => names,
+        }
+    }
+
+    /// Runs `f` with raw diagnostics formatted like javac's rich formatter, with simple names
+    /// and where clauses, so that they can be rendered as plain text.
+    pub fn rich_raw<T>(&self, f: impl FnOnce() -> T) -> T {
+        let saved = (
+            self.rich.replace(true),
+            self.where_clauses.replace(true),
+            self.disambiguate_tvars.replace(true),
+        );
+        let result = f();
+        self.rich.set(saved.0);
+        self.where_clauses.set(saved.1);
+        self.disambiguate_tvars.set(saved.2);
+        result
+    }
+
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
         self.plain_attr.borrow_mut().push((
             offset,
@@ -2205,9 +2236,11 @@ impl<'a> Classes<'a> {
             libraries,
             duplicate_methods: Default::default(),
             qualified_parents: None,
-            where_clauses: false,
-            disambiguate_tvars: false,
-            simple_names: None,
+            where_clauses: Cell::new(false),
+            disambiguate_tvars: Cell::new(false),
+            formatter_names: None,
+            rich: Cell::new(false),
+            rich_names: OnceCell::new(),
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
             hidden_sources: Default::default(),

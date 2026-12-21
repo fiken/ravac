@@ -97,3 +97,76 @@ fn unpositioned_errors_start_with_error() {
         "error: ravac: A.java: line 1: invalid default modifier\n"
     );
 }
+
+/// Compiles `source` without -XDrawDiagnostics. javac must reject it with the same text.
+fn plain_errors_like_javac(workspace: &str, file: &str, source: &str) -> String {
+    let w = Workspace::new(workspace);
+    std::fs::write(w.0.join(file), source).unwrap();
+    let stderr = |mut command: std::process::Command| {
+        let output = command.current_dir(&w.0).args(["-d", "out", file]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let ours = stderr(ravac());
+    assert_eq!(ours, stderr(jdk("javac")));
+    ours
+}
+
+#[test]
+fn plain_errors_found_while_collecting_diagnostics_print_javac_text() {
+    let ours = plain_errors_like_javac(
+        "javac-format-collected-arity",
+        "A.java",
+        r#"class A {
+    static class K<X, Y> { K(X x, Y y) {} }
+    void f() { K<String, Integer> k = new K<>("s"); }
+}
+"#,
+    );
+    assert_eq!(
+        ours,
+        r#"A.java:3: error: cannot infer type arguments for K<>
+    void f() { K<String, Integer> k = new K<>("s"); }
+                                      ^
+  reason: cannot infer type-variable(s) X,Y
+    (actual and formal argument lists differ in length)
+  where X,Y are type-variables:
+    X extends Object declared in class K
+    Y extends Object declared in class K
+1 error
+"#
+    );
+    let ours = plain_errors_like_javac(
+        "javac-format-collected-functional",
+        "B.java",
+        r#"class B {
+    static void m(String s, int i) {}
+    static void m(String s) {}
+    void f() { m(k -> k, 1); }
+}
+"#,
+    );
+    assert_eq!(
+        ours,
+        r#"B.java:4: error: incompatible types: String is not a functional interface
+    void f() { m(k -> k, 1); }
+               ^
+Note: Some messages have been simplified; recompile with -Xdiags:verbose to get full output
+1 error
+"#
+    );
+    let w = Workspace::new("javac-format-collected-valid");
+    std::fs::write(
+        w.0.join("C.java"),
+        r#"class C {
+    static class K<X, Y> { K(X x, Y y) {} }
+    static void m(String s, int i) {}
+    static void m(java.util.function.UnaryOperator<String> f, int i) {}
+    void f() { K<String, Integer> k = new K<>("s", 1); m(s -> s, 1); }
+}
+"#,
+    )
+    .unwrap();
+    let output = ravac().current_dir(&w.0).args(["-d", "out", "C.java"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}

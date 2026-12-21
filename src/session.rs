@@ -409,9 +409,9 @@ impl<'a> Session<'a> {
         if draw_diagnostics || lint.formatter.is_some() {
             let default = diagnostics::names::FormatterOptions::new(draw_diagnostics);
             let formatter = lint.formatter.as_ref().unwrap_or(&default);
-            libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
-            libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
-            libraries.simple_names = Some(Box::new(
+            libraries.where_clauses.set(formatter.where_clauses && draw_diagnostics);
+            libraries.disambiguate_tvars.set(formatter.disambiguate_tvars && draw_diagnostics);
+            libraries.formatter_names = Some(Box::new(
                 diagnostics::names::SimpleNames::new(formatter.simple_names).into(),
             ));
         }

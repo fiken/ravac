@@ -407,7 +407,10 @@ fn interface_calls_dispatch_to_overrides_and_super_calls_to_base() {
         .output()
         .unwrap();
     assert!(!error.status.success());
-    assert!(String::from_utf8_lossy(&error.stderr).contains("must implement"));
+    assert!(
+        String::from_utf8_lossy(&error.stderr)
+            .contains("error: Main is not abstract and does not override abstract method get() in Top")
+    );
 }
 
 #[test]

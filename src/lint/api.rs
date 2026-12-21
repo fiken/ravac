@@ -730,7 +730,7 @@ pub(super) fn restricted_message(
         "compiler.warn.restricted.method",
         &[&name, &symbol],
     );
-    if (!raw || classes.where_clauses)
+    if (!raw || classes.where_clauses.get())
         && let Some((_, params)) = method
             .binary_signature
             .as_deref()

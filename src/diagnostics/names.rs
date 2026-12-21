@@ -276,7 +276,7 @@ fn enclosing_instance<'a>(classes: &'a Classes<'_>, binary: &str) -> Option<(&'a
 /// Whether a warning names classes by simple name: javac's rich formatter does outside raw
 /// diagnostics unless `formatterOptions` says otherwise.
 pub(crate) fn simplified(classes: &Classes<'_>, raw: bool) -> bool {
-    let formatter = classes.simple_names.as_deref();
+    let formatter = classes.simple_names();
     !raw && formatter.is_none_or(|names| names.borrow().simplify)
 }
 
@@ -287,7 +287,7 @@ pub(crate) struct NameScope<'a> {
 
 impl<'a> NameScope<'a> {
     pub fn enter(classes: &'a Classes<'_>, collect: impl FnOnce(&mut SimpleNames)) -> Option<Self> {
-        let active = classes.simple_names.as_deref()?;
+        let active = classes.simple_names()?;
         let mut names = active.borrow().clone();
         collect(&mut names);
         Some(Self {
@@ -304,10 +304,10 @@ impl Drop for NameScope<'_> {
 }
 
 pub fn type_parameters(classes: &Classes<'_>, vars: &str) -> String {
-    if !classes.disambiguate_tvars || vars.is_empty() {
+    if !classes.disambiguate_tvars.get() || vars.is_empty() {
         return vars.into();
     }
-    let names = classes.simple_names.as_deref().unwrap().borrow();
+    let names = classes.simple_names().unwrap().borrow();
     vars.split(',')
         .map(|v| {
             names

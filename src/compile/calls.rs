@@ -6066,7 +6066,7 @@ impl<'a> Context<'a, '_> {
                             _ => None,
                         };
                         let error = joint.unwrap_or_else(|| {
-                            let suffix = if self.classes.where_clauses {
+                            let suffix = if self.classes.where_clauses.get() {
                                 use crate::diagnostics::where_clauses::{
                                     Declaration, WhereClauses,
                                 };

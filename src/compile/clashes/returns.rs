@@ -582,6 +582,8 @@ pub(in crate::compile) fn class_label(classes: &Classes<'_>, class: &Class, raw:
             "compiler.misc.anonymous.class: {}",
             class.name.replace('/', ".")
         )
+    } else if raw && let Some(names) = classes.simple_names() {
+        names.borrow().display(classes, &class.name)
     } else {
         classes.qualified_name(&class.name)
     }

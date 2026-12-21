@@ -323,6 +323,10 @@ impl Context<'_, '_> {
                 .and_then(|source| source.grouped_argument(offset))
                 .copied()
                 .unwrap_or(offset);
+            // Only raw diagnostics and tracked keys show argument positions.
+            if self.diagnostics.is_none() && !self.classes.track_keys {
+                return None;
+            }
             let source = self
                 .classes
                 .diagnostic_sources
@@ -585,8 +589,7 @@ impl Context<'_, '_> {
     ) -> Result<String> {
         let has_captures = self
             .classes
-            .simple_names
-            .as_deref()
+            .simple_names()
             .is_some_and(|n| n.borrow().has_captures());
         if !has_captures && !with_where {
             return Ok(why);
@@ -1469,8 +1472,7 @@ impl Context<'_, '_> {
             let previous_captures = clauses.captures().len();
             let named_captures = self
                 .classes
-                .simple_names
-                .as_deref()
+                .simple_names()
                 .map(|n| n.borrow().capture_count());
             let _captures = if let Some(ArgumentDisplay::Speculative(_)) = &arg.display
                 && let Some(checked) = &arg.ty
@@ -3648,7 +3650,7 @@ impl<'a> Context<'a, '_> {
             let mut arguments = Vec::with_capacity(args.len());
             for (i, arg) in args.iter().enumerate() {
                 let mut standalone_clauses = WhereClauses::default();
-                let rich = inference.as_ref().filter(|_| self.classes.where_clauses);
+                let rich = inference.as_ref().filter(|_| self.classes.where_clauses.get());
                 if let Some(mismatch) = rich {
                     mismatch.collect(self.classes, &mut standalone_clauses);
                 }
@@ -4531,7 +4533,7 @@ impl<'a> Context<'a, '_> {
             self.order_rejected_methods(owner, receiver, &mut methods)?;
             methods
         };
-        let with_where = top_level && self.classes.where_clauses;
+        let with_where = top_level && self.classes.where_clauses.get();
         let caller = Declaration(self.class, Some(self.lexical_method));
         let member_scope = |m: &Candidate<'a>, name: &str| {
             let declared = Declaration(m.owner, Some(m.method));
@@ -4560,7 +4562,7 @@ impl<'a> Context<'a, '_> {
             failed_capture_candidate && matches!(arg.display, Some(ArgumentDisplay::Text(_)))
         };
         let mut clauses = WhereClauses::default();
-        let rich = with_where || top_level && self.classes.disambiguate_tvars;
+        let rich = with_where || top_level && self.classes.disambiguate_tvars.get();
         if rich {
             let single = alternatives.len() == 1;
             if single {
@@ -4643,7 +4645,7 @@ impl<'a> Context<'a, '_> {
                     declaration.collect_diagnostic_names(self.classes, names);
                 }
             }
-            if self.classes.disambiguate_tvars {
+            if self.classes.disambiguate_tvars.get() {
                 names.variables = clauses.labels();
             }
             if with_where {

@@ -210,7 +210,7 @@ impl super::ScopingAnnotations {
             let description = frag!(raw, &format!("compiler.misc.type.annotation{suffix}"), names);
             let key = "compiler.err.type.annotation.inadmissible";
             let mut message = diag!(raw, key, description, owner, annotated);
-            if (classes.where_clauses || !raw)
+            if (classes.where_clauses.get() || !raw)
                 && let super::ScopingType::Resolved(ty) = &self.ty
                 && let Some(host) = host
             {

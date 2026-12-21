@@ -2,6 +2,7 @@ pub(crate) mod bounds;
 pub(crate) mod keys;
 pub(crate) mod layout;
 pub(crate) mod names;
+pub(crate) mod plain;
 pub(crate) mod where_clauses;
 use crate::classpath::Classes;
 use crate::messages::{diag, frag, msg};
@@ -2067,7 +2068,7 @@ fn format_method_symbol<'a>(
         params.truncate(params.len() - 2);
         params.push_str("...");
     }
-    let prefix = if classes.disambiguate_tvars && !prefix.is_empty() {
+    let prefix = if classes.disambiguate_tvars.get() && !prefix.is_empty() {
         format!(
             "<{}>",
             names::type_parameters(
@@ -2160,7 +2161,7 @@ impl<'a> TypePrinter<'a> {
         } else if self.simple {
             names::SimpleNames::new(true).display(self.classes, binary)
         } else if self.qualified
-            && let Some(names) = &self.classes.simple_names
+            && let Some(names) = self.classes.simple_names()
         {
             names.borrow().display(self.classes, binary)
         } else {
@@ -2242,8 +2243,7 @@ impl<'a> TypePrinter<'a> {
             }
             Type::Variable(name, bound) => self
                 .classes
-                .simple_names
-                .as_ref()
+                .simple_names()
                 .and_then(|names| names.borrow().variable(name, bound).map(str::to_owned))
                 .unwrap_or_else(|| name.to_string()),
             Type::Inference(index) => format!("\u{1}{index}"),
@@ -2271,7 +2271,7 @@ impl<'a> TypePrinter<'a> {
             Type::Extends(bound) => format!("? extends {}", self.print(bound)),
             Type::Super(bound) => format!("? super {}", self.print(bound)),
             Type::Capture(c) => {
-                let names = self.classes.simple_names.as_ref().map(|n| n.borrow());
+                let names = self.classes.simple_names().map(|n| n.borrow());
                 // Captures not collected beforehand are numbered after the collected ones.
                 // Captures of another capture conversion follow the message's own.
                 let (names, collected) = if self.capture_base > 0 {
@@ -2297,8 +2297,7 @@ impl<'a> TypePrinter<'a> {
                 }
                 if let Some(i) = self
                     .classes
-                    .simple_names
-                    .as_ref()
+                    .simple_names()
                     .and_then(|names| names.borrow().abbreviated_capture(c))
                 {
                     return format!("compiler.misc.captured.type: {}", i + 1);

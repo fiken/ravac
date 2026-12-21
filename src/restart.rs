@@ -19,8 +19,9 @@ pub enum Reason {
     OrderedOutput,
     /// Qualified parents of anonymous classes were resolved for the next round.
     QualifiedParents,
-    /// Methods with a jump beyond 16 bits were found, or calls to compile with the types inferred
-    /// for all calls nested in them. The next round compiles them that way.
+    /// Methods with a jump beyond 16 bits were found, calls to compile with the types inferred
+    /// for all calls nested in them, or classes to compile collecting their diagnostics for
+    /// plain text. The next round compiles them that way.
     Regenerate,
     /// Class lookup found source files to compile with the others.
     Sources,

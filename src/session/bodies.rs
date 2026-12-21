@@ -178,7 +178,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             && member_errors.is_empty()
             && header_errors.is_empty()
             && classes.resolution_notes.is_none()
-            && classes.simple_names.is_none()
+            && classes.simple_names().is_none()
             && classes.qualified_parents.is_none()
             && classes.bad_sources.is_empty()
             && parallel_safe(&units, &origins, emit_count);
@@ -559,12 +559,32 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 classes.preserve_output.set(diagnostics.is_empty() && !errors.contains(&i));
             }
             let prior = track_sources.then(|| binary.pending_source_count());
-            let output = compile::compile_shared(
-                class,
-                &classes,
-                draw_diagnostics.then_some(&mut mismatches),
-                &lookups,
-            );
+            // A class whose plain attempt failed without a plain diagnostic collects its
+            // diagnostics as with -XDrawDiagnostics, to print them as plain text.
+            let rich = !draw_diagnostics && diagnostics::plain::collected(&class.name);
+            let output = if rich {
+                classes.rich_raw(|| {
+                    compile::compile_shared(class, &classes, Some(&mut mismatches), &lookups)
+                })
+            } else {
+                compile::compile_shared(
+                    class,
+                    &classes,
+                    draw_diagnostics.then_some(&mut mismatches),
+                    &lookups,
+                )
+            };
+            if !draw_diagnostics
+                && !rich
+                && let Err(err) = &output
+                && classes
+                    .plain_failure
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(_, m)| !err.ends_with(&m.text))
+            {
+                diagnostics::plain::collect(&class.name);
+            }
             if let Some(notes) = &classes.resolution_notes {
                 for (root, order, offset, message) in notes.take() {
                     if lint.quiet {
@@ -706,7 +726,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 erasure_errors.extend(
                     erasure
                         .into_iter()
-                        .map(|(pos, msg)| (host, located(file, pos, msg))),
+                        .map(|(pos, msg)| {
+                            let msg = if rich { diagnostics::plain::render(&msg) } else { msg };
+                            (host, located(file, pos, msg))
+                        }),
                 );
             }
             for (offset, message) in classes.plain_flow.take() {
@@ -747,7 +770,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 }
                 sort_class_diagnostics |=
                     matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
-                let raw = error.raw_message(&classes);
+                let raw = if rich {
+                    classes.rich_raw(|| diagnostics::plain::render(&error.raw_message(&classes)))
+                } else {
+                    error.raw_message(&classes)
+                };
                 let rewrite_key = track_keys
                     && matches!(
                         error.kind,
@@ -1180,7 +1207,7 @@ impl Reparse<'_> {
             self.qualified_parents,
             bodies,
             &mut checks,
-            self.draw_diagnostics,
+            self.draw_diagnostics || diagnostics::plain::collected_count() > 0,
             &mut warnings,
         ) else {
             return Ok(None);

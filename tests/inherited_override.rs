@@ -151,7 +151,12 @@ fn abstract_method_left_open_by_a_generic_superclass_is_still_required() {
         .unwrap();
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
-    assert!(message.contains("must implement"), "{message}");
+    assert!(
+        message.contains(
+            "error: Text is not abstract and does not override abstract method copy(String) in Copier"
+        ),
+        "{message}"
+    );
 }
 
 #[test]

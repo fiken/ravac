@@ -212,14 +212,12 @@ impl<'u> Entered<'u> {
             })
             .transpose()?;
         let module_report = module.as_ref().map(|m| &m.report);
-        if draw_diagnostics || track_keys {
-            classes.diagnostic_sources.extend(
-                units
-                    .iter()
-                    .zip(origins)
-                    .map(|(c, &file)| (c.name.as_str(), &texts[file])),
-            );
-        }
+        classes.diagnostic_sources.extend(
+            units
+                .iter()
+                .zip(origins)
+                .map(|(c, &file)| (c.name.as_str(), &texts[file])),
+        );
         for checks in &mut source_checks {
             syntax::missing::resolve_access(&mut checks.enter_issues, &classes)?;
         }

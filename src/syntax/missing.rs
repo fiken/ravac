@@ -1145,7 +1145,7 @@ impl EnterIssue {
         raw: bool,
     ) -> Result<String> {
         // Include the owner's type arguments when disambiguating short names.
-        let rich = !raw && classes.simple_names.is_none();
+        let rich = !raw && classes.simple_names().is_none();
         let print = |ty: &Type| {
             let mut printer = TypePrinter::new(classes);
             if rich {

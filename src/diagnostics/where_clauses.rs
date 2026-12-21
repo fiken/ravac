@@ -32,6 +32,7 @@ impl InferredArgument {
             .map(|(i, name)| {
                 let label = classes
                     .disambiguate_tvars
+                    .get()
                     .then(|| {
                         let (_, owner, method) =
                             self.methods.iter().find(|(vars, _, _)| vars.contains(&i))?;
@@ -55,7 +56,7 @@ impl InferredArgument {
         let mut clauses = WhereClauses::default();
         self.collect(classes, &mut clauses);
         let reason = self.reason(classes, &clauses);
-        let suffix = if classes.where_clauses {
+        let suffix = if classes.where_clauses.get() {
             clauses.render(classes)
         } else {
             String::new()
@@ -293,7 +294,7 @@ impl<'a> WhereClauses<'a> {
         classes: &'s Classes<'_>,
         scope: &impl Fn(&str) -> Declaration<'s>,
     ) -> Option<NameScope<'s>> {
-        if !classes.disambiguate_tvars || self.variables.is_empty() {
+        if !classes.disambiguate_tvars.get() || self.variables.is_empty() {
             return None;
         }
         NameScope::enter(classes, |names| {
@@ -667,7 +668,7 @@ impl<'a> WhereClauses<'a> {
                 continue;
             };
             let _scope = self.scope(classes, *scope);
-            let label = classes.disambiguate_tvars.then(|| self.label(i)).flatten();
+            let label = classes.disambiguate_tvars.get().then(|| self.label(i)).flatten();
             let label = label.as_deref().unwrap_or(name);
             let class = scope.0;
             let (kind, location) = match scope.1 {

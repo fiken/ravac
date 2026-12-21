@@ -474,7 +474,7 @@ impl<'e> Solver<'_, '_, 'e> {
         )?;
         self.mark_binary(first, owner);
         let traced = self.trace.is_some()
-            && (self.classes.where_clauses || self.classes.disambiguate_tvars);
+            && (self.classes.where_clauses.get() || self.classes.disambiguate_tvars.get());
         if (traced || self.origins.is_some())
             && let Some(owner) = self.classes.find(&owner.name).ok().flatten()
             && let Some(method) = owner.methods.iter().find(|m| std::ptr::eq(*m, method))

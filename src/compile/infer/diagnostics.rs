@@ -724,7 +724,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     fn failure_clauses_in(&mut self, plain: bool, caller: Option<Declaration<'c>>) -> Option<WhereClauses<'c>> {
         let mut clauses = WhereClauses::default();
-        if plain || self.classes.where_clauses || self.classes.disambiguate_tvars {
+        if plain || self.classes.where_clauses.get() || self.classes.disambiguate_tvars.get() {
             let trace = self.trace.as_ref()?;
             let (failed, first, second) = self.failure?;
             let collect = |clauses: &mut WhereClauses<'c>, i: usize| {
@@ -742,7 +742,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     visit(ty, &mut |i| collect(&mut clauses, i));
                 }
             }
-            if plain || self.classes.disambiguate_tvars {
+            if plain || self.classes.disambiguate_tvars.get() {
                 for (i, var) in self.vars.iter_mut().enumerate() {
                     if let Some(scope) = trace.declaration(i)
                         && let Some(label) = (if plain {
@@ -1233,7 +1233,7 @@ pub(in crate::compile) fn inferred_argument_error(
     }
     // Recheck lifted invocation arguments against their instantiated parameter types (JLS 18.5.2.2).
     let mut solver = Solver::new(ctx.classes);
-    if ctx.classes.where_clauses || ctx.classes.disambiguate_tvars {
+    if ctx.classes.where_clauses.get() || ctx.classes.disambiguate_tvars.get() {
         solver.trace = Some(Box::default());
     }
     let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
@@ -3255,7 +3255,7 @@ pub(in crate::compile) fn nested_target_error(
         return Some((message, clauses.render_plain(ctx.classes)));
     }
     let clauses = solver.failure_clauses()?;
-    let suffix = if ctx.classes.where_clauses {
+    let suffix = if ctx.classes.where_clauses.get() {
         clauses.render(ctx.classes)
     } else {
         String::new()

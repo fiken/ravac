@@ -56,7 +56,7 @@ pub(crate) mod wide;
 
 /// Grows when the round has to run again to generate some code differently.
 pub(crate) fn regenerated() -> usize {
-    wide::count() + joint::count()
+    wide::count() + joint::count() + crate::diagnostics::plain::collected_count()
 }
 
 pub(crate) use joint::enter_module;
@@ -4524,7 +4524,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn member_access_diagnostic(&self, name: String, owner: &str, flags: u16) -> BodyError {
-        let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
+        let qualified = self.diagnostics.is_some() || self.classes.simple_names().is_some();
         let owner = crate::diagnostics::TypePrinter::new(self.classes)
             .qualified(qualified)
             .class_name(owner);
@@ -4532,7 +4532,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn method_access_diagnostic(&self, method: &calls::Candidate<'_>) -> BodyError {
-        let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
+        let qualified = self.diagnostics.is_some() || self.classes.simple_names().is_some();
         let symbol = crate::diagnostics::display_method_symbol(
             self.classes,
             method,

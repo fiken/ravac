@@ -117,7 +117,7 @@ fn failed_type_check_leaves_previous_output_intact() {
     assert!(!error.status.success());
     let message = String::from_utf8_lossy(&error.stderr);
     assert!(
-        message.contains("B.java") && message.contains("expected LB;, found I"),
+        message.contains("B.java:1: error: incompatible types: int cannot be converted to B"),
         "{message}"
     );
     assert_eq!(old, fs::read(out.join("A.class")).unwrap());
