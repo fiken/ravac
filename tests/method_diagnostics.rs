@@ -1770,7 +1770,10 @@ class F extends Fin { Nope q; } final class Fin { }"#),
 }
 
 #[test]
-fn varargs_of_a_hidden_class_are_applicable() {
+fn varargs_of_a_hidden_or_missing_class_are_applicable() {
+    compare_diagnostics("missing-varargs", &[("M.java", r#"class M {
+    static void f(int i, Zork... s) {} <T> void h(T t, Zork[]... s) {} M(Zork... z) {}
+    void g(Zork s) { f(1); f(1, s, s); h("", null, null); new M(s, s); f(""); } }"#)], &[]);
     compare_diagnostics("hidden-varargs", &[("V.java", r#"import com.sun.tools.javac.code.Symbol;
 class V { void f(int i, Symbol... s) {} void g(Symbol s) { f(1); f(1, s, s); } }"#)], &[]);
 }
