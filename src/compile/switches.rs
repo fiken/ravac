@@ -20,7 +20,8 @@ pub(super) enum YieldContext {
     Applicability(Type),
     ReturnEvidence,
     /// Boolean switch in a condition. Each `yield` branches out when its value matches the flag.
-    Condition(bool),
+    /// The second flag tells that the switch has no target.
+    Condition(bool, bool),
     /// javac's `Gen.pt` for an unparenthesized primitive switch: each value is generated for the
     /// first type, after Lower unboxed it to the switch's own type, the second.
     Coerce(Type, Type),
@@ -308,7 +309,7 @@ impl YieldTarget {
         state: &FinalAssignments,
     ) {
         let (ty, site, int_constant) = self.crossing[value].clone();
-        if matches!(self.context, YieldContext::Condition(_)) && int_constant == Some(1) {
+        if matches!(self.context, YieldContext::Condition(..)) && int_constant == Some(1) {
             self.taken.push(jump);
             merge_state(&mut self.taken_state, state);
             return;
@@ -1588,16 +1589,19 @@ impl Context<'_, '_> {
             .ok_or("yield outside switch expression")?;
         let depth = entry.resources;
         let crossing =
-            self.crosses_cleanup(depth, !matches!(entry.context, YieldContext::Condition(_)));
+            self.crosses_cleanup(depth, !matches!(entry.context, YieldContext::Condition(..)));
         let slot = entry.slot;
-        if let YieldContext::Condition(when_true) = entry.context {
+        if let YieldContext::Condition(when_true, operand) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
             let scope = self.locals.len();
             let switch = entry.offset;
             let first = self.diagnostic_count();
             let branch = match self.declared_condition(expr, false)? {
                 Some(branch) => branch,
-                None => self.condition_jumps_at(expr, false, value.offset)?,
+                None => {
+                    self.operand_condition = operand;
+                    self.condition_jumps_at(expr, false, value.offset)?
+                }
             };
             self.record_outcomes(expr, &branch.taken);
             self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
@@ -1709,7 +1713,7 @@ impl Context<'_, '_> {
             }
             YieldContext::AnonymousQualifier => self.anonymous_qualifier(expr)?,
             YieldContext::Coerce(pt, own) => self.coerced_value(expr, &pt, &own)?,
-            YieldContext::Condition(_) => unreachable!(),
+            YieldContext::Condition(..) => unreachable!(),
         };
         self.coerce_own_read(expr)?;
         // TransTypes retypes the erased value to the switch's type, a cast unless assignable.
@@ -1849,7 +1853,7 @@ impl Context<'_, '_> {
         value: bool,
         stash: &[Stashed],
     ) -> Result<Option<usize>> {
-        let taken = value == matches!(self.yields[index].context, YieldContext::Condition(true));
+        let taken = value == matches!(self.yields[index].context, YieldContext::Condition(true, _));
         if crossing {
             let entry = &mut self.yields[index];
             entry.crossing.push((Type::Boolean, None, Some(i32::from(taken))));
@@ -2053,9 +2057,10 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         when_true: bool,
+        operand: bool,
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
-        match self.positioned_switch(switch, Some(YieldContext::Condition(when_true)))? {
+        match self.positioned_switch(switch, Some(YieldContext::Condition(when_true, operand)))? {
             SwitchOutcome::Condition(branch) => Ok(branch),
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
                 jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
@@ -2994,7 +2999,7 @@ impl Context<'_, '_> {
             });
         let mut stash = vec![];
         // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
-        let condition_try = matches!(context, Some(YieldContext::Condition(_)))
+        let condition_try = matches!(context, Some(YieldContext::Condition(..)))
             && !self.probing_types
             && has_try
             && self.code.empty_stack();
@@ -3032,7 +3037,7 @@ impl Context<'_, '_> {
                 | YieldContext::Applicability(ty)
                 | YieldContext::Coerce(ty, _),
             ) => Some(ty.clone()),
-            Some(YieldContext::Condition(_)) | None => None,
+            Some(YieldContext::Condition(..)) | None => None,
             Some(_) if result.is_some() => None,
             Some(context) if self.pool.emitting && !self.probing_types => self
                 .type_probe(&mut Pool::default())
@@ -3320,7 +3325,7 @@ impl Context<'_, '_> {
             self.throw_unmatched();
         }
         if let Some(context) = context {
-            let stack = stack && result.is_none() && !matches!(context, YieldContext::Condition(_));
+            let stack = stack && result.is_none() && !matches!(context, YieldContext::Condition(..));
             self.yields.push(YieldTarget {
                 offset: switch.offset,
                 slot: result
@@ -3653,7 +3658,7 @@ impl Context<'_, '_> {
                     | YieldContext::Argument(t)
                     | YieldContext::Applicability(t)
                     | YieldContext::Coerce(t, _) => t,
-                    YieldContext::Condition(_) => Type::Boolean,
+                    YieldContext::Condition(..) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };
                 self.restore_stash(&target.stash)?;
@@ -3661,7 +3666,7 @@ impl Context<'_, '_> {
                 self.finals = initial;
                 return Ok(SwitchOutcome::Value(ty));
             }
-            if matches!(target.context, YieldContext::Condition(_)) {
+            if matches!(target.context, YieldContext::Condition(..)) {
                 self.restore_stash(&target.stash)?;
                 // javac's `endScopes` for the stashed operands and Lower's temporaries reads the
                 // position.

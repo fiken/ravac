@@ -1014,6 +1014,7 @@ class Main {
         if (!(b ? id(b) : null)) c++;
         if (!(b ? (c > 1 ? id(b) : c > 2) : id(b))) c++;
         if (!switch (c) { case 1 -> id(b); default -> F; }) c++;
+        if (!switch (c) { case 1 -> b ? id(b) : F; default -> { yield b ? id(!b) : b; } }) c++;
         if (b ? F : F) c++;
         if (b ? id(b) : id(!b)) c++;
     }

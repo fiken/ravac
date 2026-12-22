@@ -10806,7 +10806,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 (jumps, true)
             }
             Expr::Switch(switch) if !(operand && self.boxed_condition(expr)) => {
-                return self.switch_condition(switch, when_true);
+                return self.switch_condition(switch, when_true, operand);
             }
             Expr::Unary(UnaryOp::Not, value, site)
                 if !self
