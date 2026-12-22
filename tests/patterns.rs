@@ -3343,6 +3343,18 @@ fn a_final_pattern_variable_after_a_for_loop_is_never_assigned_again() {
         )],
         &[],
     );
+    common::compare_diagnostics(
+        "final-binding-address-update",
+        &[(
+            "U.java",
+            r#"class U { static void run(Runnable r) { }
+ void a(Object o) { for (; !(o instanceof final Long v);) { } { long q; } --v; }
+ void b(Object o) { for (; !(o instanceof final Long v);) { } long q; v += 2; }
+ void c(Object o) { for (; !(o instanceof final Long v);) { } long q; run(() -> { v++; }); }
+}"#,
+        )],
+        &[],
+    );
 }
 
 #[test]

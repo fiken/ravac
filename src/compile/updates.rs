@@ -216,7 +216,12 @@ impl<'a> Context<'a, '_> {
                         return Ok(None);
                     }
                     self.guard_reference(name, place.member_offset())?;
-                    if self.assume_assigned(name) {
+                    // Attr rejects a write to these before flow analysis.
+                    let readonly = self
+                        .final_locals
+                        .get(name)
+                        .is_some_and(|(_, e)| !matches!(e, AssignmentError::AlreadyAssigned));
+                    if !readonly && self.assume_assigned(name) {
                         self.assignment_error(
                             AssignmentError::Uninitialized,
                             name,
