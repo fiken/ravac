@@ -1465,7 +1465,14 @@ impl Context<'_, '_> {
                     self.code.op(0x2e, -1);
                     if !ordinary.is_empty() {
                         let site = crate::classfile::synthetic::Site::new(switch);
-                        self.code.enum_switch(owner, site, &ordinary);
+                        if self.code.drops_lowered() {
+                            // Lower mapped the constants of code that Gen drops.
+                            let host = &self.classes.nest_host(self.class)?.name;
+                            let mut helpers = self.classes.synthetic_helpers.borrow_mut();
+                            helpers.get_mut(host).unwrap().note_switch(owner, site, &ordinary);
+                        } else {
+                            self.code.enum_switch(owner, site, &ordinary);
+                        }
                     }
                 }
             } else if let Some(primitive) = &primitive {

@@ -629,28 +629,6 @@ fn dead_classes(statements: &[Statement], found: &mut Vec<String>) {
     }
 }
 
-/// javac's `Lower.noClassDefIn`: `statements` declare no local or anonymous class.
-pub(super) fn declares_no_class(statements: &[Statement]) -> bool {
-    let mut found = vec![];
-    nested_classes(statements, &mut found).is_some() && found.is_empty()
-}
-
-/// Like [`declares_no_class`] for javac 24+, whose `Lower` still sees lambda bodies.
-pub(super) fn declares_no_class_with_lambdas(statements: &[Statement]) -> bool {
-    if !declares_no_class(statements) {
-        return false;
-    }
-    let mut lambdas = vec![];
-    collect_lambdas(statements, &mut lambdas);
-    lambdas.into_iter().all(|lambda| match lambda.body {
-        LambdaBody::Value(value) => declares_no_class_with_lambdas(&[Statement {
-            offset: None,
-            kind: Stmt::Eval(value.expr),
-        }]),
-        LambdaBody::Block(body) => declares_no_class_with_lambdas(&body),
-    })
-}
-
 fn collect_lambdas(statements: &[Statement], found: &mut Vec<Lambda>) {
     for stmt in statements {
         let mut stmt = stmt.clone();
@@ -677,4 +655,64 @@ fn collect_lambdas(statements: &[Statement], found: &mut Vec<Lambda>) {
             _ => {}
         }
     }
+}
+
+/// javac's `Lower.noClassDefIn`: `statements` declare no local or anonymous class.
+pub(super) fn declares_no_class(statements: &[Statement]) -> bool {
+    !declares_class(statements, false)
+}
+
+/// Like [`declares_no_class`] for javac 24+, whose `Lower` still sees lambda bodies.
+pub(super) fn declares_no_class_with_lambdas(statements: &[Statement]) -> bool {
+    !declares_class(statements, true)
+}
+
+fn declares_class(statements: &[Statement], lambdas: bool) -> bool {
+    statements.iter().any(|stmt| {
+        let mut found = false;
+        statement_exprs(&mut stmt.clone(), &mut |e| {
+            found |= match e {
+                Expr::Anonymous(..) => true,
+                Expr::Switch(switch) => switch_declares_class(switch, lambdas),
+                Expr::Lambda(lambda) if lambdas => match &lambda.body {
+                    LambdaBody::Value(value) => expr_declares_class(&value.expr, lambdas),
+                    LambdaBody::Block(body) => declares_class(body, lambdas),
+                },
+                _ => false,
+            };
+        });
+        found
+            || match &stmt.kind {
+                Stmt::LocalClass(_) => true,
+                Stmt::Synchronized(_, b, _)
+                | Stmt::Resource(_, _, b, _)
+                | Stmt::ForEach(_, _, b, _)
+                | Stmt::Labeled(_, _, b)
+                | Stmt::DoWhile(b, _, _)
+                | Stmt::Locals(b)
+                | Stmt::Block(b, _)
+                | Stmt::For(b)
+                | Stmt::StaticBlock(_, _, b) => declares_class(b, lambdas),
+                Stmt::Try(b, catches, _) => {
+                    declares_class(b, lambdas)
+                        || catches.iter().any(|c| declares_class(&c.body, lambdas))
+                }
+                Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
+                    declares_class(a, lambdas) || declares_class(b, lambdas)
+                }
+                Stmt::Switch(switch) => switch_declares_class(switch, lambdas),
+                _ => false,
+            }
+    })
+}
+
+fn switch_declares_class(switch: &Switch, lambdas: bool) -> bool {
+    switch.groups.iter().any(|group| {
+        declares_class(&group.body, lambdas)
+            || group.guard.as_ref().is_some_and(|(guard, _)| expr_declares_class(guard, lambdas))
+    })
+}
+
+fn expr_declares_class(expr: &Expr, lambdas: bool) -> bool {
+    declares_class(&[Statement { offset: None, kind: Stmt::Eval(expr.clone()) }], lambdas)
 }

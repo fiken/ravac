@@ -263,6 +263,10 @@ impl Helper {
         }
         &self.enums[owner].field
     }
+    pub fn note_switch(&mut self, owner: &str, site: Site, labels: &[(usize, String)]) {
+        let labels = labels.iter().map(|(_, label)| label.clone()).collect();
+        self.enums.get_mut(owner).unwrap().switches.push((site, labels));
+    }
     /// Provisional keys. `Lower` maps no constants for a `pruned` switch.
     pub fn keys(&mut self, owner: &str, labels: &[(usize, String)], pruned: bool) -> Vec<(i32, usize)> {
         if pruned {

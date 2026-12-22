@@ -1658,6 +1658,10 @@ impl Code {
             && !self.fixed.contains(&(jump + 3)))
         .then_some(jump)
     }
+    /// Whether this is thrown away although javac's Lower keeps it.
+    pub fn drops_lowered(&self) -> bool {
+        self.skipped > 0 && self.pruned == 0
+    }
     pub fn jumps_pending(&self) -> bool {
         self.landing.0 == self.position() && !self.landing.1.is_empty()
     }

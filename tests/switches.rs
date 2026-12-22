@@ -1950,3 +1950,20 @@ static void h8(boolean t){ var x=id(switch(i){ case 1->t?t:(s==null?S:1); defaul
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("yielded-intersection-cast", source, &["demo.I18"]);
 }
+
+#[test]
+fn enum_maps_number_switches_that_only_gen_drops() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class K4 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: c++; } new Object(){}; } switch(u){ case HOURS: c++; } }
+}
+class K5 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: c+=new Object(){int g(){return 1;}}.g(); } } switch(u){ case HOURS: c++; } }
+}
+class K6 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: new Object(){}; } } switch(u){ case HOURS: c++; } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    let classes = ["K4", "K4$2", "K5", "K5$2", "K6", "K6$2"].map(|c| format!("demo.{c}"));
+    common::compare_instructions("dropped-enum-switches", source, &classes.each_ref().map(|c| &**c));
+}
