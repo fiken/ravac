@@ -2861,8 +2861,10 @@ fn class_attributes(
     };
     let name = helper.map(|h| h.name.as_str());
     let (nested, mentioned) = inner_class_list(class, pool, classes, header_end, outer_store, name);
-    let index = if pool.enum_map.is_some() || host_map.is_some_and(|h| h.has_enum_map()) {
+    let index = if host_map.is_some_and(|h| h.has_enum_map()) {
         Some(0)
+    } else if pool.enum_map.is_some() {
+        mentioned.or(Some(0))
     } else {
         mentioned.or_else(|| host_map.map(|_| 0))
     };
