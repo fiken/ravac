@@ -1454,8 +1454,12 @@ impl Code {
         if opcode == 0xa7 && !self.labeled_goto {
             self.labeled_goto = self.frames.contains_key(&pos);
         }
-        if opcode == 0xa7 && self.goto_adopted() && self.elided != pos {
-            self.adopted = Some(pos);
+        if opcode == 0xa7 && self.goto_adopted() {
+            if self.elided == pos {
+                self.debug.reinstate(pos);
+            } else {
+                self.adopted = Some(pos);
+            }
         }
         if self.dead {
             self.dead_jumps.push(pos);
@@ -1686,6 +1690,7 @@ impl Code {
         }
         self.settle_line();
         self.adopting = None;
+        self.debug.forget_retracted();
         self.fix_position();
         if self.landing.0 == self.position() {
             if let Some(ranges) = self.ranges.get_mut() {

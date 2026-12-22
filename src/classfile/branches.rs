@@ -1165,6 +1165,7 @@ impl Code {
         self.landing = (end, landed);
         self.landing.1.push(start);
         self.adopting = None;
+        self.debug.reinstate(start);
     }
 
     /// Branches to `target`, the end of the code, when the landings there are no longer known.

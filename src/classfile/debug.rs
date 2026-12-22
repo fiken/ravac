@@ -75,6 +75,8 @@ pub(super) struct DebugTables {
     coverage: Vec<(usize, usize, CoverageRange, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
+    /// Where the last `goto` was removed, and the ranges over it as they were before.
+    retracted: (usize, Vec<LocalRange>),
     /// First position that needed no entry because it repeats the line of the only one.
     repeated: Option<usize>,
     /// javac's `pendingStatPos`: the line that the next instruction starts.
@@ -362,8 +364,10 @@ impl DebugTables {
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
     pub(super) fn retract(&mut self, start: usize, end: usize) {
         self.lines.retain(|(pc, _)| *pc <= start);
+        self.retracted = (start, vec![]);
         for range in &mut self.locals {
             if range.end > start && range.end <= end {
+                self.retracted.1.push(range.clone());
                 range.end = start;
             }
         }
@@ -374,6 +378,24 @@ impl DebugTables {
         }
         for (_, range) in &mut self.open {
             range.start = range.start.min(start);
+        }
+    }
+    pub(super) fn forget_retracted(&mut self) {
+        self.retracted.1.clear();
+    }
+
+    /// A `goto` at `pc` takes the place of the one removed there.
+    pub(super) fn reinstate(&mut self, pc: usize) {
+        if self.retracted.0 != pc {
+            return;
+        }
+        for old in std::mem::take(&mut self.retracted.1) {
+            let same = |r: &&mut LocalRange| (r.start, r.end, r.slot) == (old.start, pc, old.slot);
+            if let Some(range) = self.locals.iter_mut().find(same) {
+                range.end = old.end;
+            } else {
+                self.locals.push(old);
+            }
         }
     }
     pub(super) fn relocate(&mut self, offsets: &[usize], ranges: &super::branches::LocalRanges) {
