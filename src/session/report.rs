@@ -23,7 +23,7 @@ pub struct Finished<'c, 'd> {
     pub plain_types: HashSet<String>,
 }
 
-impl<'c, 'd> Bodies<'c, 'd> {
+impl<'c, 'd: 'c> Bodies<'c, 'd> {
     /// Orders and prints the round's diagnostics. Breaks with the outcome unless the class files
     /// are ready to write.
     pub fn report(
@@ -163,6 +163,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     binary.stop,
                     &units,
                     &origins,
+                    inputs,
                     emit_count,
                     lint,
                     draw_diagnostics,
@@ -190,6 +191,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
         }
         let has_paren_errors = diagnostics.len() != before_parens;
+        // A batch prints the warnings of a clean module in order with those of the others.
+        let late = session.in_batch() && !session.signatures_only && schedule.is_none()
+            && diagnostics.is_empty() && errors.is_empty() && erasure_errors.is_empty()
+            && resolution_notes.is_empty();
+        let schedule = schedule.or_else(|| late.then(|| phases::Schedule::new(
+            Default::default(), binary.stop, units, origins, inputs, emit_count, lint, draw_diagnostics,
+        )));
         let module_errors = module_report.map_or(0, module::Report::error_count);
         let before = lint.warning_count;
         classes.report_annotation_members(draw_diagnostics, lint);
@@ -205,6 +213,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             diagnostics.push((0, 0, message.into()))
         });
         if lint.werror
+            && schedule.is_none()
             && module_errors == 0
             && (target_warnings || lint.warning_count > before)
             && diagnostics.is_empty()
@@ -311,7 +320,6 @@ impl<'c, 'd> Bodies<'c, 'd> {
             let entered = before_attr.min(diagnostics.len());
             let leading = lint.preview.leading_errors.min(entered);
             let import_warnings = lint.preview.imports.len();
-            schedule.count_warnings(import_warnings + reserved);
             for (i, diagnostic) in diagnostics.drain(..entered).enumerate() {
                 lint.preview.flush_imports(i);
                 if i == leading {
@@ -333,6 +341,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
             schedule.messages(diagnostics, &warnings, Phase::Attr, true);
             schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
+            schedule.set_mandatory(report.mandatory);
             let listener_warnings = report
                 .listeners
                 .iter()
@@ -343,11 +352,35 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 + report.flow_warnings.len()
                 + report.warn_warnings.len()
                 + listener_warnings;
+            schedule.count_warnings(lint.warning_count + import_warnings + reserved);
             schedule.listeners(report.listeners, &warnings);
             schedule.messages(report.warnings, &warnings, Phase::Attr, false);
             schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
             schedule.messages(report.warn_warnings, &warnings, Phase::Warn, false);
-            if let Some(report) = module_report {
+            if let Some(recorded) = session.recorded.filter(|_| !session.signatures_only) {
+                // The batch reports the rest, in order with the diagnostics of the other modules.
+                if let Some(report) = module_report {
+                    report.report_keys(&lint.expected);
+                }
+                *recorded.borrow_mut() = Some(phases::Recorded {
+                    module: module.map(|m| m.record(dest)),
+                    units: schedule.record(dest),
+                    mandatory: schedule.take_mandatory(),
+                    preview: Default::default(),
+                    counts: (schedule.errors(), lint.warning_count + import_warnings),
+                });
+                lint.error_count = schedule.errors();
+                if late && module_errors == 0 && lint.error_count == 0 {
+                    return Ok(ControlFlow::Continue(Finished {
+                        outputs: Outputs { compiled, stream, prepared, split },
+                        deferred_bodies,
+                        source_checks,
+                        warnings,
+                        plain_types,
+                    }));
+                }
+            } else if let Some(report) = module_report {
+                lint.error_count = schedule.errors();
                 let _ = report.print(lint);
             }
             let mut headers = if session.full_headers && session.header_dir.is_some() {
@@ -355,7 +388,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             } else {
                 super::native_headers::Headers::default()
             };
-            let (errors_seen, warnings_seen) = schedule.publish(
+            let (errors_seen, warnings_seen, mandatory) = schedule.publish(
                 compiled,
                 &classes,
                 dest,
@@ -369,14 +402,14 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 }),
             )?;
             lint.error_count = errors_seen;
-            lint.warning_count += warnings_seen - reserved;
+            lint.warning_count = warnings_seen;
             for message in errors {
                 if lint.error_count < lint.error_limit.0 {
                     diagnosticln!("{}", console::ravac_error(&message));
                 }
                 lint.error_count += 1;
             }
-            for note in report.notes {
+            for note in lint.mandatory_notes(&mandatory, classes.compiler_level, draw_diagnostics) {
                 diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
             }
             // javac generates the module descriptors after Enter and
@@ -387,13 +420,6 @@ impl<'c, 'd> Bodies<'c, 'd> {
             // A warning on the requiring module does not discard descriptors
             // generated for its dependencies.
             let early_descriptor = descriptors && module_errors == 0;
-            if generate && descriptors
-                && (module_errors == 0
-                    || module_report.is_some_and(module::Report::dependency_warning_failed))
-                && let Some(started) = session.generation_started
-            {
-                started.set(true);
-            }
             if let Some(module) = module.filter(|_| emit_descriptor)
                 && generate && (lint.error_count == 0 || early_descriptor)
             {
@@ -485,7 +511,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 diagnosticln!("{}", console::ravac_error(message));
             }
         }
-        for note in report.notes {
+        for note in lint.mandatory_notes(&report.mandatory, classes.compiler_level, draw_diagnostics) {
             diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
         if classes.compressed_diagnostics.get() {

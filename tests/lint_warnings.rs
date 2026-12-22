@@ -1647,3 +1647,26 @@ class R<T extends Comparable<T>> {
     };
     assert_eq!(run(jdk("javac")), run(ravac()));
 }
+
+#[test]
+fn classes_without_a_constructor_are_reported_in_exported_packages() {
+    let shown = compare_plain("missing-ctor", &[
+        ("module-info.java", "module m { exports p; exports r to java.xml; }"),
+        ("p/A.java", r#"package p;
+public class A {
+    public static class Nested {}
+    protected class Inner {}
+    static class Hidden { public static class Deep {} }
+    public static class Explicit { public Explicit() {} }
+    @SuppressWarnings("missing-explicit-ctor") public static class Quiet {}
+    public interface I { class InInterface {} }
+    public enum E { X }
+    public record R() {}
+    Object o = new Object() {};
+}
+class B {}"#),
+        ("q/C.java", "package q; public class C {}"),
+        ("r/D.java", "package r; public class D {}"),
+    ], &["-Xlint:missing-explicit-ctor"]);
+    assert_eq!(shown.matches("[missing-explicit-ctor]").count(), 4, "{shown}");
+}

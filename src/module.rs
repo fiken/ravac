@@ -180,7 +180,8 @@ pub(crate) struct Report {
     pub warnings: Vec<String>,
     keys: Vec<Box<str>>,
     pub deferred: Option<crate::lint::ModuleNotes>,
-    dependency_warning: bool,
+    /// Warnings at the start about the descriptors of implicit modules.
+    leading: usize,
     /// Set when `-Werror` turns the warnings into a failure.
     warnings_error: Option<(usize, String)>,
 }
@@ -191,10 +192,6 @@ impl Report {
             errors: vec![error],
             ..Self::default()
         }
-    }
-
-    pub fn dependency_warning_failed(&self) -> bool {
-        self.dependency_warning && self.warnings_error.is_some()
     }
 
     pub fn cancel_werror(&mut self) {
@@ -422,10 +419,9 @@ impl<'a> Compilation<'a> {
             lint,
             raw,
         )?;
-        let (first_warning, reserved) =
+        let (leading, reserved) =
             self.check_names(&siblings, &suppressions, classes, lint, raw, &mut report);
         let warning_count = lint.warning_count + reserved;
-        let before_requires = report.warnings.len();
         let mut deferred = [false; 2];
         let mut reported = [false; 2];
         let enabled = [
@@ -463,7 +459,6 @@ impl<'a> Compilation<'a> {
                 deferred[k] = true;
             }
         }
-        let dependency_warnings = report.warnings.len() - before_requires;
         if deferred.contains(&true) {
             report.deferred = Some(crate::lint::ModuleNotes {
                 path: self.unit.path.clone(),
@@ -494,12 +489,10 @@ impl<'a> Compilation<'a> {
         let warned = !report.warnings.is_empty()
             || !self.unit.declaration.annotated && !self.graph.warnings.is_empty();
         if lint.werror && report.errors.is_empty() && warned {
-            report.dependency_warning = dependency_warnings > 0
-                && dependency_warnings == report.warnings.len()
-                && self.graph.warnings.is_empty();
-            let after = first_warning.unwrap_or(report.warnings.len());
+            let after = leading.unwrap_or(report.warnings.len());
             report.warnings_error = Some((after, crate::lint::warnings_error(raw)));
         }
+        report.leading = leading.unwrap_or(0);
         Ok(Checked {
             compilation: self,
             services,
@@ -510,6 +503,21 @@ impl<'a> Compilation<'a> {
 }
 
 impl Checked<'_> {
+    /// The diagnostics of the declaration, for a batch to print.
+    pub fn record(&self, output: &Path) -> crate::phases::RecordedModule {
+        let mut warnings = self.report.warnings.clone();
+        if !self.compilation.unit.declaration.annotated {
+            warnings.splice(self.report.leading..self.report.leading, self.compilation.graph.warnings.iter().cloned());
+        }
+        crate::phases::RecordedModule {
+            path: self.compilation.unit.path.clone(),
+            leading: self.report.leading,
+            errors: self.report.errors.clone(),
+            warnings,
+            output: output.join("module-info"),
+        }
+    }
+
     /// The path and contents of `module-info.class`.
     pub fn class_file(
         &self,
@@ -612,7 +620,7 @@ impl<'a> Findings<'a> {
                 .collect(),
             warnings_error: None,
             deferred: None,
-            dependency_warning: false,
+            leading: 0,
         }
     }
 }

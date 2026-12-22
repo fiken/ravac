@@ -29,6 +29,36 @@ pub(crate) struct ModuleNotes {
     pub reported: [bool; 2],
 }
 
+/// Files with deprecation, removal and unchecked warnings, like javac's `MandatoryWarningHandler`.
+#[derive(Default)]
+pub(crate) struct Mandatory {
+    deferred: [BTreeSet<PathBuf>; 3],
+    reported: [HashSet<PathBuf>; 3],
+}
+
+impl Mandatory {
+    /// Whether to print a warning of category `k`. Otherwise a note covers it.
+    pub fn report(&mut self, k: usize, path: &std::path::Path, visible: bool) -> bool {
+        if visible {
+            if !self.reported[k].contains(path) {
+                self.reported[k].insert(path.to_owned());
+            }
+        } else if !self.deferred[k].contains(path) {
+            self.deferred[k].insert(path.to_owned());
+        }
+        visible
+    }
+
+    pub fn append(&mut self, other: Self) {
+        for (to, from) in self.deferred.iter_mut().zip(other.deferred) {
+            to.extend(from);
+        }
+        for (to, from) in self.reported.iter_mut().zip(other.reported) {
+            to.extend(from);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Lint {
     pub expected: crate::diagnostics::keys::ExpectedKeys,
@@ -58,6 +88,8 @@ pub(crate) struct Lint {
     pub after_enter: Option<String>,
     pub warning_count: usize,
     pub error_count: usize,
+    /// Gets the counts of one module in a batch, which prints the total.
+    pub batch_counts: Option<std::rc::Rc<std::cell::Cell<(usize, usize)>>>,
 }
 
 /// A warning: `key: args` when `raw`, else `warning: [category] text`.
@@ -242,6 +274,8 @@ pub(crate) enum WarningKind {
     ExplicitClose,
     InterruptedClose(Type, usize),
     DanglingDocComment(usize),
+    /// A class with only a default constructor, in a package that a module exports.
+    MissingConstructor { class: String, module: String },
     EmptyIf,
     Fallthrough,
     AbruptFinally,
@@ -607,6 +641,7 @@ pub(crate) enum Category {
     Static,
     Uncategorized,
     Module,
+    MissingConstructor,
     Opens,
     RequiresTransitiveAutomatic,
     ThisEscape,
@@ -616,7 +651,6 @@ pub(crate) enum Category {
 /// Lint keys recognized by javac 21 for which ravac has no warnings.
 const UNIMPLEMENTED: &[&str] = &[
     "exports",
-    "missing-explicit-ctor",
     "output-file-clash",
     "processing",
     "requires-automatic",
@@ -643,6 +677,7 @@ impl Category {
             "path" => Self::Path,
             "serial" => Self::Serial,
             "strictfp" => Self::Strictfp,
+            "missing-explicit-ctor" => Self::MissingConstructor,
             "empty" => Self::Empty,
             "fallthrough" => Self::Fallthrough,
             "try" => Self::Try,
@@ -906,6 +941,19 @@ impl WarningKind {
                     None,
                     &format!("compiler.warn.{}", kind.key()),
                     &[field],
+                ));
+            }
+            Self::MissingConstructor { class, module } => {
+                let package = class.rsplit_once('/').map_or("", |(p, _)| p).replace('/', ".");
+                let name = match raw {
+                    true => classes.qualified_name(class),
+                    false => printer.class_name(class),
+                };
+                return Some(warn(
+                    raw,
+                    Some("missing-explicit-ctor"),
+                    "compiler.warn.missing-explicit-ctor",
+                    &[&name, &package, module],
                 ));
             }
             Self::DanglingDocComment(_) => {
@@ -1242,7 +1290,7 @@ pub(crate) struct Report {
     pub before_errors: HashSet<(usize, usize)>,
     pub flow_warnings: Vec<Located>,
     pub warn_warnings: Vec<Located>,
-    pub notes: Vec<String>,
+    pub mandatory: Mandatory,
 }
 
 impl Lint {
@@ -1322,6 +1370,10 @@ impl Lint {
     }
 
     pub fn print_counts(&self) {
+        if let Some(batch) = &self.batch_counts {
+            batch.set((self.error_count, self.warning_count));
+            return;
+        }
         self.error_limit.report_count(self.error_count, "error");
         self.warning_limit
             .report_count(self.warning_count, "warning");
@@ -1418,24 +1470,18 @@ impl Lint {
     ) -> Report {
         let removal = self.removal_enabled(classes.compiler_level);
         let mut result = Report::default();
-        let mut deferred: [BTreeSet<&PathBuf>; 3] = Default::default();
-        let mut reported: [HashSet<&PathBuf>; 3] = Default::default();
         if let Some(notes) = module {
             for k in 0..2 {
                 if notes.deferred[k] {
-                    deferred[k].insert(&notes.path);
+                    result.mandatory.report(k, &notes.path, false);
                 }
                 if notes.reported[k] {
-                    reported[k].insert(&notes.path);
+                    result.mandatory.report(k, &notes.path, true);
                 }
             }
         }
         let mut seen = HashSet::default();
         let mut attr_warned = false;
-        // Even when the schedule determines warning order, slots already
-        // used before attribution cannot be assigned to a mandatory warning.
-        let apply_limits = scheduled && (self.warning_count >= self.warning_limit.0
-            || self.listener_messages.needs_schedule(self.werror));
         for (i, source) in sources.iter_mut().enumerate() {
             identity::resolve(source, classes);
             self.listener_messages.apply(&paths[i], &texts[i], source);
@@ -1532,6 +1578,7 @@ impl Lint {
                     WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
                     WarningKind::DanglingDocComment(_) => Category::DanglingDocComments,
+                    WarningKind::MissingConstructor { .. } => Category::MissingConstructor,
                     WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,
                     WarningKind::SerializableAccess(..) if self.warn_serial_access => {
                         Category::Uncategorized
@@ -1623,7 +1670,7 @@ impl Lint {
                 if let Some((k, enabled)) = mandatory
                     && !enabled
                 {
-                    deferred[k].insert(&paths[i]);
+                    result.mandatory.report(k, &paths[i], false);
                     continue;
                 }
                 if self.quiet
@@ -1691,14 +1738,10 @@ impl Lint {
                                     .map(Box::<str>::from)
                             });
                         let visible = scheduled || self.warning_count < self.warning_limit.0;
-                        if let Some((k, _)) = mandatory {
-                            if !visible
-                                || apply_limits && self.warning_count >= self.warning_limit.0
-                            {
-                                deferred[k].insert(&paths[i]);
-                                continue;
-                            }
-                            reported[k].insert(&paths[i]);
+                        if let Some((k, _)) = mandatory.filter(|_| !scheduled)
+                            && !result.mandatory.report(k, &paths[i], visible)
+                        {
+                            continue;
                         }
                         if !scheduled {
                             self.expected.report(key.as_deref());
@@ -1734,6 +1777,7 @@ impl Lint {
                                 key,
                                 source_feature: None,
                                 bad_class: None,
+                                mandatory: mandatory.map(|(k, _)| k),
                                 attribution_order: if sequence != usize::MAX {
                                     Some((sequence, pos))
                                 } else if matches!(event.kind, WarningKind::PrimitivePattern { .. })
@@ -1768,6 +1812,14 @@ impl Lint {
                 }
             }
         }
+        result
+    }
+
+    /// The notes that replace the deferred warnings.
+    pub fn mandatory_notes(&self, warnings: &Mandatory, compiler_level: u8, raw: bool) -> Vec<String> {
+        let removal = self.removal_enabled(compiler_level);
+        let Mandatory { deferred, reported } = warnings;
+        let mut notes = vec![];
         for (k, (key, enabled)) in [
             ("deprecated", self.enabled(Category::Deprecation, false)),
             ("removal", removal),
@@ -1776,7 +1828,7 @@ impl Lint {
         .into_iter()
         .enumerate()
         {
-            let Some(&path) = deferred[k].first() else {
+            let Some(path) = deferred[k].first() else {
                 continue;
             };
             let multiple = deferred[k].len() > 1;
@@ -1797,18 +1849,16 @@ impl Lint {
             };
             let args: &[&dyn std::fmt::Display] = if multiple { &[] } else { &[&file] };
             let text = note(raw, &format!("compiler.note.{key}.{subject}{suffix}"), args);
-            result.notes.push(text);
+            notes.push(text);
             if !enabled {
                 if self.expected.active() {
                     self.expected
                         .report(Some(&format!("compiler.note.{key}.recompile")));
                 }
-                result
-                    .notes
-                    .push(note(raw, &format!("compiler.note.{key}.recompile"), &[]));
+                notes.push(note(raw, &format!("compiler.note.{key}.recompile"), &[]));
             }
         }
-        result
+        notes
     }
 }
 

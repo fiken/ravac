@@ -1,6 +1,6 @@
 mod schedule;
 use crate::syntax::Result;
-pub(crate) use schedule::{Policy, Schedule};
+pub(crate) use schedule::{Policy, Recorded, RecordedModule, Schedule, publish_modules};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {

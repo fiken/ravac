@@ -5,7 +5,7 @@ pub mod enter;
 pub mod headers;
 mod native_headers;
 
-pub(crate) use native_headers::BatchHeaders;
+pub(crate) use native_headers::{BatchHeaders, belongs};
 pub mod parse;
 pub mod report;
 pub mod write;
@@ -365,9 +365,11 @@ pub struct Session<'a> {
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub ordered_output: bool,
-    /// Batch progress also matters when using a current binary module descriptor.
-    pub generation_started: Option<&'a std::cell::Cell<bool>>,
+    /// Takes the diagnostics of a module in a batch, also with a current binary descriptor.
+    pub recorded: Option<&'a std::cell::RefCell<Option<crate::phases::Recorded>>>,
     pub signatures_only: bool,
+    /// Only look for syntax errors, after another module in the batch failed.
+    pub parse_only: bool,
     pub draw_diagnostics: bool,
     /// Declarations Enter skips because an earlier one has the name.
     pub duplicates: &'a [class_names::Duplicate],
@@ -380,7 +382,7 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn in_batch(&self) -> bool {
-        self.generation_started.is_some()
+        self.recorded.is_some()
     }
 
     /// The class table with this round's lint settings.
@@ -515,6 +517,7 @@ impl<'a> Locate<'a> {
                 key,
                 source_feature: None,
                 attribution_order: None,
+                mandatory: None,
                 bad_class: None,
             },
         )

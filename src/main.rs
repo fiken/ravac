@@ -235,10 +235,11 @@ fn compile_inputs(
     let single_module = batch.is_some();
     let mut jobs = &[][..];
     let mut signatures_only = false;
+    let mut parse_only = false;
     let mut requested = None;
     let mut staged = None;
     let mut header_names = None;
-    let mut generation_started = None;
+    let mut recorded = None;
     let explicit_dest = explicit_dest || patch_job.is_some();
     let print_source = print_source && patch_job.is_none();
     let mut files = if let Some(job) = &patch_job {
@@ -252,12 +253,15 @@ fn compile_inputs(
         inputs = batch.inputs;
         jobs = batch.jobs;
         signatures_only = batch.signatures_only;
+        parse_only = batch.parse_only;
         if signatures_only {
             lint.werror = false;
         }
         requested = Some(batch.requested);
         staged = Some(batch.output);
-        generation_started = Some(batch.generation_started);
+        recorded = Some(batch.recorded);
+        lint.batch_counts = Some(batch.counts.clone());
+        lint.error_limit.0 = lint.error_limit.0.saturating_sub(batch.errors);
         // A later module may request another type from a module whose
         // explicit classes are ready. Keep signature-only files out of
         // the directories used for publishing, even under -implicit:none.
@@ -720,7 +724,7 @@ fn compile_inputs(
             print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
-        let headers = session::BatchHeaders::new(&inputs, header_dir.is_some());
+        let headers = session::BatchHeaders::new(&inputs);
         let mut selected = layout.select(
             std::mem::take(&mut inputs),
             &source_texts,
@@ -755,6 +759,9 @@ fn compile_inputs(
                     emit_implicit,
                     source_texts: &source_texts,
                     draw_diagnostics,
+                    policy: policy.unwrap_or_default(),
+                    stop,
+                    compiler_level: versions.latest,
                 };
                 return batch.run(&mut lint, print_counts, |job| compile_inputs(arguments, vm, Some(job), None));
             }
@@ -1073,7 +1080,7 @@ fn compile_inputs(
                 }
             }
         }
-        if !report.errors.is_empty() {
+        if !report.errors.is_empty() && !parse_only {
             let status = report.print(&mut lint);
             print_counts(&mut lint);
             return Ok(lint.expected.finish(status));
@@ -1117,7 +1124,7 @@ fn compile_inputs(
     // Finish checking the module declaration before its warnings can stop compilation.
     if module
         .as_ref()
-        .is_some_and(|m| !m.unit.declaration.annotated)
+        .is_some_and(|m| !m.unit.declaration.annotated && recorded.is_none())
     {
         graph.report_keys(&lint.expected);
         for message in &graph.warnings {
@@ -1197,7 +1204,7 @@ fn compile_inputs(
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
     let keeps_load_order = lint.keeps_load_order();
-    let mut defer_allowed = !signatures_only && header_names.is_none()
+    let mut defer_allowed = !signatures_only && !parse_only && header_names.is_none()
         && (header_dir.is_none() || cfg!(unix) && !full_headers)
         && (!keeps_load_order || libraries.untouched());
     let mut restarted = false;
@@ -1234,9 +1241,10 @@ fn compile_inputs(
                 encoding: &encoding,
                 emit_count,
                 signatures_only,
+                parse_only,
                 ordered_output: !signatures_only
                     && (header_dir.is_some() || current_descriptor || module.is_some()),
-                generation_started,
+                recorded,
                 draw_diagnostics,
                 duplicates: &[],
                 module: module.as_ref(),
@@ -1288,6 +1296,9 @@ fn compile_inputs(
         }
         // Any round that found sources restarts with them, whatever it returned.
         let mut pending = libraries.take_sources();
+        if parse_only {
+            pending.clear();
+        }
         if let Some(requests) = requested && !pending.is_empty() {
             let mut more = requests.borrow_mut();
             for (path, _) in &pending {
@@ -1311,15 +1322,12 @@ fn compile_inputs(
                 lint.expected.report(Some(class_names));
                 lint.error_count += 1;
             }
-            lint.preview.print_notes(draw_diagnostics, &lint.expected);
-            if let Some(headers) = header_names
-                && (generation_started.is_some_and(|s| s.get()) || signatures_only && lint.error_count > 0)
-            {
-                let (errors, warnings) = headers.counts.get();
-                headers.counts.set((errors + lint.error_count, warnings + lint.warning_count));
+            if let Some(recorded) = recorded.map(|r| r.borrow_mut()).as_deref_mut().and_then(Option::as_mut) {
+                recorded.preview = std::mem::take(&mut lint.preview);
             } else {
-                lint.print_counts();
+                lint.preview.print_notes(draw_diagnostics, &lint.expected);
             }
+            lint.print_counts();
             // The process exits shortly. Releasing the class table and source text takes measurable
             // time.
             if !single_module && !checking_patch {

@@ -2,7 +2,7 @@ use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, TypeTarget, Value};
 use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
-use crate::syntax::{Class, Field, Method};
+use crate::syntax::{Class, ENUM, Field, INTERFACE, Method, PROTECTED, PUBLIC};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -755,6 +755,46 @@ pub(super) fn restricted_message(
         });
     }
     message
+}
+
+/// javac's `Check.checkDefaultConstructor`.
+pub(crate) fn missing_constructors(
+    units: &[Class],
+    origins: &[usize],
+    module: &crate::syntax::module::ModuleDeclaration,
+    classes: &Classes<'_>,
+    sources: &mut [super::SourceWarnings],
+) {
+    let visible = |class: &Class| class.flags & (PUBLIC | PROTECTED) != 0;
+    for (class, &file) in units.iter().zip(origins) {
+        let Some(sites) = class.hierarchy_sites.as_deref() else { continue };
+        let default = |m: &Method| m.name == "<init>" && m.source_span.is_none();
+        if !visible(class)
+            || class.flags & (INTERFACE | ENUM) != 0
+            || class.components.is_some()
+            || class.local.is_some()
+            || class.anonymous.is_some()
+            || !class.methods.iter().any(default)
+        {
+            continue;
+        }
+        let mut owners = std::iter::successors(class.enclosing.as_deref(), |name| {
+            classes.source_class(name)?.enclosing.as_deref()
+        });
+        if !owners.all(|name| classes.source_class(name).is_some_and(visible)) {
+            continue;
+        }
+        let package = class.name.rsplit_once('/').map_or("", |(p, _)| p).replace('/', ".");
+        if module.exports.iter().any(|e| e.package.name == package && e.targets.is_empty()) {
+            sources[file].events.push(super::Warning {
+                offset: sites.declaration,
+                kind: super::WarningKind::MissingConstructor {
+                    class: class.name.clone(),
+                    module: module.name.clone(),
+                },
+            });
+        }
+    }
 }
 
 pub fn method(

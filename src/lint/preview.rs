@@ -112,6 +112,15 @@ pub(crate) struct Diagnostics {
 }
 
 impl Diagnostics {
+    /// Adds the files of another module.
+    pub fn append(&mut self, other: Self) {
+        self.reported.extend(other.reported);
+        self.deferred.extend(other.deferred);
+        self.verbose |= other.verbose;
+        self.historical |= other.historical;
+        self.version = other.version;
+    }
+
     pub fn record(&mut self, path: &Path, visible: bool, verbose: bool) {
         self.verbose = verbose;
         if visible {

@@ -2,9 +2,9 @@ use super::{Phase, StopPolicy};
 use crate::classpath::Classes;
 use crate::compile::ClassOutput;
 use crate::hash::HashMap;
-use crate::lint::{Located, SourceWarnings};
+use crate::lint::{Located, Mandatory, SourceWarnings};
 use crate::syntax::{Class, Result, Type};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Order {
@@ -51,13 +51,9 @@ struct Message {
     pos: usize,
 }
 
-struct Unit<'a> {
-    top: &'a Class,
-    file: usize,
-    start: usize,
-    members: &'a [Class],
-    supers: Vec<usize>,
-    signatures: Vec<usize>,
+/// The diagnostics of one top-level class, by the phase that reports them.
+#[derive(Default)]
+struct Queues {
     before_analysis: Vec<Message>,
     after_analysis: Vec<Message>,
     attr: Vec<Message>,
@@ -70,15 +66,40 @@ struct Unit<'a> {
         std::cmp::Reverse<usize>,
         crate::diagnostics::keys::Message,
     )>,
+}
+
+impl Queues {
+    fn any(&self, test: impl Fn(&Message) -> bool) -> bool {
+        let Self { before_analysis, after_analysis, attr, flow, warn, erasure, lower_errors, .. } = self;
+        [before_analysis, after_analysis, attr, flow, warn, erasure, lower_errors]
+            .into_iter().flatten().any(test)
+    }
+}
+
+struct Unit<'a> {
+    name: &'a str,
+    path: &'a Path,
+    file: usize,
+    supers: Vec<usize>,
+    signatures: Vec<usize>,
+    queues: Queues,
+    /// Recorded for a batch, with a diagnostic that stops the compilation.
+    failed: bool,
     phase: Phase,
+}
+
+struct Group<'a> {
+    top: &'a Class,
+    start: usize,
+    members: &'a [Class],
     lowered: Vec<(&'a Class, Vec<u8>)>,
 }
 
-pub(crate) struct Schedule<'a> {
+/// Reports the diagnostics of the units in javac's order and stops where javac does.
+struct Phases<'a> {
     policy: Policy,
     stop: StopPolicy,
     units: Vec<Unit<'a>>,
-    owners: HashMap<&'a str, usize>,
     errors: usize,
     limit: usize,
     warnings: usize,
@@ -86,6 +107,135 @@ pub(crate) struct Schedule<'a> {
     quiet: bool,
     werror: Option<String>,
     expected: crate::diagnostics::keys::ExpectedKeys,
+    mandatory: Mandatory,
+}
+
+/// A unit of one module in a batch, see `Schedule::record`.
+pub(crate) struct RecordedUnit {
+    name: String,
+    pub path: PathBuf,
+    members: Vec<String>,
+    supers: Vec<String>,
+    signatures: Vec<String>,
+    queues: Queues,
+    output: PathBuf,
+}
+
+/// The descriptor of one module in a batch. javac attributes it before all classes.
+pub(crate) struct RecordedModule {
+    pub path: PathBuf,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    /// How many of the warnings are about implicit modules, whose descriptors come first.
+    pub leading: usize,
+    pub output: PathBuf,
+}
+
+/// The diagnostics of a module that reached its method bodies.
+pub(crate) struct Recorded {
+    pub module: Option<RecordedModule>,
+    pub units: Vec<RecordedUnit>,
+    pub mandatory: Mandatory,
+    pub preview: crate::lint::preview::Diagnostics,
+    /// Errors and warnings printed before these.
+    pub counts: (usize, usize),
+}
+
+/// Reports the diagnostics of several modules, whose descriptors and classes are sorted in
+/// javac's order. `omitted` gets the files of the top-level classes it would not have reached.
+/// `generate` takes the file of each other class and returns the error it fails with.
+pub(crate) fn publish_modules(
+    (policy, stop): (Policy, StopPolicy),
+    mut modules: Vec<RecordedModule>,
+    mut recorded: Vec<RecordedUnit>,
+    mandatory: Mandatory,
+    lint: &mut crate::lint::Lint,
+    raw: bool,
+    omitted: &mut crate::hash::HashSet<PathBuf>,
+    mut generate: impl FnMut(&Path, &mut crate::hash::HashSet<PathBuf>) -> Option<String>,
+) -> Result<Mandatory> {
+    let queues: Vec<_> = recorded.iter_mut().map(|unit| std::mem::take(&mut unit.queues)).collect();
+    let mut owners = HashMap::default();
+    let mut files = HashMap::default();
+    for (i, unit) in recorded.iter().enumerate() {
+        owners.extend(unit.members.iter().map(|name| (name.as_str(), i)));
+        files.entry(&unit.path).or_insert(i);
+    }
+    let resolve = |i: usize, names: &[String]| {
+        let mut found: Vec<usize> = vec![];
+        for name in names {
+            if let Some(&dep) = owners.get(name.as_str()) && dep != i && !found.contains(&dep) {
+                found.push(dep);
+            }
+        }
+        found
+    };
+    let units = recorded.iter().zip(queues).enumerate()
+        .map(|(i, (unit, queues))| Unit {
+            name: &unit.name,
+            path: &unit.path,
+            file: files[&unit.path],
+            supers: resolve(i, &unit.supers),
+            signatures: resolve(i, &unit.signatures),
+            queues,
+            failed: false,
+            phase: Phase::Init,
+        })
+        .collect();
+    let mut phases = Phases::new(policy, stop, units, lint, raw);
+    phases.errors = lint.error_count;
+    phases.warnings = lint.warning_count;
+    phases.mandatory = mandatory;
+    for module in &mut modules {
+        for text in module.warnings.drain(..module.leading) {
+            phases.report(Message { text: text.into(), error: false, pos: 0 }, &module.path);
+        }
+    }
+    phases.check_werror();
+    let mut descriptors = vec![];
+    for module in modules {
+        let failed = !module.errors.is_empty();
+        for (messages, error) in [(module.errors, true), (module.warnings, false)] {
+            for text in messages {
+                phases.report(Message { text: text.into(), error, pos: 0 }, &module.path);
+            }
+        }
+        phases.check_werror();
+        if failed || !stop.allows(Phase::Generate, phases.errors != 0) {
+            omitted.insert(module.output);
+        } else {
+            descriptors.push(module.output);
+        }
+    }
+    for batch in phases.batches() {
+        for phase in [Phase::Attr, Phase::Flow, stop.warning_phase] {
+            for &i in &batch {
+                phases.check(i, phase);
+            }
+        }
+        for &i in &batch {
+            phases.lower(i, &mut |_| Ok(()))?;
+        }
+        for i in batch {
+            if phases.units[i].phase < Phase::Lower || !stop.allows(Phase::Generate, phases.errors != 0) {
+                omitted.insert(recorded[i].output.clone());
+            } else if let Some(error) = generate(&recorded[i].output, omitted) {
+                phases.report(Message { text: error.into(), error: true, pos: 0 }, Path::new(""));
+            }
+        }
+    }
+    if !policy.generates_in_batches() && !stop.allows(Phase::Generate, phases.errors != 0) {
+        omitted.extend(descriptors);
+    }
+    lint.error_count = phases.errors;
+    lint.warning_count = phases.warnings;
+    Ok(phases.mandatory)
+}
+
+pub(crate) struct Schedule<'a> {
+    phases: Phases<'a>,
+    groups: Vec<Group<'a>>,
+    owners: HashMap<&'a str, usize>,
 }
 
 impl<'a> Schedule<'a> {
@@ -94,11 +244,13 @@ impl<'a> Schedule<'a> {
         stop: StopPolicy,
         classes: &'a [Class],
         origins: &[usize],
+        paths: &'a [PathBuf],
         emit: usize,
         lint: &crate::lint::Lint,
         raw: bool,
     ) -> Self {
         let mut units = Vec::new();
+        let mut groups = Vec::new();
         let mut owners = HashMap::default();
         let mut start = 0;
         for (i, (top, &file)) in classes.iter().zip(origins).enumerate() {
@@ -110,49 +262,30 @@ impl<'a> Schedule<'a> {
                 owners.insert(class.name.as_str(), units.len());
             }
             units.push(Unit {
-                top,
+                name: &top.name,
+                path: &paths[file],
                 file,
-                start,
-                members,
                 supers: Vec::new(),
                 signatures: Vec::new(),
-                before_analysis: vec![],
-                after_analysis: vec![],
-                attr: Vec::new(),
-                flow: Vec::new(),
-                warn: Vec::new(),
-                erasure: Vec::new(),
-                lower_errors: Vec::new(),
-                lower_notes: Vec::new(),
+                queues: Queues::default(),
+                failed: false,
                 phase: Phase::Init,
-                lowered: Vec::new(),
             });
+            groups.push(Group { top, start, members, lowered: Vec::new() });
             start = i + 1;
         }
         // `added[dep] == i` once unit `i` lists `dep` as a signature dependency.
         let mut added = vec![usize::MAX; units.len()];
         let mut signatures = Vec::new();
-        for (i, unit) in units.iter_mut().enumerate() {
-            for class in std::iter::once(unit.top)
-                .chain(unit.members.iter().filter(|c| c.enclosing.is_some()))
-            {
+        for (i, (unit, group)) in units.iter_mut().zip(&groups).enumerate() {
+            for class in group.classes() {
                 if let Some(parent) = class.parent.as_deref().and_then(|p| owners.get(p)).copied()
                     && parent != i
                     && !unit.supers.contains(&parent)
                 {
                     unit.supers.push(parent);
                 }
-                signatures.extend(class.interfaces.iter().map(String::as_str));
-                for field in &class.fields {
-                    signature_types(&field.ty, &mut signatures);
-                }
-                for method in &class.methods {
-                    signature_types(&method.ret, &mut signatures);
-                    for (_, ty) in &method.params {
-                        signature_types(ty, &mut signatures);
-                    }
-                    signatures.extend(method.exceptions.iter().map(String::as_str));
-                }
+                class_signatures(class, &mut signatures);
             }
             for name in signatures.drain(..) {
                 if let Some(&dep) = owners.get(name)
@@ -164,21 +297,36 @@ impl<'a> Schedule<'a> {
                 }
             }
         }
-        Self {
-            policy,
-            stop,
-            units,
-            owners,
-            errors: 0,
-            limit: lint.error_limit.0,
-            warnings: 0,
-            warning_limit: lint.warning_limit.0,
-            quiet: lint.quiet,
-            expected: lint.expected.clone(),
-            werror: lint
-                .werror
-                .then(|| lint.unpositioned(&crate::lint::warnings_error(raw), raw)),
+        Self { phases: Phases::new(policy, stop, units, lint, raw), groups, owners }
+    }
+
+    /// Hands the units and their diagnostics to a batch of modules.
+    pub fn record(&mut self, dest: &Path) -> Vec<RecordedUnit> {
+        let mut units = Vec::with_capacity(self.groups.len());
+        let werror = self.phases.werror.is_some();
+        for (unit, group) in self.phases.units.iter_mut().zip(&self.groups) {
+            unit.failed = unit.queues.any(|m| m.error || werror && !m.text.is_note());
+            let mut signatures = Vec::new();
+            for class in group.classes() {
+                class_signatures(class, &mut signatures);
+            }
+            let mut seen = crate::hash::HashSet::default();
+            signatures.retain(|name| seen.insert(*name));
+            units.push(RecordedUnit {
+                name: unit.name.to_owned(),
+                path: unit.path.to_owned(),
+                members: group.members.iter().map(|c| c.name.clone()).collect(),
+                supers: group.classes().filter_map(|c| c.parent.clone()).collect(),
+                signatures: signatures.into_iter().map(str::to_owned).collect(),
+                queues: std::mem::take(&mut unit.queues),
+                output: crate::output::class_path(dest, group.top, &group.top.name).with_extension(""),
+            });
         }
+        units
+    }
+
+    pub fn errors(&self) -> usize {
+        self.phases.errors
     }
 
     fn owner(&self, sources: &[SourceWarnings], file: usize, pos: usize) -> Option<usize> {
@@ -187,7 +335,7 @@ impl<'a> Schedule<'a> {
             .iter()
             .find(|(_, span)| span.contains(&pos))
             .and_then(|(n, _)| self.owners.get(n.as_str()).copied())
-            .or_else(|| self.units.iter().position(|u| u.file == file))
+            .or_else(|| self.phases.units.iter().position(|u| u.file == file))
     }
 
     pub fn listeners(&mut self, messages: Vec<(Located, bool)>, sources: &[SourceWarnings]) {
@@ -198,14 +346,14 @@ impl<'a> Schedule<'a> {
                 pos,
             };
             if let Some(owner) = self.owner(sources, file, pos) {
-                let unit = &mut self.units[owner];
+                let queues = &mut self.phases.units[owner].queues;
                 if start {
-                    unit.before_analysis.push(msg);
+                    queues.before_analysis.push(msg);
                 } else {
-                    unit.after_analysis.push(msg);
+                    queues.after_analysis.push(msg);
                 }
             } else {
-                self.report(msg);
+                self.phases.report(msg, Path::new(""));
             }
         }
     }
@@ -221,17 +369,17 @@ impl<'a> Schedule<'a> {
             let owner = self.owner(sources, file, pos);
             let message = Message { text, error, pos };
             if let Some(i) = owner {
-                let unit = &mut self.units[i];
+                let queues = &mut self.phases.units[i].queues;
                 match phase {
-                    Phase::Attr => unit.attr.push(message),
-                    Phase::Flow => unit.flow.push(message),
-                    Phase::Warn => unit.warn.push(message),
-                    Phase::TransTypes => unit.erasure.push(message),
-                    Phase::Lower => unit.lower_errors.push(message),
+                    Phase::Attr => queues.attr.push(message),
+                    Phase::Flow => queues.flow.push(message),
+                    Phase::Warn => queues.warn.push(message),
+                    Phase::TransTypes => queues.erasure.push(message),
+                    Phase::Lower => queues.lower_errors.push(message),
                     _ => unreachable!(),
                 }
             } else {
-                self.report(message);
+                self.phases.report(message, Path::new(""));
             }
         }
     }
@@ -244,7 +392,8 @@ impl<'a> Schedule<'a> {
         message: crate::diagnostics::keys::Message,
     ) {
         if let Some(&index) = self.owners.get(owner) {
-            self.units[index]
+            self.phases.units[index]
+                .queues
                 .lower_notes
                 .push((end, std::cmp::Reverse(offset), message));
         }
@@ -252,20 +401,203 @@ impl<'a> Schedule<'a> {
 
     /// Counts warnings printed before the schedule against `-Xmaxwarns`.
     pub fn count_warnings(&mut self, count: usize) {
-        self.warnings += count;
+        self.phases.warnings += count;
+    }
+
+    pub fn set_mandatory(&mut self, mandatory: Mandatory) {
+        self.phases.mandatory = mandatory;
+    }
+
+    pub fn take_mandatory(&mut self) -> Mandatory {
+        std::mem::take(&mut self.phases.mandatory)
     }
 
     pub fn entered(&mut self, entries: Vec<Located>) {
         for (_, pos, text) in entries {
-            self.report(Message {
-                text,
-                error: true,
-                pos,
-            });
+            self.phases.report(Message { text, error: true, pos }, Path::new(""));
         }
     }
 
-    fn report(&mut self, message: Message) {
+    pub fn mark_preview_classes(&self, classes: &Classes<'_>) {
+        let uses = classes.preview_uses.take();
+        let mut marked = classes.preview_uses.borrow_mut();
+        let mut files = crate::hash::HashSet::default();
+        let mut attributed = vec![false; self.groups.len()];
+        for batch in self.phases.batches() {
+            let mut pending = batch.clone();
+            while let Some(i) = pending.pop() {
+                if std::mem::replace(&mut attributed[i], true) {
+                    continue;
+                }
+                let unit = &self.phases.units[i];
+                pending.extend(&unit.supers);
+                if self.groups[i].members.iter().any(|class| uses.contains(&class.name)) {
+                    files.insert(unit.file);
+                }
+            }
+            for i in batch {
+                if files.contains(&self.phases.units[i].file) {
+                    marked.extend(self.groups[i].members.iter().map(|class| class.name.clone()));
+                }
+            }
+        }
+    }
+
+    pub fn attribute_order(&self) -> Vec<usize> {
+        self.phases.batches()
+            .into_iter()
+            .flatten()
+            .flat_map(|i| {
+                let group = &self.groups[i];
+                group.start..group.start + group.members.len()
+            })
+            .collect()
+    }
+
+    pub fn publish(
+        self,
+        compiled: Vec<(&Class, ClassOutput)>,
+        classes: &Classes<'_>,
+        dest: &Path,
+        reported_errors: usize,
+        source: Option<&crate::output::source::Output<'_>>,
+        mut write_header: Option<impl FnMut(usize, &Class) -> Result<Option<Located>>>,
+    ) -> Result<(usize, usize, Mandatory)> {
+        let Self { mut phases, mut groups, .. } = self;
+        phases.errors += reported_errors;
+        let mut source_roots = Vec::new();
+        let mut outputs: HashMap<&str, ClassOutput> = compiled
+            .into_iter()
+            .map(|(c, o)| (c.name.as_str(), o))
+            .collect();
+        let batches = phases.batches();
+        'generate: for batch in batches {
+            if phases.policy.order == Order::ByFile
+                && !phases.stop.allows(Phase::Attr, phases.errors != 0)
+            {
+                break;
+            }
+            for &i in &batch {
+                phases.check(i, Phase::Attr);
+            }
+            for &i in &batch {
+                phases.check(i, Phase::Flow);
+            }
+            if phases.stop.warning_phase == Phase::Warn {
+                for &i in &batch {
+                    phases.check(i, Phase::Warn);
+                }
+            }
+            for &i in &batch {
+                phases.lower(i, &mut |i| {
+                    if classes.source_output.is_some() {
+                        return Ok(());
+                    }
+                    let Group { members, lowered, .. } = &mut groups[i];
+                    for class in *members {
+                        let output = if let Some(anon) = &class.anonymous {
+                            anon.bytecode.get().and_then(|c| c.borrow_mut().take())
+                        } else {
+                            outputs.remove(class.name.as_str())
+                        };
+                        if let Some(output) = output {
+                            lowered.push((class, output.finish(class, classes)?));
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            if phases.stop.allows(Phase::Generate, phases.errors != 0) {
+                for i in batch {
+                    let unit = &phases.units[i];
+                    let group = &mut groups[i];
+                    if let Some(source) = source {
+                        if unit.phase == Phase::Lower && source.is_root(group.top, unit.file) {
+                            if phases.policy.verbose {
+                                diagnosticln!(
+                                    "[generate  source {}]",
+                                    display_name(group.top, classes)?
+                                );
+                            }
+                            source_roots.push((group.top, unit.file));
+                        }
+                        continue;
+                    }
+                    let mut files = Vec::with_capacity(group.lowered.len());
+                    for (class, bytes) in std::mem::take(&mut group.lowered) {
+                        if let Some(write_header) = &mut write_header {
+                            // javac generates each header immediately before its class.
+                            // A failed nested class must stop the enclosing header too.
+                            if !files.is_empty() {
+                                crate::output::write_files(&files)?;
+                                files.clear();
+                            }
+                            if let Some(error) = write_header(unit.file, class)? {
+                                let (_, pos, text) = error;
+                                phases.report(Message { text, error: true, pos }, Path::new(""));
+                                continue 'generate;
+                            }
+                        }
+                        if phases.policy.verbose {
+                            diagnosticln!("[generate code {}]", display_name(class, classes)?);
+                        }
+                        files.push((crate::output::class_path(dest, class, &class.name), bytes));
+                        if let Some(file) =
+                            crate::classfile::synthetic::output(class, classes, dest)?
+                        {
+                            files.push(file);
+                        }
+                    }
+                    crate::output::write_files(&files)?;
+                }
+            }
+        }
+        if let Some(source) = source {
+            phases.errors += source.write(source_roots, classes, &phases.expected)?;
+        }
+        phases.check_werror();
+        Ok((phases.errors, phases.warnings, phases.mandatory))
+    }
+}
+
+impl<'a> Phases<'a> {
+    fn new(
+        policy: Policy,
+        stop: StopPolicy,
+        units: Vec<Unit<'a>>,
+        lint: &crate::lint::Lint,
+        raw: bool,
+    ) -> Self {
+        Self {
+            policy,
+            stop,
+            units,
+            errors: 0,
+            limit: lint.error_limit.0,
+            warnings: 0,
+            warning_limit: lint.warning_limit.0,
+            quiet: lint.quiet,
+            expected: lint.expected.clone(),
+            werror: lint
+                .werror
+                .then(|| lint.unpositioned(&crate::lint::warnings_error(raw), raw)),
+            mandatory: Mandatory::default(),
+        }
+    }
+
+    fn report_all(&mut self, i: usize, queue: impl Fn(&mut Queues) -> &mut Vec<Message>) {
+        let path = self.units[i].path;
+        for message in std::mem::take(queue(&mut self.units[i].queues)) {
+            self.report(message, path);
+        }
+    }
+
+    fn report(&mut self, message: Message, path: &Path) {
+        if let Some(k) = message.text.mandatory
+            && !self.mandatory.report(k, path, self.warnings < self.warning_limit)
+        {
+            return;
+        }
         self.expected.report(message.text.key.as_deref());
         if message.text.is_note() {
             diagnosticln!("{}", message.text);
@@ -287,58 +619,51 @@ impl<'a> Schedule<'a> {
             return;
         }
         if phase == Phase::Attr {
-            for msg in std::mem::take(&mut self.units[i].before_analysis) {
-                self.report(msg);
-            }
+            self.errors += usize::from(self.units[i].failed);
+            self.report_all(i, |queues| &mut queues.before_analysis);
         } else if !self.stop.allows(phase, self.errors != 0) {
             if phase == Phase::Flow {
-                for msg in std::mem::take(&mut self.units[i].after_analysis) {
-                    self.report(msg);
-                }
+                self.report_all(i, |queues| &mut queues.after_analysis);
             }
             return;
         }
         let unit = &mut self.units[i];
         unit.phase = phase;
         let (label, diagnostics) = match phase {
-            Phase::Attr => ("attribute", &mut unit.attr),
-            Phase::Flow => ("flow", &mut unit.flow),
-            Phase::Warn => ("warn", &mut unit.warn),
+            Phase::Attr => ("attribute", &mut unit.queues.attr),
+            Phase::Flow => ("flow", &mut unit.queues.flow),
+            Phase::Warn => ("warn", &mut unit.queues.warn),
             _ => unreachable!(),
         };
         if self.policy.verbose {
-            diagnosticln!("[{label} {}]", unit.top.name.replace('/', "."));
+            diagnosticln!("[{label} {}]", unit.name.replace('/', "."));
         }
         if diagnostics.iter().any(|d| !d.error) {
             diagnostics.sort_by_key(|d| (d.pos, d.text.attribution_key()));
         }
+        let path = unit.path;
         for message in std::mem::take(diagnostics) {
-            self.report(message);
+            self.report(message, path);
         }
         if phase == Phase::Flow {
-            for msg in std::mem::take(&mut self.units[i].after_analysis) {
-                self.report(msg);
-            }
+            self.report_all(i, |queues| &mut queues.after_analysis);
         }
+        self.check_werror();
+    }
+
+    /// Like javac's `errorCount`, which reports -Werror at the first look after a warning.
+    fn check_werror(&mut self) {
         if self.errors == 0
             && self.warnings != 0
             && let Some(text) = self.werror.as_deref()
         {
-            self.report(Message {
-                text: crate::diagnostics::keys::Message::from(text.to_owned())
-                    .with_raw(&crate::lint::warnings_error(true)),
-                error: true,
-                pos: 0,
-            });
+            let text = crate::diagnostics::keys::Message::from(text.to_owned())
+                .with_raw(&crate::lint::warnings_error(true));
+            self.report(Message { text, error: true, pos: 0 }, Path::new(""));
         }
     }
 
-    fn lower(
-        &mut self,
-        i: usize,
-        outputs: &mut HashMap<&str, ClassOutput>,
-        classes: &Classes<'_>,
-    ) -> Result<()> {
+    fn lower(&mut self, i: usize, encode: &mut dyn FnMut(usize) -> Result<()>) -> Result<()> {
         if self.units[i].phase >= Phase::Lower
             || !self.stop.allows(Phase::TransTypes, self.errors != 0)
         {
@@ -351,51 +676,31 @@ impl<'a> Schedule<'a> {
                 self.check(dep, Phase::Flow);
                 self.check(dep, self.stop.warning_phase);
                 if self.units[dep].phase == self.stop.warning_phase {
-                    self.lower(dep, outputs, classes)?;
+                    self.lower(dep, encode)?;
                 }
             }
         }
         if !self.stop.allows(Phase::TransTypes, self.errors != 0) {
             return Ok(());
         }
-        let unit = &mut self.units[i];
         if self.policy.verbose {
-            diagnosticln!("[desugar {}]", unit.top.name.replace('/', "."));
+            diagnosticln!("[desugar {}]", self.units[i].name.replace('/', "."));
         }
-        for message in std::mem::take(&mut unit.erasure) {
-            self.report(message);
-        }
-        let unit = &mut self.units[i];
+        self.report_all(i, |queues| &mut queues.erasure);
         if !self.stop.allows(Phase::Lower, self.errors != 0) {
             return Ok(());
         }
-        unit.lower_notes
-            .sort_by_key(|(end, start, _)| (*end, *start));
-        for (_, _, note) in std::mem::take(&mut unit.lower_notes) {
+        let mut notes = std::mem::take(&mut self.units[i].queues.lower_notes);
+        notes.sort_by_key(|(end, start, _)| (*end, *start));
+        for (_, _, note) in notes {
             self.expected.report(note.key.as_deref());
             if !self.quiet {
                 diagnosticln!("{note}");
             }
         }
-        for message in std::mem::take(&mut unit.lower_errors) {
-            self.report(message);
-        }
-        let unit = &mut self.units[i];
-        unit.phase = Phase::Lower;
-        if classes.source_output.is_some() {
-            return Ok(());
-        }
-        for class in unit.members {
-            let output = if let Some(anon) = &class.anonymous {
-                anon.bytecode.get().and_then(|c| c.borrow_mut().take())
-            } else {
-                outputs.remove(class.name.as_str())
-            };
-            if let Some(output) = output {
-                unit.lowered.push((class, output.finish(class, classes)?));
-            }
-        }
-        Ok(())
+        self.report_all(i, |queues| &mut queues.lower_errors);
+        self.units[i].phase = Phase::Lower;
+        encode(i)
     }
 
     fn batches(&self) -> Vec<Vec<usize>> {
@@ -423,127 +728,25 @@ impl<'a> Schedule<'a> {
         }
         batches
     }
+}
 
-    pub fn mark_preview_classes(&self, classes: &Classes<'_>) {
-        let uses = classes.preview_uses.take();
-        let mut marked = classes.preview_uses.borrow_mut();
-        let mut files = crate::hash::HashSet::default();
-        let mut attributed = vec![false; self.units.len()];
-        for batch in self.batches() {
-            let mut pending = batch.clone();
-            while let Some(i) = pending.pop() {
-                if std::mem::replace(&mut attributed[i], true) {
-                    continue;
-                }
-                let unit = &self.units[i];
-                pending.extend(&unit.supers);
-                if unit.members.iter().any(|class| uses.contains(&class.name)) {
-                    files.insert(unit.file);
-                }
-            }
-            for i in batch {
-                let unit = &self.units[i];
-                if files.contains(&unit.file) {
-                    marked.extend(unit.members.iter().map(|class| class.name.clone()));
-                }
-            }
-        }
+impl<'a> Group<'a> {
+    fn classes(&self) -> impl Iterator<Item = &'a Class> + use<'a> {
+        std::iter::once(self.top).chain(self.members.iter().filter(|c| c.enclosing.is_some()))
     }
+}
 
-    pub fn attribute_order(&self) -> Vec<usize> {
-        self.batches()
-            .into_iter()
-            .flatten()
-            .flat_map(|i| {
-                let unit = &self.units[i];
-                unit.start..unit.start + unit.members.len()
-            })
-            .collect()
+fn class_signatures<'a>(class: &'a Class, result: &mut Vec<&'a str>) {
+    result.extend(class.interfaces.iter().map(String::as_str));
+    for field in &class.fields {
+        signature_types(&field.ty, result);
     }
-
-    pub fn publish(
-        mut self,
-        compiled: Vec<(&Class, ClassOutput)>,
-        classes: &Classes<'_>,
-        dest: &Path,
-        reported_errors: usize,
-        source: Option<&crate::output::source::Output<'_>>,
-        mut write_header: Option<impl FnMut(usize, &Class) -> Result<Option<Located>>>,
-    ) -> Result<(usize, usize)> {
-        self.errors += reported_errors;
-        let mut source_roots = Vec::new();
-        let mut outputs = compiled
-            .into_iter()
-            .map(|(c, o)| (c.name.as_str(), o))
-            .collect();
-        let batches = self.batches();
-        'generate: for batch in batches {
-            if self.policy.order == Order::ByFile
-                && !self.stop.allows(Phase::Attr, self.errors != 0)
-            {
-                break;
-            }
-            for &i in &batch {
-                self.check(i, Phase::Attr);
-            }
-            for &i in &batch {
-                self.check(i, Phase::Flow);
-            }
-            if self.stop.warning_phase == Phase::Warn {
-                for &i in &batch {
-                    self.check(i, Phase::Warn);
-                }
-            }
-            for &i in &batch {
-                self.lower(i, &mut outputs, classes)?;
-            }
-            if self.stop.allows(Phase::Generate, self.errors != 0) {
-                for i in batch {
-                    let unit = &mut self.units[i];
-                    if let Some(source) = source {
-                        if unit.phase == Phase::Lower && source.is_root(unit.top, unit.file) {
-                            if self.policy.verbose {
-                                diagnosticln!(
-                                    "[generate  source {}]",
-                                    display_name(unit.top, classes)?
-                                );
-                            }
-                            source_roots.push((unit.top, unit.file));
-                        }
-                        continue;
-                    }
-                    let mut files = Vec::with_capacity(unit.lowered.len());
-                    for (class, bytes) in std::mem::take(&mut unit.lowered) {
-                        if let Some(write_header) = &mut write_header {
-                            // javac generates each header immediately before its class.
-                            // A failed nested class must stop the enclosing header too.
-                            if !files.is_empty() {
-                                crate::output::write_files(&files)?;
-                                files.clear();
-                            }
-                            if let Some(error) = write_header(unit.file, class)? {
-                                self.entered(vec![error]);
-                                continue 'generate;
-                            }
-                        }
-                        if self.policy.verbose {
-                            diagnosticln!("[generate code {}]", display_name(class, classes)?);
-                        }
-                        files.push((crate::output::class_path(dest, class, &class.name), bytes));
-                        if let Some(file) =
-                            crate::classfile::synthetic::output(class, classes, dest)?
-                        {
-                            files.push(file);
-                        }
-                    }
-                    crate::output::write_files(&files)?;
-                }
-            }
+    for method in &class.methods {
+        signature_types(&method.ret, result);
+        for (_, ty) in &method.params {
+            signature_types(ty, result);
         }
-        if let Some(source) = source {
-            self.errors += source.write(source_roots, classes, &self.expected)?;
-        }
-        Ok((self.errors, self.warnings))
+        result.extend(method.exceptions.iter().map(String::as_str));
     }
 }
 

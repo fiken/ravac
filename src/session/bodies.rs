@@ -42,7 +42,7 @@ pub struct Bodies<'c, 'd> {
     pub outputs: Outputs<'c, 'd>,
 }
 
-impl<'c, 'd> Bodies<'c, 'd> {
+impl<'c, 'd: 'c> Bodies<'c, 'd> {
     /// Compiles every class in attribution order. Breaks with a restart when deferred bodies or a
     /// stream cannot continue.
     pub fn compile(
@@ -93,12 +93,18 @@ impl<'c, 'd> Bodies<'c, 'd> {
             file_units,
             after_parse_werror,
         } = state;
+        if let Some(module) = session.module
+            && lint.enabled(lint::Category::MissingConstructor, false)
+        {
+            lint::api::missing_constructors(units, origins, &module.unit.declaration, classes, &mut warnings);
+        }
         let create_schedule = |policy, lint: &lint::Lint| {
             phases::Schedule::new(
                 policy,
                 binary.stop,
                 &units,
                 &origins,
+                inputs,
                 emit_count,
                 lint,
                 draw_diagnostics,
