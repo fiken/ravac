@@ -11304,18 +11304,29 @@ impl<'a, 'p> Context<'a, 'p> {
         literal: &impl Fn(&Expr) -> Result<bool>,
         droppable: &impl Fn(&Expr) -> bool,
     ) -> Result<Option<bool>> {
+        let folded = Self::fold_boolean_or_null(condition, start, constant, literal, droppable)?;
+        Ok(folded.and_then(|(value, null)| (fold_null || !null).then_some(value)))
+    }
+
+    /// Also returns whether the value is that of a null comparison.
+    fn fold_boolean_or_null(
+        condition: &Expr,
+        start: Option<usize>,
+        constant: &impl Fn(&Expr) -> Result<Option<crate::constant::Constant>>,
+        literal: &impl Fn(&Expr) -> Result<bool>,
+        droppable: &impl Fn(&Expr) -> bool,
+    ) -> Result<Option<(bool, bool)>> {
         if let Some(crate::constant::Constant::Bool(value)) = constant(condition)? {
-            return Ok(Some(value));
+            return Ok(Some((value, false)));
         }
         if let Expr::And(a, b, site) | Expr::Or(a, b, site) = condition {
             let (left, right) = (Some(site.left), Some(site.right));
             let and = matches!(condition, Expr::And(..));
-            return match Self::fold_boolean_with(a, left, true, constant, literal, droppable)? {
-                Some(value) => {
-                    let (kept, start) = if value == and { (b, right) } else { (a, left) };
-                    Self::fold_boolean_with(kept, start, fold_null, constant, literal, droppable)
+            return match Self::fold_boolean_or_null(a, left, constant, literal, droppable)? {
+                Some((value, _)) if value == and => {
+                    Self::fold_boolean_or_null(b, right, constant, literal, droppable)
                 }
-                None => Ok(None),
+                kept => Ok(kept),
             };
         }
         if let Expr::Unary(UnaryOp::Not, value, site) = condition {
@@ -11323,28 +11334,26 @@ impl<'a, 'p> Context<'a, 'p> {
             if start.is_some_and(|start| start != site.operator) {
                 return Ok(None);
             }
-            let value = Self::fold_boolean_with(value, Some(site.right), false, constant, literal, droppable)?;
-            return Ok(value.map(|value| !value));
+            let start = Some(site.right);
+            let value = Self::fold_boolean_with(value, start, false, constant, literal, droppable)?;
+            return Ok(value.map(|value| (!value, false)));
         }
         if let Expr::Conditional(condition, yes, no, site) = condition
             && !matches!(**yes, Expr::Null)
             && !matches!(**no, Expr::Null)
         {
             let start = Some(site.start);
-            return match Self::fold_boolean_with(condition, start, true, constant, literal, droppable)? {
-                Some(value) => {
+            return match Self::fold_boolean_or_null(condition, start, constant, literal, droppable)? {
+                Some((value, _)) => {
                     let (arm, other) = if value { (yes, no) } else { (no, yes) };
                     if !droppable(other) {
                         return Ok(None);
                     }
                     let start = Some(site.arms[usize::from(!value)].start);
-                    Self::fold_boolean_with(arm, start, fold_null, constant, literal, droppable)
+                    Self::fold_boolean_or_null(arm, start, constant, literal, droppable)
                 }
                 None => Ok(None),
             };
-        }
-        if !fold_null {
-            return Ok(None);
         }
         let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = condition else {
             return Ok(None);
@@ -11358,12 +11367,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => false,
             }
         }
-        Ok(match (null_typed(a), null_typed(b)) {
+        let value = match (null_typed(a), null_typed(b)) {
             (true, true) => Some(eq),
             (true, false) if literal(b)? => Some(!eq),
             (false, true) if literal(a)? => Some(!eq),
             _ => None,
-        })
+        };
+        Ok(value.map(|value| (value, true)))
     }
     /// Whether `expr` is a literal after javac's `Lower.access`, which replaces a constant variable
     /// with its value when a nested class reads it by simple name from an enclosing scope.
