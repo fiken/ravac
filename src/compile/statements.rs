@@ -1014,12 +1014,13 @@ impl<'a, 'p> Context<'a, 'p> {
         // Without `else`, javac elides the `goto`, unless jumps are wide.
         let wide_end = (self.code.wide() && yes_continues && lowered.is_none())
             .then(|| self.code.jump(0xa7, 0));
-        self.code.close_locals(scope);
-        let bindings = self.hide_bindings(scope);
-        let mut yes_finals = std::mem::replace(&mut self.finals, before);
         let end = wide_end.or_else(|| {
             (yes_continues && otherwise_part && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
         });
+        // The bindings live until after the `goto`.
+        self.code.close_locals(scope);
+        let bindings = self.hide_bindings(scope);
+        let mut yes_finals = std::mem::replace(&mut self.finals, before);
         // Where the `then` branch falls through, it joins without the bindings.
         if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);

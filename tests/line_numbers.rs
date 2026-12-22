@@ -932,12 +932,16 @@ fn compare_lines(name: &str, source: &str, classes: &[&str]) {
 }
 
 fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
+    compare_lines_with(name, &["--release", release], source, classes);
+}
+
+fn compare_lines_with(name: &str, options: &[&str], source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
     let compile = |mut tool: std::process::Command, out: &str| {
-        let args = ["-nowarn", "--release", release, "-d", out, "Main.java"];
-        success(tool.current_dir(&workspace.0).args(args));
+        let args = ["-nowarn", "-d", out, "Main.java"];
+        success(tool.current_dir(&workspace.0).args(options).args(args));
         let classes = workspace.0.join(out);
         let output = execute(&classes).stdout;
         (classes, output)
@@ -3316,5 +3320,40 @@ fn coverage_of_captures_before_patterns_starts_at_the_statement() {
 }
 "#,
         &["Main"],
+    );
+}
+
+#[test]
+fn bindings_live_until_after_the_jump_over_else() {
+    compare_lines_with(
+        "line-numbers-binding-locals",
+        &["-g", "--release", "21"],
+        r#"package demo;
+class Main { static boolean c(int i){return i>3;} static void f(int i){} 
+ static void a(int k,Object o){
+  if (o instanceof Integer u) f(1); else f(9);
+ }
+ static void b(int k,Object o){
+  if (o instanceof Integer u) { f(1); } else f(9);
+ }
+ static void d(int k,Object o){
+  if (o instanceof Integer u) { if (c(k)) f(1); } else f(9);
+ }
+ static void e(int k,Object o){
+  if (o instanceof Integer u) { while (c(3)) f(2); } else f(9);
+ }
+ static void g(int k,Object o){
+  if (o instanceof Integer u) { if (c(k)) f(1); else f(2); } else f(9);
+ }
+ static void h(int k,Object o){
+  while (!(o instanceof Integer u)) if (c(k)) f(1); else f(2);
+ }
+ static void i(int k,Object o){
+  if (o instanceof Integer u) { L: { if (c(k)) break L; f(3); } } else f(9);
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
     );
 }
