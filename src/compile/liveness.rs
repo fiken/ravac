@@ -363,6 +363,10 @@ impl Context<'_, '_> {
     }
 
     fn type_switch(&self, selector: &Expr, locals: &[(&LocalDecl, Option<&Expr>)]) -> bool {
+        // Only places code, which a type probe throws away. Probes within it would multiply.
+        if self.probing_types {
+            return false;
+        }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         for (local, value) in locals {

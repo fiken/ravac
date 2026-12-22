@@ -3571,7 +3571,6 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
 
 #[test]
 fn pattern_bindings_after_many_jumps_compile_fast() {
-    use common::{Workspace, ravac};
     const N: usize = 700;
     let list = |one: &dyn Fn(usize) -> String| (0..N).map(one).collect::<String>();
     let end = "}".repeat(N);
@@ -3588,7 +3587,12 @@ fn pattern_bindings_after_many_jumps_compile_fast() {
             static void after(Object o, int k) {{ if (!(o instanceof String s)) {{ f(1); return; }} {after} }}
         }}"
     );
-    let workspace = Workspace::new("line-numbers-many-bindings");
+    compile_in_time("line-numbers-many-bindings", &source);
+}
+
+fn compile_in_time(name: &str, source: &str) {
+    use common::{Workspace, ravac};
+    let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
     let mut compiler = ravac()
         .current_dir(&workspace.0)
@@ -3603,11 +3607,43 @@ fn pattern_bindings_after_many_jumps_compile_fast() {
         if start.elapsed().as_secs() >= 15 {
             compiler.kill().unwrap();
             compiler.wait().unwrap();
-            panic!("the live ranges of {N} pattern bindings take too long");
+            panic!("{name} takes too long");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(status.success());
+}
+
+#[test]
+fn nested_selectors_are_typed_once_for_bindings_that_outlive_a_statement() {
+    let nested = |depth: usize, open: &str, close: &str| {
+        let selector = (0..depth).fold("fh".to_string(), |selector, i| {
+            let open = open.replace('#', &i.to_string());
+            let binding = format!("if (!(o instanceof String w{i})) {{ switch (");
+            let cases = ") { case E.A: return fh; case E.B: return fh; } }";
+            let cases = if open.contains("yield") { cases.replace("return", "yield") } else { cases.into() };
+            format!("{open} {binding}{selector}{cases} int z{i} = k; {close}")
+        });
+        format!("return {selector};")
+    };
+    let lambdas = |depth| nested(depth, "run(() -> {", "return fh; })");
+    let source = |lambdas: &str, switches: &str| {
+        format!(
+            "package demo;
+class Main {{
+    sealed interface H permits E {{}}
+    enum E implements H {{ A, B }}
+    static H fh;
+    static <T> T run(java.util.function.Supplier<T> s) {{ return s.get(); }}
+    static H lambdas(Object o, int k) {{ {lambdas} }}
+    static H switches(Object o, int k) {{ {switches} }}
+    public static void main(String[] args) {{}}
+}}"
+        )
+    };
+    compare_lines("line-numbers-nested-selectors", &source(&lambdas(2), "return fh;"), &["demo.Main"]);
+    let switches = nested(18, "switch (k) { case #: yield fh; default:", "yield fh; }");
+    compile_in_time("line-numbers-deep-selectors", &source(&lambdas(18), &switches));
 }
 
 #[test]
