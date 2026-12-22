@@ -2043,8 +2043,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
-                        .or(constructor_site)
-                        .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
+                        .or(constructor_site.filter(|_| explicit_super || this_call))
+                        .or(access_site);
                     if self.pool.emitting {
                         crate::lint::api::method(
                             self.classes,

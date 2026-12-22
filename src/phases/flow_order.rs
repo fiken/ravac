@@ -15,8 +15,7 @@ struct Key {
     part: Part,
     /// The start of an initializer that a constructor runs.
     initializer: usize,
-    /// What javac reports when it leaves the member or the initializer.
-    end: bool,
+    end: End,
     offset: usize,
 }
 
@@ -26,6 +25,16 @@ enum Part {
     BeforeSuper,
     Initializers,
     AfterSuper,
+}
+
+/// What javac reports when it leaves the member or the initializer.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum End {
+    #[default]
+    Within,
+    /// Exceptions of the superclass constructor call. The first initializer reports them.
+    Super,
+    Own,
 }
 
 impl Key {
@@ -193,11 +202,39 @@ impl Visit<'_> {
             // The order of an error in a lambda is already the end of the lambda.
             3 => {
                 offset == error.pos
-                    && is(&["unreported.exception.need.to.catch.or.throw", "unreported.exception.implicit.close"])
+                    && is(&[
+                        "unreported.exception.need.to.catch.or.throw",
+                        "unreported.exception.implicit.close",
+                        "unreported.exception.default.constructor",
+                    ])
             }
             _ => false,
         };
-        Key { end, ..self.key(class, offset, analyzer) }
+        let key = self.key(class, offset, analyzer);
+        if !end {
+            return key;
+        }
+        let blocks = class.initializer_blocks.iter().map(|b| b.offset);
+        let fields = class.fields.iter().filter(|f| f.flags & STATIC == 0).filter_map(|f| f.offset);
+        if self.level >= 22
+            && key.round == 3
+            && key.part == Part::BeforeSuper
+            && self.calls_super(class, offset)
+        {
+            return match blocks.chain(fields).min() {
+                Some(initializer) => Key { part: Part::Initializers, initializer, end: End::Super, ..key },
+                None => Key { part: Part::AfterSuper, end: End::Own, ..key },
+            };
+        }
+        Key { end: End::Own, ..key }
+    }
+
+    /// Whether `offset` is in a constructor that calls `super`.
+    fn calls_super(&self, class: &Class, offset: usize) -> bool {
+        let span = |m: &Method| m.source_span.as_deref().map(|span| (span.start..=span.end).contains(&offset));
+        class.methods.iter().find(|m| span(m) == Some(true)).is_none_or(|m| {
+            m.name == "<init>" && m.source_span.as_deref().is_some_and(|span| super_end(m, span).is_some())
+        })
     }
 
     /// Visits static initializers, then instance initializers and then methods. Since JDK 22, all
@@ -207,7 +244,7 @@ impl Visit<'_> {
         let runs = self.level >= 22 && analyzer != 1;
         if class.hierarchy_sites.as_ref().is_some_and(|sites| sites.declaration == offset) {
             // An error of the default constructor, which is the first member.
-            return Key { part: Part::AfterSuper, ..Key::at(3, 0, offset) };
+            return Key::at(3, 0, offset);
         }
         if let Some((method, span)) = spans().find(|(_, span)| (span.start..=span.end).contains(&offset)) {
             let after = runs && method.name == "<init>" && super_end(method, span).is_some_and(|end| offset >= end);
@@ -249,5 +286,6 @@ fn super_end(constructor: &Method, span: &MethodSpan) -> Option<usize> {
             _ => {}
         }
     }
-    Some(span.body)
+    // The position of an implicit call is that of the body.
+    Some(span.body + 1)
 }

@@ -1077,6 +1077,11 @@ fn flow_errors_come_when_javac_leaves_the_lambda_or_member() {
         "Runnable r = () -> { try { } finally { t(); for (;;) of(new Object() { { t(); } }); } };".into(),
         "int i; static { while (true); } static class N { } { while (true); } class M { } int j = 1;".into(),
         "void m() { class L extends Th { void z() { t(); } static { t(); } { t(); } } }".into(),
+        "class L extends Th { L() { Runnable r = () -> t(); t(); } void z() { t(); } }".into(),
+        "class L extends Th { Runnable r = () -> t(); } class M extends Th { { Runnable r = () -> t(); } }".into(),
+        "void m() { class L extends Th { L() { t(); } L(int i) { super(); t(); } int j; { t(); Runnable r = () -> t(); } } }".into(),
+        "void m() { class L extends Th { L() { t(); } void z() { t(); } } class M extends Th { M() { this(1); t(); } M(int i) { } Object o = of(t()); } }".into(),
+        "static class S { S(Object o) { } } class L extends S { L() { super(of(t(), new Object() { void z() { t(); } })); t(); } { t(); } { t(); } }".into(),
         "void m() { try (AC a = new AC()) { Runnable r = () -> { try (AC b = new AC()) { } }; new Object() { void z() { t(); } }; } }".into(),
     ] {
         let source = format!(
