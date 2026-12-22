@@ -11,6 +11,7 @@ mod annotations;
 mod module;
 mod pool;
 mod pool_order;
+mod ranges;
 use crate::messages::{diag, msg};
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
@@ -498,8 +499,12 @@ pub struct Code {
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
-    /// Slots of hoisted variables, and where the scope of each starts.
-    hoisted: Vec<(usize, usize)>,
+    hoisted: Vec<ranges::Scope>,
+    /// How many scopes were opened since `hoisted` was last empty.
+    scopes: usize,
+    /// Where the protected code of each open catch-all handler starts, and the handler.
+    catch_alls: Vec<(usize, usize)>,
+    ranges: std::cell::RefCell<Option<Box<ranges::Ranges>>>,
     /// Branches landed at `landing.0` since the code last advanced.
     landing: (usize, Vec<usize>),
     /// The landing before `landing`, which a removed `goto` exposes again.
@@ -727,8 +732,12 @@ impl Code {
         self.unreachable |= expression.unreachable;
         self.fixed
             .extend(expression.fixed.into_iter().map(|pc| base + pc));
+        let resolved = self.resolved.len();
         self.resolved
             .extend(expression.resolved.into_iter().map(|pc| base + pc));
+        if let Some(ranges) = self.ranges.get_mut() {
+            ranges.resolve(&self.resolved[resolved..]);
+        }
         self.dead_jumps
             .extend(expression.dead_jumps.into_iter().map(|pc| base + pc));
         if self.dead && !expression.bytes.is_empty() {
@@ -848,6 +857,7 @@ impl Code {
         self.last_op = None;
         self.max_stack = max_stack;
         self.bytes.pop();
+        self.cut_ranges();
         self.depth -= 1;
         true
     }
@@ -1083,7 +1093,9 @@ impl Code {
         self.depth -= values;
         self.constant_push = None;
         self.last_op = self.last_op.filter(|&(at, _)| at < start);
-        Some(self.bytes.split_off(start))
+        let cut = self.bytes.split_off(start);
+        self.cut_ranges();
+        Some(cut)
     }
 
     /// Cuts a pure value pushed since `start` and popped right away, returning it without the pop.
@@ -1092,6 +1104,7 @@ impl Code {
             return None;
         }
         self.bytes.pop();
+        self.cut_ranges();
         self.depth += 1;
         let cut = self.cut_pure_values(start, 1);
         if cut.is_none() {
@@ -1372,6 +1385,7 @@ impl Code {
             return None;
         }
         self.bytes.truncate(start);
+        self.cut_ranges();
         self.depth -= value.ty().width();
         if let Some((at, max_stack)) = self.last_op
             && at == start
@@ -1505,6 +1519,9 @@ impl Code {
             self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
         } else {
             self.distant_jumps.push((branch, target));
+        }
+        if let Some(ranges) = self.ranges.get_mut() {
+            ranges.jump(branch, target);
         }
         Ok(())
     }
@@ -1646,42 +1663,48 @@ impl Code {
             {
                 self.blank_jump(jump);
             }
-        } else if self.landing.0 == end
-            && self.fixed.last() != Some(&end)
-            && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
-            && !self.elide_goto(jump)
-            && self.blanks.reaches(jump)
-        {
-            // Only blank code separates the goto from here, so it goes in the final pass.
-            self.blank_jump(jump);
-        } else if self.landing.0 == end
-            && self.fixed.last() != Some(&end)
-            && let Some(jump) = self.exit_before_adopter()
-        {
-            self.blank_jump(jump);
-            self.blank_adopted(jump);
+        } else if self.landing.0 == end && self.fixed.last() != Some(&end) {
+            let last = self.landing.1.iter().copied().find(|&jump| jump + 3 == end);
+            if last.is_some_and(|jump| self.elide_goto(jump)) {
+                // The jumps now land where it was.
+            } else if let Some(exit) = self.exit_before_adopters() {
+                for jump in (exit..end).step_by(3) {
+                    if self.reaches_end(jump) {
+                        self.blank_jump(jump);
+                    }
+                }
+                self.blank_adopted(exit);
+            } else if let Some(jump) = last.filter(|&jump| self.blanks.reaches(jump)) {
+                // Only blank code separates the goto from here, so it goes in the final pass.
+                self.blank_jump(jump);
+            }
         }
         self.settle_line();
         self.adopting = None;
         self.fix_position();
         if self.landing.0 == self.position() {
+            if let Some(ranges) = self.ranges.get_mut() {
+                ranges.resolve(&self.landing.1);
+            }
             self.resolved.append(&mut self.landing.1);
         }
     }
-    /// The `goto` to here that ends the code before a `goto` that only takes over the jumps
-    /// pending there. javac's `branch(goto_)` emits nothing for the latter after dead code, so the
-    /// former is the last instruction.
-    pub fn exit_before_adopter(&self) -> Option<usize> {
+    /// The `goto` to here that ends the code before others that only take over the jumps pending
+    /// there. javac's `branch(goto_)` emits nothing for those after dead code, so the former is
+    /// the last instruction.
+    pub fn exit_before_adopters(&self) -> Option<usize> {
         let end = self.position();
-        let jump = end.checked_sub(6)?;
-        (self.landing.0 == end
-            && self.landing.1.contains(&jump)
+        let mut jump = end.checked_sub(3)?;
+        while self.frames.contains_key(&jump)
+            && !self.fixed.contains(&jump)
             && self.bytes[jump] == 0xa7
-            && self.bytes[jump + 3] == 0xa7
-            && self.previous_landing.0 == jump + 3
-            && !self.previous_landing.1.is_empty()
-            && !self.fixed.contains(&(jump + 3)))
-        .then_some(jump)
+            && let Some(before) = jump.checked_sub(3)
+            && self.bytes[before] == 0xa7
+            && self.reaches_end(before)
+        {
+            jump = before;
+        }
+        (jump + 3 < end).then_some(jump)
     }
     /// Whether this is thrown away although javac's Lower keeps it.
     pub fn drops_lowered(&self) -> bool {
@@ -1714,6 +1737,13 @@ impl Code {
         self.bytes.len()
     }
 
+    /// Notes that the catch-all handler that starts here also gets a range from `start`.
+    pub fn enter_catch_all(&mut self, start: usize) {
+        self.catch_alls.push((start, self.position()));
+    }
+    pub fn leave_catch_all(&mut self) {
+        self.catch_alls.pop();
+    }
     /// Adds a catch-all range for the handler at `entry`.
     pub fn catch_all(&mut self, start: usize, end: usize, entry: usize) {
         self.handlers.push(Handler {

@@ -21,6 +21,10 @@ impl BlankLocals {
         self.removed.is_empty() && self.scopes.is_empty()
     }
 
+    pub(super) fn removes(&self, pc: usize) -> bool {
+        self.removed.iter().any(|r| r.contains(&pc))
+    }
+
     pub(crate) fn reaches(&self, pc: usize) -> bool {
         self.removed.iter().any(|r| r.end > pc)
             || self.scopes.iter().any(|((_, end, _), _)| *end > pc)
@@ -78,7 +82,7 @@ pub(super) struct Instruction {
     removed: bool,
 }
 
-fn destination(bytes: &[u8], pc: usize) -> usize {
+pub(super) fn destination(bytes: &[u8], pc: usize) -> usize {
     let offset = i16::from_be_bytes([bytes[pc + 1], bytes[pc + 2]]);
     pc.wrapping_add_signed(offset.into())
 }
@@ -129,7 +133,7 @@ fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = u
     offset_positions(bytes[pc], pc + 1 + switch_padding(pc), end)
 }
 
-fn offset_positions(op: u8, base: usize, end: usize) -> impl Iterator<Item = usize> {
+pub(super) fn offset_positions(op: u8, base: usize, end: usize) -> impl Iterator<Item = usize> {
     let stride = if op == 0xaa { 4 } else { 8 };
     std::iter::once(base).chain((base + 12..end).step_by(stride))
 }
@@ -335,7 +339,7 @@ impl BlankLocals {
 
 impl Code {
     /// The local that the instruction at `pc` stores to.
-    fn stored_slot(&self, pc: usize) -> Option<usize> {
+    pub(super) fn stored_slot(&self, pc: usize) -> Option<usize> {
         let bytes = &self.bytes;
         match bytes[pc] {
             0x36..=0x3a => Some(bytes[pc + 1].into()),
@@ -358,146 +362,6 @@ impl Code {
             pc += instruction_length(bytes, pc, self.origin);
         }
         false
-    }
-
-    /// Notes that the scope of a hoisted variable starts here.
-    pub fn open_scope(&mut self, slot: usize) {
-        let start = self.position();
-        self.hoisted.retain(|&(at, _)| at != slot);
-        self.hoisted.push((slot, start));
-    }
-
-    pub fn has_scopes(&self) -> bool {
-        !self.hoisted.is_empty()
-    }
-
-    /// Forgets the hoisted variables at `slot` and above.
-    pub fn close_scopes(&mut self, slot: usize) {
-        self.hoisted.retain(|&(at, _)| at < slot);
-    }
-
-    /// Whether the live range of the hoisted variable at `slot` is open, as javac's
-    /// `state.defined` has it: jumps that are pending here do not count yet.
-    pub fn range_open(&self, slot: usize) -> Option<bool> {
-        let &(_, start) = self.hoisted.iter().find(|(at, _)| *at == slot)?;
-        if self.skipped > 0 || !self.stores_since(start, slot) {
-            return Some(false);
-        }
-        let end = self.position();
-        let removed: Vec<_> = self.blanks.removed.iter().filter(|r| r.end > start).collect();
-        let resolved: HashSet<_> = self.resolved.iter().filter(|&&pc| pc >= start).collect();
-        let mut tries: Vec<_> = self.handlers.iter().filter(|h| h.start >= start).collect();
-        tries.sort_by_key(|h| std::cmp::Reverse(h.start));
-        let join = |a: Option<bool>, b: Option<bool>| match (a, b) {
-            (Some(a), Some(b)) => Some(a && b),
-            (a, b) => a.or(b),
-        };
-        // Whether the variable is defined at the jumps to a position: those that javac resolved
-        // there, and those that it had pending when the next instruction came.
-        let mut landing = HashMap::<usize, [Option<bool>; 2]>::default();
-        let land = |landing: &mut HashMap<_, [_; 2]>, at, pending: bool, defined| {
-            let state = &mut landing.entry(at).or_default()[usize::from(pending)];
-            *state = join(*state, Some(defined));
-        };
-        // `state` is `None` after a jump, but javac's keeps what `last` has until code follows.
-        let (mut state, mut last, mut pc) = (Some(false), false, start);
-        while pc < end {
-            let next = pc + instruction_length(&self.bytes, pc, self.origin);
-            let op = self.bytes[pc];
-            let [done, pending] = landing.remove(&pc).unwrap_or_default();
-            if done.is_some() {
-                state = join(state, done);
-                last = state == Some(true);
-            }
-            let before = state;
-            state = join(state, pending);
-            let Some(mut defined) = state else {
-                pc = next;
-                continue;
-            };
-            while let Some(handler) = tries.pop_if(|h| h.start <= pc) {
-                land(&mut landing, handler.entry, false, defined);
-            }
-            if removed.iter().any(|r| r.contains(&pc)) {
-                pc = next;
-                continue;
-            }
-            defined |= self.stored_slot(pc) == Some(slot);
-            // A `goto` takes over the pending jumps, and is not emitted in dead code.
-            last = match op {
-                0xa7 | 0xc8 => before.unwrap_or(last),
-                _ => defined,
-            };
-            let folded = self.folded.iter().find(|(_, jump, _)| *jump == pc).map(|f| f.2);
-            let target = match op {
-                _ if folded == Some(false) => None,
-                0x99..=0xa7 | 0xc6..=0xc8 => Some(self.jump_target(pc)),
-                _ => None,
-            };
-            if let Some(target) = target.filter(|&to| to > pc) {
-                land(&mut landing, target, !resolved.contains(&pc), defined);
-            }
-            if matches!(op, 0xaa | 0xab) {
-                let base = pc + 1 + switch_padding(self.origin + pc);
-                for at in offset_positions(op, base, next) {
-                    let target = pc.wrapping_add_signed(word(&self.bytes, at) as isize);
-                    land(&mut landing, target, false, defined);
-                }
-            }
-            let falls = folded != Some(true)
-                && !matches!(op, 0xa7 | 0xaa | 0xab | 0xac..=0xb1 | 0xbf | 0xc8);
-            state = falls.then_some(defined);
-            pc = next;
-        }
-        match landing.get(&end) {
-            Some(&[done @ Some(_), _]) => join(state, done),
-            _ => Some(last),
-        }
-    }
-
-    /// The hoisted slots whose live range pending jumps can change: those stored or declared since
-    /// the last position that no jump or handler passes.
-    pub fn joining_slots(&self) -> Vec<usize> {
-        let end = self.position();
-        let mut tries: Vec<_> = self.handlers.iter().collect();
-        tries.sort_by_key(|h| std::cmp::Reverse(h.start));
-        let (mut quiet, mut reach, mut pc) = (0, 0, 0);
-        let mut stored = vec![];
-        while pc < end {
-            if reach < pc {
-                quiet = pc;
-                stored.clear();
-            }
-            while let Some(handler) = tries.pop_if(|h| h.start <= pc) {
-                reach = reach.max(handler.entry);
-            }
-            stored.extend(self.stored_slot(pc));
-            let next = pc + instruction_length(&self.bytes, pc, self.origin);
-            let op = self.bytes[pc];
-            match op {
-                0x99..=0xa7 | 0xc6..=0xc8 => reach = reach.max(self.jump_target(pc)),
-                0xaa | 0xab => {
-                    let base = pc + 1 + switch_padding(self.origin + pc);
-                    for at in offset_positions(op, base, next) {
-                        reach = reach.max(pc.wrapping_add_signed(word(&self.bytes, at) as isize));
-                    }
-                }
-                _ => {}
-            }
-            pc = next;
-        }
-        let joins = |&(slot, start): &(usize, usize)| {
-            (start >= quiet || stored.contains(&slot)).then_some(slot)
-        };
-        self.hoisted.iter().filter_map(joins).collect()
-    }
-
-    fn jump_target(&self, pc: usize) -> usize {
-        if self.bytes[pc] == 0xc8 {
-            return pc.wrapping_add_signed(word(&self.bytes, pc + 1) as isize);
-        }
-        let distant = self.distant_jumps.iter().find(|&&(from, _)| from == pc);
-        distant.map_or_else(|| destination(&self.bytes, pc), |&(_, to)| to)
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
@@ -532,6 +396,9 @@ impl Code {
     ) {
         let start = default.end;
         let end = self.position();
+        if let Some(ranges) = self.ranges.get_mut() {
+            ranges.rewind(default.start);
+        }
         self.blanks.removed.push(default);
         let frames = self.frames.range(start..=end).any(|(_, f)| {
             frame_slot
@@ -549,17 +416,22 @@ impl Code {
         self.blanks.jumps.push(jump);
     }
 
-    /// Marks the `goto` that ends the code before `adopter`, if `adopter` only takes over the
-    /// jumps pending there.
-    pub(super) fn blank_adopted(&mut self, mut adopter: usize) {
-        while !self.fixed.contains(&adopter) {
+    /// Marks the `goto` that ends the code before `adopter`, if `adopter` and those between only
+    /// take over the jumps pending there.
+    pub fn blank_adopted(&mut self, mut adopter: usize) {
+        while adopter
+            .checked_sub(3)
+            .is_some_and(|before| self.bytes.get(before) == Some(&0xa7))
+            && !self.fixed.contains(&adopter)
+        {
+            let adopts = |s: &Self, at: usize| {
+                s.bytes[at] == 0xa7 && s.frames.contains_key(&at) && !s.fixed.contains(&at)
+            };
             let ends = |s: &Self, jump: usize| {
                 s.bytes[jump] == 0xa7
-                    && (jump + 3 == adopter
-                        || jump + 6 == adopter
-                            && s.bytes[jump + 3] == 0xa7
-                            && s.frames.contains_key(&(jump + 3))
-                            && !s.fixed.contains(&(jump + 3)))
+                    && jump < adopter
+                    && (adopter - jump) % 3 == 0
+                    && (jump + 3..adopter).step_by(3).all(|at| adopts(s, at))
             };
             let Some(jump) = self.branches_to(adopter).into_iter().find(|&jump| ends(self, jump))
             else {
@@ -568,6 +440,18 @@ impl Code {
             self.blank_jump(jump);
             adopter = jump;
         }
+    }
+
+    /// Whether the `goto` at `jump` leads to the current position over others.
+    pub(super) fn reaches_end(&self, mut jump: usize) -> bool {
+        while !(self.landing.0 == self.position() && self.landing.1.contains(&jump)) {
+            let target = destination(&self.bytes, jump);
+            if target <= jump || target + 3 > self.position() || self.bytes[target] != 0xa7 {
+                return false;
+            }
+            jump = target;
+        }
+        true
     }
 
     /// Marks a case entry whose pattern bindings start at `first_slot`.
@@ -630,9 +514,7 @@ impl Code {
         self.frames.split_off(&(start + 1));
         self.folded.retain(|&(at, ..)| at < start);
         self.fixed.retain(|&pc| pc <= start);
-        for (_, from) in &mut self.hoisted {
-            *from = (*from).min(start);
-        }
+        self.cut_ranges();
         self.resolved.retain(|&pc| pc < start);
         self.blanks.entries.retain(|&(pc, _)| pc <= start);
         if let Some(accessors) = &mut self.record_accessors {
@@ -669,6 +551,9 @@ impl Code {
             self.dead_jumps.push(jump);
         }
         self.folded.push((start, jump, taken));
+        if let Some(ranges) = self.ranges.get_mut() {
+            ranges.rewind(jump);
+        }
     }
 
     /// Returns `false` and leaves the code intact if the method is too large even after compaction.
@@ -979,11 +864,11 @@ fn negated(op: u8) -> u8 {
     }
 }
 
-fn word(bytes: &[u8], at: usize) -> i32 {
+pub(super) fn word(bytes: &[u8], at: usize) -> i32 {
     i32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-fn switch_padding(pc: usize) -> usize {
+pub(super) fn switch_padding(pc: usize) -> usize {
     (4 - (pc + 1) % 4) % 4
 }
 
@@ -1120,6 +1005,9 @@ impl Code {
         for edge in edges {
             let delta = (target - edge.switch) as i32;
             self.bytes[edge.offset..edge.offset + 4].copy_from_slice(&delta.to_be_bytes());
+            if let Some(ranges) = self.ranges.get_mut() {
+                ranges.switch(edge.switch, target);
+            }
         }
     }
 
@@ -1166,9 +1054,7 @@ impl Code {
             self.dead = false;
         }
         self.fixed.retain(|&pc| pc <= jump);
-        for (_, start) in &mut self.hoisted {
-            *start = (*start).min(jump);
-        }
+        self.cut_ranges();
         self.resolved.retain(|&pc| pc < jump);
         for (pc, _) in &mut self.blanks.entries {
             *pc = (*pc).min(jump);
@@ -1299,6 +1185,7 @@ impl Code {
     }
 
     fn retarget(&mut self, branch: usize, target: usize) {
+        self.leave_target(branch);
         if let Some(distant) = self
             .distant_jumps
             .iter_mut()
@@ -1310,6 +1197,9 @@ impl Code {
         } else {
             self.bytes[branch + 1..branch + 3].fill(0);
             self.distant_jumps.push((branch, target));
+        }
+        if let Some(ranges) = self.ranges.get_mut() {
+            ranges.jump(branch, target);
         }
     }
 
@@ -1722,9 +1612,10 @@ impl Code {
             *pc = map(*pc);
         }
         self.landing.0 = map(self.landing.0);
-        for (_, start) in &mut self.hoisted {
-            *start = map(*start);
+        for scope in &mut self.hoisted {
+            scope.start = map(scope.start);
         }
+        self.ranges = Default::default();
         self.previous_landing.0 = map(self.previous_landing.0);
         for (from, to) in &mut self.distant_jumps {
             *from = map(*from);

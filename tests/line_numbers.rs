@@ -3568,3 +3568,98 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn pattern_bindings_after_many_jumps_compile_fast() {
+    use common::{Workspace, ravac};
+    const N: usize = 700;
+    let list = |one: &dyn Fn(usize) -> String| (0..N).map(one).collect::<String>();
+    let end = "}".repeat(N);
+    let exits = list(&|i| format!("if (!(o instanceof String v{i})) return;\n"));
+    let nested = list(&|i| format!("if (o instanceof String v{i}) {{\n"));
+    let loops = list(&|i| format!("while (!(o instanceof String v{i})) {{ f({i}); }}\n"));
+    let after = list(&|i| format!("if (k > {i}) f({i});\n"));
+    let source = format!(
+        "class Main {{
+            static void f(int i) {{}}
+            static void exits(Object o) {{ {exits} }}
+            static void nested(Object o) {{ {nested} f(1); {end} }}
+            static void loops(Object o) {{ {loops} }}
+            static void after(Object o, int k) {{ if (!(o instanceof String s)) {{ f(1); return; }} {after} }}
+        }}"
+    );
+    let workspace = Workspace::new("line-numbers-many-bindings");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut compiler = ravac()
+        .current_dir(&workspace.0)
+        .args(["-d", "ours", "Main.java"])
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = compiler.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed().as_secs() >= 15 {
+            compiler.kill().unwrap();
+            compiler.wait().unwrap();
+            panic!("the live ranges of {N} pattern bindings take too long");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success());
+}
+
+#[test]
+fn bindings_outlive_statements_as_the_flow_analysis_has_it() {
+    compare_lines(
+        "line-numbers-binding-flow",
+        r#"package demo;
+class Main {
+ static boolean c(int i){return i>0;} static void f(int i){}
+ sealed interface I permits E, G {} enum E implements I {A,B} enum G implements I {C}
+ static void a(Object o,int k){ while (!(o instanceof String w)) { while (true) { if (c(1)) break; } break; } int z = k; }
+ static void b(Object o,int k){ while (!(o instanceof String w)) { while (true) { if (c(1)) break; } break; } int z = k; }
+ static void d(Object o,int k){ if (!(o instanceof String w)) { L: do { if (c(1)) continue L; return; } while (c(2)); } int z = k; }
+ static void d2(Object o,int k){ if (!(o instanceof String w)) { L: do { if (c(1)) continue L; return; } while (true); } int z = w.length(); }
+ static void e(Object o,I i,int k){ if (!(o instanceof String w)) { switch (i) { case E.A: case E.B: case G.C: return; } } int z = w.length(); }
+ static void e2(Object o,I i,int k){ if (!(o instanceof String w)) { I j = i; var h = j; switch (h) { case E.A -> { return; } case E.B, G.C -> throw new RuntimeException(); } } int z = w.length(); }
+ static void e3(Object o,E i,int k){ if (!(o instanceof String w)) { switch (i) { case E.A: case E.B: return; } } int z = k; }
+ static void e4(Object o,E i,int k){ if (!(o instanceof String w)) { switch (i) { case A: case B: return; } } int z = k; }
+ static void g(Object o,int k){ L: if (!(o instanceof String w)) { for (;;) { if (c(1)) break; } break L; } int z = k; }
+ static void g2(Object o,int k){ L: if (!(o instanceof String w)) { for (;;) { if (c(1)) break L; } } int z = k; }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn gotos_that_only_take_over_jumps_leave_none_before_them() {
+    compare_lines(
+        "line-numbers-adopting-gotos",
+        r#"package demo;
+class Main { static boolean c(int i){return i>0;} static void f(int i){}
+ static void a(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (!(o instanceof String v)) { if (k > 1) f(3); } else break; break; } } }
+ static void b(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; break; } } }
+ static void c(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; } } }
+ static void d(Object o,int k){ switch (k) { case 1 -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; break; } } f(9); }
+ static void e(Object o,int k){ switch (k) { case 1: f(2); default: { if (c(1)) { if (k > 1) f(3); } else break; break; } } f(9); }
+ static void g(Object o,int k){ while (c(k)) { if (c(1)) { if (k > 1) f(3); } else break; break; } f(9); }
+ static void h(Object o,int k){ L: { if (c(1)) { if (k > 1) f(3); } else break L; break L; } f(9); }
+ static void i(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else { if (c(2)) { if (c(4)) f(4); } else break; break;} break; } } }
+ static void n(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { f(8); } else break; default: f(5); } }
+ static void n2(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { f(8); } else break; default: } }
+ static void n3(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); } default: } }
+ static void n4(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); } else { if (c(3)) f(5); } default: } }
+ static void n5(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); else break; } else break; default: } }
+ static void n6(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); else break; } else break; default: f(4); } }
+ static void n7(Object o,int k){ switch (k) { case 3: f(2); break; case 4: if (c(1)) { if (c(2)) f(8); else break; } else break; default: f(4); } }
+ static void p(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (!(o instanceof Number v)) { try { f(1); } catch (Error x) { } } else break; default: } }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

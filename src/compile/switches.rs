@@ -2422,6 +2422,7 @@ impl Context<'_, '_> {
         }
         if let Some(jump) = fallthrough {
             self.code.blank_jump(jump);
+            self.code.blank_adopted(jump);
             self.land(jump)?;
         }
         Ok(())

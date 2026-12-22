@@ -335,20 +335,6 @@ impl<'a, 'p> Context<'a, 'p> {
         self.slots_before(index)
     }
 
-    /// `slot_at` for every local.
-    fn slots(&self) -> Vec<usize> {
-        let mut next = 0;
-        (0..self.locals.len())
-            .map(|index| {
-                let slot = self.alias_slot(index).unwrap_or(next);
-                if !self.slot_aliases.contains_key(&index) {
-                    next += self.local_width(index);
-                }
-                slot
-            })
-            .collect()
-    }
-
     /// The first slot after the locals before `index`.
     pub(super) fn slots_before(&self, index: usize) -> usize {
         (0..index)
@@ -537,7 +523,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.hoist_expressions(statement);
             return None;
         }
-        let preserved = self.preserved_bindings(statement, &labels);
         let mut scan = self.scan();
         scan.statement(statement);
         let mut decls = scan.decls;
@@ -553,6 +538,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if decls.is_empty() {
             return None;
         }
+        let preserved = self.preserved_bindings(statement, &labels);
         // javac's `tryPrepend` declares bindings that stay in scope after a nested statement
         // in the enclosing block, before the statement's own.
         let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();
@@ -569,19 +555,14 @@ impl<'a, 'p> Context<'a, 'p> {
     fn declare_hoisted(&mut self, first: usize, site: Option<usize>) {
         self.hoisted_slot(first);
         if self.code.jumps_pending() || self.code.goto_adopted() {
-            let open = |s: &Self, i: &usize| {
-                s.hoisted(*i) && s.code.range_open(s.slot_at(*i)) == Some(true)
-            };
-            let joining = self.code.joining_slots();
-            let slots = self.slots();
-            let opened: Vec<_> = (0..self.locals.len())
-                .filter(|&i| self.hoisted(i) && joining.contains(&slots[i]) && open(self, &i))
-                .collect();
+            let mut opened = self.code.open_slots();
             let line = self.code.pending_line();
             self.code.set_pending_line(None);
             self.code.resolve_pending();
             self.code.set_pending_line(line);
-            if !opened.iter().all(|i| open(self, i)) {
+            let open = self.code.open_slots();
+            opened.retain(|slot| !open.contains(slot));
+            if self.hoists_any(0, &opened) {
                 self.source_line(site);
                 self.code.resolve_pending();
             }
@@ -1030,8 +1011,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// Whether a hoisted variable from `scope` on has an open range.
     pub(super) fn placeholder_open(&self, scope: usize) -> bool {
-        (scope..self.locals.len())
-            .any(|i| self.hoisted(i) && self.code.range_open(self.slot_at(i)) == Some(true))
+        self.hoists_any(scope, &self.code.open_slots())
+    }
+
+    /// Whether a hoisted variable from `scope` on has one of `slots`.
+    fn hoists_any(&self, scope: usize, slots: &[usize]) -> bool {
+        !slots.is_empty()
+            && (scope..self.locals.len())
+                .any(|i| self.hoisted(i) && slots.contains(&self.slot_at(i)))
     }
 
     /// Whether the local at `index` is a hoisted variable whose scope has not ended.

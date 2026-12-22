@@ -1,5 +1,5 @@
+use super::liveness::Liveness;
 use super::*;
-use liveness::Liveness;
 use crate::constant::Constant;
 
 /// Write only on change because forked children inherit the class.
@@ -1002,7 +1002,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     let scope = self.hidden.len();
                     self.statements(b)?;
                     // javac's `addBindings2Scope`: not past a break to the label.
-                    if self.hidden.len() > scope && LIVENESS.breaks_to(b, Some(label)) {
+                    if self.hidden.len() > scope && LIVENESS.leaves_label(b, &[label]) {
                         self.hidden.truncate(scope);
                     }
                 }
@@ -1029,7 +1029,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 Stmt::DoWhile(b, e, _) => {
                     self.block(b)?;
                     self.expr(e)?;
-                    if self.binds(e, false) && !LIVENESS.breaks_to(b, None) {
+                    if self.binds(e, false) && !LIVENESS.leaves_loop(b) {
                         self.hide_patterns(e, false);
                     }
                 }
@@ -1124,7 +1124,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         self.block(updates)?;
         self.block(body)?;
         self.hidden.truncate(scope);
-        Ok(test.filter(|t| self.binds(t, false) && !LIVENESS.breaks_to(body, None)))
+        Ok(test.filter(|t| self.binds(t, false) && !LIVENESS.leaves_loop(body)))
     }
     fn pattern(&mut self, p: &Pattern) {
         match p {
@@ -1328,11 +1328,15 @@ impl<'a, 'v> FreeNames<'a, 'v> {
     }
 }
 
-/// Here a loop condition naming a constant variable does not count as constant.
-const LIVENESS: Liveness<'static> = Liveness(&|test| {
-    let value = crate::constant::evaluate(test, &|_| Ok(None));
-    matches!(value, Ok(Some(crate::constant::Constant::Bool(true))))
-});
+/// The bindings that a statement introduces after itself (JLS 6.3.2), over syntax. A loop condition
+/// naming a constant variable does not count as constant.
+const LIVENESS: Liveness<'static> = Liveness {
+    constant: &|test| match crate::constant::evaluate(test, &|_| Ok(None)) {
+        Ok(Some(crate::constant::Constant::Bool(value))) => Some(value),
+        _ => None,
+    },
+    type_switch: &|_, _| false,
+};
 
 /// Orders the reads as `AssignAnalyzer` finds them. javac 21 analyzes member classes among the
 /// initializers, and an error there hides those after it. Returns whether an initializer has one.

@@ -2082,3 +2082,25 @@ class H1 { static boolean c() { return true; } static void f() {} static String 
 class Main { public static void main(String[] x) { H1.a(7); H1.str = "a"; H1.b(0); H1.e(7); H1.i(7); } }"#;
     common::compare_instructions("constant-case-local", source, &["demo.H1"]);
 }
+
+#[test]
+fn unreachable_jumps_report_errors_without_raw_diagnostics() {
+    let workspace = Workspace::new("switch-unreachable-jumps");
+    for (body, error) in [
+        (
+            "switch (o) { case Integer x: while (true) { return; if (k > 2) break; } default: f(3); }",
+            "unreachable statement",
+        ),
+        (
+            "while (true) { break; try { f(1); } finally { break; A: B: for (;;) { continue A; } } }",
+            "not a loop label",
+        ),
+    ] {
+        let source = format!("class Main {{ static void f(int i) {{}} static void m(Object o, int k) {{ {body} }} }}");
+        fs::write(workspace.0.join("Main.java"), source).unwrap();
+        let output = ravac().current_dir(&workspace.0).args(["-d", "ours", "Main.java"]).output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        assert!(errors.contains(error), "{errors}");
+    }
+}
