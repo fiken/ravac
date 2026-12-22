@@ -11490,6 +11490,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let grouped = self.condition_start.take();
         self.start_binding_root(expr);
         let start = self.code.position();
+        let lines = self.code.line_state();
         let max_stack = self.code.max_stack;
         let mut value_jump = false;
         let (mut jumps, primitive_boolean) = match expr {
@@ -11852,7 +11853,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             if let Some(value) = known {
                 let taken = value == when_true;
-                match self.code.drop_condition(from, taken) {
+                let lines = (from == start).then_some(lines);
+                match self.code.drop_condition(from, taken, lines) {
                     Some(rest) => {
                         jumps = rest;
                         if constant.is_some() {

@@ -2939,3 +2939,24 @@ class Main { static final boolean K=true; static Object O; static int c; static 
         &["demo.Main"],
     );
 }
+
+#[test]
+fn dropped_operands_keep_the_line_of_a_jump_before_them() {
+    compare_lines(
+        "line-numbers-dropped-operand-class",
+        r#"package demo;
+class Main { static int c;
+ static void a(boolean a){ L: { if (a) break L;
+   if (false ? new Object() { boolean g() { return a; } }
+     .g() : false && a) c++; }
+  c--; }
+ static void b(boolean a){ while (a) {
+   if (false ? new Object() { boolean g() { return a; } }
+     .g() : false && a) c++; }
+  c--; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

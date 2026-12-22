@@ -222,6 +222,12 @@ impl Code {
         }
     }
 
+    pub fn line_state(&self) -> LineState {
+        let pc = self.position();
+        let last = self.debug.lines.last().filter(|&&(at, _)| at == pc);
+        LineState { pc, line: last.map(|&(_, line)| line), pending: self.debug.pending }
+    }
+
     pub fn pending_line(&self) -> Option<u16> {
         self.debug.pending
     }
@@ -311,6 +317,13 @@ impl Code {
     }
 }
 
+/// The lines at the end of the code.
+pub struct LineState {
+    pc: usize,
+    line: Option<u16>,
+    pending: Option<u16>,
+}
+
 impl DebugTables {
     /// Gives the last instruction, at `pc`, another line.
     pub(super) fn set_last_line(&mut self, pc: usize, line: Option<u16>) {
@@ -337,6 +350,12 @@ impl DebugTables {
         {
             self.pending = Some(line);
         }
+    }
+
+    pub(super) fn restore_lines(&mut self, state: LineState) {
+        self.lines.pop_if(|&mut (at, _)| at == state.pc);
+        self.lines.extend(state.line.map(|line| (state.pc, line)));
+        self.pending = state.pending;
     }
 
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
