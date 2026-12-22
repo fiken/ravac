@@ -3825,6 +3825,9 @@ impl<'a> Classes<'a> {
         }
     }
 
+    pub fn source_names(&self) -> impl Iterator<Item = &str> {
+        self.source.keys().map(|name| &**name)
+    }
     pub fn source_class(&self, name: &str) -> Option<&Class> {
         self.source.get(name).copied()
     }

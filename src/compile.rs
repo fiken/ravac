@@ -2093,7 +2093,17 @@ impl<'a, 'p> Context<'a, 'p> {
             return if assigned > instance {
                 assigned.and_then(|index| fields[index].offset)
             } else {
-                instance.and_then(|index| self.field_start(&fields[index]))
+                // Without one, the position is still where desugaring began, unless Lower or Gen
+                // moved it for another class in the same top level class.
+                let alone = || {
+                    let inner = format!("{}$", self.class.name);
+                    self.class.enclosing.is_none()
+                        && !self.classes.source_names().any(|name| name.starts_with(&inner))
+                };
+                match instance {
+                    Some(index) => self.field_start(&fields[index]),
+                    None => alone().then_some(0),
+                }
             };
         }
         let field = self

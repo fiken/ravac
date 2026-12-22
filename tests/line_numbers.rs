@@ -833,6 +833,10 @@ fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
 }
 
 fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
+    compare_lines_at(name, "21", source, classes);
+}
+
+fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
@@ -1408,6 +1412,25 @@ public class Main {
                 default -> false;
             } :
             k == 9;
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn blocks_alone_leave_the_return_at_the_first_line() {
+    compare_lines(
+        "line-numbers-block-return",
+        r#"package demo;
+public class Main {
+    int n;
+    {
+        n = 3;
     }
     public static void main(String[] args) {
         System.out.println(1);
