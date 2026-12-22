@@ -1849,6 +1849,14 @@ impl<'a> Context<'a, '_> {
                 {
                     captures.extend(self.constructor_lambda_captures(class)?);
                 }
+            } else if let Some(binary) = name.strip_prefix("<super>") {
+                // Lower runs first from 24 and creates the class with its superclass's captures,
+                // reversed, before its own.
+                if self.classes.compiler_level >= 24
+                    && let Some(class) = self.classes.find(binary)?
+                {
+                    captures.extend(self.constructor_lambda_captures(class)?.into_iter().rev());
+                }
             } else if let Some(member) = name.strip_prefix("<qnew>") {
                 // A member class that copies its local class's captured variables.
                 for class in self.classes.local_groups.values().flatten() {

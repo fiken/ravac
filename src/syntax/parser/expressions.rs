@@ -631,9 +631,12 @@ impl<'a> Parser<'a> {
         {
             self.variable_use("this");
         }
+        self.note_creation("<new>", name);
+    }
+    fn note_creation(&mut self, kind: &str, name: &str) {
         for scope in &mut self.lambda_names {
             scope.names
-                .entry(format!("<new>{name}"))
+                .entry(format!("{kind}{name}"))
                 .or_insert(self.words[self.pos.saturating_sub(1)].0);
         }
     }
@@ -1184,9 +1187,9 @@ impl<'a> Parser<'a> {
                         return Err("expected a class to instantiate".into());
                     }
                     self.record_identity_type(&ty, type_start);
-                    match ty.declared_name() {
-                        Some(name) => self.note_constructor(name),
-                        None => self.variable_use("this"),
+                    let created = ty.declared_name().map(str::to_owned);
+                    if created.is_none() {
+                        self.variable_use("this");
                     }
                     let mut erroneous_type = false;
                     let mut invalid_type = false;
@@ -1201,6 +1204,11 @@ impl<'a> Parser<'a> {
                     args.diamond = creation.arguments.filter(|_| diamond);
                     args.type_arguments = creation.arguments.filter(|_| !diamond);
                     args.constructor_types = constructor_types;
+                    if self.peek() != "{"
+                        && let Some(name) = &created
+                    {
+                        self.note_constructor(name);
+                    }
                     if self.peek() == "{" {
                         // javac attributes an anonymous class's supertype with the class, outside
                         // the `TypeAnnotate` scan.
@@ -1208,6 +1216,9 @@ impl<'a> Parser<'a> {
                             issue.anchor = None;
                         }
                         self.variable_use("this");
+                        if let Some(name) = &created {
+                            self.note_creation("<super>", name);
+                        }
                         let nested = self.anonymous_class(
                             Some(ty),
                             diamond,
@@ -1217,6 +1228,9 @@ impl<'a> Parser<'a> {
                             first_argument,
                             annotations,
                         )?;
+                        if let Some(name) = &created {
+                            self.note_constructor(name);
+                        }
                         // javac attributes the body of an anonymous class of a missing type, and of
                         // a type variable after its arguments, as an erroneous expression.
                         if invalid_type && variable_creation {

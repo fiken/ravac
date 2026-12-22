@@ -1439,3 +1439,17 @@ class Main {
 }"#;
     assert_eq!(compare_program("labeled-lambda-returns", source), b"F3\nI1\nF2\n");
 }
+
+#[test]
+fn created_local_classes_capture_after_their_arguments() {
+    let source = r#"package demo;
+class Order {
+static void u(Object... o){}
+static void a1(int p,int z){ int q=p+1; class L{int f=q+p;} Runnable r=()->new L(){}; }
+static void a2(int p,int z){ int q=p+1; class L{int f=q+p;} Runnable r=()->new L(){int g=z;}; }
+static void a6(int p,int z){ int q=p+1; class L{int f=q+p; L(int a){}} Runnable r=()->new L(z); }
+static void b1(int p,int z){ int q=p+1; Runnable r=()->new Object(){int g=q+p+z;}; }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("creation-capture-order", source, &["demo.Order"]);
+}
