@@ -687,7 +687,8 @@ impl SelectedCall<'_, '_> {
         let Type::Object(name) = leaf else {
             return Ok(true);
         };
-        if ctx.type_accessible(ctx.classes.get(name)?)? {
+        // javac gives a type from a hidden package an erroneous type.
+        if ctx.type_accessible(ctx.classes.get(name)?)? || ctx.classes.hidden_import(name) {
             return Ok(true);
         }
         let ty = crate::diagnostics::TypePrinter::new(ctx.classes).print(element);
