@@ -3274,6 +3274,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (mut yes_false, mut no_false) = (None, None);
         let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(attach_yes, skipped == Some(true), 0, |s| {
+            s.code.pruned += u32::from(pruned == Some(true));
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
@@ -3304,6 +3305,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.arm_code(attach_no, skipped == Some(false), ahead, |s| {
+            s.code.pruned += u32::from(pruned == Some(false));
             // The condition's jumps land here, also after the `goto` of a constant one.
             if landed {
                 s.code.set_alive(alive);
@@ -11582,9 +11584,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.nested_code_ahead(ahead, |s| {
                 let limits = (s.code.max_stack, s.code.max_locals);
                 s.code.skipped += 1;
-                s.code.pruned += 1;
                 let result = f(s);
-                s.code.pruned -= 1;
                 s.code.skipped -= 1;
                 (s.code.max_stack, s.code.max_locals) = limits;
                 result
