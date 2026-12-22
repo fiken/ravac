@@ -1166,6 +1166,16 @@ fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
                 preserved_bindings(nested, out);
             }
         }
+        Stmt::ForEach(_, _, body, _) => {
+            for nested in body {
+                preserved_bindings(nested, out);
+            }
+        }
+        Stmt::Switch(switch) => {
+            for nested in switch.groups.iter().filter(|g| !g.block).flat_map(|g| &g.body) {
+                preserved_bindings(nested, out);
+            }
+        }
         _ => {}
     }
 }

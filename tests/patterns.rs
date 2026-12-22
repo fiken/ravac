@@ -3617,3 +3617,35 @@ class G2 { static final boolean K = true, F = false; static boolean a, b; static
 class Main { public static void main(String[] x) { G1.a("s"); G1.b("s"); G1.i(1); System.out.println(G1.r("s") + G2.f("s") + G2.f(1)); } }"#;
     common::compare_instructions("always-true-guard", source, &["demo.G1", "demo.G2"]);
 }
+
+#[test]
+fn bindings_of_a_switch_below_a_statement_keep_their_slots() {
+    let source = r#"package demo;
+class K4 { static boolean c() { return true; } static void f() {} static int bx;
+ static void a(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; try {} finally {} } try {} catch (RuntimeException x) {} int u; }
+ static void b(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; f(); } int u = 1; }
+ static void d(Object o) { while (c()) switch (bx) { case 1: if (!(o instanceof String v)) continue; f(); } int u = 1; }
+ static void e(Object o) { while (c()) switch (bx) { case 1: if (!(o instanceof String v)) continue; try {} finally {} } int u = 1; }
+ static void g(Object o) { while (c()) { if (!(o instanceof String v)) continue; try {} finally {} } int u = 1; }
+ static void h(Object o) { while (c()) { if (!(o instanceof String v)) continue; f(); } int u = 1; }
+ static void i(Object o) { switch (bx) { case 1: if (!(o instanceof String v)) return; try {} finally {} } int u = 1; }
+ static void j(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; try {} finally {} } int u = 1; }
+ static void k(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; } int u = 1; }
+ static void l(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; try {} finally {} } try {} catch (RuntimeException x) {} int u = 1; }
+ static void m(Object o) { while (!(o instanceof String w)) f(); try {} catch (RuntimeException x) {} int u = 1; }
+ static void n(Object o) { while (!(o instanceof String w)) { switch (bx) { case 1: if (!(o instanceof String v)) continue; f(); } } int u = 1; }
+ static void p(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: String t = o + ""; if (c()) continue; try {} finally {} } int u = 1; }
+ static void q(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) break; f(); } int u = 1; }
+ static void r(Object o) { while (!(o instanceof String w)) switch (bx) { case 1: if (!(o instanceof String v)) continue; f(); default: } int u = 1; }
+ static void s(Integer b, Object o) { while (!(o instanceof String w)) switch (b) { case 1: if (!(o instanceof String v)) continue; try {} finally {} } int u = 1; }
+ static void t(Object o) { while (c()) for (int z : new int[1]) if (!(o instanceof String v)) return; int u = 1; }
+ static void u(Object o) { for (int z : new int[1]) switch (bx) { case 1: if (!(o instanceof String v)) return; f(); } int u = 1; }
+ static void v(Object o) { switch (bx) { case 1: switch (bx + 1) { case 2: if (!(o instanceof String v)) break; f(); } int k = 1; } int u = 1; }
+ static void w(Object o) { if (c()) switch (bx) { case 1: if (!(o instanceof String v)) return; int k = v.length(); } else f(); int u = 1; }
+ static void x(Object o) { if (c()) switch (bx) { case 1 -> { if (!(o instanceof String v)) return; int k = v.length(); } } int u = 1; }
+ static void y(Object o) { do switch (bx) { case 1: if (!(o instanceof String v)) continue; int k = v.length(); default: while (!(o instanceof Integer i)) f(); } while (c()); int u = 1; }
+ static void z(Object o) { L: while (c()) switch (bx) { case 1: if (o instanceof String v) { } else continue L; synchronized (o) { int k = v.length(); } } int u = 1; }
+}
+class Main { public static void main(String[] x) { K4.bx = 1; K4.i("s"); K4.v("s"); K4.w("s"); K4.b("s"); } }"#;
+    common::compare_instructions("nested-switch-bindings", source, &["demo.K4"]);
+}
