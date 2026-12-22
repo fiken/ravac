@@ -334,26 +334,131 @@ impl BlankLocals {
 }
 
 impl Code {
+    /// The local that the instruction at `pc` stores to.
+    fn stored_slot(&self, pc: usize) -> Option<usize> {
+        let bytes = &self.bytes;
+        match bytes[pc] {
+            0x36..=0x3a => Some(bytes[pc + 1].into()),
+            op @ 0x3b..=0x4e => Some(usize::from((op - 0x3b) % 4)),
+            0xc4 if matches!(bytes[pc + 1], 0x36..=0x3a) => {
+                Some(u16::from_be_bytes([bytes[pc + 2], bytes[pc + 3]]).into())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether code since `start` stores to `slot`, which opens javac's live range for it.
     pub fn stores_since(&self, start: usize, slot: usize) -> bool {
         let bytes = &self.bytes;
         let mut pc = start;
         while pc < bytes.len() {
-            let stores = match bytes[pc] {
-                0x36..=0x3a => usize::from(bytes[pc + 1]) == slot,
-                op @ 0x3b..=0x4e => usize::from((op - 0x3b) % 4) == slot,
-                0xc4 => {
-                    matches!(bytes[pc + 1], 0x36..=0x3a)
-                        && usize::from(u16::from_be_bytes([bytes[pc + 2], bytes[pc + 3]])) == slot
-                }
-                _ => false,
-            };
-            if stores {
+            if self.stored_slot(pc) == Some(slot) {
                 return true;
             }
             pc += instruction_length(bytes, pc, self.origin);
         }
         false
+    }
+
+    /// Notes that the scope of a hoisted variable starts here.
+    pub fn open_scope(&mut self, slot: usize) {
+        let start = self.position();
+        self.hoisted.retain(|&(at, _)| at != slot);
+        self.hoisted.push((slot, start));
+    }
+
+    pub fn has_scopes(&self) -> bool {
+        !self.hoisted.is_empty()
+    }
+
+    /// Forgets the hoisted variables at `slot` and above.
+    pub fn close_scopes(&mut self, slot: usize) {
+        self.hoisted.retain(|&(at, _)| at < slot);
+    }
+
+    /// Whether the live range of the hoisted variable at `slot` is open, as javac's
+    /// `state.defined` has it: jumps that are pending here do not count yet.
+    pub fn range_open(&self, slot: usize) -> Option<bool> {
+        let &(_, start) = self.hoisted.iter().find(|(at, _)| *at == slot)?;
+        if self.skipped > 0 || !self.stores_since(start, slot) {
+            return Some(false);
+        }
+        let end = self.position();
+        let removed: Vec<_> = self.blanks.removed.iter().filter(|r| r.end > start).collect();
+        let resolved: HashSet<_> = self.resolved.iter().filter(|&&pc| pc >= start).collect();
+        let mut tries: Vec<_> = self.handlers.iter().filter(|h| h.start >= start).collect();
+        tries.sort_by_key(|h| std::cmp::Reverse(h.start));
+        let join = |a: Option<bool>, b: Option<bool>| match (a, b) {
+            (Some(a), Some(b)) => Some(a && b),
+            (a, b) => a.or(b),
+        };
+        // Whether the variable is defined at the jumps to a position: those that javac resolved
+        // there, and those that it had pending when the next instruction came.
+        let mut landing = HashMap::<usize, [Option<bool>; 2]>::default();
+        let land = |landing: &mut HashMap<_, [_; 2]>, at, pending: bool, defined| {
+            let state = &mut landing.entry(at).or_default()[usize::from(pending)];
+            *state = join(*state, Some(defined));
+        };
+        // `state` is `None` after a jump, but javac's keeps what `last` has until code follows.
+        let (mut state, mut last, mut pc) = (Some(false), false, start);
+        while pc < end {
+            let next = pc + instruction_length(&self.bytes, pc, self.origin);
+            let op = self.bytes[pc];
+            let [done, pending] = landing.remove(&pc).unwrap_or_default();
+            if done.is_some() {
+                state = join(state, done);
+                last = state == Some(true);
+            }
+            let before = state;
+            state = join(state, pending);
+            let Some(mut defined) = state else {
+                pc = next;
+                continue;
+            };
+            while let Some(handler) = tries.pop_if(|h| h.start <= pc) {
+                land(&mut landing, handler.entry, false, defined);
+            }
+            if removed.iter().any(|r| r.contains(&pc)) {
+                pc = next;
+                continue;
+            }
+            defined |= self.stored_slot(pc) == Some(slot);
+            // A `goto` takes over the pending jumps, and is not emitted in dead code.
+            last = match op {
+                0xa7 | 0xc8 => before.unwrap_or(last),
+                _ => defined,
+            };
+            let folded = self.folded.iter().find(|(_, jump, _)| *jump == pc).map(|f| f.2);
+            let target = match op {
+                _ if folded == Some(false) => None,
+                0x99..=0xa7 | 0xc6..=0xc7 => Some(
+                    self.distant_jumps
+                        .iter()
+                        .find(|&&(from, _)| from == pc)
+                        .map_or_else(|| destination(&self.bytes, pc), |&(_, to)| to),
+                ),
+                0xc8 => Some(pc.wrapping_add_signed(word(&self.bytes, pc + 1) as isize)),
+                _ => None,
+            };
+            if let Some(target) = target.filter(|&to| to > pc) {
+                land(&mut landing, target, !resolved.contains(&pc), defined);
+            }
+            if matches!(op, 0xaa | 0xab) {
+                let base = pc + 1 + switch_padding(self.origin + pc);
+                for at in offset_positions(op, base, next) {
+                    let target = pc.wrapping_add_signed(word(&self.bytes, at) as isize);
+                    land(&mut landing, target, false, defined);
+                }
+            }
+            let falls = folded != Some(true)
+                && !matches!(op, 0xa7 | 0xaa | 0xab | 0xac..=0xb1 | 0xbf | 0xc8);
+            state = falls.then_some(defined);
+            pc = next;
+        }
+        match landing.get(&end) {
+            Some(&[done @ Some(_), _]) => join(state, done),
+            _ => Some(last),
+        }
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
@@ -368,22 +473,6 @@ impl Code {
             from = to;
         }
         true
-    }
-
-    /// The position, and whether javac fixed it already.
-    pub fn entry(&self) -> (usize, bool) {
-        (self.position(), self.fixed.last() == Some(&self.position()))
-    }
-
-    /// Whether code since `start` changes the state that javac's `Code` had there. A lone `goto`
-    /// takes over the pending jumps instead of landing them, unless they were resolved.
-    pub fn enters_since(&self, (start, was_fixed): (usize, bool)) -> bool {
-        let code = &self.bytes[start.min(self.bytes.len())..];
-        let mut fixed = self.fixed.iter().rev().take_while(|&&at| at >= start);
-        if !was_fixed && fixed.any(|&at| at == start) {
-            return true;
-        }
-        !(code.is_empty() || code.len() == 3 && code[0] == 0xa7)
     }
 
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
@@ -493,6 +582,9 @@ impl Code {
         self.frames.split_off(&(start + 1));
         self.folded.retain(|&(at, ..)| at < start);
         self.fixed.retain(|&pc| pc <= start);
+        for (_, from) in &mut self.hoisted {
+            *from = (*from).min(start);
+        }
         self.resolved.retain(|&pc| pc < start);
         self.blanks.entries.retain(|&(pc, _)| pc <= start);
         if let Some(accessors) = &mut self.record_accessors {
@@ -1026,6 +1118,9 @@ impl Code {
             self.dead = false;
         }
         self.fixed.retain(|&pc| pc <= jump);
+        for (_, start) in &mut self.hoisted {
+            *start = (*start).min(jump);
+        }
         self.resolved.retain(|&pc| pc < jump);
         for (pc, _) in &mut self.blanks.entries {
             *pc = (*pc).min(jump);
@@ -1579,6 +1674,9 @@ impl Code {
             *pc = map(*pc);
         }
         self.landing.0 = map(self.landing.0);
+        for (_, start) in &mut self.hoisted {
+            *start = map(*start);
+        }
         self.previous_landing.0 = map(self.previous_landing.0);
         for (from, to) in &mut self.distant_jumps {
             *from = map(*from);

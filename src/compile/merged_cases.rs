@@ -235,51 +235,6 @@ impl MergePlan {
     }
 }
 
-/// Whether statements complete normally, where that is evident without flow analysis.
-pub(super) fn completes_normally(statements: &[Statement]) -> Option<bool> {
-    let Some(last) = statements.last() else {
-        return Some(true);
-    };
-    match &last.kind {
-        Stmt::Return { .. }
-        | Stmt::Throw(_)
-        | Stmt::Break(_)
-        | Stmt::Continue(_)
-        | Stmt::Yield { .. } => Some(false),
-        Stmt::Eval(_)
-        | Stmt::Assign(..)
-        | Stmt::Local(..)
-        | Stmt::Locals(_)
-        | Stmt::Empty
-        | Stmt::Assert(..) => Some(true),
-        Stmt::Block(body, _) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
-            completes_normally(body)
-        }
-        Stmt::Try(body, catches, _) => {
-            let mut falls = completes_normally(body)?;
-            for handler in catches {
-                falls |= completes_normally(&handler.body)?;
-            }
-            Some(falls)
-        }
-        Stmt::Finally(body, cleanup, _) => {
-            Some(completes_normally(cleanup)? && completes_normally(body)?)
-        }
-        Stmt::If(_, yes, no, _) => match (completes_normally(yes)?, completes_normally(no)?) {
-            (false, false) if !no.is_empty() => Some(false),
-            _ => Some(true),
-        },
-        Stmt::Labeled(_, _, body) => completes_normally(body).filter(|&falls| falls),
-        Stmt::For(body) => completes_normally(body),
-        // A condition with a call or a pattern is not constant.
-        Stmt::Loop(Some(test), ..) => test
-            .any_operand(&|e| matches!(e, Expr::Matches(..) | Expr::Call(..)))
-            .then_some(true),
-        Stmt::ForEach(..) => Some(true),
-        _ => None,
-    }
-}
-
 fn single_record(group: &SwitchGroup) -> Option<&RecordPattern> {
     match group.labels.as_slice() {
         [CaseLabel::Pattern(Pattern::Record(record), _)] => Some(record),
@@ -454,7 +409,7 @@ impl Context<'_, '_> {
             if !javac22 || level > 0 {
                 Some(false)
             } else {
-                completes_normally(&switch.groups[g].body)
+                Some(self.completes_normally(&switch.groups[g].body))
             }
         };
         let unified = |check: &MergeCheck, of: usize| -> bool {
@@ -503,12 +458,11 @@ impl Context<'_, '_> {
                         && first.cast == current.cast
                         && unified(current, g)
                 });
-                // ravac does not translate labels that convert a primitive, or a body whose
-                // completion is not evident.
+                // ravac does not translate labels that convert a primitive.
                 let translated = |g: usize| {
                     let (check, group) = (&plan.checks[&g][level], &switch.groups[g]);
                     (!check.primitive || check.cast == check.label)
-                        && (group.arrow || completes_normally(&group.body) == Some(false))
+                        && (group.arrow || !self.completes_normally(&group.body))
                 };
                 if joins
                     && previous_completes == Some(false)

@@ -11,7 +11,6 @@ const PLACEHOLDER: &str = "<hoist:";
 const RECORD_KEY: usize = 1 << 40;
 /// Keys of the synthetic binding of an erased operand of a primitive type test.
 const ERASED_KEY: usize = 1 << 41;
-const TEMPORARY: usize = usize::MAX;
 
 #[derive(Clone)]
 pub(super) struct HoistDecl {
@@ -470,6 +469,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // Synthetic names never shadow slotless constants.
             let alias = self.pending_alias.is_some();
             let slot = self.push_local_at(&name, &decl.ty, next);
+            self.code.open_scope(slot);
             next = (!alias).then_some(slot + decl.ty.width() as usize);
         }
         let index = self.placeholder(key)?;
@@ -498,17 +498,18 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// Reserves the bindings of an `if`, loop or `do` statement before it, unless an enclosing
     /// context declares them. Returns the first placeholder and the bindings that outlive it.
-    pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<(usize, Vec<usize>)> {
-        if let Stmt::Switch(switch) = &statement.kind {
-            self.hoist_case_preserved(switch);
+    pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<usize> {
+        let labels = std::mem::take(&mut self.statement_labels);
+        if let Stmt::Labeled(..) = &statement.kind {
+            self.statement_labels.clone_from(&labels);
         }
-        if let Stmt::ForEach(_, _, body, _) = &statement.kind
+        if let Stmt::Switch(switch) = &statement.kind {
+            self.hoist_case_preserved(statement, switch);
+        }
+        if let Stmt::ForEach(_, _, body, _) | Stmt::Labeled(_, _, body) = &statement.kind
             && !self.hoist_disabled
         {
-            let mut preserved = vec![];
-            for nested in body {
-                preserved_bindings(nested, &mut preserved);
-            }
+            let preserved = self.preserved_bindings(statement, &labels);
             if !preserved.is_empty() {
                 let mut scan = self.scan();
                 scan.statements(body);
@@ -522,6 +523,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.hoist_expressions(statement);
             return None;
         }
+        let preserved = self.preserved_bindings(statement, &labels);
         let mut scan = self.scan();
         scan.statement(statement);
         let mut decls = scan.decls;
@@ -538,29 +540,22 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // javac's `tryPrepend` declares bindings that stay in scope after a nested statement
         // in the enclosing block, before the statement's own.
-        let mut preserved = vec![];
-        preserved_bindings(statement, &mut preserved);
         let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();
         decls.sort_by_key(|d| !preserved.contains(&d.key));
         let start = self.locals.len();
         let first = decls[0].key;
         self.register(decls);
         self.hoisted_slot(first);
-        Some((start + kept, preserved))
+        Some(start + kept)
     }
 
     /// javac's `tryPrepend` declares the preserved bindings of a switch's case statements in the
     /// block around the switch, before it.
-    fn hoist_case_preserved(&mut self, switch: &Switch) {
+    fn hoist_case_preserved(&mut self, statement: &Statement, switch: &Switch) {
         if self.hoist_disabled {
             return;
         }
-        let mut preserved = vec![];
-        for group in switch.groups.iter().filter(|g| !g.block) {
-            for statement in &group.body {
-                preserved_bindings(statement, &mut preserved);
-            }
-        }
+        let preserved = self.preserved_bindings(statement, &[]);
         if preserved.is_empty() {
             return;
         }
@@ -990,120 +985,25 @@ impl<'a, 'p> Context<'a, 'p> {
         self.register(decls);
     }
 
-    /// The bindings of the patterns of `test` that are defined where it has `outcome`, by name
-    /// offset. The temporaries of record patterns are all `TEMPORARY`.
-    fn outcome_keys(test: &Expr, outcome: bool) -> Vec<usize> {
-        let mut keys: Vec<_> = test.bindings(outcome).iter().map(|local| local.name_offset).collect();
-        if test.tests_record(outcome) {
-            keys.push(TEMPORARY);
-        }
-        keys
+    /// Whether a hoisted variable from `scope` on has an open range.
+    pub(super) fn placeholder_open(&self, scope: usize) -> bool {
+        (scope..self.locals.len())
+            .any(|i| self.hoisted(i) && self.code.range_open(self.slot_at(i)) == Some(true))
     }
 
-    /// The bindings of a condition's patterns that are defined in its last code.
-    fn last_keys(&self, test: &Expr) -> Result<Vec<usize>> {
-        if let Some(arm) = self.kept_arm(test) {
-            return self.last_keys(arm);
-        }
-        let after = |test: &Expr, outcome, last: &Expr| {
-            let mut keys = Self::outcome_keys(test, outcome);
-            keys.extend(self.last_keys(last)?);
-            Ok(keys)
-        };
-        match test {
-            Expr::Matches(..) => Ok(Self::outcome_keys(test, true)),
-            Expr::Unary(UnaryOp::Not, value, _) => self.last_keys(value),
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-                if self.constant(b)?.is_some() {
-                    self.last_keys(a)
-                } else {
-                    after(a, matches!(test, Expr::And(..)), b)
-                }
-            }
-            Expr::Conditional(test, yes, no, _) => {
-                if self.constant(no)?.is_none() {
-                    after(test, false, no)
-                } else if self.constant(yes)?.is_none() {
-                    after(test, true, yes)
-                } else {
-                    self.last_keys(test)
-                }
-            }
-            _ => Ok(vec![]),
-        }
-    }
-
-    /// The hoisted bindings defined in the last code of a branch since `start`, which runs where
-    /// `test` has `outcome`. `None` if the branch does not change the state of javac's `Code`.
-    pub(super) fn branch_keys(
-        &self,
-        start: (usize, bool),
-        test: Option<&Expr>,
-        outcome: bool,
-    ) -> Option<Vec<usize>> {
-        self.code.enters_since(start).then(|| {
-            let mut keys = test.map_or(vec![], |test| Self::outcome_keys(test, outcome));
-            if self.open_bindings.0 == self.code.position() {
-                keys.extend(&self.open_bindings.1);
-            }
-            keys
-        })
-    }
-
-    /// Notes that `count` locals from `scope` on have no open range, as they have no code.
-    pub(super) fn close_bindings(&mut self, count: usize, scope: usize) {
-        let position = self.code.position();
-        if self.closed_bindings.0 != position {
-            self.closed_bindings = (position, vec![]);
-        }
-        self.closed_bindings.1.extend(scope..scope + count);
-    }
-
-    /// Notes the bindings defined in the last code of a statement: `branch`, or else its `test`.
-    /// Those that the statement introduces are in `locals` from `scope` on. Gen does not visit a
-    /// statement that is not `reached`.
-    pub(super) fn note_open_bindings(
-        &mut self,
-        reached: bool,
-        test: Option<&Expr>,
-        branch: Option<Vec<usize>>,
-        introduced: &[&LocalDecl],
-        scope: usize,
-    ) -> Result<()> {
-        if !reached {
-            return Ok(());
-        }
-        let keys = match (branch, test) {
-            (Some(keys), _) => keys,
-            (None, Some(test)) => self.last_keys(test)?,
-            (None, None) => vec![],
-        };
-        let position = self.code.position();
-        let closed = introduced.iter().zip(scope..self.locals.len());
-        let closed = closed.filter(|(local, _)| !keys.contains(&local.name_offset));
-        self.closed_bindings = (position, closed.map(|(_, i)| i).collect());
-        self.open_bindings = (position, keys);
-        Ok(())
-    }
-
-    /// Ends the scope of the bindings that javac declares in a block around a statement, or of all
-    /// but the `preserved`. Its `endScopes` reads the position if the last code has them defined.
-    pub(super) fn end_open_bindings(&mut self, preserved: &[usize]) {
-        let (position, mut open) = std::mem::take(&mut self.open_bindings);
-        if position == self.code.position() {
-            if open.iter().any(|key| !preserved.contains(key)) {
-                self.code.resolve_pending();
-                self.code.set_pending_line(None);
-            }
-            open.retain(|key| preserved.contains(key));
-            self.open_bindings = (self.code.position(), open);
-        }
+    /// Whether the local at `index` is a hoisted variable whose scope has not ended.
+    pub(super) fn hoisted(&self, index: usize) -> bool {
+        let (name, ty) = &self.locals[index];
+        name.starts_with(PLACEHOLDER) && *ty != Type::Void
     }
 
     /// Ends a statement's hoisting context. Bindings still in scope keep their slots until the
     /// enclosing block ends.
-    pub(super) fn end_hoisted_statement(&mut self, (start, preserved): (usize, Vec<usize>)) {
-        self.end_open_bindings(&preserved);
+    pub(super) fn end_hoisted_statement(&mut self, start: usize) {
+        if self.placeholder_open(start) {
+            self.code.resolve_pending();
+            self.code.set_pending_line(None);
+        }
         let live = self.locals[start.min(self.locals.len())..]
             .iter()
             .any(|(name, _)| !name.starts_with(PLACEHOLDER));
@@ -1121,63 +1021,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-}
-
-/// Name offsets of bindings that a statement, or one nested in it outside blocks, introduces
-/// after itself, where that is evident without flow analysis.
-fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
-    match &statement.kind {
-        Stmt::If(condition, yes, no, _) => {
-            let introduced = match (
-                merged_cases::completes_normally(yes),
-                merged_cases::completes_normally(no),
-            ) {
-                (Some(false), Some(true)) => condition.bindings(false),
-                (Some(true), Some(false)) if !no.is_empty() => condition.bindings(true),
-                _ => vec![],
-            };
-            out.extend(introduced.iter().map(|local| local.name_offset));
-            for nested in yes.iter().chain(no) {
-                preserved_bindings(nested, out);
-            }
-        }
-        Stmt::Labeled(_, _, body)
-        | Stmt::Loop(_, body, ..)
-        | Stmt::DoWhile(body, ..)
-        | Stmt::For(body) => {
-            if let Stmt::Loop(Some(test), ..) | Stmt::DoWhile(_, test, _) = &statement.kind
-                && !may_break(body, false)
-            {
-                out.extend(test.bindings(false).iter().map(|local| local.name_offset));
-            }
-            for nested in body {
-                preserved_bindings(nested, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Whether a `break` may leave a loop with `body`.
-fn may_break(body: &[Statement], nested: bool) -> bool {
-    body.iter().any(|statement| match &statement.kind {
-        Stmt::Break(label) => label.is_some() || !nested,
-        Stmt::Block(body, _)
-        | Stmt::Labeled(_, _, body)
-        | Stmt::Synchronized(_, body, _)
-        | Stmt::Resource(_, _, body, _) => may_break(body, nested),
-        Stmt::For(body)
-        | Stmt::ForEach(_, _, body, _)
-        | Stmt::Loop(_, body, ..)
-        | Stmt::DoWhile(body, ..) => may_break(body, true),
-        Stmt::If(_, yes, no, _) => may_break(yes, nested) || may_break(no, nested),
-        Stmt::Finally(body, cleanup, _) => may_break(body, nested) || may_break(cleanup, nested),
-        Stmt::Try(body, catches, _) => {
-            may_break(body, nested) || catches.iter().any(|c| may_break(&c.body, nested))
-        }
-        Stmt::Switch(switch) => switch.groups.iter().any(|g| may_break(&g.body, true)),
-        _ => false,
-    })
 }
 
 /// A condition without its negations, which swap its outcomes.

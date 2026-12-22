@@ -498,6 +498,8 @@ pub struct Code {
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
+    /// Slots of hoisted variables, and where the scope of each starts.
+    hoisted: Vec<(usize, usize)>,
     /// Branches landed at `landing.0` since the code last advanced.
     landing: (usize, Vec<usize>),
     /// The landing before `landing`, which a removed `goto` exposes again.

@@ -2939,3 +2939,99 @@ class Main { static final boolean K=true; static Object O; static int c; static 
         &["demo.Main"],
     );
 }
+
+#[test]
+fn bindings_end_where_javac_closes_their_ranges() {
+    compare_lines(
+        "line-numbers-binding-ranges",
+        r#"package demo;
+class Main { static int n; static boolean c(int i) { return i > n; } static void f(int i) { }
+ static Object next(Object o, int i) { return i < 3 ? o : ""; }
+ static void a(Object o) {
+  while (c(1)) { for (int q = 0; !(o instanceof String w); q++) ; }
+ }
+ static void b(Object o) {
+  if (c(1)) { for (Object p = o; !(p instanceof String w); p = next(p, 1)) { f(2); } } else f(1);
+ }
+ static int d(Object o, int k) {
+  while (c(1)) {
+   if (!(o instanceof String w))
+    return k;
+  }
+  return 1;
+ }
+ static void e(Object o, int k) {
+  switch (k) {
+   case 1:
+    if (o instanceof String v) { while (k < 10) k++; } else break;
+    break;
+   case 2:
+    f(9);
+  }
+ }
+ static void g(Object o) {
+  while (c(1)) { if (true) L: while (c(2) && !(o instanceof String v)) break L; else f(3); }
+ }
+ static void h(Object o) {
+  while (c(1)) { do { if (!(o instanceof String v)) break; } while (!(o instanceof String w) || c(4)); }
+ }
+ static void i(Object o) {
+  while (c(1)) { while (o instanceof String w) { } }
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn bindings_outlive_statements_by_javac_liveness() {
+    compare_lines(
+        "line-numbers-binding-liveness",
+        r#"package demo;
+class Main { static int n; static boolean c(int i) { return i > n; } static void f(int i) { }
+ record R(Object a, int b) { }
+ static void a(Object o, int k) {
+  while (!(o instanceof String w))
+   switch (k) { case 1: if (!(o instanceof String v)) continue; break; default: }
+  int z = n;
+  f(z);
+ }
+ static void b(Object o) {
+  while (c(1)) {
+   L: if (!(o instanceof String w)) { break L; }
+   int z = n;
+   f(z);
+  }
+ }
+ static void d(Object o) {
+  do L: if (!(o instanceof R(var w, int z))) break L; while (c(1));
+ }
+ static void e(Object o) {
+  M: if (true) { L: while (!(o instanceof R(var w, int z))) break L; }
+ }
+ static void g(Object o) {
+  while (c(1)) { if (!(o instanceof String w) || c(4)) f(6); else { int l; } }
+ }
+ static void h(Object o, int k) {
+  if (!(o instanceof String w)) try { throw new RuntimeException(); } finally { while (true) { if (k++ > 3) return; } }
+  int z = n;
+  f(z);
+ }
+ static void i(Object o, int k) {
+  if (!(o instanceof String w)) switch (k) { case 1: return; default: throw new RuntimeException(); }
+  int z = n;
+  f(z);
+ }
+ static void j(Object o, int k) {
+  if (!(o instanceof String w)) do { if (k++ > 3) continue; return; } while (true);
+  int z = n;
+  f(z);
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
