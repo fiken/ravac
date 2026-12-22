@@ -1025,6 +1025,7 @@ fn failed_forked_builds_print_javac_text_in_javac_order() {
         (None, "import nope.Missing; class Bad { Missing m; int f() { return \"\"; } }", true),
         (Some("class C0 { int f() { return \"\"; } }"), flow, true),
         (Some("class C0 { int f() { } }"), flow, false),
+        (None, "class Bad { void f(Object o, int k) { k++; switch (o) { case String s when k > 1 -> {} default -> {} } } }", true),
         (Some("class C0 extends Bad { void a() { int u; u++; } void b() { throw new Exception(); } }"),
             "class Bad { void f() { final int k = 1; k = 2; } }", true),
         (None, "class Bad extends C1 { void x() { int u; u++; } }", false),
@@ -1048,6 +1049,10 @@ fn failed_forked_builds_print_javac_text_in_javac_order() {
                 let mut compiler = ravac();
                 compiler.env("RAVAC_JOBS", jobs).env("RAVAC_DEFER", defer);
                 assert_eq!(run(compiler), expected, "{bad} {options:?} {jobs} {defer}");
+            }
+            // A guard restarts the replay itself.
+            if bad.contains("when") {
+                continue;
             }
             let mut compiler = ravac();
             compiler.envs([("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "1"), ("RAVAC_JOBS_STATS", "1")]);

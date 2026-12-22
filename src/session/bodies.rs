@@ -472,6 +472,8 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         if settles {
             *session.settled.borrow_mut() = vec![None; files];
         }
+        // The files whose records from the first round are added.
+        let mut reused = vec![false; if schedule.is_some() { files } else { 0 }];
         let mut bodies_filled = vec![false; if defer { files } else { 0 }];
         let mut slowest = crate::options::env()
             .jobs_stats
@@ -517,14 +519,19 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 continue;
             }
             if schedule.is_some()
-                && let Some((bytes, escapes)) = session.settled.borrow_mut().get_mut(file).and_then(Option::as_mut)
+                && let Some((bytes, escapes)) = session.settled.borrow().get(file).and_then(Option::as_ref)
             {
-                let raw_order = &mut warnings[file].raw_order;
-                let events = lint::events::decode(&std::mem::take(bytes), raw_order)
-                    .ok_or("invalid worker message")?;
-                warnings[file].events.extend(events);
+                // The replay can restart, so the records stay for its next round.
+                let first = !std::mem::replace(&mut reused[file], true);
+                if first {
+                    let raw_order = &mut warnings[file].raw_order;
+                    let events = lint::events::decode(bytes, raw_order).ok_or("invalid worker message")?;
+                    warnings[file].events.extend(events);
+                }
                 if let Some(calls) = &classes.this_escape {
-                    calls.borrow_mut().replay(&std::mem::take(escapes)).ok_or("invalid worker message")?;
+                    if first {
+                        calls.borrow_mut().replay(escapes).ok_or("invalid worker message")?;
+                    }
                     // The schedule decides which of them javac still prints.
                     if class.anonymous.is_none() && !classes.local_hosts.contains_key(class.name.as_str()) {
                         escape_hosts.insert(class.name.as_str());
