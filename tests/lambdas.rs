@@ -1453,3 +1453,28 @@ static void b1(int p,int z){ int q=p+1; Runnable r=()->new Object(){int g=q+p+z;
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("creation-capture-order", source, &["demo.Order"]);
 }
+
+#[test]
+fn class_declared_in_a_lambda_inherits_captures() {
+    // javac crashes before Lower ran ahead of LambdaToMethod.
+    if common::javac_major() < 24 {
+        return;
+    }
+    let source = r#"package demo;
+import java.util.function.IntSupplier;
+class Main {
+    static int get(IntSupplier s) { return s.getAsInt(); }
+    public static void main(String[] args) {
+        int p = args.length + 3;
+        class L { int f = p; }
+        System.out.println(get(() -> { class N extends L { } return new N().f; }));
+        System.out.println(get(() -> {
+            class N extends L { }
+            class M extends N { }
+            return new M() { int q = 2; }.f;
+        }));
+    }
+}
+"#;
+    common::compare_program("lambda-class-inherits-captures", source);
+}
