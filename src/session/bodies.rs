@@ -735,6 +735,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 let mut entry = located(file, offset, message.text);
                 entry.2.bad_class = message.bad_class;
                 if reported.insert((file, entry.2.clone())) {
+                    entry.2.attribution_order = message.attribution_order;
                     flow_errors.push(entry);
                 }
             }
@@ -843,7 +844,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     };
                     if !attribution {
                         message.attribution_order =
-                            Some((error.flow_analyzer().into(), error.offset));
+                            Some((error.kind.flow_analyzer().into(), error.offset));
                     }
                     let entry = (file, sort_offset, message);
                     if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {

@@ -154,7 +154,7 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
         .collect();
     // Flow runs its analyzers one after another over the class.
     let flow_key = |error: &BodyDiagnostic, member: usize| -> (u8, u8, usize) {
-        let analyzer = error.flow_analyzer();
+        let analyzer = error.kind.flow_analyzer();
         match error.kind {
             BodyError::Assignment(AssignmentError::DefaultConstructor, _) => (analyzer, 3, 0),
             BodyError::Assignment(AssignmentError::Uninitialized, _)

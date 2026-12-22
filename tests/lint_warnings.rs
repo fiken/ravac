@@ -1579,6 +1579,13 @@ class Bad {
 fn flow_warnings_follow_javacs_flow_analysis() {
     for source in [
         (
+            "V6.java",
+            r#"class V6 {
+    int a() { }
+    void m(int i) { switch (i) { case 1: i++; case 2: i++; } }
+}"#,
+        ),
+        (
             "W1.java",
             r#"class W1 { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; } try { }
     finally { return; } } }
@@ -1611,5 +1618,16 @@ class W2b { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; 
         ),
     ] {
         compare_diagnostics("flow-warning-order", &[source], &["-Xlint:all,-options"]);
+        let w = Workspace::new("plain-flow-warning-order");
+        std::fs::write(w.0.join(source.0), source.1).unwrap();
+        let plain = |mut command: std::process::Command| {
+            let output = command
+                .current_dir(&w.0)
+                .args(["-Xlint:fallthrough,finally,try", "-d", "out", source.0])
+                .output()
+                .unwrap();
+            (output.status.code(), String::from_utf8(output.stderr).unwrap())
+        };
+        assert_eq!(plain(ravac()), plain(jdk("javac")));
     }
 }

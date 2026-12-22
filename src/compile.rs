@@ -2080,6 +2080,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.classes.stop.defer_flow()
             {
                 let mut message = crate::diagnostics::keys::Message::from(plain());
+                message.attribution_order = Some((kind.flow_analyzer().into(), offset));
                 if let BodyError::FlowBadClass(name) = kind {
                     message.bad_class = Some(name.into());
                 }

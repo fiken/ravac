@@ -913,10 +913,13 @@ impl Context<'_, '_> {
                     kind: BodyError::FlowException(raw),
                 });
             } else if !self.probing_types {
+                let mut message = crate::diagnostics::keys::Message::from(plain);
+                let analyzer = BodyError::FlowException(raw).flow_analyzer();
+                message.attribution_order = Some((analyzer.into(), site.statement));
                 self.classes
                     .plain_flow
                     .borrow_mut()
-                    .push((site.statement, plain.into()));
+                    .push((site.statement, message));
             }
             (None, thrown)
         } else {
