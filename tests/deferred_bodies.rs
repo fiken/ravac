@@ -899,6 +899,13 @@ fn classfile_warnings_follow_the_eager_load_order() {
     let (build, stats) = compare_options(&workspace, &options, &["A.java", "B.java", "C.java"]);
     assert_eq!(build.code, Some(0), "{}", build.stderr);
     assert_eq!(build.stderr.matches("Cannot find annotation method").count(), 3, "{}", build.stderr);
-    assert!(deferred_count(&stats) > 0, "{stats}");
-    assert!(stats.contains("restarted"), "{stats}");
+    // The restart comes before the rest of the files are parsed.
+    let (first, _) = stats.split_once("restarted").expect(&stats);
+    assert!(!first.contains("method bodies deferred"), "{stats}");
+
+    // Compiled with the others, the annotation is not missing.
+    let files = ["A.java", "B.java", "C.java", "lib/Gone.java"];
+    let (build, stats) = compare_options(&workspace, &options, &files);
+    assert_eq!((build.code, build.stderr.as_str()), (Some(0), ""));
+    assert!(!stats.contains("restarted"), "{stats}");
 }

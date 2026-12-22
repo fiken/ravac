@@ -244,13 +244,34 @@ impl Classes<'_> {
         let next = |i| self.annotation_members.borrow().get(i).cloned();
         (from..).map_while(next).all(|binary| {
             self.source_class(&binary.owner).is_some()
-                || binary.references.members.iter().all(|(ty, name)| {
-                    self.find(ty).ok().flatten().is_some_and(|c| {
-                        c.methods
-                            .iter()
-                            .any(|m| m.name == *name && m.params.is_empty())
-                    })
+                || binary
+                    .references
+                    .members
+                    .iter()
+                    .all(|(ty, name)| self.has_annotation_member(ty, name))
+        })
+    }
+
+    /// Whether the classes recorded since the last call have something to report. The parser calls
+    /// this before the source classes are known, so those are left to `load_order_matters`.
+    pub fn new_order_matters(&self, checked: &mut usize) -> bool {
+        let next = |i: &usize| self.annotation_members.borrow().get(*i).cloned();
+        while let Some(binary) = next(checked) {
+            *checked += 1;
+            if !self.headers.contains_key(&binary.owner)
+                && binary.references.members.iter().any(|(ty, name)| {
+                    !self.headers.contains_key(ty) && !self.has_annotation_member(ty, name)
                 })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn has_annotation_member(&self, ty: &str, name: &str) -> bool {
+        self.find(ty).ok().flatten().is_some_and(|class| {
+            class.methods.iter().any(|m| m.name == *name && m.params.is_empty())
         })
     }
 
