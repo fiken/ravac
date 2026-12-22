@@ -3470,3 +3470,40 @@ fn a_later_client_can_request_another_type_from_an_already_compiled_module() {
         }
     }
 }
+
+/// Writes module n, which uses module m, with three classes each. `body` goes in p/C1 and q/C1.
+fn two_modules(root: &Path, body: [&str; 2]) -> Vec<String> {
+    let mut files = vec![];
+    for (module, package, requires, body) in
+        [("m", "p", "", body[0]), ("n", "q", "requires m;", body[1])]
+    {
+        let file = format!("src/{module}/module-info.java");
+        write(root, &file, &format!("module {module} {{ exports {package}; {requires} }}"));
+        files.push(file);
+        for i in 0..3 {
+            let file = format!("src/{module}/{package}/C{i}.java");
+            let body = if i == 1 { body } else { "" };
+            write(root, &file, &format!("package {package}; public class C{i} {{ public native void f(); p.C{i} used; {body} }}"));
+            files.push(file);
+        }
+    }
+    files
+}
+
+#[test]
+fn native_headers_of_several_modules_share_the_warning_count() {
+    let w = Workspace::new("module-batch-counts");
+    let stop = "void g() { Thread.currentThread().stop(); }";
+    let files = two_modules(&w.0, [stop, stop]);
+    for (compiler, jobs) in [(jdk("javac"), "1"), (ravac(), "1"), (ravac(), "3")] {
+        let mut command = compiler;
+        let out = success(command.current_dir(&w.0).env("RAVAC_JOBS", jobs)
+            .args(["-h", "headers", "-d", "out", "--module-source-path", "src"]).args(&files));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.matches("[removal]").count(), 2, "{command:?}\n{stderr}");
+        assert!(stderr.ends_with("\n2 warnings\n"), "{command:?}\n{stderr}");
+        assert!(w.0.join("headers/n/q_C1.h").is_file() || w.0.join("headers/q_C1.h").is_file());
+        fs::remove_dir_all(w.0.join("headers")).unwrap();
+        fs::remove_dir_all(w.0.join("out")).unwrap();
+    }
+}
