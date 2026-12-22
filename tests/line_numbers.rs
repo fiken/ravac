@@ -3433,3 +3433,56 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn dropped_loop_conditions_leave_their_line_to_the_next_code() {
+    compare_lines(
+        "line-numbers-dropped-loop-condition",
+        r#"package demo;
+class Main { static boolean c(int i){return i>3;} static void f(int i){}
+ static void a(int k,Object o){
+  if (c(1))
+   do
+    k++;
+   while (false && !(o instanceof String w));
+  else
+   f(9);
+ }
+ static void a2(int k,Object o){
+  if (c(1))
+   do
+    k++;
+   while (false && c(k));
+  else
+   f(9);
+ }
+ static void a3(int k,Object o){
+  if (c(1))
+   do
+    k++;
+   while (false);
+  else
+   f(9);
+ }
+ static void a4(int k,Object o){
+  if (c(1))
+   do
+    k++;
+   while (false && o instanceof String w && w.length() > 1);
+  else
+   f(9);
+ }
+ static void a5(int k,Object o){
+  if (c(1))
+   do
+    k++;
+   while (null != null && c(1));
+  else
+   f(9);
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

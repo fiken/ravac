@@ -955,7 +955,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let falls = self.block(body)?;
         // Only the end of a block drops the line.
-        if !matches!(body, [Statement { kind: Stmt::Empty | Stmt::If(..), .. }]) {
+        let mut last = body;
+        while let [Statement { kind: Stmt::Labeled(_, _, inner), .. }] = last {
+            last = inner;
+        }
+        let without_code = |stmt: &Stmt| matches!(stmt, Stmt::Empty | Stmt::If(..) | Stmt::DoWhile(..));
+        if !matches!(last, [Statement { kind, .. }] if without_code(kind)) {
             self.code.set_pending_line(None);
         }
         Ok(falls)
