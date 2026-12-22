@@ -1076,9 +1076,15 @@ impl<'a> Parser<'a> {
             let body = self.flow_arm()?;
             self.need("while")?;
             let condition_offset = self.words[self.pos].0;
-            self.need("(")?;
-            let condition = self.condition()?;
-            self.need(")")?;
+            let condition = if self.accept("(") {
+                let condition = self.condition()?;
+                self.need(")")?;
+                condition
+            } else {
+                let condition = self.unopened_condition()?;
+                self.accept(")");
+                condition
+            };
             self.accept_semicolon()?;
             return Ok(Stmt::DoWhile(body, condition, condition_offset));
         }
@@ -1086,10 +1092,15 @@ impl<'a> Parser<'a> {
             let is_loop = self.peek() == "while";
             self.pos += 1;
             let condition_offset = self.words[self.pos].0;
-            self.need("(")?;
-            let condition = self.condition()?;
+            let opened = self.accept("(");
+            let condition = match opened {
+                true => self.condition()?,
+                false => self.unopened_condition()?,
+            };
             let closed = self.take(")");
-            if !closed {
+            if !closed && !opened {
+                self.missing(&[")"]);
+            } else if !closed {
                 self.report_syntax_error(self.previous_end(), DeclarationError::ConditionEnd);
             }
             let body_offset = self.words[self.pos].0;
@@ -1871,6 +1882,20 @@ impl<'a> Parser<'a> {
     fn condition(&mut self) -> Result<Expr> {
         let mut at = 0;
         Ok(self.expr_at(0, &mut at)?.as_condition(at))
+    }
+    /// A condition after a missing `(`. javac reads an operator after the expression it misses.
+    fn unopened_condition(&mut self) -> Result<Expr> {
+        let first = self.pos;
+        match self.condition() {
+            Err(_) if self.pos == first && self.recover_syntax_error() => {}
+            condition => return condition,
+        }
+        let start = self.words[first].0;
+        if matches!(self.peek(), "=" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" | "*" | "/" | "%" | "&" | "|" | "^") {
+            self.pos += 1;
+            self.expr(0)?;
+        }
+        Ok(Expr::erroneous(start))
     }
     fn statement_expressions(&mut self) -> Result<Vec<Statement>> {
         let mut exprs = vec![];

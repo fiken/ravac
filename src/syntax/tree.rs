@@ -287,7 +287,8 @@ impl FieldUpdate {
 #[derive(Default)]
 pub struct SupertypeSite {
     pub declared_type: Option<Box<Type>>,
-    pub(super) application: Option<usize>,
+    /// The position of `<`.
+    pub application: Option<usize>,
     pub offset: usize,
     pub qualifiers: Vec<(String, usize)>,
 }
@@ -1682,6 +1683,11 @@ pub struct TypeApplication {
     /// The position of `<`.
     pub open: usize,
     pub arguments: Vec<usize>,
+}
+
+impl TypeApplication {
+    /// The position of an argument with javac's error type, which is within all bounds.
+    pub const ERRONEOUS: usize = usize::MAX;
 }
 
 #[derive(Clone, Copy)]

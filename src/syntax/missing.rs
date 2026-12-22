@@ -956,6 +956,10 @@ impl EnterIssue {
             && (self.invalid_type_tree() || matches!(self.problem, Problem::Inaccessible { .. }))
     }
 
+    pub(super) fn is_primitive_argument(&self, offset: usize) -> bool {
+        self.offset == offset && matches!(self.problem, Problem::NonReferenceArgument(_))
+    }
+
     /// A type in the declaration itself is missing, beyond any missing annotation.
     pub(super) fn erroneous_type(&self) -> bool {
         !self.annotation

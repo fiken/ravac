@@ -241,7 +241,13 @@ fn validate_type(
                 }
             }
         }
-        if !implied && let Some(index) = invalid_type_bound(classes, ty, &formals) {
+        let known = site.filter(|s| s.arguments.contains(&TypeApplication::ERRONEOUS)).map(|site| {
+            let any = Type::Wildcard;
+            let erroneous = |i: usize| site.arguments.get(i) == Some(&TypeApplication::ERRONEOUS);
+            let args = args.iter().enumerate();
+            Type::Parameterized(name.clone(), args.map(|(i, arg)| if erroneous(i) { &any } else { arg }.clone()).collect())
+        });
+        if !implied && let Some(index) = invalid_type_bound(classes, known.as_ref().unwrap_or(ty), &formals) {
             let arg = &args[index];
             let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
             let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
@@ -250,6 +256,9 @@ fn validate_type(
             };
             let before = errors.len();
             for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
+                if site.arguments[i] == TypeApplication::ERRONEOUS {
+                    continue;
+                }
                 if i == index || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
                 {
                     let clauses = if classes.where_clauses.get() {

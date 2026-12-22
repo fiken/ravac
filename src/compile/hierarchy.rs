@@ -717,8 +717,6 @@ pub(super) fn check_supertype_kinds(
     raw: bool,
     mut report: impl FnMut(usize, String),
 ) -> Result<()> {
-    // javac's Attr reports these after `TypeEnter` checked all supertypes.
-    let mut attributed = vec![];
     for (name, site, interface) in root
         .parent
         .iter()
@@ -740,14 +738,6 @@ pub(super) fn check_supertype_kinds(
             report(site.offset, error.message(classes, raw));
         }
         if !interface {
-            if sites.parameterized && classes.is_subtype(name, "java/lang/Throwable")? {
-                attributed.push((
-                    1,
-                    site.offset,
-                    crate::messages::diag!(raw, "compiler.err.generic.throwable")
-                    .into(),
-                ));
-            }
             if base.name == "java/lang/Record" {
                 report(
                     sites.declaration,
@@ -757,24 +747,40 @@ pub(super) fn check_supertype_kinds(
                         "only records can extend java.lang.Record".into()
                     },
                 );
-            } else if base.flags & ENUM != 0 {
-                attributed.push((
-                    0,
-                    sites.declaration,
-                    crate::messages::diag!(raw, "compiler.err.enum.types.not.extensible")
-                    .into(),
-                ));
             }
         }
     }
     for &offset in &sites.repeated_interfaces {
         report(offset, diag!(raw, "compiler.err.repeated.interface"));
     }
-    attributed.sort_by_key(|(order, ..)| *order);
-    for (_, offset, message) in attributed {
-        report(offset, message);
-    }
     Ok(())
+}
+
+/// An enum as the superclass of `class`, which javac's Attr reports, after `TypeEnter` checked all
+/// supertypes: the offset and the key.
+pub(super) fn enum_superclass(
+    class: &Class,
+    classes: &Classes<'_>,
+) -> Result<Option<(usize, &'static str)>> {
+    let Some((sites, name)) = class.hierarchy_sites.as_ref().zip(class.parent.as_ref()) else {
+        return Ok(None);
+    };
+    Ok((class.flags & ENUM == 0 && sites.parent.is_some() && classes.find(name)?.is_some_and(|base| base.flags & ENUM != 0))
+        .then_some((sites.declaration, "compiler.err.enum.types.not.extensible")))
+}
+
+/// A generic subclass of `Throwable`, which javac's Attr reports after it checked that `class`
+/// implements all abstract methods.
+pub(super) fn generic_throwable(
+    class: &Class,
+    classes: &Classes<'_>,
+) -> Result<Option<(usize, &'static str)>> {
+    let sites = class.hierarchy_sites.as_ref().filter(|sites| sites.parameterized);
+    let Some((site, name)) = sites.and_then(|s| s.parent.as_ref()).zip(class.parent.as_ref()) else {
+        return Ok(None);
+    };
+    Ok((classes.find(name)?.is_some() && classes.is_subtype(name, "java/lang/Throwable")?)
+        .then_some((site.application.unwrap_or(site.offset), "compiler.err.generic.throwable")))
 }
 
 pub(super) fn inheritable_method(method: &Method, declaring: &Class) -> bool {
@@ -2021,6 +2027,7 @@ pub(super) fn check_sealing(
                 };
                 report(sites.first().copied(), raw, plain)?;
             } else if !child.directly_extends(&class.name) {
+                let display = crate::diagnostics::declared_type(classes, child);
                 let (raw, plain) = if classes.compiler_level >= 25 && class.flags & INTERFACE != 0 {
                     let kind = child.diagnostic_kind();
                     invalid_permits(

@@ -193,9 +193,14 @@ pub(crate) fn check(
     };
     if class.anonymous.is_some() && !(class.flags & ENUM != 0 && classes.compiler_level >= 22)
         || class.flags & ANNOTATION != 0
-        || !classes.is_subtype(&class.name, SERIALIZABLE)?
     {
         return Ok(());
+    }
+    match classes.is_subtype(&class.name, SERIALIZABLE) {
+        Ok(true) => {}
+        // A supertype is missing or hidden, which is reported elsewhere.
+        Err(_) if classes.recover_missing => return Ok(()),
+        other => return other.map(|_| ()),
     }
     let mut check = Checker {
         class,

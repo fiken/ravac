@@ -469,15 +469,6 @@ pub fn compile_shared<'a>(
             }
         }
     }
-    for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {
-        let Some(errors) = diagnostics.as_deref_mut() else {
-            return Err(classes.plain_error(offset, plain, || raw));
-        };
-        errors.push(BodyDiagnostic {
-            offset,
-            kind: BodyError::MethodDeclaration(raw),
-        });
-    }
     // javac completes a local or anonymous class during Attr and reports its supertypes there.
     let mut local_header = false;
     if (class.local.is_some() || class.anonymous.is_some())
@@ -513,6 +504,18 @@ pub fn compile_shared<'a>(
                 }
             }
         }
+    }
+    if let Some((offset, key)) = hierarchy::enum_superclass(class, classes)? {
+        report_key(offset, key, classes, &mut diagnostics)?;
+    }
+    for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(classes.plain_error(offset, plain, || raw));
+        };
+        errors.push(BodyDiagnostic {
+            offset,
+            kind: BodyError::MethodDeclaration(raw),
+        });
     }
     if class.local.is_some() || class.anonymous.is_some() {
         let mut found = vec![];
@@ -598,6 +601,9 @@ pub fn compile_shared<'a>(
         errors.push(BodyDiagnostic { offset, kind: BodyError::BadClass(name) });
     }
     let header_start = diagnostics.as_deref().map_or(0, |errors| errors.len());
+    if let Some((offset, key)) = hierarchy::generic_throwable(class, classes)? {
+        report_key(offset, key, classes, &mut diagnostics)?;
+    }
     let clashes::ClashDiagnostics {
         mut issues,
         mut recoverable,
@@ -1201,4 +1207,17 @@ fn encode(
         }
         _ => Err(limit.message(false)),
     }
+}
+
+fn report_key(
+    offset: usize,
+    key: &'static str,
+    classes: &Classes<'_>,
+    diagnostics: &mut Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<()> {
+    let Some(errors) = diagnostics.as_deref_mut() else {
+        return Err(classes.plain_error(offset, crate::messages::msg!(key), || key.into()));
+    };
+    errors.push(BodyDiagnostic { offset, kind: BodyError::MethodDeclaration(key.into()) });
+    Ok(())
 }

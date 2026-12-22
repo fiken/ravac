@@ -915,3 +915,18 @@ fn a_flow_warning_with_werror_stops_later_flow() {
         compare_diagnostics("werror-stops-flow", &[(name, source)], &["-Xlint:all", "-Werror"]);
     }
 }
+
+#[test]
+fn superclass_errors_of_attribution_come_with_their_class() {
+    for source in [
+        r#"class G2<A> extends Exception { int q() { return ""; } class E extends Exception { } void m() { class L<T> extends RuntimeException {} int i = ""; } G2(String s) {} String x = 1; }
+class G3 { G2<int> b; java.util.List<int> d; Zork z; }"#,
+        r#"enum G3 { A; static class S<T> extends G3 {} class Q<T> extends Exception { int i = ""; } }
+sealed interface J permits J2 {} class J2<T> extends Throwable { void m() { new G3() {}; class L extends G3 {} class M<Q> extends Q {} } }
+class J3 extends J2<String> { } class J4<T> extends J2<T> { static class U extends J2<int> {} abstract void m(); }"#,
+        r#"class T<A extends Number> { T<String> a; T<?> b; T<? extends String> c; T<int> d; class E extends Exception {} }"#,
+        "class T<A extends Number, B extends Number> { T<int, String> a; T<String, int> b; T<int, int>[] c; }",
+    ] {
+        compare_diagnostics("attributed-superclass", &[("T.java", source)], &[]);
+    }
+}
