@@ -3381,3 +3381,18 @@ class Main { public static void main(String[] z) { } }"#;
     let classes = ["demo.T", "demo.U", "demo.V", "demo.V$1", "demo.W"];
     common::compare_instructions("dropped-assertions", source, &classes);
 }
+
+#[test]
+fn lower_drops_the_catches_of_an_empty_body() {
+    let source = r#"package demo;
+class T { static boolean a;
+static void m(){ try { } catch (RuntimeException e) { assert a; } } }
+class U { static boolean a;
+static void m(){ try { } catch (RuntimeException e) { new Object() {}; Runnable r = () -> { class L { } new L() { }; }; } finally { a = true; } } }
+class Main { public static void main(String[] z) {
+    for (String name : new String[] { "demo.U$1", "demo.U$1L", "demo.U$2" }) {
+        try { System.out.println(Class.forName(name)); } catch (ClassNotFoundException e) { System.out.println("no " + name); }
+    }
+} }"#;
+    common::compare_instructions("dropped-catches", source, &["demo.T", "demo.U"]);
+}

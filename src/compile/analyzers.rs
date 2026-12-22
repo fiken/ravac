@@ -562,10 +562,14 @@ impl Context<'_, '_> {
     /// `Lower` drops the operand a constant `&&` or `||` never reaches, in javac 24+ before
     /// `LambdaToMethod` moves its lambda bodies.
     pub(super) fn omit_dead_operand(&self, operand: &Expr) {
-        let mut pending = vec![vec![Statement {
+        self.omit_dead_statements(vec![Statement {
             offset: None,
             kind: Stmt::Eval(operand.clone()),
-        }]];
+        }]);
+    }
+
+    pub(super) fn omit_dead_statements(&self, statements: Vec<Statement>) {
+        let mut pending = vec![statements];
         while let Some(statements) = pending.pop() {
             self.omit_dead_classes(&statements);
             if self.classes.compiler_level < 24 {

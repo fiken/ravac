@@ -377,6 +377,16 @@ impl Context<'_, '_> {
             // Gen skips the handlers of an empty range.
             self.begin_ungenerated();
         }
+        // Lower drops the handlers of an empty body.
+        let dropped = body.is_empty().then(|| self.pool.lambda_mark());
+        if dropped.is_some() {
+            self.code.pruned += 1;
+            if !self.probing_types && self.pool.emitting {
+                for catch in catches {
+                    self.omit_dead_statements(catch.body.clone());
+                }
+            }
+        }
         let mut ranges = vec![];
         let mut segment = start;
         for gap in gaps.chunks(2) {
@@ -528,6 +538,9 @@ impl Context<'_, '_> {
         }
         for event in catch_events {
             self.escape(event)?;
+        }
+        if let Some(lambdas) = dropped {
+            self.drop_pruned_lambdas(lambdas);
         }
         if empty {
             self.end_ungenerated();
