@@ -2519,10 +2519,34 @@ static void m7(boolean a,boolean b,int i){ int n=1; n+=(((null==null||b)?(true?t
     );
 }
 
+fn compare_coverage(name: &str, source: &str, classes: &[&str]) {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new(name);
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let ranges = |mut tool: std::process::Command, out: &str, class: &str| {
+        success(tool.current_dir(&workspace.0).args(["-Xjcov", "-d", out, "Main.java"]));
+        let classes = workspace.0.join(out);
+        let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(classes).arg(class));
+        let listing = String::from_utf8(listing.stdout).unwrap();
+        let rows = listing.lines().map(str::trim);
+        let rows = rows.filter(|row| {
+            row.contains("descriptor:")
+                || row.split_once(',').is_some_and(|(pc, _)| pc.parse::<u32>().is_ok())
+        });
+        rows.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for class in classes {
+        let expected = ranges(jdk("javac"), "javac", class);
+        assert!(expected.iter().any(|row| row.contains("statement")));
+        assert_eq!(ranges(ravac(), "ravac", class), expected, "{class}");
+    }
+}
+
 #[test]
 fn coverage_of_captures_starts_at_the_last_enum_map() {
-    use common::{Workspace, jdk, ravac, success};
-    let source = r#"enum E1 { A, B }
+    compare_coverage(
+        "coverage-captures",
+        r#"enum E1 { A, B }
 enum E2 { A, B }
 class Main {
     java.util.function.Supplier<Object> g(int k) {
@@ -2582,26 +2606,9 @@ class Alone {
         return () -> f(k);
     }
     Object f(int k) { return null; }
-}"#;
-    let workspace = Workspace::new("coverage-captures");
-    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
-    let ranges = |mut tool: std::process::Command, out: &str, class: &str| {
-        success(tool.current_dir(&workspace.0).args(["-Xjcov", "-d", out, "Main.java"]));
-        let classes = workspace.0.join(out);
-        let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(classes).arg(class));
-        let listing = String::from_utf8(listing.stdout).unwrap();
-        let rows = listing.lines().map(str::trim);
-        let rows = rows.filter(|row| {
-            row.contains("descriptor:")
-                || row.ends_with("statement") || row.ends_with("block")
-        });
-        rows.map(str::to_owned).collect::<Vec<_>>()
-    };
-    for class in ["Main", "Main$N", "Late", "Late$N", "Mixed", "Alone"] {
-        let expected = ranges(jdk("javac"), "javac", class);
-        assert!(expected.iter().any(|row| row.contains("statement")));
-        assert_eq!(ranges(ravac(), "ravac", class), expected, "{class}");
-    }
+}"#,
+        &["Main", "Main$N", "Late", "Late$N", "Mixed", "Alone"],
+    );
 }
 
 #[test]
@@ -2628,5 +2635,21 @@ class Main { static boolean c(int i){return i>4;} static int n;
 }
 "#,
         &["demo.Main"],
+    );
+}
+
+#[test]
+fn coverage_of_decided_loop_conditions_keeps_the_jump() {
+    compare_coverage(
+        "coverage-decided-loops",
+        r#"class Main { static final boolean F=false; static boolean c(int i){return i>4;}
+ static void b1(int k){ do { k++; if (k > 9) break; } while (F ? k > 3 : true); }
+ static void b2(int k){ do { k++; if (k > 9) break; } while (F || !!(F?c(1):true)); }
+ static void b3(int k){ do { k++; if (c(k)) return; } while (F ? k > 3 : true); }
+ static void b4(int k){ do { k++; } while (F ? k > 3 : true); }
+ static void b5(int k){ while (F ? k > 3 : true) { k++; if (k > 9) break; } }
+ static void b6(int k){ for (;F ? k > 3 : true;) { k++; if (k > 9) break; } }
+}"#,
+        &["Main"],
     );
 }

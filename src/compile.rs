@@ -3307,7 +3307,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.source_line(lowered.or(offsets.map(|o| o.condition)));
         }
         self.lower_conditional = decided.is_some();
-        self.coverage_role = CoverageRole::LEFT;
+        self.coverage_role = if kept.is_none() { CoverageRole::LEFT } else { Default::default() };
         let alive = self.code.alive();
         let otherwise = self.checking_operand(|s| {
             s.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))
@@ -11315,7 +11315,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             branch.jumps.clear();
             if !statement && value == when_true {
+                let start = self.coverage_here();
                 branch.jumps.push(self.code.constant_goto());
+                self.cover_lowered(start, expr, offset, when_true, &branch.jumps, role);
             }
             return Ok(branch);
         }
@@ -11533,7 +11535,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 let line = self.code.pending_line();
                 let own = std::mem::take(&mut self.coverage_own);
                 let marks = own.marks;
-                self.coverage_role = CoverageRole::LEFT;
+                if kept.is_none() {
+                    self.coverage_role = CoverageRole::LEFT;
+                }
                 if let Some(value) = kept {
                     self.omit_dropped_arm(if value { no } else { yes });
                 }

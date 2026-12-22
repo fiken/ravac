@@ -586,6 +586,36 @@ impl Context<'_, '_> {
         Some((start?, end.or(own)?))
     }
 
+    /// Covers the `goto` of a condition that Lower or Gen decides.
+    pub(super) fn cover_lowered(
+        &mut self,
+        start: CoverageStart,
+        mut expr: &Expr,
+        mut at: Option<usize>,
+        when_true: bool,
+        jumps: &[usize],
+        mut role: CoverageRole,
+    ) {
+        if role.flags == 0 {
+            return;
+        }
+        while let Some(kept) = self.kept_arm(expr) {
+            at = match expr {
+                Expr::And(_, b, site) | Expr::Or(_, b, site) if std::ptr::eq(kept, &**b) => {
+                    Some(site.right)
+                }
+                Expr::And(_, _, site) | Expr::Or(_, _, site) => Some(site.left),
+                Expr::Conditional(_, yes, _, site) => {
+                    Some(site.arms[usize::from(!std::ptr::eq(kept, &**yes))].value)
+                }
+                _ => None,
+            };
+            role = self.kept_role(role, expr, kept, at);
+            expr = kept;
+        }
+        self.cover_condition(start, expr, at, when_true, jumps, role);
+    }
+
     pub(super) fn cover_condition(
         &mut self,
         start: CoverageStart,
