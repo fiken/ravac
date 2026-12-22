@@ -1024,6 +1024,7 @@ class Main {
         do c++; while (b ? c < 9 : c < 5);
         do { c++; if (c > 90) return 0; } while (!(b ? c > 20 && (x = c) > 0 : false));
         assert b ? c > 1 : c > 2;
+        do c++; while (b ? false : false);
         if (!(b ? c > 1 : c > 2) || b) c += 3;
         return x + c;
     }
@@ -1034,4 +1035,20 @@ class Main {
     }
 }"#;
     compare_instructions("conditional-conditions", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_settled_condition_leaves_only_one_arm_of_a_condition() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        if (!((b || true) ? c > 3 : c > 4)) c += 3;
+        if (!((b && false) ? c > 3 : c > 4)) c += 5;
+        if (!(switch (c) { case 1 -> true; default -> true; } ? c > 9 : c > 20)) c += 7;
+        if (!((b ? true : true) ? c > 30 : c > 4)) c += 9;
+    }
+    public static void main(String[] args) { f(true); f(false); System.out.println(c); }
+}"#;
+    compare_instructions("settled-conditions", source, &["demo.Main"]);
 }

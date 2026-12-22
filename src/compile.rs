@@ -10915,11 +10915,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
-                // javac's genCond leaves the first arm on false and jumps on to the outcome.
-                let crossed = when_true && self.lowered_condition(condition)?.is_none();
+                let lowered = self.lowered_condition(condition)?.is_some();
                 self.source_line(Some(offsets.start));
                 self.lower_conditional = true;
                 let otherwise = self.condition_jumps(condition, reverse)?;
+                // javac's genCond leaves the first arm on false and jumps on to the outcome,
+                // unless the condition always holds or always fails.
+                let crossed = when_true && !lowered && self.code.alive() && !otherwise.jumps.is_empty()
+                    && !matches!(self.constant(yes)?, Some(crate::constant::Constant::Bool(false)));
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let mut yes_branch = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(reverse)].value;
