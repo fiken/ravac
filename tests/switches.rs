@@ -2053,3 +2053,14 @@ enum E { A, B } enum G { A, B, C }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("dropped-enum-default", source, &["demo.T", "demo.T$1", "demo.U", "demo.U$1"]);
 }
+
+#[test]
+fn arms_that_only_gen_drops_keep_their_enum_constants() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class T { static final boolean K = true, F = false; static boolean b; static TimeUnit t; static long l; static int i;
+static void a() { l = (!(K || b)) ? switch (t) { case DAYS -> 1; default -> l; } : 2 * l; }
+static void b() { l = F ? switch (t) { case SECONDS -> 1; default -> l; } : 2 * l; }
+static void c() { switch (t) { case HOURS: i++; } } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("gen-dropped-arm", source, &["demo.T", "demo.T$1"]);
+}
