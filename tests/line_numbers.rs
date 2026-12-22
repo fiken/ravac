@@ -2405,3 +2405,116 @@ class Main { static final boolean D=true, F=false; static boolean c(int i){retur
         &["demo.Main"],
     );
 }
+
+#[test]
+fn operands_that_lower_replaces_start_at_what_is_left() {
+    compare_lines(
+        "line-numbers-replaced-operands",
+        r#"package demo;
+class Main { public static void main(String[] a) {}
+} class First { static boolean c(int i){return i>0;} static int f(int i){return i;} static final boolean T=true;
+ static boolean a(int k){ return !c(3)
+  ? c(14) : (null == null && (true ? f(3)
+ > 4 : c(5))); }
+ static boolean b(int k){ return !c(3)
+  ? c(14) : (true ? f(3)
+ > 4 : c(5)); }
+ static boolean b2(int k){ return !c(3)
+  ? c(14) : (T && f(3)
+ > 4); }
+ static boolean b3(int k){ return !c(3)
+  ? c(14) : (null == null && f(3)
+ > 4); }
+ static void d(int k){ boolean q = !c(3)
+  ? c(14) : (null == null && (true ? f(3)
+ > 4 : c(5))); }
+ static void e(int k){ boolean q = (!((T
+ ? c(31) : !c(3))) ? c(14) : (null == null && (true ? f(3)
+ > 4 : c(60)))); }
+ static void e2(int k){ boolean q = 
+ (T && (true ? f(3)
+ > 4 : c(60))); }
+}
+class Other { static boolean c(int i){return i>0;} static int f(int i){return i;} static final boolean T=true; static boolean fl; static Other nx;
+ static boolean a(int k){ return (T &&
+  c(1)); }
+ static boolean a2(int k){ return (T &&
+  fl); }
+ static boolean a3(int k){ return (T &&
+  nx.fl); }
+ static boolean a4(int k){ return (
+   !T || (
+  nx.fl)); }
+ static boolean a5(int k){ return (
+   T && 
+  k > 3) & fl; }
+ static void a6(int k){ boolean b = (
+   T && 
+  k > 3) ? c(1) :
+   c(2); }
+ static void a7(int k){ Boolean b = (
+   T && 
+  k > 3); c(
+  3); b = (
+   T && 
+  k > 3); }
+ static void a8(int k){ java.util.function.BooleanSupplier s = () -> (
+   T && 
+  k > 3); }
+ static void a9(int k){ c( (
+   T && 
+  k > 3) ? 1 : 2); }
+ static void b1(int k){ if ((
+   T && 
+  k > 3) || (T &&
+   k > 4) ) c(2); }
+}
+"#,
+        &["demo.Main", "demo.First", "demo.Other"],
+    );
+}
+
+#[test]
+fn conditions_that_lower_replaces_start_at_what_is_left() {
+    compare_lines(
+        "line-numbers-replaced-conditions",
+        r#"package demo;
+class Main { static final boolean K=true; static int c; static boolean c(int x){return true;} static boolean B; static void u(int i){} static int f(int i){return i;}
+static void m1(int a){ boolean v = (
+ (true || c(1))
+ ? c(a)
+ : new Object() { boolean f() { return c(2); } }.f())
+ ? B
+ : c(a); }
+static void m2(int a){ boolean v = (
+ (true || c(1))
+ ? c(a)
+ : c(4))
+ ? B
+ : c(a); }
+static void m3(int a){ u(
+ (false && c(9))
+ ? 5
+ : 4); 
+ u(((false && c(9))
+ ?
+ B : c(8)) ? 4 : f(5)); }
+static void m4(boolean a,int i){ int n=(null!=null?i>1:!K)
+ ?(
+ ((false&&a)
+ ?c(1)
+ :!K))
+ ?1:c
+ :2; }
+static void m5(boolean a,int i){ int n=1; n+=((null!=null?i>1:!K)?(((false&&a)?switch(i){ case 1->a; default->{
+int k9=i; yield k9>c; } } :!K)):!(a))?1:c; }
+static void m6(boolean a,boolean b,int i){ int n=1; n+=(((null==null||b)?(true?true:b):switch(i){ default->{ int k9=i; yield k9>c;
+} } )&&!(a))?1:c; }
+static void m7(boolean a,boolean b,int i){ int n=1; n+=(((null==null||b)?(true?true:b):c(
+1))&&!(a))?1:c; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

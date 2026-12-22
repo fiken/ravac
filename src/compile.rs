@@ -11071,8 +11071,12 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
-    /// The arm that Lower leaves of a conditional with a constant condition.
+    /// What Lower leaves of a conditional, `&&` or `||` with a constant condition.
     fn kept_arm<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        if let Expr::And(a, b, _) | Expr::Or(a, b, _) = expr {
+            let value = self.lowered_condition(a).ok()??;
+            return Some(if value == matches!(expr, Expr::And(..)) { b } else { a });
+        }
         let Expr::Conditional(condition, yes, no, _) = expr else {
             return None;
         };
