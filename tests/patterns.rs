@@ -3433,3 +3433,14 @@ fn variables_in_class_bodies_reuse_the_address_of_a_pattern_variable() {
         &[],
     );
 }
+
+#[test]
+fn a_finalizer_starts_with_the_assignments_before_the_try() {
+    common::compare_program(
+        "finalizer-binding-address",
+        r#"package demo; class Main { static void p(long x) { System.out.println(x); }
+ static void a(Object o) { for (; !(o instanceof Long l);) { } try { long z; return; } finally { new Object() { { p(l); } }; } }
+ static void b(Object o, int n) { for (; !(o instanceof Long l);) { } while (n-- > 0) { try { long z; if (n > 0) break; } finally { class Q { { p(l); } } new Q(); } } }
+ public static void main(String[] x) { a(4L); b(5L, 1); b(6L, 2); } }"#,
+    );
+}

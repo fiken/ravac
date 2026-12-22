@@ -11,6 +11,8 @@ pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
     finalizer: Finalizer,
     scope: CopyScope,
+    /// The variables not definitely assigned before the statement.
+    unassigned: HashSet<String>,
     /// javac's `gaps`: ranges of finalizer copies excluded from the handlers.
     pub(super) gaps: Vec<usize>,
     missing_return_fields: Vec<(String, Option<usize>)>,
@@ -173,6 +175,7 @@ impl Context<'_, '_> {
             resource_name,
             finalizer,
             scope,
+            unassigned: self.finals.unassigned.clone(),
             gaps: vec![],
             missing_return_fields: vec![],
             branches: vec![],
@@ -288,6 +291,7 @@ impl Context<'_, '_> {
     ) -> Result<bool> {
         let scope = self.resources[index].scope;
         let inner = self.resources.split_off(index);
+        let before = &inner[0].unassigned;
         let loops = self.loops.split_off(scope.loops);
         let breaks = self.breaks.split_off(scope.breaks);
         let labels = self.labels.split_off(scope.labels);
@@ -304,6 +308,9 @@ impl Context<'_, '_> {
         }
         let result = if silent {
             let finals = self.finals.clone();
+            if !self.reused_addresses.is_empty() {
+                self.finals.unassigned.retain(|name| before.contains(name));
+            }
             let flow = (
                 self.reassigned.clone(),
                 self.capture_uses.clone(),
