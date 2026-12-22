@@ -988,6 +988,7 @@ impl<'a> Context<'a, '_> {
         for c in anon.bindings.get().into_iter().flatten() {
             self.check_capture(c)?;
         }
+        self.leave_class_bodies(class);
         for c in class.local_captures() {
             match self.capture_slot(&c.local).filter(|_| c.local == "<outer>") {
                 Some((slot, ty)) => self.code.load(slot, &ty)?,
@@ -1261,6 +1262,7 @@ impl<'a> Context<'a, '_> {
             && !(write && capture.readonly)
             && capture.initially_unassigned
             && !self.finals.definite.contains(&capture.field.name)
+            && !self.assigned_outer(&capture.local)
         {
             capture.uninitialized.borrow_mut().push(UninitializedUse {
                 offset,

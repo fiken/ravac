@@ -5,7 +5,7 @@
 use super::hoisting::{Child, visit_children};
 use super::*;
 use crate::syntax::{LambdaBody, Stmt};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// The pattern variables whose address a later declaration reuses.
 #[derive(Clone, Default)]
@@ -14,10 +14,12 @@ pub(super) struct ReusedAddresses {
     declared: HashMap<usize, Vec<usize>>,
     /// The pattern variables of one block at one address.
     groups: Vec<HashSet<String>>,
+    /// The declarations in the initializers of each class, before javac 24.
+    initializers: HashMap<String, Vec<usize>>,
 }
 
 impl ReusedAddresses {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
 
@@ -45,14 +47,40 @@ pub(super) struct EmptyFinally {
     unassigned: HashSet<String>,
 }
 
-struct Addresses {
+thread_local! {
+    static OUTER: RefCell<OuterAddresses> = Default::default();
+}
+
+/// The reused addresses where the class now compiled is declared or created.
+#[derive(Clone, Default)]
+pub(super) struct OuterAddresses {
+    reused: Rc<ReusedAddresses>,
+    /// Variables whose state in the class is not followed, which count as assigned.
+    skipped: Rc<HashSet<String>>,
+}
+
+pub(super) struct ClassBodies(OuterAddresses);
+
+impl Drop for ClassBodies {
+    fn drop(&mut self) {
+        OUTER.replace(std::mem::take(&mut self.0));
+    }
+}
+
+pub(super) fn outer_addresses() -> OuterAddresses {
+    OUTER.with_borrow(Clone::clone)
+}
+
+struct Addresses<'c> {
+    classes: &'c Classes<'c>,
     next: usize,
     level: u8,
     /// Name offset and address of each variable, in the order javac numbers them.
     declared: Vec<(usize, usize)>,
+    initializers: HashMap<String, Vec<usize>>,
 }
 
-impl Addresses {
+impl Addresses<'_> {
     fn declare(&mut self, offset: usize) {
         self.declared.push((offset, self.next));
         self.next += 1;
@@ -151,6 +179,7 @@ impl Addresses {
                 value: Some(value), ..
             } => self.expr(&value.expr),
             Stmt::Eval(value) | Stmt::Throw(value) => self.expr(value),
+            Stmt::LocalClass(name) => self.class(name, 0),
             _ => {}
         }
     }
@@ -213,6 +242,81 @@ impl Addresses {
             Child::S(s) => self.switch(s),
             Child::A(a) => a.values.iter().for_each(|e| self.expr(e)),
         });
+        match expr {
+            Expr::Anonymous(name, args) => self.class(name, args.values.len()),
+            Expr::MemberNew(_, new) => {
+                if let Some(name) = &new.anonymous {
+                    self.class(name, new.args.values.len() + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The members of a class in the block, for an anonymous one created with `args` arguments.
+    fn class(&mut self, name: &str, args: usize) {
+        let Ok(Some(class)) = self.classes.find(name) else {
+            return;
+        };
+        self.scoped(|s| {
+            let first = s.declared.len();
+            s.blank_fields(class, STATIC);
+            s.blank_fields(class, 0);
+            for member in s.classes.local_groups.get(name).into_iter().flatten() {
+                if member.member_name.is_some() && member.enclosing.as_deref() == Some(name) {
+                    s.class(&member.name, 0);
+                }
+            }
+            if s.level < 24 {
+                s.initializers(class);
+                let declared = s.declared[first..].iter().map(|(offset, _)| *offset);
+                s.initializers.insert(name.to_owned(), declared.collect());
+            } else {
+                // javac 24 analyzes the initializers in the constructors.
+                s.scoped(|s| {
+                    let mut constructors = class.methods.iter().filter(|m| m.name == "<init>");
+                    let span = constructors.next().and_then(|m| m.source_span.as_deref());
+                    s.next += span.map_or(args, |span| span.parameters.len());
+                    s.initializers(class);
+                });
+            }
+            for method in class.methods.iter().filter(|m| !m.name.starts_with("<clinit")) {
+                let Some(span) = method.source_span.as_deref() else {
+                    continue;
+                };
+                s.scoped(|s| {
+                    span.parameters.iter().for_each(|&offset| s.declare(offset));
+                    method.body.iter().for_each(|statement| s.statement(&statement.kind));
+                });
+            }
+        });
+    }
+
+    fn blank_fields(&mut self, class: &Class, kind: u16) {
+        for field in &class.fields {
+            if field.flags & (FINAL | STATIC) == FINAL | kind
+                && !field.hidden_synthetic()
+                && class.field_initializer(field).is_none()
+            {
+                match field.offset {
+                    Some(offset) => self.declare(offset),
+                    None => self.next += 1,
+                }
+            }
+        }
+    }
+
+    fn initializers(&mut self, class: &Class) {
+        let mut blocks = class.initializer_blocks.iter().peekable();
+        for (index, field) in class.fields.iter().enumerate() {
+            while let Some(block) = blocks.next_if(|b| b.before_field <= index) {
+                self.block(&block.body);
+            }
+            if let Some(value) = field.initializer.as_deref().filter(|_| field.flags & STATIC == 0) {
+                self.expr(&value.expr);
+            }
+        }
+        blocks.for_each(|block| self.block(&block.body));
     }
 }
 
@@ -232,6 +336,11 @@ fn binding_loop(statement: &Statement) -> Option<(&[Statement], Vec<&LocalDecl>)
         }
         _ => None,
     }
+}
+
+/// Stands in `definite` for a captured variable.
+fn outer_key(variable: &str) -> String {
+    format!("<address:{variable}>")
 }
 
 impl Context<'_, '_> {
@@ -265,9 +374,11 @@ impl Context<'_, '_> {
         });
         if !known {
             let mut addresses = Addresses {
+                classes: self.classes,
                 next: 0,
                 level: self.classes.compiler_level,
                 declared: vec![],
+                initializers: HashMap::default(),
             };
             addresses.statements(parts);
             addresses.next = 0;
@@ -277,6 +388,8 @@ impl Context<'_, '_> {
                 at: HashMap::default(),
                 groups: HashMap::default(),
             };
+            let reused = Rc::make_mut(&mut self.reused_addresses);
+            reused.initializers.extend(addresses.initializers);
             for (offset, address) in addresses.declared {
                 let at = numbered.at.entry(address).or_default();
                 numbered.declared.insert(offset, (address, at.len()));
@@ -338,8 +451,108 @@ impl Context<'_, '_> {
         cleared.any(|(&group, &next)| next > id && groups[group].contains(name))
     }
 
+    /// Compiles class bodies that can reuse the addresses of variables here.
+    pub(super) fn enter_class_bodies(&self, class: &Class) -> ClassBodies {
+        let mut addresses = OuterAddresses {
+            reused: self.reused_addresses.clone(),
+            skipped: self.outer_addresses.skipped.clone(),
+        };
+        let outer = &self.outer_addresses.reused.groups;
+        // From javac 24 the parameters of the constructor have addresses in the initializers.
+        let parameters = self.classes.compiler_level >= 24
+            && class.anonymous.as_ref().is_some_and(|a| a.first_argument.is_some() || a.qualified);
+        let own = parameters.then_some(&self.reused_addresses.groups);
+        if !outer.is_empty() || own.is_some_and(|own| !own.is_empty()) {
+            let names = outer.iter().chain(own.into_iter().flatten()).flatten();
+            Rc::make_mut(&mut addresses.skipped).extend(names.cloned());
+        }
+        ClassBodies(OUTER.replace(addresses))
+    }
+
+    /// Before javac 24 the initializers of `class` can assign variables at the same addresses.
+    pub(super) fn leave_class_bodies(&mut self, class: &Class) {
+        let declared = self.reused_addresses.initializers.get(&class.name);
+        for &offset in declared.into_iter().flatten() {
+            for name in self.reused_addresses.names(offset) {
+                self.finals.unassigned.remove(name);
+            }
+        }
+        if self.classes.compiler_level < 24 && class.has_instance_initializers() {
+            let names = self.outer_addresses.reused.groups.iter().flatten();
+            self.finals.definite.extend(names.map(|name| outer_key(name)));
+        }
+    }
+
+    /// Ends the scope of the pattern variables that loops left in the block.
+    pub(super) fn close_numbered_block(&mut self, statements: &[Statement]) {
+        if self.numbered_blocks.is_empty() {
+            return;
+        }
+        let block = statements.as_ptr_range().end as usize;
+        if let Some(numbered) = self.numbered_blocks.remove(&block) {
+            let reused = Rc::make_mut(&mut self.reused_addresses);
+            for group in numbered.groups.into_values() {
+                reused.groups[group].clear();
+            }
+        }
+    }
+
+    /// Takes the captured variables at the address of the parameter or local `name` as assigned
+    /// while it is.
+    pub(super) fn share_outer_address(&mut self, offset: usize, name: &str) {
+        if self.outer_addresses.reused.is_empty() {
+            return;
+        }
+        let own = self.outer_addresses.reused.groups_at(offset);
+        self.outer_shared.retain(|(group, local)| local != name && !own.contains(group));
+        self.outer_shared.extend(own.iter().map(|&group| (group, name.to_owned())));
+        self.share_outer_state(name);
+    }
+
+    fn share_outer_state(&mut self, name: &str) {
+        let assigned = !self.finals.unassigned.contains(name);
+        for (group, _) in self.outer_shared.iter().filter(|(_, local)| local == name) {
+            for variable in &self.outer_addresses.reused.groups[*group] {
+                let key = outer_key(variable);
+                if assigned {
+                    self.finals.definite.insert(key);
+                } else {
+                    self.finals.definite.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Whether a local at the address of the captured `variable` has assigned it.
+    pub(super) fn assigned_outer(&self, variable: &str) -> bool {
+        if self.outer_addresses.skipped.contains(variable) {
+            return true;
+        }
+        if self.outer_addresses.reused.is_empty() {
+            return false;
+        }
+        // Before javac 24 the methods start with the state after the initializers.
+        if self.classes.compiler_level < 24
+            && self.initializer_static.is_none()
+            && self.class.has_instance_initializers()
+        {
+            let mut groups = self.outer_addresses.reused.groups.iter();
+            return groups.any(|names| names.contains(variable));
+        }
+        let mut fields = self.class.fields.iter().filter(|field| {
+            let groups = field.offset.map_or(&[][..], |at| self.outer_addresses.reused.groups_at(at));
+            groups.iter().any(|&group| self.outer_addresses.reused.groups[group].contains(variable))
+        });
+        match fields.next() {
+            Some(field) if field.flags & STATIC != 0 => true,
+            Some(field) => self.finals.definite.contains(&field.name),
+            None => self.finals.definite.contains(&outer_key(variable)),
+        }
+    }
+
     /// Lets the new local `name` share its state with the pattern variables at its address.
     pub(super) fn share_address(&mut self, offset: usize, name: &str) {
+        self.share_outer_address(offset, name);
         if self.reused_addresses.is_empty() {
             return;
         }
@@ -375,6 +588,7 @@ impl Context<'_, '_> {
 
     /// Copies the state of `name` to the variables at the same address.
     pub(super) fn share_state(&mut self, name: &str) {
+        self.share_outer_state(name);
         if self.shared_addresses.is_empty() {
             return;
         }

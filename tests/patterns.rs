@@ -3395,3 +3395,41 @@ fn an_empty_finally_restores_the_assignments_before_the_try() {
         &[],
     );
 }
+
+#[test]
+fn variables_in_class_bodies_reuse_the_address_of_a_pattern_variable() {
+    common::compare_program(
+        "class-body-binding-address",
+        r#"package demo; class Main { static void p(long x) { System.out.println(x); }
+ static void a(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { { long x = 5L; p(l); } }; }
+ static void b(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { void f(long x) { p(l); } }.f(1); }
+ static void c(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { final long f; { f = 1; p(l); } }; }
+ static void d(Object o) { for (; !(o instanceof Long l);) { } { long z; } class Q { { long x = 5; p(l); } class M { M(long k) { p(l + k); } } } new Q().new M(2); }
+ static void e(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { { long x = 5; new Object() { { p(l); } }; } }; }
+ public static void main(String[] x) { a(4L); b(5L); c(6L); d(7L); e(8L); } }"#,
+    );
+    // Before javac 24 the initializers assign it for the code after the class too.
+    common::compare_diagnostics(
+        "class-initializer-binding-address",
+        &[(
+            "L.java",
+            r#"class L { static void p(long x) { }
+ void a(Object o) { for (; !(o instanceof Long l);) { } { long z; } class Q { final long f; { f = 1; } } p(l); }
+ void b(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { { new Object() { final long f; { f = 1; } }; p(l); } }; }
+}"#,
+        )],
+        &[],
+    );
+    common::compare_diagnostics(
+        "class-body-binding-addresses",
+        &[(
+            "U.java",
+            r#"class U { static void p(long x) { }
+ void a(Object o) { for (; !(o instanceof Long l);) { } { long z; } new Object() { { long x; p(l); } }; }
+ void b(Object o) { for (; !(o instanceof Long l);) { } { long z; } class Q { { { long x = 5; } { long y; } p(l); } } }
+ void c(Object o) { { for (; !(o instanceof Long l);) { } { long z; } } Long l; new Object() { { p(l); } }; }
+}"#,
+        )],
+        &[],
+    );
+}

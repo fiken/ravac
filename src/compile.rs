@@ -1038,6 +1038,9 @@ struct Context<'a, 'p> {
     shared_addresses: Vec<(usize, String)>,
     /// `next_loop` when a declaration last made the variables of a group unassigned.
     cleared_addresses: HashMap<usize, usize>,
+    /// `reused_addresses` around the class, and the groups in it whose address a local here has.
+    outer_addresses: addresses::OuterAddresses,
+    outer_shared: Vec<(usize, String)>,
     /// The `try` statements around the code with an empty `finally`.
     empty_finallies: Vec<addresses::EmptyFinally>,
     finals: FinalAssignments,
@@ -1229,6 +1232,8 @@ impl<'a, 'p> Context<'a, 'p> {
             first_writes: vec![],
             reused_addresses: Default::default(),
             numbered_blocks: HashMap::default(),
+            outer_addresses: addresses::outer_addresses(),
+            outer_shared: vec![],
             empty_finallies: vec![],
             shared_addresses: vec![],
             cleared_addresses: HashMap::default(),
@@ -1291,6 +1296,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.declare("<outer>", &Type::Object(outer.into()))?;
         }
         let hidden = types::hidden_parameters(self.class, method);
+        if let Some(span) = method.source_span.as_deref() {
+            for ((name, _), &offset) in method.params.iter().skip(hidden).zip(&span.parameters) {
+                self.share_outer_address(offset, name);
+            }
+        }
         // javac does not validate the parameters of an anonymous class's synthetic constructor.
         let synthetic = method.name == "<init>" && self.class.anonymous.is_some();
         for (index, (name, ty)) in method.params.iter().enumerate() {
@@ -9743,6 +9753,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             reachability?;
         }
+        self.close_numbered_block(statements);
         self.dead_code = dead_code;
         self.recovering |= recovering || unreachable && falls_through;
         if unreachable && falls_through {

@@ -84,6 +84,7 @@ impl<'a> Context<'a, '_> {
         for c in local.bindings.get().unwrap() {
             self.check_capture(c)?;
         }
+        self.leave_class_bodies(class);
         Ok(())
     }
 
@@ -91,6 +92,7 @@ impl<'a> Context<'a, '_> {
     /// anonymous class.
     pub(super) fn compile_group(&mut self, host: &Class) -> Result<Option<ClassOutput>> {
         let _lower = protected::enter_local_group(self.classes);
+        let _addresses = self.enter_class_bodies(host);
         let mut anonymous = None;
         if let Some(anon) = &host.anonymous {
             anon.compiled.set(true);
