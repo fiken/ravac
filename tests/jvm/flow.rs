@@ -1145,6 +1145,9 @@ class Main {
     static int c;
     static void f(boolean b) {
         if (true ? null == null : new Object() { boolean f() { return b; } }.f()) c++; else c--;
+        if (null == null ? b : new Object() { boolean f() { return b; } }.f()) c++; else c--;
+        if ((true || b) ? b : new Object() { boolean f() { return b; } }.f()) c++;
+        if (!((true || b) ? b : new Object() { boolean f() { return b; } }.f())) c++;
     }
     public static void main(String[] args) { f(true); System.out.println(c); }
 }"#;

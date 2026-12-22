@@ -10945,9 +10945,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
-                let lowered = self.lowered_condition(condition)?.is_some();
+                // Gen folds a constant condition even if Lower keeps the conditional.
+                let lowered = self.folded_boolean(condition, false)?.is_some() || self
+                    .lowered_condition(condition)?
+                    .is_some_and(|value| self.droppable_arm(if value { no } else { yes }));
                 self.source_line(Some(offsets.start));
-                self.lower_conditional = true;
+                self.lower_conditional = lowered;
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 // javac's genCond leaves the first arm on false and jumps on to the outcome,
                 // unless the condition always holds or always fails.
