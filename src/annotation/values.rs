@@ -201,6 +201,33 @@ impl DeferredValue {
         found
     }
 
+    /// The error for a field that the class of the variable `name` in the value does not have.
+    pub fn missing_member(
+        &self,
+        classes: &Classes,
+        variable: impl Fn(&str) -> Option<Type>,
+    ) -> Result<Option<(usize, Problem)>> {
+        let Expr::Field(base, name, Some(site)) = self.expr.as_ref() else {
+            return Ok(None);
+        };
+        let Expr::Name(local, _) = base.as_ref() else {
+            return Ok(None);
+        };
+        let Some(ty) = variable(local).filter(|ty| !matches!(ty, Type::Array(..))) else {
+            return Ok(None);
+        };
+        let Some(owner) = ty.class_name().map(|name| classes.find(&name)).transpose()?.flatten()
+        else {
+            return Ok(None);
+        };
+        Ok(classes.find_field(owner, name)?.is_none().then(|| {
+            let plain = crate::diagnostics::TypePrinter::new(classes).plain().print(&ty);
+            let print = crate::diagnostics::print_types(classes, std::slice::from_ref(&ty));
+            let problem = Problem::UnknownOnVariable(name.clone(), local.clone(), print, plain);
+            (site.selector, problem)
+        }))
+    }
+
     pub fn check(
         &self,
         classes: &Classes,
@@ -591,6 +618,9 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             (AttributedOperand::Known(operand), Some(expected)) => {
                 if let Some(problem) = operand.check(self.classes, expr, expected)? {
                     self.report(offset, problem);
+                } else if self.body && has_qualifier(expr) {
+                    // A local variable can hide the qualifier.
+                    self.defer(offset, expr, expected);
                 }
             }
             // javac still checks an enum value whose qualifier failed to resolve.
@@ -605,24 +635,27 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             {
                 self.report(offset, Problem::MustBeEnumConstant);
             }
-            (AttributedOperand::Deferred, Some(expected))
-                if let Some(declaration) = self.local_declaration
-                    && let Some(source) = self.host.and_then(|c| c.source.as_deref()) =>
-            {
-                source
-                    .local_annotation_values
-                    .borrow_mut()
-                    .entry(declaration)
-                    .or_default()
-                    .push(DeferredValue {
-                        offset,
-                        expr: expr.clone(),
-                        expected: expected.clone(),
-                    });
-            }
+            (AttributedOperand::Deferred, Some(expected)) => self.defer(offset, expr, expected),
             _ => {}
         }
         Ok(())
+    }
+
+    fn defer(&self, offset: usize, expr: &Rc<Expr>, expected: &Type) {
+        if let Some(declaration) = self.local_declaration
+            && let Some(source) = self.host.and_then(|c| c.source.as_deref())
+        {
+            source
+                .local_annotation_values
+                .borrow_mut()
+                .entry(declaration)
+                .or_default()
+                .push(DeferredValue {
+                    offset,
+                    expr: expr.clone(),
+                    expected: expected.clone(),
+                });
+        }
     }
 
     fn operand(&mut self, expr: &Expr, scope: Option<&str>) -> Result<AttributedOperand> {
@@ -983,6 +1016,12 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             Problem::UnknownVariable(name.into(), location),
         ))
     }
+}
+
+fn has_qualifier(expr: &Expr) -> bool {
+    let mut found = false;
+    visit_members(expr, &mut |member| found |= matches!(member, Expr::Field(..)));
+    found
 }
 
 fn visit_members<'x>(expr: &'x Expr, visit: &mut impl FnMut(&'x Expr)) {

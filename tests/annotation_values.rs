@@ -240,3 +240,25 @@ fn a_field_hides_a_type_in_an_annotation_value() {
         compare_diagnostics("annotation-field-over-type", &[source], &[]);
     }
 }
+
+#[test]
+fn a_local_variable_hides_the_type_in_an_annotation_value() {
+    common::compare_diagnostics(
+        "annotation-value-hidden-type",
+        &[(
+            "T.java",
+            r#"@interface A { int value(); }
+class T {
+    static class X { static final int C = 1; }
+    static class Y { static final int C = 1; }
+    void a() { Y X = null; @A(X.C) int z; }
+    void b() { String X = null; @A(X.C) int z; }
+    void c() { @A(X.C) int z; Y X = null; }
+    void d() { { Y X = null; } @A(X.C) int z; }
+    void e() { String X = null; @A(T.X.C + 1) int z; }
+    void f() { Y X = null; { @A(1 + X.C) int z; } }
+}"#,
+        )],
+        &[],
+    );
+}

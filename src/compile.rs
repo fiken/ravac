@@ -2807,6 +2807,13 @@ impl<'a, 'p> Context<'a, 'p> {
             } else if let Ok(ty) = probe.expr(&value.expr) {
                 Some(ty)
             } else {
+                let variable = |name: &str| probe.slot(name).map(|(_, ty)| ty);
+                if let Some((offset, error)) = value.missing_member(self.classes, variable)? {
+                    errors.push(BodyDiagnostic {
+                        offset,
+                        kind: BodyError::AnnotationValue(error),
+                    });
+                }
                 continue;
             };
             if let Some(error) = value.check(self.classes, found, constant)? {
