@@ -1848,6 +1848,24 @@ impl<'a> Context<'a, '_> {
                     && !self.captures_via_this(class)?
                 {
                     captures.extend(self.constructor_lambda_captures(class)?);
+                    // A class declared in the body has no captures yet. The names have its own.
+                    let mut parent = class.parent.as_deref();
+                    while captures.is_empty()
+                        && class.local.is_some()
+                        && let Some(name) = parent
+                        && let Some(class) = self.classes.find(name)?
+                    {
+                        captures.extend(class.local_captures().collect::<Vec<_>>().into_iter().rev());
+                        parent = class.parent.as_deref();
+                    }
+                }
+            } else if let Some(binary) = name.strip_prefix("<super>") {
+                // Lower runs first from 24 and creates the class with its superclass's captures,
+                // reversed, before its own.
+                if self.classes.compiler_level >= 24
+                    && let Some(class) = self.classes.find(binary)?
+                {
+                    captures.extend(self.constructor_lambda_captures(class)?.into_iter().rev());
                 }
             } else if let Some(member) = name.strip_prefix("<qnew>") {
                 // A member class that copies its local class's captured variables.

@@ -11,6 +11,7 @@ const PLACEHOLDER: &str = "<hoist:";
 const RECORD_KEY: usize = 1 << 40;
 /// Keys of the synthetic binding of an erased operand of a primitive type test.
 const ERASED_KEY: usize = 1 << 41;
+const TEMPORARY: usize = usize::MAX;
 
 #[derive(Clone)]
 pub(super) struct HoistDecl {
@@ -382,6 +383,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 continue;
             }
             if name.starts_with(PLACEHOLDER) {
+                if *ty == Type::Void {
+                    continue;
+                }
                 match assigned.get(&slot) {
                     Some(&index) => out.push(self.locals[index].1.clone()),
                     None => out.extend((0..ty.width()).map(|_| Type::Wildcard)),
@@ -391,6 +395,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             slot += self.local_width(i);
         }
+        let used = out.iter().rposition(|ty| *ty != Type::Wildcard);
+        out.truncate(used.map_or(0, |last| last + 1));
         out
     }
 
@@ -486,10 +492,23 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Reserves the bindings of an `if`, loop or `do` statement before it, unless an enclosing
-    /// context declares them. Returns the first placeholder.
-    pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<usize> {
+    /// context declares them. Returns the first placeholder and the bindings that outlive it.
+    pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<(usize, Vec<usize>)> {
         if let Stmt::Switch(switch) = &statement.kind {
             self.hoist_case_preserved(switch);
+        }
+        if let Stmt::ForEach(_, _, body, _) = &statement.kind
+            && !self.hoist_disabled
+        {
+            let mut preserved = vec![];
+            for nested in body {
+                preserved_bindings(nested, &mut preserved);
+            }
+            if !preserved.is_empty() {
+                let mut scan = self.scan();
+                scan.statements(body);
+                self.hoist_preserved(scan.decls, &preserved);
+            }
         }
         if !matches!(
             statement.kind,
@@ -517,17 +536,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut preserved = vec![];
         preserved_bindings(statement, &mut preserved);
         let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();
-        if kept > 0 && kept < decls.len() {
-            decls.sort_by_key(|d| !preserved.contains(&d.key));
-        } else {
-            preserved.clear();
-        }
+        decls.sort_by_key(|d| !preserved.contains(&d.key));
         let start = self.locals.len();
         let first = decls[0].key;
-        let kept = if preserved.is_empty() { 0 } else { kept };
         self.register(decls);
         self.hoisted_slot(first);
-        Some(start + kept)
+        Some((start + kept, preserved))
     }
 
     /// javac's `tryPrepend` declares the preserved bindings of a switch's case statements in the
@@ -549,7 +563,10 @@ impl<'a, 'p> Context<'a, 'p> {
         for group in switch.groups.iter().filter(|g| !g.block) {
             scan.statements(&group.body);
         }
-        let mut decls = scan.decls;
+        self.hoist_preserved(scan.decls, &preserved);
+    }
+
+    fn hoist_preserved(&mut self, mut decls: Vec<HoistDecl>, preserved: &[usize]) {
         decls.retain(|d| preserved.contains(&d.key) && self.placeholder(d.key).is_none());
         if !self.unnamed_hoisted() {
             decls.retain(|d| !d.unnamed);
@@ -610,28 +627,44 @@ impl<'a, 'p> Context<'a, 'p> {
             if let Some(site) = question {
                 self.binding_conditionals.push(site);
             }
-            self.binding_roots.push(root);
+            self.binding_roots.push((root, question, decls[0].key));
             decls.reverse();
             self.register(decls);
         }
     }
 
-    /// Starts the line of the declarations that TransPatterns puts before `expr`, if any.
-    pub(super) fn start_binding_root(&mut self, expr: &Expr) {
+    /// Starts the declarations that TransPatterns puts before `expr`, if any. Returns the scope
+    /// to close after it.
+    pub(super) fn start_binding_root(&mut self, expr: &Expr) -> Option<usize> {
         if self.binding_roots.is_empty() || !root_kind(expr) {
-            return;
+            return None;
         }
-        if let Some(i) = self.binding_roots.iter().position(|&root| std::ptr::eq(root, expr)) {
-            self.binding_roots.swap_remove(i);
-            self.source_line(root_site(expr));
-        }
+        let i = self.binding_roots.iter().position(|r| std::ptr::eq(r.0, expr))?;
+        Some(self.start_bindings(i, root_site(expr)))
+    }
+
+    pub(super) fn start_binding_conditional(&mut self, question: usize) -> Option<usize> {
+        let i = self.binding_roots.iter().position(|r| r.1 == Some(question))?;
+        Some(self.start_bindings(i, Some(question)))
+    }
+
+    fn start_bindings(&mut self, root: usize, site: Option<usize>) -> usize {
+        let scope = self.locals.len();
+        let (.., key) = self.binding_roots.swap_remove(root);
+        self.source_line(site);
+        self.hoisted_slot(key);
+        scope
+    }
+
+    pub(super) fn binding_root(&self, expr: &Expr) -> bool {
+        root_kind(expr) && self.binding_roots.iter().any(|r| std::ptr::eq(r.0, expr))
     }
 
     /// The position of the `LetExpr` that TransPatterns makes of a value with patterns.
     pub(super) fn bound_value_site(&self, expr: &Expr) -> Option<usize> {
         match expr {
             Expr::Switch(switch) => switch.groups.iter().rev().find_map(|g| g.pattern_start()),
-            _ if self.binding_roots.iter().any(|&root| std::ptr::eq(root, expr)) => root_site(expr),
+            _ if self.binding_roots.iter().any(|r| std::ptr::eq(r.0, expr)) => root_site(expr),
             _ => None,
         }
     }
@@ -698,8 +731,11 @@ impl<'a, 'p> Context<'a, 'p> {
         // javac's class fails verification where only one outcome assigns a local that is read
         // later. Jumps keep the states apart.
         if !self.probing_types && self.assigns_one_outcome(expr) {
+            // `condition_jumps_at` asks again.
+            self.one_outcome.insert(outcome_key(expr), true);
             return Ok(None);
         }
+        (self.lower_condition, self.lower_conditional) = (false, false);
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
         self.start_value(&ty, None, expr, None);
         self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
@@ -884,7 +920,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .decls
             .iter()
             .map(|d| d.key)
-            .find(|&key| self.hoist_roots.contains_key(&self.hoist_key(key)));
+            .find(|&key| {
+                let Some(decls) = self.hoist_roots.get(&self.hoist_key(key)) else {
+                    return false;
+                };
+                // A root in the selector declares its own when it starts.
+                !self.binding_roots.iter().any(|r| decls.iter().any(|d| d.key == r.2))
+            });
         if let Some(key) = key {
             self.hoisted_slot(key);
         }
@@ -943,14 +985,118 @@ impl<'a, 'p> Context<'a, 'p> {
         self.register(decls);
     }
 
+    /// The bindings of the patterns of `test` that are defined where it has `outcome`, by name
+    /// offset. The temporaries of record patterns are all `TEMPORARY`.
+    fn outcome_keys(test: &Expr, outcome: bool) -> Vec<usize> {
+        let mut keys: Vec<_> = test.bindings(outcome).iter().map(|local| local.name_offset).collect();
+        if test.tests_record(outcome) {
+            keys.push(TEMPORARY);
+        }
+        keys
+    }
+
+    /// The bindings of a condition's patterns that are defined in its last code.
+    fn last_keys(&self, test: &Expr) -> Result<Vec<usize>> {
+        let after = |test: &Expr, outcome, last: &Expr| {
+            let mut keys = Self::outcome_keys(test, outcome);
+            keys.extend(self.last_keys(last)?);
+            Ok(keys)
+        };
+        match test {
+            Expr::Matches(..) => Ok(Self::outcome_keys(test, true)),
+            Expr::Unary(UnaryOp::Not, value, _) => self.last_keys(value),
+            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+                if self.constant(b)?.is_some() {
+                    self.last_keys(a)
+                } else {
+                    after(a, matches!(test, Expr::And(..)), b)
+                }
+            }
+            Expr::Conditional(test, yes, no, _) => {
+                if self.constant(no)?.is_none() {
+                    after(test, false, no)
+                } else if self.constant(yes)?.is_none() {
+                    after(test, true, yes)
+                } else {
+                    self.last_keys(test)
+                }
+            }
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// The hoisted bindings defined in the last code of a branch since `start`, which runs where
+    /// `test` has `outcome`. `None` if the branch does not change the state of javac's `Code`.
+    pub(super) fn branch_keys(
+        &self,
+        start: usize,
+        test: Option<&Expr>,
+        outcome: bool,
+    ) -> Option<Vec<usize>> {
+        self.code.enters_since(start).then(|| {
+            let mut keys = test.map_or(vec![], |test| Self::outcome_keys(test, outcome));
+            if self.open_bindings.0 == self.code.position() {
+                keys.extend(&self.open_bindings.1);
+            }
+            keys
+        })
+    }
+
+    /// Notes the bindings defined in the last code of a statement: `branch`, or else its `test`.
+    /// Those that the statement introduces are in `locals` from `scope` on.
+    pub(super) fn note_open_bindings(
+        &mut self,
+        test: Option<&Expr>,
+        branch: Option<Vec<usize>>,
+        introduced: &[&LocalDecl],
+        scope: usize,
+    ) -> Result<()> {
+        let keys = match (branch, test) {
+            (Some(keys), _) => keys,
+            (None, Some(test)) => self.last_keys(test)?,
+            (None, None) => vec![],
+        };
+        let position = self.code.position();
+        let closed = introduced.iter().zip(scope..self.locals.len());
+        let closed = closed.filter(|(local, _)| !keys.contains(&local.name_offset));
+        self.closed_bindings = (position, closed.map(|(_, i)| i).collect());
+        self.open_bindings = (position, keys);
+        Ok(())
+    }
+
+    /// Ends the scope of the bindings that javac declares in a block around a statement, or of all
+    /// but the `preserved`. Its `endScopes` reads the position if the last code has them defined.
+    pub(super) fn end_open_bindings(&mut self, preserved: &[usize]) {
+        let (position, mut open) = std::mem::take(&mut self.open_bindings);
+        if position == self.code.position() {
+            if open.iter().any(|key| !preserved.contains(key)) {
+                self.code.resolve_pending();
+                self.code.set_pending_line(None);
+            }
+            open.retain(|key| preserved.contains(key));
+            self.open_bindings = (self.code.position(), open);
+        }
+    }
+
     /// Ends a statement's hoisting context. Bindings still in scope keep their slots until the
     /// enclosing block ends.
-    pub(super) fn end_hoisted_statement(&mut self, start: usize) {
+    pub(super) fn end_hoisted_statement(&mut self, (start, preserved): (usize, Vec<usize>)) {
+        self.end_open_bindings(&preserved);
         let live = self.locals[start.min(self.locals.len())..]
             .iter()
             .any(|(name, _)| !name.starts_with(PLACEHOLDER));
         if !live && start <= self.locals.len() {
             self.truncate_locals(start);
+        } else if live && (start..self.locals.len()).all(|i| {
+            self.locals[i].0.starts_with(PLACEHOLDER)
+                || self.alias_slot(i).is_some_and(|slot| slot < self.slot_at(start))
+        }) {
+            // The bindings that stay in scope share earlier slots.
+            for (name, ty) in &mut self.locals[start..] {
+                if name.starts_with(PLACEHOLDER) {
+                    (*name, *ty) = (format!("{PLACEHOLDER}ended>"), Type::Void);
+                }
+            }
         }
     }
 }
@@ -973,13 +1119,43 @@ fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
                 preserved_bindings(nested, out);
             }
         }
-        Stmt::Labeled(_, _, body) => {
+        Stmt::Labeled(_, _, body)
+        | Stmt::Loop(_, body, ..)
+        | Stmt::DoWhile(body, ..)
+        | Stmt::For(body) => {
+            if let Stmt::Loop(Some(test), ..) | Stmt::DoWhile(_, test, _) = &statement.kind
+                && !may_break(body, false)
+            {
+                out.extend(test.bindings(false).iter().map(|local| local.name_offset));
+            }
             for nested in body {
                 preserved_bindings(nested, out);
             }
         }
         _ => {}
     }
+}
+
+/// Whether a `break` may leave a loop with `body`.
+fn may_break(body: &[Statement], nested: bool) -> bool {
+    body.iter().any(|statement| match &statement.kind {
+        Stmt::Break(label) => label.is_some() || !nested,
+        Stmt::Block(body, _)
+        | Stmt::Labeled(_, _, body)
+        | Stmt::Synchronized(_, body, _)
+        | Stmt::Resource(_, _, body, _) => may_break(body, nested),
+        Stmt::For(body)
+        | Stmt::ForEach(_, _, body, _)
+        | Stmt::Loop(_, body, ..)
+        | Stmt::DoWhile(body, ..) => may_break(body, true),
+        Stmt::If(_, yes, no, _) => may_break(yes, nested) || may_break(no, nested),
+        Stmt::Finally(body, cleanup, _) => may_break(body, nested) || may_break(cleanup, nested),
+        Stmt::Try(body, catches, _) => {
+            may_break(body, nested) || catches.iter().any(|c| may_break(&c.body, nested))
+        }
+        Stmt::Switch(switch) => switch.groups.iter().any(|g| may_break(&g.body, true)),
+        _ => false,
+    })
 }
 
 /// A condition without its negations, which swap its outcomes.

@@ -1480,7 +1480,8 @@ pub struct Lambda {
     pub params: Vec<String>,
     /// Unqualified calls in the body, with their argument counts for receiver capture.
     pub unqualified_calls: Box<[(String, usize)]>,
-    /// Names and their first offsets in the body in source order, with `<new>X` for `new X`.
+    /// Names and their first offsets in the body in source order, with `<new>X` after `new X` and
+    /// `<super>X` before the body of an anonymous class.
     pub names: indexmap::IndexMap<String, usize>,
     pub body: LambdaBody,
 }

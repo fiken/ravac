@@ -56,6 +56,14 @@ impl ConcatCall {
     }
 }
 
+/// Where javac finds the classes of a constant expression.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ConstantUse {
+    Field,
+    Pruned,
+    Code,
+}
+
 pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Result<()> {
     let mut pending = vec![];
     for class in units {
@@ -300,33 +308,41 @@ impl Context<'_, '_> {
     }
 
     /// javac retains classes from the folded expression and from conditions removed by `Lower`.
-    pub(super) fn record_constant_classes(&mut self, expr: &Expr, retained: bool) -> Result<()> {
+    pub(super) fn record_constant_classes(
+        &mut self,
+        expr: &Expr,
+        retained: bool,
+        at: ConstantUse,
+    ) -> Result<()> {
+        let mut pruned = !retained || at == ConstantUse::Pruned;
         let class = match expr {
             Expr::Field(receiver, ..) if retained => self.class_qualifier(receiver)?,
             Expr::Name(name, _) if self.slot(name).is_none() => {
                 if let Some(found) = self.lexical_field(name)? {
+                    pruned |= !std::ptr::eq(found.receiver, self.class);
                     (found.capture.is_none()
                         && (retained || !std::ptr::eq(found.receiver, self.class)))
                     .then_some(found.owner)
                 } else if let FieldSearch::Found(site, _) =
                     self.classes.search_imported_field(self.class, name)?
                 {
+                    pruned = true;
                     Some(site)
                 } else {
                     None
                 }
             }
             Expr::Unary(_, value, _) | Expr::ReferenceCast(_, value, ..) => {
-                return self.record_constant_classes(value, retained);
+                return self.record_constant_classes(value, retained, at);
             }
             Expr::Binary(left, _, right, _) | Expr::Compare(left, _, right, _) => {
-                self.record_constant_classes(left, retained)?;
-                return self.record_constant_classes(right, retained);
+                self.record_constant_classes(left, retained, at)?;
+                return self.record_constant_classes(right, retained, at);
             }
             Expr::Conditional(condition, yes, no, _) => {
                 if let Some(Constant::Bool(value)) = self.constant(condition)? {
-                    self.record_constant_classes(if value { yes } else { no }, retained)?;
-                    return self.record_constant_classes(condition, true);
+                    self.record_constant_classes(if value { yes } else { no }, retained, at)?;
+                    return self.record_constant_classes(condition, true, at);
                 }
                 None
             }
@@ -334,18 +350,23 @@ impl Context<'_, '_> {
                 if let Some(Constant::Bool(value)) = self.constant(left)? {
                     let use_right = value == matches!(expr, Expr::And(..));
                     if use_right {
-                        self.record_constant_classes(right, retained)?;
+                        self.record_constant_classes(right, retained, at)?;
                     }
-                    return self.record_constant_classes(left, retained && !use_right);
+                    return self.record_constant_classes(left, retained && !use_right, at);
                 }
                 None
             }
             _ => None,
         };
-        if let Some(class) = class
-            && class.name != self.class.name
-        {
-            self.pool.class(&class.name);
+        if let Some(class) = class {
+            let class = self.pool.class(&class.name);
+            if pruned {
+                self.pool.pruned_classes.push(class);
+            } else if at == ConstantUse::Field {
+                self.pool.initial_classes.push(class);
+            } else {
+                self.code.refer_to_class(class);
+            }
         }
         Ok(())
     }
@@ -523,6 +544,8 @@ impl Context<'_, '_> {
         {
             if let Some(text) = l.concat(&r) {
                 self.check_string_constant(&text, Some(site.operator))?;
+                self.record_constant_classes(left, true, ConstantUse::Code)?;
+                self.record_constant_classes(right, true, ConstantUse::Code)?;
                 self.emit_string(&text);
                 return Ok(string);
             }
@@ -593,10 +616,14 @@ impl Context<'_, '_> {
         {
             if !matches!(first, Expr::String(_)) {
                 // Compile the operand only for its diagnostics.
+                let checkpoint = self.pool.checkpoint();
                 let outer = std::mem::take(&mut self.code);
                 let result = self.expr(first);
                 let code = std::mem::replace(&mut self.code, outer);
                 result?;
+                if self.classes.concat_mode == ConcatMode::IndyWithConstants {
+                    self.pool.discard_unused(checkpoint);
+                }
                 self.code.max_locals = self.code.max_locals.max(code.max_locals);
             }
             let mut call = ConcatCall::default();
@@ -628,6 +655,7 @@ impl Context<'_, '_> {
         while let Some((rhs, site)) = terms.next() {
             if ty == string
                 || matches!(rhs, Expr::String(_))
+                || matches!(self.constant(rhs)?, Some(Constant::Text(_)))
                 || concat_remaining == Some(terms.len())
             {
                 let terms = std::iter::once((rhs, site)).chain(terms);
@@ -900,10 +928,12 @@ impl Context<'_, '_> {
                 && !stacked
                 && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
             {
+                let checkpoint = self.pool.checkpoint();
                 let outer = std::mem::take(&mut self.code);
                 let result = self.string_operand(expr, site, compound);
                 let code = std::mem::replace(&mut self.code, outer);
                 result?;
+                self.pool.discard_unused(checkpoint);
                 self.code.max_locals = self.code.max_locals.max(code.max_locals);
                 self.concat_literal(&mut call, &text);
                 continue;

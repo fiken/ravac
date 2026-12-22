@@ -2247,3 +2247,161 @@ class L6c {
         &["demo.Main", "demo.Main$In", "demo.L6c"],
     );
 }
+
+#[test]
+fn open_bindings_keep_the_jumps_around_them() {
+    compare_lines(
+        "line-numbers-open-bindings",
+        r#"package demo;
+class Main {
+    static boolean c(int i) { return i > 40; }
+    static void f(int i) { }
+    static void a(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) if (o instanceof String v) ; }
+    }
+    static void a2(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) if (o instanceof String v) f(1); }
+    }
+    static void a3(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { f(2); if (o instanceof String v) ; } }
+    }
+    static void a4(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { if (c(2)) ; } }
+    }
+    static void a5(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { if (c(2)) f(2); } }
+    }
+    static void a6(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { if (c(2)) f(2); else f(3); } }
+    }
+    static void a7(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { while (c(2)) f(2); } }
+    }
+    static void a8(Object o) {
+        while (c(1)) { while (!(o instanceof String w)) { while (!(o instanceof String v)) f(2); } }
+    }
+    static void b(int k, Object o) {
+        switch (k) {
+            case 3 -> { while (!(o instanceof String w)) if (!(o instanceof String v) || c(4)) throw new RuntimeException(); else { int l = k; } }
+            case 4 -> f(3);
+        }
+    }
+    static void d(Object o) {
+        try { f(1); while (!(o instanceof String w)) if (o instanceof String v) ; } finally { f(3); }
+    }
+    static void e(Object o) {
+        while (c(1)) { if (!(o instanceof String w)) { if (o instanceof String v) return; else break; } }
+    }
+    static void e2(Object o) {
+        while (c(1)) { if (!(o instanceof String w)) { if (o instanceof String v) ; break; } }
+    }
+    static void e3(Object o) {
+        while (c(1)) { if (!(o instanceof String w)) { if (c(2)) return; else break; } }
+    }
+    static void e4(Object o) {
+        while (c(1)) { if (!(o instanceof String w)) { if (o instanceof String v) return; return; } }
+    }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn dropped_jumps_keep_their_lines() {
+    compare_lines(
+        "line-numbers-dropped-jump-lines",
+        r#"package demo;
+class Main {
+    static boolean c(int i) { return i > 40; }
+    static Integer bx = 2;
+    static class Res implements AutoCloseable { public void close() { } }
+    static Res op(int i) { return new Res(); }
+    static void a(int k, Object o) {
+        switch (k) {
+            case 3 -> { if (!(o instanceof String v) || c(3)) ; else { }
+              break; }
+            case 4 -> c(3);
+        }
+    }
+    static int b() {
+        return (
+            bx += 3);
+    }
+    static int b1() {
+        return (
+            ++bx);
+    }
+    static int b2() {
+        return (
+            bx++);
+    }
+    static int b3() {
+        return ((
+            ++bx));
+    }
+    static int b4(Integer z) {
+        return (
+            z += 3);
+    }
+    static int b5() {
+        return (
+            bx) + (
+            ++bx);
+    }
+    static int b6() {
+        int z = (
+            bx = 3);
+        z = (
+            bx -= 3);
+        c((
+            bx -= 3));
+        return z;
+    }
+    static void d(int k, Object o) {
+        switch (k) {
+            case 3 -> {
+                try { c(1); }
+                catch (RuntimeException x) { try (Res r = op(2)) { break
+                  ; } }
+            }
+            case 4 -> c(3);
+        }
+    }
+    static void d2(int k, Object o) {
+        switch (k) {
+            case 3 -> {
+                try (Res r = op(2)) { break
+                  ; }
+            }
+            case 4 -> c(3);
+        }
+    }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main", "demo.Main$Res"],
+    );
+}
+
+#[test]
+fn constant_conditionals_leave_nothing() {
+    compare_lines(
+        "line-numbers-constant-conditionals",
+        r#"package demo;
+class Main { static final boolean D=true, F=false; static boolean c(int i){return i>40;} static boolean v(int i){return c(i);} public static void main(String[] a) {} static int n; static Runnable r;
+ static void a(int k){ if (D ? v(k) : false) { r = () -> n++; } }
+ static void a1(int k){ if (F ? v(k) : false) { r = () -> n++; } c(1); }
+ static void b(int k){ do { k++; if (k > 9) break; } while (D ? k > 3 : true); }
+ static void b1(int k){ do { k++; if (k > 9) break; } while (F ? k > 3 : true); }
+ static void b2(int k){ do { k++; if (k > 9) break; } while (F ? k > 3 : false); c(2); }
+ static void d(int k, Object o){ while (D ? !(o instanceof String s) : false) { int l = k; c(l); } c(3); }
+ static int e(int k){ return (F ? c(1) : true) ? k : 4; }
+ static int e1(int k){ for (;F ? c(1) : true;) { k++; if (k > 3) return k; } return 0; }
+ static int e2(int k){ for (;(F ? c(1) : false) || k > 3;) { int q = k; k++; if (k > 3) return q; } return 2; }
+}
+"#,
+        &["demo.Main"],
+    );
+}

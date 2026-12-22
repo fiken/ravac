@@ -64,6 +64,7 @@ impl ClassOutput {
                         code.remove_outer_this_store(classes.null_check_outer_this)?;
                     }
                 }
+                classfile::synthetic::settle_keys(class, classes, &mut pool, &mut methods)?;
                 protected::renumber_accesses(class, classes, &mut pool);
                 protected::emit(class, classes, &mut pool)?;
                 encode(class, *pool, methods, classes, None)?.ok_or("class file limit exceeded")?
@@ -1165,6 +1166,7 @@ pub fn compile_shared<'a>(
     // Already over the limit. Report the error with its position before deferred writing.
     if pool.exceeded_limit().is_none()
         && (classes.policy.is_some()
+            || pool.enum_map.is_some()
             || !class.nested.is_empty() && class.enclosing.is_none()
             || (classes.target_level < 11
                 && (class.enclosing.is_some() || !class.nested.is_empty()))

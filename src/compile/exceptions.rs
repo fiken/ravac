@@ -235,7 +235,11 @@ impl Context<'_, '_> {
     ) -> Result<(bool, Vec<usize>)> {
         let tries = self.tries;
         self.tries += usize::from(!catches.is_empty());
+        let ungenerated = self.ungenerated.len();
         let exits = self.caught_exits(body, catches, finally, ends);
+        while self.ungenerated.len() > ungenerated {
+            self.end_ungenerated();
+        }
         self.tries = tries;
         exits
     }
@@ -341,8 +345,6 @@ impl Context<'_, '_> {
         self.code.resolve_pending();
         let covered = self.coverage_start();
         let start = self.code.position();
-        let alive = self.code.alive();
-        let before = self.code.before_discard();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
@@ -367,11 +369,15 @@ impl Context<'_, '_> {
         self.catches.truncate(outer);
         let mut exits = vec![];
         let mut joined = normal.then(|| self.finals.clone());
-        if normal && !(empty && finally.is_some()) {
+        if normal && !empty {
             self.finish_protected(finally, true, (body_end, tree_end), &mut exits)?;
             if let Some(state) = &joined {
                 self.finals = state.clone();
             }
+        }
+        if empty {
+            // Gen skips the handlers of an empty range.
+            self.begin_ungenerated();
         }
         let mut ranges = vec![];
         let mut segment = start;
@@ -490,7 +496,10 @@ impl Context<'_, '_> {
             self.code.store(slot, &caught)?;
             let start = self.code.position();
             let covered = self.coverage_start();
-            let falls = self.block_to(&catch.body, Some(catch.body_end))?;
+            self.push_catches();
+            let falls = self.block_to(&catch.body, Some(catch.body_end));
+            self.pop_catches();
+            let falls = falls?;
             self.cover_block(covered, Some(catch.body_end), coverage::BLOCK);
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
@@ -524,6 +533,9 @@ impl Context<'_, '_> {
         for event in catch_events {
             self.escape(event)?;
         }
+        if empty {
+            self.end_ungenerated();
+        }
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);
         if finally.is_none() {
@@ -531,9 +543,6 @@ impl Context<'_, '_> {
         }
         self.discarded_catch = outer_discard;
         if let Some(checkpoint) = checkpoint {
-            self.code.forget_since(start, before);
-            self.code.discard_empty_try(start);
-            self.code.set_alive(alive);
             self.pool.discard_unused(checkpoint);
             self.code.set_pending_line(None);
             if !body.is_empty() {

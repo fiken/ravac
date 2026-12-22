@@ -2762,3 +2762,566 @@ class Main {
 }"#;
     compare_methods("for-each-slots", source, &["list", "array"]);
 }
+
+#[test]
+fn constants_have_the_indices_that_choose_ldc_in_javac() {
+    let texts: String = (0..40).map(|i| format!("s = \"t{i}\"; m{}(); ", i % 8)).collect();
+    let methods: String = (0..8).map(|i| format!("static void m{i}() {{ s = \"u{i}\" + s; }} ")).collect();
+    let source = format!(
+        r#"package demo;
+import static java.lang.reflect.Modifier.*;
+import java.util.function.*;
+class Main {{
+    enum E {{ P, Q, R }}
+    static String s;
+    private int hidden;
+    static final int LOCAL = Character.MAX_RADIX + 1, FLAGS = STATIC | FINAL;
+    static final Supplier<String> FIRST = () -> "lambda";
+    class Inner {{ int f = hidden; String t = "inner"; }}
+    static void constants() {{
+        {texts}
+        if (Short.SIZE > 3 && s == null) s = "never";
+        while (Byte.SIZE == 8) {{ s += Integer.SIZE + 1; break; }}
+        try {{ s += Long.parseLong("1"); }} catch (NumberFormatException e) {{ s = "bad"; }} finally {{ s += "f"; }}
+    }}
+    {methods}
+    static String last(Object o) {{
+        String r = switch (E.valueOf("P")) {{ case P -> "p"; case Q -> "q"; default -> "r"; }};
+        return o instanceof Integer i ? "int" : r + (o instanceof Long ? "long" : "other") + 70000 + 1e9 + "tail";
+    }}
+    public static void main(String[] args) {{
+        constants();
+        System.out.println(s + last("x") + FIRST.get() + new Main().new Inner().t + LOCAL + FLAGS);
+        System.out.println(new Object() {{ public String toString() {{ return "anonymous" + s; }} }});
+    }}
+}}"#
+    );
+    common::compare_instructions("ldc-indices", &source, &["demo.Main", "demo.Main$1"]);
+}
+
+#[test]
+fn classes_of_folded_constants_are_kept_like_javac() {
+    let source = r#"package demo;
+class Main {
+    static class A { static final int N = 5, Z = 0; static final String T = "t"; static final boolean B = true; }
+    static class Text { String s = "x" + A.N; }
+    static class While { void a() { while (A.B) hashCode(); } }
+    static class Do { int x; void a() { do x++; while (!A.B); } }
+    static class Head { String a(char c, String s) { return c + A.T + s; } }
+    public static void main(String[] args) { System.out.println(new Text().s + new Head().a('c', "s")); }
+}"#;
+    let workspace = Workspace::new("loop-constant-classes");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        ["Text", "While", "Do", "Head"].map(|class| {
+            let text = javap(&workspace.0.join(out), &format!("demo.Main${class}"));
+            let entry = |line: &&str| line.contains("class of") || line.contains("invokedynamic") || line.contains("=class");
+            let mut lines: Vec<_> = text.lines().filter(entry).map(str::to_owned).collect();
+            lines.sort();
+            lines
+        })
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}
+
+#[test]
+fn an_array_for_each_variable_ends_before_the_index_update() {
+    let source = r#"package demo;
+class Main {
+    static int sum(int[] a) {
+        int s = 0;
+        for (int v : a) { int w = v; if (w == 2) continue; s += w; }
+        for (int v : a) s += v;
+        return s;
+    }
+    public static void main(String[] args) { System.out.println(sum(new int[] { 1, 2, 3 })); }
+}"#;
+    let workspace = Workspace::new("for-each-variables");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-g", "-d", out, "Main.java"]));
+        success(jdk("javap").args(["-l", "-p", "-cp"]).arg(workspace.0.join(out)).arg("demo.Main")).stdout
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}
+
+#[test]
+fn conditionals_convert_their_arms_to_the_type_gen_expects() {
+    let source = r#"package demo;
+class Pc { static int i; static short s; static char c; static boolean b; static float f; static long l; static double d; static byte y;
+ long a(){ return (b?1:i); } long a2(){ return b?1:i; } long a3(){ return ((b?1:i)); } double a4(){ return (b?1:l); } float a5(){ return (b?s:c); } long a6(){ return (b?1:2); } double a7(){ return (b?f:i); }
+ void g(){ l=(b?i:s); l=b?i:s; long q=(b?i:s); d+=(b?i:l); long[] z={(b?i:1),b?i:1}; z[(b?1:i)]=(b?i:2); u((b?1:i)); u(b?1:i); l=(b?i:s)+l; l=l+(b?i:s); l=l+(b?1:s)*2; if (l==(b?i:1)) i++; if (l==(b?0:0)) i++; Object o=(Object)(long)(b?i:1); d=(double)(b?i:1); d=(b?i:1)/2.0; d=l*(b?1:0); }
+ void u(long x){} long sw(int k){ return switch(k){ case 1->(b?1:i); case 2->b?1:i; default-> { yield (b?1:i); } }; } long nest(){ return (b?(b?1:i):b?i:2); } long nest2(){ return b?(b?1:i):b?i:2; } long bx(Integer w){ return (b?w:1); } long bx2(Integer w){ return b?w:i; } Long bx3(){ return (b?1L:i); } long asg(){ return (i=(b?1:2)); } java.util.function.LongSupplier ls=()->(b?1:i); long pat(Object o){ return (o instanceof String t && b ? 1 : i); } long pat2(Object o){ return o instanceof String t && b ? 1 : i; } long cst(){ return (true?1:i); } long cst2(){ return (true?i:1); } long wid(byte p){ return (b?p:s); } double wid2(){ return (b?p():1.0f); } static long p(){ return 1; }
+}
+class Pd { static short s; static byte y; static boolean b; static char c; static Object o;
+ short a(){ return b?y:s; } short a2(){ return (b?y:s); } int a3(){ return b?y:s; } int a4(){ return (b?y:s); } void a5(){ s=b?y:s; int i=(b?y:s)+1; i=b?s:y; o=b?y:s; u(b?y:s); o=""+(b?y:s); i=(b?y:s)<<1; int[] z={1}; i=z[b?y:s]; long l=(b?y:s); i=y=(b?y:(byte)1); if ((b?y:s)==1) i=0; c=(b?c:(char)1); }
+ void u(int x){} byte a6(boolean q){ return q?1:y; } Short bx(){ return b?y:s; }
+}
+class Pg { static boolean z; static short sh; static Short Sh; static Byte Bt; static byte by; static byte p(){return 1;} static byte[] ar; static char ch; static class G<X>{X x;} static G<Byte> g;
+ long a(){ return (z ? Sh : Bt); } long b(){ return (z?sh:p()); } long c(){ return (z?sh:ar[0]); } long d(){ return (z?sh:Bt); } long e(){ return (z?Sh:by); } long f(){ return (z?sh:(byte)ch); } long h(){ return (z?Bt:sh);} long i(){ return (z?sh:by++);} long j(){ return (z?sh:(by+=1));} long k(){ return (z?sh:g.x);} long l(){ return (z?sh:(z?by:Bt));} long n(){ return z?sh:(by=3);} short o(){ return z?sh:z?by:p(); } short q(){ return z?sh:z?Sh:Bt; }
+}
+class Pi { static boolean b; static byte y; static short s; static Object o; int a3(){ return b?s:y; } short a4(){ return b?s:y; } void a5(){ s=b?s:y; int i=(b?s:y)+1; i=b?s:y; o=b?s:y; u(b?s:y); o=""+(b?s:y); int[] z={1}; i=z[b?s:y]; long l=b?s:y; Short q=b?s:y; } void u(int x){} }
+class Pj { static int c; static boolean z; static final boolean T=true; double a(){ return (T?c:1.5f); } double b(){ return (T?z?1.5f:c:2f); } long d(){ return z?(z?1:c):z?c:2; } }
+class Main { public static void main(String[] a) { Pj.c = 1 << 30 | 1; System.out.println(new Pj().a() + " " + new Pj().b()); } }"#;
+    let classes = ["demo.Pc", "demo.Pd", "demo.Pg", "demo.Pi", "demo.Pj"];
+    common::compare_instructions("conditional-arm-types", source, &classes);
+}
+
+#[test]
+fn leaving_a_try_without_finally_resolves_pending_jumps() {
+    let source = r#"package demo;
+class Ja { static boolean a,b,c; static int i; static void u(){} static Object o;
+ void a1(){ while(a){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ i=2; } } }
+ void a2(){ while(a){ i++; try { if (a || b) continue; i++; } catch (RuntimeException e){} i=9; } }
+ void a3(){ while(a){ i++; try { if (!(o instanceof String s)) { continue; } i=s.length(); return; } catch (RuntimeException e){} } }
+ void a4(){ while(a){ i++; try { if (!a) { continue; } i=2; return; } catch (RuntimeException e){} } }
+ void a5(){ while(a){ i++; try { if (!(o instanceof String s)) { continue; } i=s.length(); return; } catch (RuntimeException e){ i=3;} } }
+ void a6(){ while(a){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a7(){ for(;;){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a8(){ for(;a;i++){ try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a9(){ for(;a;i++){ try { if (!a || !b) break; i++; } catch (RuntimeException e){ } } }
+}
+class Jc { static boolean a, b; static void u() {} static int i;
+ void a1() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); continue; } i++; } }
+ void a2() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); break; } } }
+ void a3() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); return; } } }
+}
+class Main { public static void main(String[] a) {} }"#;
+    common::compare_instructions("continue-in-try", source, &["demo.Ja", "demo.Jc"]);
+}
+
+#[test]
+fn compound_assignments_with_the_field_under_a_unary_operator_are_rewritten() {
+    let source = r#"package demo;
+class Jf { int n; long el; byte b; String s; static long st; Jf o; Jf m(){return this;}
+ void a(Jf x){ el+=-x.el; el-=~el; b+=-x.b; b+=-b; n-=+n; st+=-st; x.el^=~x.el; m().el|=~el; m().n<<=-x.n; this.el+=-el; o.o.n*=-n; n+=x.n; n+=(-x.n); n+=1-x.b; n+=-(x.n+1); }
+ int c(Jf x){ return (n+=-x.n)+(b-=-x.b); } void d(){ Runnable r=()->{ n+=-n; o.n+=-n; }; } class I { void e(){ n+=-n; el&=~el; } }
+ static class K { private int p; private static int q; } void f(K k){ k.p+=-k.p; K.q+=-K.q; k.p+=~K.q; }
+ void g(){ final Jf q=o; q.n+=-n; int n=2; this.n+=-n; n+=-n; n+=-this.n; }
+}
+class Main { public static void main(String[] a) { Jf x = new Jf(); x.n = 3; x.n += -x.n; System.out.println(x.n); } }"#;
+    common::compare_instructions("unary-operand-updates", source, &["demo.Jf", "demo.Jf$I"]);
+}
+
+#[test]
+fn unsigned_long_shifts_by_a_long_are_no_constants() {
+    let source = r#"package demo;
+class Shifts {
+    long a() { final long n = 3; final long mask = -1L >>> (64 - n); return mask; }
+    long b() { return 8L >>> 1L; } long c() { return 8L >>> 1; } int d() { return 8 >>> 1L; } long e() { return 8L >> 1L; }
+}
+class Main { public static void main(String[] a) { System.out.println(new Shifts().a()); } }"#;
+    common::compare_instructions("long-shift-distance", source, &["demo.Shifts"]);
+}
+
+#[test]
+fn code_that_a_constant_condition_drops_leaves_no_jumps() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Br { static boolean a, b; static int c; static final boolean F = false, K = true; static Object o;
+ static boolean c(int i) { return a; } static void u(int i) {}
+ void a1() { if (true ? c(1) : c(2)) { int v; } }
+ void a2() { while (true) { if (c(70)) break; if ((true ? false : c(3))) u(1); } }
+ void a3() { try { int y; } finally { if (a && false) c++; } }
+ void a4() { try { int y; } finally { if (a || true) c++; else c--; } }
+ void a5() { if (F) {} else { int u; } }
+ void a6() { do { c++; } while (!K ? a : b); }
+ void a7(boolean x) { if (!(true ? true : x)) c++; }
+ void a8() { boolean z = K && (true); if (K && (true)) c++; while (K && (true)) c++; }
+ void a9(int i) { int r = K ? 1 : switch (i) { case 1 -> { int q = 2; yield q; } default -> 3; }; u(r); }
+ void b1() { try { c++; } finally { if (a && false) c++; } u(1); }
+ void b2() { for (;;) { try { int y; } finally { if (a && false) c++; } if (a) break; } }
+ static class A1 { void m(Object o) { assert true ? true : o instanceof String q; } }
+ static class A2 { void m(Object o) { assert true || o instanceof String q; } }
+}
+class Jh { static boolean a,b; static int i;  static final boolean K=true;
+ static boolean a1(){ if (((((true?true:b)?K:(b?a:i>i))&&false)||!((null!=null&&b)))) return (null!=null?i>1:a); return b; }
+ static boolean a2(){ if (!((null!=null&&b))) return a; return b; }
+ static boolean a3(){ if ((((true?true:b)?K:(b?a:i>i))&&false)) return a; return b; }
+ static boolean a4(){ if (a && null!=null) return a; return b; }
+ static boolean a5(){ if (a || null!=null && b) return a; return b; }
+ static boolean a6(){ if (K && null==null) return a; return b; }
+}
+class Ji { static boolean a,b; static int i;  static final boolean K=true; static boolean sup(BooleanSupplier s){ return true; }
+ static void a1(){ boolean z=(false?sup(()->b):(a||(false&&a))); }
+ static void a2(){ boolean z=(a||(false&&a)); }
+ static void a3(){ boolean z=((false?(null==null||b):null==null)); }
+ static void a4(){ boolean z=(!((b?a:a))); }
+ static int a5(){ return  (((b||(true&&null!=null)))?1:0); }
+ static int a6(int n){ return  n+(((b||(true&&null!=null)))?1:0); }
+ static int a7(int n){ return  n+(((b||null!=null))?1:0); }
+ static int a8(int n){ return  n+(((K||a))?1:0); }
+ static void a9(){ int x=0; if (K||a) throw new Error(); }
+ static void b1(){ int x=0; if (a) throw new Error(); if (a) throw new Error(); }
+ static void b2(){ int x=0; try { x++; } finally { x=1; if (a) throw new Error();} }
+ static void b3(){ int x=0; if ((true||K)) x++; else x--; }
+ static void b4(){ int x=0; if ((a?(true||K):(i>1||true))) x++; else x--; }
+ static void b5(){ int x=0; boolean z195=((K||a)||!(true)); }
+ static void b6(){ int x=0; do { x++; if(K) throw new Error(); } while(a); }
+ static void b7(){ int x=0; do { x++; } while((i>1||true)); }
+ static void b8(){ int x=0; do { x++; } while((((a||a)?(i>1||i>1):((x=i)>1||true))||((i<3&&true)||!(false)))); }
+}
+class Red4 { static boolean a,b; static final boolean K=true; static int i;
+static void m1(){ int x=0,y=1; if(a) { if(K) throw new Error(); int u; } }
+static void m2(){ int x=0,y=1; try{ i++; } finally { if(a) { if(K) throw new Error(); int u; } }  }
+static void m3(){ int x=0,y=1; try{ } finally { if(a) { if(K) throw new Error(); int u; } }  }
+static void m4(){ int x=0,y=1; try{ } finally { if(K) throw new Error(); int u;  }  }
+static void m5(){ int x=0,y=1; { if(K) throw new Error(); int u;  }  }
+static void m6(){ int x=0,y=1; { if(K) return; int u;  }  }
+static void m7(){ int x=0,y=1; if (a) { if(K) return; i++; int u; i++; }  }
+static void m8(){ int x=0,y=1; if (a) { if(K) return; i++; }  }
+static void m9(){ int x=0,y=1; if (a) { if(K) return; { int u; } }  }
+}
+class L1 { static boolean a; static final boolean K=true; static void u(int i){} static boolean c(int i){return a;}
+static void m1(){ boolean z=(!(K) && (null==null && c(60))); u(z?1:2); }
+static void m2(){ boolean z=(!K && (null==null && a)); u(1); }
+static void m3(){ boolean z=(!K && a); u(z?1:2); }
+static void m4(){ boolean z=(!K && (K && a)); u(z?1:2); }
+static void m5(){ boolean z=(K || (null!=null || a)); u(z?1:2); }
+static void m6(){ if (!K && (null==null && a)) u(1); u(2); }
+public static void main(String[] x){ m1();m2();m3();m4();m5();m6(); } }
+class Main { public static void main(String[] a) { Br.o = 1; Br.b = true; new Br().a4(); Br.b = false; new Br().a6(); System.out.println(Br.c); L1.main(a); } }"#;
+    common::compare_instructions("dropped-code", source, &["demo.Br", "demo.Jh", "demo.Ji", "demo.Red4", "demo.Br$A1", "demo.Br$A2", "demo.L1"]);
+}
+
+#[test]
+fn bindings_declared_around_a_condition_make_it_a_value() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Red3 { static boolean a,b; static Object O; static Boolean F;
+static void m3(){ boolean z=!(O instanceof String s?s.length()>2:F); }
+static void m4(){ boolean z=!(O instanceof String s?s.length()>2:a); }
+static void m5(){ if (O instanceof String s?s.length()>2:F) a=b; }
+static void m6(){ if (O instanceof String s?s.length()>2:a) a=b; }
+static void m7(){ boolean z=!(O instanceof String s && a); }
+static void m8(){ if (!(O instanceof String s && a)) a=b; }
+static void m9(){ boolean z= a && (O instanceof String s && s.length()>2 ? a:F); }
+static void n1(){ boolean z= a && (O instanceof String s && s.length()>2 ? a:b); }
+static void n2(){ boolean z= !(O instanceof String s && s.length()>2 ? F:F); }
+static void n3(){ assert O instanceof String s && s.length()>2; }
+static void n4(){ assert O instanceof String s; }
+static void n5(){ assert a || O instanceof String s && s.length()>2; }
+static void n6(){ assert !(O instanceof String s && s.length()>2):"x"; }
+static void n7(){ assert O instanceof String s ? s.length()>2:a; }
+}
+class Rd5 { static boolean a,b,B; static final boolean K=true; static int i,c; static Object O;
+static int m1(int n){ n+=K?1:c; return n; }
+static int m2(int n){ n+=!(false)?1:c; return n; }
+static int m3(int n){ n+=(null!=null?i>1:(false)?null==null:K)?1:c; return n; }
+static int m4(int n){ n-=K?1:c; return n; }
+static int m5(int n){ n+=(K?1:2); return n; }
+static boolean l1(){ if ((((false&&a)?new Object(){ boolean g(){ return b; } } .g():(false&&a))||true)) return a; return b; }
+static void l2(){ BooleanSupplier s=()->{ if ((((false&&a)?new Object(){ boolean g(){ return b; } } .g():(false&&a))||true)) return a; return b; };  }
+static void f1(){ try { c++; } finally { if (((false)?O instanceof String q22:(a))) c++; } }
+static void f2(){ if (((false)?O instanceof String q22:(a))) c++;  }
+static void f3(){ if (((false)?a:(b))) c++;  }
+static void g1(){ System.out.print(a?O instanceof String q140:(b)); }
+static void g2(){ boolean z=a?O instanceof String q140:(b); }
+static void g3(){ boolean z=a?O instanceof String q140:b; }
+static void g4(){ boolean z=a?O instanceof String:b; }
+}
+class Rd6 { static boolean a,b,B; static final boolean K=true; static int i,c; static Object O;
+static boolean m1(){ return ((null==null)?b:O instanceof String q938); }
+static boolean m2(){ boolean z=K?b:O instanceof String q938; return z; }
+static boolean m3(){ boolean z=!K?b:O instanceof String q938; return z; }
+static boolean m4(){ boolean z=a?b:O instanceof String q938; return z; }
+static boolean m5(){ boolean z=a?b:(b?a:K); return z; }
+static boolean m6(){ boolean z=a?b:O instanceof String q&&q.length()>i; return z; }
+static void m7(int y,int x){ boolean[] r={a,b?y>1:(a),b}; }
+static void m8(int y,int x){ boolean[] r={a,((null==null||b)?a:b),b}; }
+static void m9(int y,int x){ boolean[] r={a,(b?(null==null||b)?y>1:b:(a)),b}; }
+}
+class Rf7 { static int i,c; static Object O; record R(int x){} record P<A,B>(A a,B b){}
+static boolean exact(){ return new R(0) instanceof R(int x); }
+static boolean e2(){ return new R(0) instanceof R(int x) && x>1; }
+static boolean e3(){ boolean z=O instanceof R(int x) && x>1; return z; }
+static int e4(){ return O instanceof P(String x,String y) && x==y?1:2; }
+static int e5(){ return O instanceof P(P(String x,var z),String y) && x==y?1:2; }
+static boolean f1(){ return O instanceof String s; }
+static boolean f2(){ return O instanceof String s&&i>1; }
+}
+class Rg9 { static int c(int x, boolean b, boolean c){return 1;}
+static int a1(int a, Object o, Object p){ return c((a > 0 ? o : p) instanceof Integer i ? i : -1, (a > 1 ? o : p) instanceof String s && s.length() > 1, true);}
+static int a2(int a, Object o, Object p){ return c(o instanceof Integer i ? i : -1, (a > 1 ? o : p) instanceof String s && s.length() > 1,  true);}
+static int a3(int a, Object o, Object p){ return c(1, (a > 1 ? o : p) instanceof String s && s.length() > 1,  true);}
+static int a4(int a, Object o, Object p){ return c(1, (a > 1 ? o : p) instanceof String s && s.length() > 1,  p instanceof String s && s.length() > 1);}
+static int a5(int a, Object o, Object p){ return c(1, true, (a > 1 ? o : p) instanceof String s && s.length() > 1);}
+}
+class Main { public static void main(String[] a) { Red3.O = "abc"; Red3.a = true; Red3.m8(); System.out.println(Red3.a + " " + Rg9.a1(1, 2, "ab")); } }"#;
+    common::compare_instructions("bindings-around-conditions", source, &["demo.Red3", "demo.Rd5", "demo.Rd6", "demo.Rf7", "demo.Rg9"]);
+}
+
+#[test]
+fn bindings_that_outlive_their_statement_free_the_other_slots() {
+    let source = r#"package demo;
+import java.util.*;
+class K1 { static boolean a,b; static void u(){} long el; static List<String> l;
+void b1(Object c){ if (!(c instanceof K1 es) || (c instanceof ArrayList al && a)) return; long q=es.el; }
+void b2(Object c){ if (!(c instanceof K1 es) || a) return; long q=es.el; }
+void b3(Object c){ if (!(c instanceof K1 es) || (c instanceof ArrayList al)) return; long q=es.el; }
+Object c1(Object p){ try { if (p instanceof String s) { u(); } return new int[1]; } finally { u(); } }
+Object c2(Object p){ try { if (p instanceof String s) { u(); } else { throw new Error(); } return new int[1]; } finally { u(); } }
+Object c3(Object p){ try { if (p==null) u(); else if (p instanceof String s) { u(); }  return new int[1]; } finally { u(); } }
+Object c4(Object p){ if (p==null) u(); else if (p instanceof String s) { u(); } else { throw new Error(); } int q=1; return q; }
+Object c5(Object p){ if (p instanceof String s) { u(); } else { throw new Error(); } int q=1; return q; }
+Object c6(Object p){ if (a) { if (!(p instanceof String s))  throw new Error(); } int q=1; return q; }
+Object c7(Object p){ if (a) if (!(p instanceof String s))  throw new Error();  int q=1; return q; }
+Object c8(Object p){ while (a) if (!(p instanceof String s))  throw new Error();  int q=1; return q; }
+}
+class K2 { static boolean a,b; static void u(){} long el; static List<String> l; static Object[] os;
+Object d1(Object p){ for (Object x:os) if (!(x instanceof String s))  throw new Error();  int q=1; return q; }
+Object d2(Object p){ for (Object x:os) if (x instanceof String s) u();  int q=1; return q; }
+Object d3(Object p){ for (Object x:l) if (x instanceof String s) u();  int q=1; return q; }
+Object d4(Object p){ while (!(p instanceof String s)) p=os[1]; int q=1; return q+s.length(); }
+Object d5(Object p){ while (!(p instanceof String s) || p instanceof ArrayList al && a) p=os[1]; int q=1; return q+s.length(); }
+Object d6(Object p){ for (int i=0;i<3;i++) if (!(p instanceof String s)) throw new Error(); int q=1; return q; }
+Object d7(Object p){ x: if (!(p instanceof String s)|| p instanceof ArrayList al && a) throw new Error(); int q=1; return q; }
+Object d8(Object p){ if (p==null) { if (!(p instanceof String s)|| p instanceof ArrayList al && a) throw new Error(); int q=1; u(); } int r=2; return r; }
+Object d9(Object p){ if (!(p instanceof Integer i) || p instanceof ArrayList al && a) return 1; if (!(p instanceof String s)|| p instanceof ArrayList al && a) throw new Error(); int q=i; int r=2; if (a) q=r; if (p instanceof String t) return t; return s+r+q; }
+Object e1(Object p){ while (a) { if (!(p instanceof String s))  throw new Error(); }  int q=1; return q; }
+Object e2(Object p){ while (a) if (b) throw new Error();  int q=1; return q; }
+Object e3(Object p){ do if (!(p instanceof String s))  throw new Error(); while(a); int q=1; return q; }
+Object e4(Object p,int n){ if (!(p instanceof String s) || p instanceof long[] al && al.length>2) return 1; if (n>1) { long z=n; while(z>2) z--; } double d=n; for(int i=0;i<n;i++) d+=s.length(); return d; }
+Object e5(Object p,int n){ switch(n) { case 1: if (!(p instanceof String s) || p instanceof long[] al && al.length>2) return 1; int k=3; while(k>1) k-=s.length(); case 2: int m=4; if(a) m++; return m; } return 2; }
+}
+class K3 { static boolean a,b,c; static void u(){} static Object[] os;
+void d1(Object p){ while (!(p instanceof String s) || p instanceof ArrayList al && a) p=os[1]; }
+void d2(Object p){ while (!(p instanceof String s) || b && a) p=os[1]; }
+void d3(Object p){ while (!(p instanceof String s) || a) p=os[1]; }
+void d4(Object p){ while (!c || b && a) p=os[1]; }
+void d5(Object p){ while (!(p instanceof String s) || b && a) p=os[1]; s.length(); }
+void d6(Object p){ for (;!(p instanceof String s) || b && a;) p=os[1]; s.length(); }
+void d7(Object p){ do p=os[1]; while (!(p instanceof String s) || b && a);  s.length(); }
+void d8(Object p){ if (!(p instanceof String s) || b && a) return;  s.length(); }
+}
+class Main { public static void main(String[] a) { System.out.println(new K2().e4("abc", 4) + " " + new K2().d9("x")); } }"#;
+    common::compare_instructions("outliving-bindings", source, &["demo.K1", "demo.K2", "demo.K3"]);
+}
+
+#[test]
+fn dropped_arms_keep_the_classes_and_lambdas_that_lower_keeps() {
+    let source = r#"package demo;
+import java.util.function.*;
+class N1 { static boolean a,b; static final boolean K=true; static boolean sup(BooleanSupplier s){return true;} static void u(int i){}
+static void m1(){ if (!(true?K:b)) u(sup(()->a)?1:2); sup(()->b); }
+static void m2(){ if (!K) u(sup(()->a)?1:2); sup(()->b); }
+static void m3(){ if (!(true?K:b)) { u(sup(()->a)?1:2); } else u(3); sup(()->b); }
+static void m4(){ if (null!=null) u(sup(()->a)?1:2); sup(()->b); }
+static void m5(){ if ((true ? a : sup(()-> b))) sup(()->a); }
+static void m6(){ u(((true ? a : sup(()-> b)) && b)?1:2); sup(()->!a); }
+static void m7(){ if (switch(1) { case 0->{ if (!(true?K:b)) { u(sup(()->a)?1:2); } else {u(3);} yield a; } default->b; }) { } sup(()->b); }
+static void m8(){ synchronized(N1.class) { if (switch(1) { case 0->{ if (!(true?K:b)) { u(sup(()->a)?1:2); } else {u(3);} yield a; } default->b; }) { } } sup(()->b); }
+}
+class N3 { static boolean a,b; static int c; static final boolean K=true; static boolean sup(BooleanSupplier s){return true;} static void u(int i){}
+static boolean o(Object x){return true;}
+static void m1(){ if ((K ? a : o(new Object(){}))) c++; }
+static void m2(){ boolean z=K ? a : o(new Object(){ }); }
+static void m3(){ if ((null==null ? a : o(new Object(){}))) c++; }
+static void m4(){ boolean z=null!=null ? o(new Object(){ }):b; }
+static void m5(){ int z=null!=null ? o(new Object(){ })?1:2:3; }
+static void m6(){ u(K||o(new Object(){ })?1:2); }
+static void m7(){ u(null==null||o(new Object(){ })?1:2); }
+static void m8(){ if (K||o(new Object(){ })) c++; }
+static void m9(){ if (!K) o(new Object(){ }); }
+static void n1(){ if (null!=null) o(new Object(){ }); }
+static void n2(){ while (null!=null) o(new Object(){ }); }
+static void n3(){ if ((K ? a : sup(()->o(new Object(){})))) c++; }
+static void n4(){ boolean z=K ? a : sup(()->o(new Object(){})); }
+}
+class Jg { static boolean a,b; static int i; static Object O; static final boolean K=true;
+ static boolean a1(){ return (null!=null?i>1:a); }
+ static boolean a2(){ return ((false&&a)?i>1:b); }
+ static boolean a3(){ return ((O instanceof String s17&&!K)?s17.length()>2:K); }
+ static boolean a4(){ return (O instanceof String s17&&!K); }
+ static boolean a5(){ return ((a&&false)?b:i>2); }
+ static boolean a6(){ return ((a||true)?b:i>2); }
+ static boolean a7(){ return null!=null; }
+ static int b1(){ return ((a||true)?i:2); }
+ static int b2(){ return ((a&&false)?i:2); }
+}
+class M1 { static boolean a,b,B; static final boolean KT=true; static void u(int i){} static boolean c(int i){return a;}
+static void m1(int a){ do { u(1); } while (c(3) ? c(4) : switch(a%3){ case 0->{ u(a); do { u(2); } while (c(9) && (((c(68) ? KT : null != null) || (null != null || null == null)))); yield c(0); } default->false; }); u(3); }
+static void m2(int a){ do { u(1); } while (c(3) ? c(4) : switch(a%3){ case 0->{ u(a); do { u(2); } while (c(9) ); yield c(0); } default->false; }); u(3); }
+static void m3(int a){ do { u(1); } while (c(3) ? c(4) : switch(a%3){ case 0->{ yield c(0); } default->false; }); u(3); }
+static void m4(int a){ do { u(1); } while (c(3) ? c(4) : switch(a%3){ case 0->{ assert !(!c(3)) : c(3);  yield c(0); } default->false; }); u(3); }
+static void m5(int a){ do { u(1); } while (switch(a%3){ case 0->{ yield c(0); } default->false; }); u(3); }
+static void m6(int a){ do { u(1); } while (c(3) ? c(4) : false); u(3); }
+static void m7(int a){ if (c(3) ? c(4) : switch(a%3){ case 0->{ yield c(0); } default->false; }) u(1); u(3); }
+}
+class L3 { static boolean a,b; static final boolean K=true; static void u(int i){} 
+static void m1(){ boolean z=a&&b;  }
+static void m2(){ u(1); boolean z=!K && a;  }
+static void m3(){ boolean z=!K && b; u(1); }
+static void m4(){ boolean z=!K && (a||b); u(1); }
+static void m5(){ u(1); boolean z=!K && a; u(z?1:2); }
+public static void main(String[] a){}
+}
+class Main { public static void main(String[] a) { N3.m4(); N3.m5(); N3.n1(); L3.main(a); System.out.println(N3.c); } }"#;
+    common::compare_instructions(
+        "dropped-arm-classes",
+        source,
+        &["demo.N1", "demo.N3", "demo.Jg", "demo.M1", "demo.L3"],
+    );
+}
+
+#[test]
+fn breaks_from_an_enhanced_for_resolve_before_the_code_after_it() {
+    let source = r#"package demo;
+import java.util.*;
+class Q1 { static boolean a,b,c; static void u(){} static List<String> l; static String[] arr;
+static String a6(){ String r=null; if (a) { for (String s:l) { if (s.equals("")) { r=s; break; } } } else { r="x"; } return r; }
+static String a7(){ String r=null; if (a) { for (String s:arr) { if (s.equals("")) { r=s; break; } } } else { r="x"; } return r; }
+static String a8(){ String r=null; if (a) { while (b) { if (c) { r=""; break; } } } else { r="x"; } return r; }
+static String a9(){ String r=null; if (a) { while (b) { String s=arr[0]; if (c) { r=s; break; } } } else { r="x"; } return r; }
+static String b1(){ String r=null; if (a) { for(;;) { String s=arr[0]; if (c) { r=s; break; } } } else { r="x"; } return r; }
+static String b2(){ String r=null; if (a) { for (String s:l) { if (s.equals("")) { r=s; break; } u(); } } else { r="x"; } return r; }
+static void b3(){ while (b) { for (String s:l) { if (s.equals("")) { u(); break; } } } }
+static void b4(){ for (String s:l) { if (s.equals("")) { u(); break; } } }
+static void b5(){ while (b) { for (String s:l) { if (s.equals("")) { u(); continue; } u(); } } }
+static void b6(){ while (b) { for (String s:l) { for (String t:l) { if (s.equals("")) { u(); break; } } } } }
+static void b7(){ L: while (b) { for (String s:l) { if (s.equals("")) { u(); break L; } if (s==null) continue L; } u(); } }
+static void b8(){ switch(arr.length) { case 1: for (String s:l) { if (s.equals("")) { u(); break; } } break; default: u(); } u(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("for-each-breaks", source, &["demo.Q1"]);
+}
+
+#[test]
+fn positions_read_at_scope_ends_keep_the_gotos_before_them() {
+    let source = r#"package demo;
+import java.util.*;
+class R1 { static boolean a,b,c; static final boolean K=true; static void u(){} static int i; static Map<Object,Object> t; static Object o;
+static boolean m1(){ try { for (Object e:t.entrySet()) { Object v=e; if (v==null) { if (!(t.get(v)==null && t.containsKey(v))) return false; } else { if (!v.equals(t)) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m2(){ try { while (a) { if (b) { if (c) return false; } else { if (!c) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m3(){ try { while (a) { if (b) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m4(){ try { u(); if (c) return false; } catch (ClassCastException x) { return false; } return true; }
+static boolean m5(){ try { while (a) { if (b) { if (c) return false; } else { if (!c) return false; } } u(); } catch (ClassCastException x) { return false; } return true; }
+static class S1 { static final int Q; static { Q=1; assert true; } }
+static class S2 { static { assert 1<2; } }
+static class S3 { static { assert (1<2) && (3>1) && K; } }
+static class S4 { static { u(); assert K; u(); } }
+static boolean j1(boolean x){ return a || !(o instanceof String t && t.length()>1); }
+static boolean j2(boolean x){ return switch(i) { case 1 -> a || !(o instanceof String t && t.length()>1); default -> false; }; }
+static boolean j3(boolean x){ if (x) return switch(i) { case 1 -> a || !(o instanceof String t && t.length()>1); default -> { yield false; } }; return a; }
+static void g1(){ if (i<1 && i>2 && i<3) { if (i<4) { u(); if (K) u(); else a=b; } } u(); }
+}
+class R2 { static boolean a,b,c; static final boolean K=true; static void u(){} static int i,j; static Map<Object,Object> t; static Object o; static String[] arr;
+static boolean m1(){ try { for (Object e:t.entrySet()) { Object v=e; if (v==null) { if (c) return false; } else { if (a) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m2(){ try { for (Object e:t.entrySet()) { if (a) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m3(){ try { for (Object e:t.entrySet()) { if (a) return false; u(); } } catch (ClassCastException x) { return false; } return true; }
+static boolean m4(){ try { for (String e:arr) { if (a) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m5(){ try { while (a) { Object v=t; if (b) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m6(){ try { for (Object e:t.entrySet()) { if (a) return false; } u(); } catch (ClassCastException x) { return false; } return true; }
+static void g2(){ while (a) { if (b && c) { if (i<3) { u(); } else { break; } } else { break; } } u(); }
+static void g3(){ while (a) { if (b) { u(); } else { break; } } u(); }
+static void g4(){ while (a) { if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+static void g5(){ while (a) { final int ch=i; if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+static void g6(){ while (a) { final int ch=i; if (b) { u(); } else { break; } } u(); }
+}
+class R3 { static boolean a,b,c; static void u(){} static int i;
+static void g5(){ while (a) { final int ch=i; if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+}
+class R3b { static boolean a,b,c; static void u(){} static int i;
+static void g6(){ while (a) { final int ch=i; if (b) { if (c) { if (i<2) u(); else break; } else { break; } } else { break; } } u(); }
+static void g7(){ while (a) { int ch=i; if (b) { if (c) { u(); } else { break; } } else { u(); break; } } u(); }
+static void g8(){ while (a) { int ch=i; if (b) { if (c) { u(); } else { u(); break; } } else { break; } } u(); }
+static void g9(){ while (a) { int ch=i; if (b) { if (c) { u(); } } else { break; } } u(); }
+static void h1(){ while (a) { int ch=i; if (b) { if (c) { u(); } else break; } u(); } u(); }
+}
+class R4 { static boolean a,b,c; static void u(){} static int i; static Object o; record P(Object x,Object y){}
+static boolean j1(){ return switch(i) { case 1 -> a || !(o instanceof String t); default -> false; }; }
+static boolean j2(){ return switch(i) { case 1 -> !(o instanceof String t) || a; default -> false; }; }
+static boolean j3(){ return switch(i) { case 1 -> !(o instanceof String t) || t.length()>1; default -> false; }; }
+static boolean j4(){ return switch(i) { case 1 -> (o instanceof String t) && t.length()>1; default -> false; }; }
+static int j5(){ return switch(i) { case 1 -> !(o instanceof String t) ? 1 : t.length(); default -> 2; }; }
+static int j6(){ return switch(i) { case 1 -> (o instanceof String t) ? t.length() : 1; default -> 2; }; }
+static boolean j7(){ return switch(i) { case 1 -> !(o instanceof P(String t,var z)) || t.length()>1; default -> false; }; }
+static boolean j8(){ return switch(i) { case 1 -> (o instanceof P(String t,var z)) && t.length()>1; default -> false; }; }
+static boolean j9(){ return switch(i) { case 1 -> !(o instanceof String t); default -> false; }; }
+static boolean k1(){ return a ? (b ? !(o instanceof String t && t.length()>1) : c) : b; }
+static boolean k2(){ return a ? (o instanceof String t && t.length()>1) : b; }
+static void k3(){ while(a) { try { continue; } catch (RuntimeException e) { u(); } } }
+static void k4(){ while(a) { try { if (b) continue; u(); } catch (RuntimeException e) { u(); } } }
+static void k5(){ while(a) { try { if (b) return; continue; } catch (RuntimeException e) { u(); } } }
+static void k6(){ while(a) { try { u(); if (b) return; continue; } finally { u(); } } }
+static void k7(){ try { while(a) { u(); if (b) return; else if (c) return; } } finally { u(); } }
+static int k8(){ try { while(a) { u(); if (b) return 1; else return 2; } } finally { u(); } return 3; }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions(
+        "scope-end-positions",
+        source,
+        &["demo.R1", "demo.R2", "demo.R3", "demo.R4", "demo.R1$S1", "demo.R1$S2", "demo.R1$S3", "demo.R1$S4", "demo.R3b"],
+    );
+}
+
+#[test]
+fn hoisted_bindings_in_the_last_code_keep_the_end_of_an_if() {
+    let source = r#"package demo;
+class J1 { static Object O; static int i; static boolean a,b,c; static void u(){} static boolean c(int x){return x>1;}
+static int m1(){ if (O instanceof String s && s.length() > 2) { L6: { u(); if (a) return 4; } } else i++; return 1; }
+static int m2(){ while (a) { if (O instanceof String s && s.length() > 2) { L6: { u(); if (b) return 4; } } else break; } return 1; }
+static int m3(){ switch (O) { case String s1 when a -> { if (O instanceof String s && s.length() > 2) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static int m3b(){ switch (i) { case 1 -> { if (O instanceof String s && s.length() > 2) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static int m3c(){ switch (i) { case 1 : { if (a) { u(); if (b) return 4; } else break; } default : {} } return 1; }
+static int m3d(){ switch (i) { case 1 -> { if (a) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static void m4(){ if (((b?i>2:true)&&(true&&false))) {} else { assert true; } }
+static void m5(){ if (((b?i>2:true)&&(true&&false))) {} else { u(); } u(); }
+static void m6(){ if (((O instanceof String s&&b?s.length()>2:true)&&(true&&false))) {} else { u(); } u(); }
+static void m7(){ if ((O instanceof String s&&b?s.length()>2:true)&&false) {} else { u(); } u(); }
+static void m8(){ if ((O instanceof String s&&b)&&false) {} else { u(); } u(); }
+static void m9(){ if ((O instanceof String s&&b?s.length()>2:true)&&false) {} else { assert true; } }
+static void n1(){ if ((true ? false : c(3))) u(); }
+static int n2(){ for (; a && (!(switch (i) { case 0 -> { yield c(0); } case 1 -> { u(); yield c(1); } default -> false; }));) {} if ((true ? false : c(3))) u(); return i; }
+static int n3(){ while (a) {} if ((true ? false : c(3))) u(); return i; }
+static int n4(){ while (a && !(switch (i) { case 0 -> c(0); default -> false; })) {} if ((true ? false : c(3))) u(); return i; }
+static int n5(){ while (a && !(switch (i) { case 0 -> c(0); default -> false; })) {} return i; }
+}
+class J3 { static Object O; static int i; static boolean a,b,c; static void u(){} static void w(int i){}
+static int p1(){ try { u(); } finally { if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { assert true; } } return i; }
+static int p2(){ try { u(); } finally { if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { u(); } } return i; }
+static int p3(){ if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { assert true; } return i; }
+static int p4(){ if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} else { } return i; }
+static int p5(){ if((((c&&b?i>2:true)&&false))) {} else { } return i; }
+static int p6(){ if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} return i; }
+static int p7(){ { if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} } return i; }
+static int p8(){ if(((O instanceof String s?s.length()>2:true)&&false)) {} return i; }
+static int p9(){ if((O instanceof String s?s.length()>2:true)) {} return i; }
+static int q1(){ if(((O instanceof String s && s.length()>2)&&false)) {} return i; }
+static void q2(){ for (int v18; c && (!(switch (i % 3) { case 0 -> { u(); yield a; } case 1 -> { if (c) { if (!(O instanceof String p10)) { } if (false) u(); } else { u(); } yield c; } default -> false; })); v18 = i) {} }
+static void q3(){ if (c) { if (!(O instanceof String p10)) { } } else { u(); } u(); }
+static void q4(){ if (c) { if (!(O instanceof String p10)) { } if (false) u(); } else { u(); } u(); }
+static void q5(){ if (c) { if (!(O instanceof String p10)) { } if (false) u(); } u(); }
+static void q6(){ if (c) { if (!(a)) { } if (false) u(); } else { u(); } u(); }
+static void q7(){ if (c) { if (!(O instanceof String p10)) { } ; } else { u(); } u(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("if-end-bindings", source, &["demo.J1", "demo.J3"]);
+}
+
+#[test]
+fn a_condition_value_drops_every_goto_to_its_end() {
+    let source = r#"package demo;
+class L1 { static int i; static boolean a,b; static boolean c(){return b;} static void u(){}
+static void m1(){ boolean v=(i>3?false:false)&&c(); }
+static void m2(){ if ((i>3?false:false)&&c()) u(); }
+static void m3(){ boolean v=(i>3?false:false)||c(); }
+static void m4(){ boolean v=(i>3?true:true)&&c(); }
+static void m5(){ boolean v=(i>3?true:true)||c(); }
+static void m6(){ boolean v=(i>3?false:false)&&c(); u(); }
+static void m7(){ if (a) { boolean v=(i>3?false:false)&&c(); } }
+static void m8(){ if (a) { boolean v=(i>3?false:false)&&c(); u(); } }
+static void m9(){ if (a) { boolean v=(i>3?true:true)||c(); } }
+static void n1(){ if (a) { if ((i>3?false:false)&&c()) u(); } }
+static void n2(){ if (a) { boolean v=(i>3?false:false)?a:b; } }
+static void n3(){ if (a) { boolean v=(i>3?false:false)&&c()&&a; } }
+static void n4(){ if (a) { boolean v=a&&((i>3?false:false)&&c()); } }
+static void n5(){ boolean v=a&&((i>3?false:false)&&c()); }
+static void n6(){ boolean v=a||((i>3?false:false)&&c()); }
+static void n7(){ boolean v=!((i>3?true:true)||c()); }
+static void n8(){ boolean v=((a||b)?false:false)&&c(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("condition-value-gotos", source, &["demo.L1"]);
+}

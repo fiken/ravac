@@ -182,6 +182,10 @@ pub(crate) fn evaluate_node(
             let value = evaluate(left)?.map(Constant::unary_promotion);
             let distance = match evaluate(right)?.map(Constant::unary_promotion) {
                 Some(Int(n)) => n as u32,
+                // javac's `ConstFold` lacks `lushrl`.
+                Some(Long(_)) if *op == Shift::UnsignedRight && matches!(value, Some(Long(_))) => {
+                    return Ok(None);
+                }
                 Some(Long(n)) => n as u32,
                 _ => return Ok(None),
             };
