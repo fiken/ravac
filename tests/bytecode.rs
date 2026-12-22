@@ -3396,3 +3396,22 @@ class Main { public static void main(String[] z) {
 } }"#;
     common::compare_instructions("dropped-catches", source, &["demo.T", "demo.U"]);
 }
+
+#[test]
+fn parentheses_hide_the_constant_of_a_negated_operand() {
+    let source = r#"package demo;
+import java.util.function.BooleanSupplier;
+class T { static boolean a, b; static final boolean K = true, F = false; static int i;
+static boolean sup(BooleanSupplier s) { return s.getAsBoolean(); }
+static void m1(){ if ((!(K || b)) && a) { sup(() -> K); } }
+static void m2(){ if (!(K || b) && a) { sup(() -> F); } }
+static void m3(){ boolean q = (!(true || b)) && sup(() -> a); }
+static void m4(){ if ((!(K ? F : a)) || a) { } else { sup(() -> b); } }
+static void m5(){ i = (!(K || b)) ? sup(() -> !a) ? 1 : 2 : 3; }
+static void m6(){ i = !(K || b) ? sup(() -> !b) ? 1 : 2 : 3; }
+static void m7(){ boolean q = !(!(K || b)) || sup(() -> a && b); }
+static void m8(){ boolean q = (K && !(K || b)) && sup(() -> a || b); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("grouped-negations", source, &["demo.T"]);
+}

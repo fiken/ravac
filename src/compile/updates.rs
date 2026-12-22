@@ -425,8 +425,8 @@ impl<'a> Context<'a, '_> {
     fn lowered_constant(&mut self, expr: &Expr) -> Result<Option<Constant>> {
         let mut arm = expr;
         while !self.binding_root(arm)
-            && let Expr::Conditional(condition, yes, no, _) = arm
-            && let Some(value) = self.lowered_condition(condition)?
+            && let Expr::Conditional(condition, yes, no, site) = arm
+            && let Some(value) = self.lowered_condition(condition, Some(site.start))?
         {
             let (taken, other) = if value { (yes, no) } else { (no, yes) };
             if !self.droppable_arm(other) {

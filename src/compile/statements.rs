@@ -15,7 +15,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Assert(condition, detail) => {
                 // Lower.visitAssert skips constant true assertions, but their
                 // condition and detail still need attribution and flow checks.
-                let skip = self.folded_boolean(condition, false)? == Some(true);
+                let skip = self.folded_boolean(condition, None, false)? == Some(true);
                 return self.pruned_branch(skip, |s| s.assert_statement(stmt, condition, detail));
             }
             Stmt::Resource(local, init, body, offset) => {
@@ -716,7 +716,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
-                    self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
+                    self.lower_conditional = self.folded_boolean(condition, None, false)?.is_some();
                     self.condition_start = Some(site);
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
@@ -952,16 +952,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let false_bindings = condition.recovered_bindings(false);
         // javac's Lower keeps only the branch a constant condition takes, unless the other
         // declares a class.
-        // The parentheses hide the constant type that Lower gives a negation.
-        let lowered = if matches!(condition, Expr::Unary(..)) {
-            match self.constant(condition)? {
-                Some(crate::constant::Constant::Bool(value)) => Some(value),
-                _ => None,
-            }
-        } else {
-            self.lowered_condition(condition)?
-        }
-        .filter(|&value| {
+        // The parentheses start before the condition.
+        let grouped = Some(usize::MAX);
+        let lowered = self.lowered_condition(condition, grouped)?.filter(|&value| {
             let other = if value { no } else { yes };
             if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
                 self.omit_dead_classes(other);

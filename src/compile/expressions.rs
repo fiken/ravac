@@ -162,8 +162,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Boolean)
             }
             // javac's Lower keeps only the right operand after a constant that does not decide.
-            Expr::And(a, b, _) | Expr::Or(a, b, _)
-                if self.lowered_condition(a)? == Some(matches!(expr, Expr::And(..)))
+            Expr::And(a, b, site) | Expr::Or(a, b, site)
+                if self.lowered_condition(a, Some(site.left))? == Some(matches!(expr, Expr::And(..)))
                     && self.condition_operand(a).is_none_or(|t| operators::boolean(&t))
                     && self
                         .probe_value_type(b)
