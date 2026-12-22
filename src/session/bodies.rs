@@ -943,6 +943,8 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                             && capture_errors[n - 2].1 > capture_errors[n - 1].1
                         {
                             capture_errors[n - 1].1 = capture_errors[n - 2].1;
+                            capture_errors[n - 1].2.attribution_order =
+                                capture_errors[n - 2].2.attribution_order;
                         }
                     } else if error.requires_flow_analysis() {
                         flow_errors.push(entry);

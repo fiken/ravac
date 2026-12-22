@@ -1038,3 +1038,23 @@ fn a_class_that_extends_and_implements_an_enum_is_reported_at_its_name() {
         compare_diagnostics("extends-enum", &[("T.java", source)], &[]);
     }
 }
+
+#[test]
+fn a_guard_reads_the_value_before_it_assigns() {
+    for value in [
+        "i = i + 1", "i = i + j", "i += i", "i++", "j = i = j", "i = (j = i)", "a[i = i + 1] = i", "i = i > 0 ? i : j",
+        "i = ((java.util.function.IntSupplier) () -> i).getAsInt()",
+    ] {
+        for guard in [
+            "1 == switch (l) { default -> { yield (E); } }",
+            "(E) == 1 && (i = i + 1) > j",
+            "switch (o) { case Integer q when (E) > 1 -> true; default -> false; }",
+        ] {
+            let source = format!(
+                "class T {{ static void m(Object o, int i) {{ int j = 1; int[] a = {{ 1 }}; switch (o) {{ case Long l when {} -> {{ }} default -> {{ }} }} }} }}",
+                guard.replace('E', value)
+            );
+            compare_diagnostics("guard-assignment", &[("T.java", &source)], &[]);
+        }
+    }
+}
