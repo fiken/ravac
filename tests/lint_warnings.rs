@@ -1686,3 +1686,30 @@ class R {
     List<String>[] ret(List r) { return new List[]{ r }; }
 }"#)], &["-Xlint:all"]);
 }
+
+#[test]
+fn overriding_a_deprecated_method_is_reported_once_per_inheriting_class() {
+    let source = ("F.java", r#"
+interface F<T> {
+    @Deprecated(forRemoval=true) F<T> cos();
+    @Deprecated(forRemoval=true) default F<T> sin() { return null; }
+    @Deprecated void old();
+}
+abstract class AF<T> implements F<T> {
+    @Override @Deprecated public final F<T> cos() { return null; }
+    public F<T> sin() { return null; }
+    public void old() {}
+}
+interface Q<T> extends F<T> {}
+class A1 extends AF<String> implements Q<String> {}
+class A2 extends AF<String> implements F<String> {}
+abstract class A3<T> extends AF<T> implements F<T> {}
+interface N { @Deprecated(forRemoval=true) void cos(); @Deprecated void old(); }
+class NX { public void cos() {} public void old() {} }
+class NY extends NX implements N {}
+class NZ extends NX implements N { public void old() {} }
+"#);
+    for flags in [&[][..], &["-Xlint:all"]] {
+        compare_diagnostics("deprecated-override", &[source], flags);
+    }
+}

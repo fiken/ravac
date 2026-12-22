@@ -368,6 +368,9 @@ pub(super) fn record_warnings(
     }
 }
 
+/// `isDeprecatedOverrideIgnorable` in javac: the superclass already warned about an interface
+/// method it implements. javac compares types by identity, so a generic interface never counts
+/// as a direct one.
 pub(super) fn deprecated_methods(
     classes: &Classes<'_>,
     class: &Class,
@@ -381,10 +384,8 @@ pub(super) fn deprecated_methods(
     for prior in group[declared..].iter().filter(|p| p.method.deprecated) {
         let interface = prior.owner.flags & INTERFACE != 0;
         let direct = interface
-            && class
-                .interfaces
-                .iter()
-                .any(|i| classes.is_subtype(i, &prior.owner.name).unwrap_or(false));
+            && class.interfaces.contains(&prior.owner.name)
+            && !prior.owner.signature.as_deref().is_some_and(|s| s.starts_with('<'));
         let Some(base) = prior.signature(classes, receiver) else {
             continue;
         };
@@ -402,9 +403,10 @@ pub(super) fn deprecated_methods(
         if !direct
             && (!own
                 || implementations.any(|m| {
-                    classes
-                        .is_subtype(&m.owner.name, &prior.owner.name)
-                        .unwrap_or(false)
+                    interface && m.method.flags & ABSTRACT == 0
+                        || classes
+                            .is_subtype(&m.owner.name, &prior.owner.name)
+                            .unwrap_or(false)
                 }))
         {
             continue;
