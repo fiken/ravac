@@ -626,9 +626,10 @@ impl<'a> Findings<'a> {
 }
 
 pub(crate) fn located(path: &Path, text: &Translated, offset: usize, message: &str, raw: bool) -> String {
-    if !raw {
+    if !raw || crate::console::rich() {
+        let message = if raw { crate::diagnostics::plain::render(message) } else { message.to_owned() };
         return crate::diagnostics::layout::Layout::javac()
-            .format(Some((path, text, offset)), message);
+            .format(Some((path, text, offset)), &message);
     }
     let (line, column) = text.position(offset);
     format!(

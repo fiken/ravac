@@ -1,4 +1,5 @@
 use super::{Class, Classes, INTERFACE, Method, PUBLIC, Result, STATIC, Type};
+use crate::diagnostics::plain;
 
 pub(super) enum BadMember {
     Field(usize),
@@ -255,7 +256,7 @@ impl Classes<'_> {
                 bad_flags_message(method.flags, "method", &member, raw)
             }
         };
-        let mut name = self.display_name(&class.name, raw);
+        let mut name = if raw { self.qualified_name(&class.name) } else { self.display_name(&class.name, false).into() };
         // Only the outer class tells the simple name of a class that cannot be read.
         if let BadMember::Unreadable(_) = member
             && let Some((outer, simple)) = class.name.rsplit_once('$')
@@ -263,14 +264,15 @@ impl Classes<'_> {
             && !self.is_bad_class(outer)
         {
             name = match raw {
-                true => format!("{}.{simple}", self.display_name(outer, true)),
+                true => plain::class_name(format!("{}.{simple}", self.display_name(outer, true)), simple),
                 false => simple.to_owned(),
             };
         }
         if raw {
-            let file = class.name.rsplit('/').next().unwrap();
+            let file = format!("{}.class", class.name.rsplit('/').next().unwrap());
+            let file = plain::file(&file, path);
             format!(
-                "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}.class, ({cause}))"
+                "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}, ({cause}))"
             )
         } else {
             let header = crate::messages::msg!("compiler.misc.bad.class.file.header", path, cause);

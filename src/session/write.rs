@@ -92,7 +92,7 @@ impl<'u> Outputs<'u, '_> {
                 let name = if class.anonymous.is_some() {
                     String::new()
                 } else {
-                    classes.qualified_name(&class.name)
+                    classes.display_name(&class.name, true)
                 };
                 eprint!(
                     "{}",

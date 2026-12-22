@@ -565,7 +565,7 @@ fn check_cyclic_selections<'a>(
                     let (name, owner) = if raw {
                         (name.as_str(), owner.as_str())
                     } else {
-                        (simple, owner.rsplit('.').next().unwrap())
+                        (simple, crate::diagnostics::names::simple(&owner))
                     };
                     report(
                         file,
@@ -752,11 +752,10 @@ pub(super) fn check_supertype_kinds(
                 report(
                     sites.declaration,
                     if raw {
-                        "compiler.err.invalid.supertype.record: java.lang.Record"
+                        format!("compiler.err.invalid.supertype.record: {}", classes.qualified_name(&base.name))
                     } else {
-                        "only records can extend java.lang.Record"
-                    }
-                    .into(),
+                        "only records can extend java.lang.Record".into()
+                    },
                 );
             } else if base.flags & ENUM != 0 {
                 attributed.push((
@@ -1946,7 +1945,7 @@ pub(super) fn check_sealing(
         )
     };
     let simple = classes.qualified_name(&class.name);
-    let simple = simple.rsplit('.').next().unwrap_or_default().to_string();
+    let simple = crate::diagnostics::names::simple(&simple).to_string();
     if let Sealing::Sealed(names) = &class.sealing {
         if names.is_empty() && class.flags & ENUM == 0 && !earlier_local_subclass(class, classes)? {
             report(

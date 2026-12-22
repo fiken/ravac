@@ -177,18 +177,28 @@ impl Warning {
         })
     }
 
-    fn scheduled_order(
-        &self,
-        source: &SourceWarnings,
-        classes: &Classes<'_>,
-    ) -> (usize, bool, (usize, bool, usize, usize, usize)) {
-        let flow = matches!(
+    /// Whether javac's flow analysis reports the warning.
+    fn is_flow(&self) -> bool {
+        matches!(
             self.kind,
             WarningKind::Fallthrough
                 | WarningKind::ThisEscape { .. }
                 | WarningKind::AbruptFinally
                 | WarningKind::UnusedResource(..)
-        );
+        )
+    }
+
+    /// Whether only a phase schedule puts the warning in javac's order.
+    pub fn needs_schedule(&self) -> bool {
+        self.is_flow() || matches!(self.kind, WarningKind::AuxiliaryClass(.., true))
+    }
+
+    fn scheduled_order(
+        &self,
+        source: &SourceWarnings,
+        classes: &Classes<'_>,
+    ) -> (usize, bool, (usize, bool, usize, usize, usize)) {
+        let flow = self.is_flow();
         let (mut anchor, group, position) = self.order();
         if matches!(self.kind, WarningKind::RawType(..)) {
             anchor = source
@@ -286,7 +296,8 @@ pub(crate) enum WarningKind {
     },
     Synchronization,
     LossyConversion(Type, Type),
-    AuxiliaryClass(String, String),
+    /// The class, its file and whether the use is outside bodies.
+    AuxiliaryClass(String, String, bool),
     Deprecated(api::Deprecation),
     RestrictedMethod {
         owner: String,
@@ -1040,7 +1051,7 @@ impl WarningKind {
             Self::Strictfp => {
                 return Some(warn(raw, Some("strictfp"), "compiler.warn.strictfp", &[]));
             }
-            Self::AuxiliaryClass(class, file) => {
+            Self::AuxiliaryClass(class, file, _) => {
                 let file = if raw {
                     file.rsplit_once('/').map_or(file.as_str(), |(_, f)| f)
                 } else {
@@ -1290,11 +1301,22 @@ pub(crate) struct Report {
     pub before_errors: HashSet<(usize, usize)>,
     pub flow_warnings: Vec<Located>,
     pub warn_warnings: Vec<Located>,
+    /// Warnings that a schedule reports before attribution.
+    pub entered: Vec<Located>,
+    /// Whether some of `warnings` need a schedule for javac's order.
+    pub needs_schedule: bool,
     pub mandatory: Mandatory,
 }
 
 impl Lint {
     pub fn unpositioned(&self, text: &str, raw: bool) -> String {
+        let rendered;
+        let (text, raw) = if raw && crate::console::rich() {
+            rendered = crate::diagnostics::plain::render(text);
+            (rendered.as_str(), false)
+        } else {
+            (text, raw)
+        };
         if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
             layout.format(None, text)
         } else {
@@ -1468,6 +1490,7 @@ impl Lint {
         first_error: Option<(usize, usize)>,
         module: Option<&ModuleNotes>,
     ) -> Report {
+        let raw = raw && !crate::console::rich();
         let removal = self.removal_enabled(classes.compiler_level);
         let mut result = Report::default();
         if let Some(notes) = module {
@@ -1765,11 +1788,14 @@ impl Lint {
                             && classes.stop.warning_phase == crate::phases::Phase::Warn
                         {
                             &mut result.warn_warnings
+                        } else if scheduled && matches!(event.kind, WarningKind::AuxiliaryClass(.., true)) {
+                            &mut result.entered
                         } else if flow && scheduled {
                             &mut result.flow_warnings
                         } else {
                             &mut result.warnings
                         };
+                        result.needs_schedule |= event.needs_schedule();
                         warnings.push((
                             file,
                             anchor,
@@ -1778,6 +1804,7 @@ impl Lint {
                                 source_feature: None,
                                 bad_class: None,
                                 mandatory: mandatory.map(|(k, _)| k),
+                                inferred: false,
                                 attribution_order: if sequence != usize::MAX {
                                     Some((sequence, pos))
                                 } else if matches!(event.kind, WarningKind::PrimitivePattern { .. })

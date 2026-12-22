@@ -554,9 +554,10 @@ impl SourceWarnings {
                     .is_some_and(|(n, _)| same_package(n, &class.name))
             {
                 for &offset in &offsets {
+                    let enter = self.deferred_type_uses.iter().any(|d| !d.in_body && d.contains(offset));
                     self.events.push(Warning {
                         offset,
-                        kind: WarningKind::AuxiliaryClass(class.name.clone(), file.clone()),
+                        kind: WarningKind::AuxiliaryClass(class.name.clone(), file.clone(), enter),
                     });
                 }
             }

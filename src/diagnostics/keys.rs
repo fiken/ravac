@@ -83,6 +83,8 @@ pub(crate) struct Message {
     pub bad_class: Option<Box<str>>,
     /// The `Mandatory` category of a warning.
     pub mandatory: Option<usize>,
+    /// The text names the fresh variables of an inference, which raw text does not tell apart.
+    pub inferred: bool,
 }
 
 impl Message {
@@ -124,6 +126,7 @@ impl From<String> for Message {
             attribution_order: None,
             bad_class: None,
             mandatory: None,
+            inferred: false,
         }
     }
 }

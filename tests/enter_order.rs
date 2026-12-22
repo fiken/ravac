@@ -144,17 +144,13 @@ fn plain_import_errors_stop_flow() {
         "package p; import static p.P.missing; class P { int f() { int x; return x; } }",
     )
     .unwrap();
-    let output = ravac()
-        .current_dir(&workspace.0)
-        .args(["-d", "out", "P.java"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        message.contains("cannot find static member missing"),
-        "{message}"
-    );
+    let stderr = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).args(["-d", "out", "P.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let message = stderr(ravac());
+    assert_eq!(message, stderr(common::jdk("javac")));
     assert!(message.ends_with("1 error\n"), "{message}");
 }
 
@@ -890,4 +886,32 @@ fn repeated_member_types_of_local_classes_are_reported_by_name() {
         &[],
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 4, "{errors}");
+}
+
+#[test]
+fn flow_errors_of_nested_classes_come_in_visit_order() {
+    compare_diagnostics("nested-flow-order", &[("O1.java", r#"class O1 {
+    void a() throws Exception { try (AutoCloseable c = null) {} }
+    void b() { throw new Exception(); }
+    int q() {}
+    void c() { int u; u++; }
+    static class N { int r() {} void d() { int v; v++; } void e() { new Object() { void f() { throw new Exception(); } }; throw new Exception(); } }
+}"#)], &[]);
+}
+
+#[test]
+fn a_flow_warning_with_werror_stops_later_flow() {
+    for (name, source) in [
+        ("V7.java", r#"class V7 {
+  void m(int i) { int u; u++; }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } }
+}"#),
+        ("V8.java", r#"class V8 {
+  void m(int i) throws Exception { try (AutoCloseable c = null) { } }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } throw new Exception(); }
+  int q() { }
+}"#),
+    ] {
+        compare_diagnostics("werror-stops-flow", &[(name, source)], &["-Xlint:all", "-Werror"]);
+    }
 }

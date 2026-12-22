@@ -271,7 +271,7 @@ impl<'a, 'c> FreshVariables<'a, 'c> {
                 name,
                 &mut HashMap::default(),
             )),
-            self.classes.qualified_name(name).to_string(),
+            self.classes.display_name(name, true).to_string(),
         )
     }
 

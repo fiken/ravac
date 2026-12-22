@@ -1,38 +1,65 @@
 //! Plain text for a raw diagnostic, as javac's basic formatter prints the same diagnostic.
 //!
-//! The raw text must come from `Classes::rich_raw`, which names types as the rich formatter
-//! does and appends its where clauses.
+//! The raw text must come from a round with `console::rich`, which names types as the rich
+//! formatter does and appends its where clauses.
 
 use crate::messages;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Classes whose bodies failed without a plain diagnostic. The next round compiles them
-/// collecting their diagnostics, as with -XDrawDiagnostics, and prints those as plain text. It
-/// runs again because compiling a body has side effects.
-static COLLECTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static COUNT: AtomicUsize = AtomicUsize::new(0);
+type Inferred = crate::hash::HashMap<(std::path::PathBuf, usize), String>;
 
-pub(crate) fn collected_count() -> usize {
-    COUNT.load(Ordering::Relaxed)
+static INFERRED: std::sync::Mutex<Option<Inferred>> = std::sync::Mutex::new(None);
+
+static COMPRESSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn compressed(now: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    COMPRESSED.fetch_or(now, Relaxed) || now
 }
 
-pub(crate) fn collected(class: &str) -> bool {
-    collected_count() > 0 && COLLECTED.lock().unwrap().iter().any(|c| c == class)
+pub(crate) fn clear_inferred() {
+    COMPRESSED.store(false, std::sync::atomic::Ordering::Relaxed);
+    *INFERRED.lock().unwrap() = None;
 }
 
-pub(crate) fn collect(class: &str) {
-    let mut classes = COLLECTED.lock().unwrap();
-    if !classes.iter().any(|c| c == class) {
-        classes.push(class.to_owned());
-        COUNT.fetch_add(1, Ordering::Relaxed);
+/// Whether a where clause of `text` has a variable that no class or method declares.
+pub(crate) fn names_fresh_variable(text: &str) -> bool {
+    text.split("\n  where ").skip(1).any(|clause| {
+        clause.lines().skip(1).any(|line| {
+            line.strip_prefix("    ").is_some_and(|line| {
+                line.contains(" extends ")
+                    && !line.starts_with("CAP#")
+                    && !line.starts_with("INT#")
+                    && !line.contains(" declared in ")
+            })
+        })
+    })
+}
+
+/// The number of kept texts.
+pub(crate) fn inferred_count() -> usize {
+    INFERRED.lock().unwrap().as_ref().map_or(0, |kept| kept.len())
+}
+
+/// Keeps the text of a failed inference for the round that prints raw messages as plain text.
+pub(crate) fn keep_inferred(path: &std::path::Path, offset: usize, text: &str) {
+    let mut kept = INFERRED.lock().unwrap();
+    kept.get_or_insert_default().insert((path.to_owned(), offset), text.to_owned());
+}
+
+/// The kept text for `raw` at `offset`.
+pub(crate) fn inferred(path: &std::path::Path, offset: usize, raw: &str) -> Option<String> {
+    if !raw.starts_with("compiler.err.prob.found.req: ")
+        && !raw.starts_with("compiler.err.cant.apply.symbol")
+    {
+        return None;
     }
+    INFERRED.lock().unwrap().as_ref()?.get(&(path.to_owned(), offset)).cloned()
 }
 
 /// The plain text of `raw`, a diagnostic such as `compiler.err.key: arg, (compiler.misc.key: arg)`
 /// followed by where clauses on lines that start with `- `.
 pub(crate) fn render(raw: &str) -> String {
-    let raw = captures(&type_vars(raw));
+    let raw = captures(&type_vars(&class_names(&super::notes::strip(raw))));
     let mut lines = raw.split('\n');
     let mut text = diagnostic(lines.next().unwrap_or_default(), true);
     for line in lines {
@@ -56,6 +83,43 @@ pub(crate) fn render(raw: &str) -> String {
     text
 }
 
+/// A file in a raw message: javac's plain text has its path instead of its name.
+pub(crate) fn file<'a>(name: &'a str, path: &'a str) -> &'a str {
+    if crate::console::rich() { path } else { name }
+}
+
+/// A class in a raw message, marked for `class_names`.
+pub(crate) fn class_name(qualified: String, simple: &str) -> String {
+    if crate::console::rich() { format!("\u{1}{qualified}\u{2}{simple}\u{3}") } else { qualified }
+}
+
+/// Resolves the names from `Classes::qualified_name` like javac's `ClassNameSimplifier`: a simple
+/// name stands for only one class in a message.
+pub(crate) fn class_names(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains('\u{1}') {
+        return raw.into();
+    }
+    let simple = |qualified: &str| qualified.rsplit('.').next().unwrap_or_default().to_owned();
+    let mut classes: crate::hash::HashMap<String, Option<&str>> = Default::default();
+    for part in raw.split('\u{1}').skip(1) {
+        let qualified = part.split('\u{2}').next().unwrap_or_default();
+        let known = classes.entry(simple(qualified)).or_insert(Some(qualified));
+        if *known != Some(qualified) {
+            *known = None;
+        }
+    }
+    let mut parts = raw.split('\u{1}');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (qualified, rest) = part.split_once('\u{2}').unwrap_or((part, ""));
+        let (short, rest) = rest.split_once('\u{3}').unwrap_or((qualified, rest));
+        let unique = classes[&simple(qualified)].is_some();
+        out.push_str(if unique { short } else { qualified });
+        out.push_str(rest);
+    }
+    out.into()
+}
+
 fn diagnostic(raw: &str, top: bool) -> String {
     let raw = raw.strip_prefix("- ").unwrap_or(raw);
     let (key, args, details) = parse(raw);
@@ -67,6 +131,7 @@ fn diagnostic(raw: &str, top: bool) -> String {
     let text = messages::multiline(key, &display(&args), &details);
     match key.strip_prefix("compiler.warn.") {
         Some(_) if top => format!("warning: {text}"),
+        _ if top && key.starts_with("compiler.note.") => format!("Note: {text}"),
         _ => text,
     }
 }
@@ -82,11 +147,20 @@ fn argument(arg: &str) -> String {
     {
         return diagnostic(inner, false);
     }
-    if let Some(kind) = arg.strip_prefix("kindname.") {
+    if let Some(kind) = arg.strip_prefix("kindname.").filter(|k| !k.contains(',')) {
         return messages::kind(false, kind);
+    }
+    if arg.starts_with("token.") {
+        let key = format!("compiler.misc.{arg}");
+        if messages::exists(&key) {
+            return messages::text(&key, &[]);
+        }
     }
     if arg.starts_with("compiler.misc.") && !arg.contains(' ') && messages::exists(arg) {
         return messages::text(arg, &[]);
+    }
+    if arg.contains(",kindname.") {
+        return arg.split(',').map(argument).collect::<Vec<_>>().join(",");
     }
     inline_types(arg)
 }
@@ -106,6 +180,20 @@ fn inline_types(text: &str) -> String {
     while let Some(start) = rest.find("compiler.misc.") {
         out.push_str(&rest[..start]);
         let tail = &rest[start..];
+        const ANONYMOUS: &str = "compiler.misc.anonymous.class: ";
+        if let Some(name) = tail.strip_prefix(ANONYMOUS) {
+            let end = type_end(name);
+            let parent = inline_types(&name[..end]);
+            out.push_str(&messages::text(&ANONYMOUS[..ANONYMOUS.len() - 2], &[&parent]));
+            rest = &name[end..];
+            continue;
+        }
+        const NULL: &str = "compiler.misc.type.null";
+        if let Some(tail) = tail.strip_prefix(NULL) {
+            out.push_str(&messages::text(NULL, &[]));
+            rest = tail;
+            continue;
+        }
         let replaced = [
             ("compiler.misc.captured.type: ", "CAP#"),
             ("compiler.misc.intersection.type: ", "INT#"),
@@ -129,6 +217,24 @@ fn inline_types(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Where the type that `text` starts with ends.
+fn type_end(text: &str) -> usize {
+    let mut depth = 0;
+    let end = text.char_indices().find(|&(_, c)| match c {
+        '<' => {
+            depth += 1;
+            false
+        }
+        '>' if depth > 0 => {
+            depth -= 1;
+            false
+        }
+        ',' | '>' | ')' | '[' | ' ' => depth == 0,
+        _ => false,
+    });
+    end.map_or(text.len(), |(i, _)| i)
 }
 
 /// Names `compiler.misc.type.captureof: 1, ? extends T`, a capture outside the where clauses,
@@ -155,23 +261,7 @@ fn captures(raw: &str) -> String {
             rest = wildcard;
             continue;
         };
-        let mut depth = 0;
-        let end = bound
-            .char_indices()
-            .find(|&(_, c)| match c {
-                '<' => {
-                    depth += 1;
-                    false
-                }
-                '>' if depth > 0 => {
-                    depth -= 1;
-                    false
-                }
-                ',' | '>' | ')' | ' ' => depth == 0,
-                _ => false,
-            })
-            .map_or(bound.len(), |(i, _)| i);
-        rest = &bound[end..];
+        rest = &bound[type_end(bound)..];
     }
     out.push_str(rest);
     out

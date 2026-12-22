@@ -808,7 +808,8 @@ pub fn compile_shared<'a>(
                 errors.push(BodyDiagnostic {
                     offset,
                     kind: BodyError::MethodDeclaration(format!(
-                        "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {found}, java.lang.Throwable)"
+                        "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {found}, {})",
+                        classes.qualified_name("java/lang/Throwable")
                     )),
                 });
             }

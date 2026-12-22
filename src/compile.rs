@@ -57,7 +57,7 @@ pub(crate) mod wide;
 
 /// Grows when the round has to run again to generate some code differently.
 pub(crate) fn regenerated() -> usize {
-    wide::count() + joint::count() + crate::diagnostics::plain::collected_count()
+    wide::count() + joint::count()
 }
 
 pub(crate) use joint::enter_module;
@@ -3253,6 +3253,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let lambdas = self.pool.lambda_mark();
         let mut left = left?;
         let missing = self.missing_class_path_argument(yes, &left, false)?;
+        if self.classes.missing_type(&left) {
+            left = Type::Error(None);
+        }
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
         let left_errors = self.diagnostic_count() > errors;
         let mut left_erased = self.take_erased_read(yes);
@@ -3285,6 +3288,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let mut right = right?;
+        if self.classes.missing_type(&right) {
+            right = Type::Error(None);
+        }
         if let Some(yes) = unreached {
             let code = if yes { &mut left_code } else { &mut right_code };
             (code.max_stack, code.max_locals) = (0, 0);
@@ -3456,6 +3462,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => self.conditional_type(&left, yes, &right, no, context)?,
         };
+        if untargeted && left_failed && !reverse && let Some(offsets) = offsets {
+            self.failed_value_site = Some(offsets.question);
+        }
         // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
         // standalone conditional.
         if ty.reference()
@@ -3869,6 +3878,17 @@ impl<'a, 'p> Context<'a, 'p> {
             components.reverse();
             std::borrow::Cow::Owned(components.join("/"))
         };
+        if self.classes.hides_imports() && !matches!(root, Expr::ScopedName(..)) {
+            let imports = &self.class.imports;
+            let (binary, found) =
+                self.classes.resolve_type_with(imports, package, first, &|_| Ok(()))?;
+            if self.classes.hidden_import(&binary)
+                || !found && self.classes.hidden_on_demand(imports, first)?
+            {
+                let offset = base.member_offset().unwrap_or_default();
+                return Ok(Qualifier::Missing(offset, BodyError::HiddenImport));
+            }
+        }
         let class = if let Expr::ScopedName(_, ty, _) = root {
             let mut class = Some(self.object(ty.clone())?);
             for (index, part) in components.iter().enumerate().skip(1) {
@@ -5436,7 +5456,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.diagnose_branch_inputs(&args[0]);
             if self.diagnostics.is_none() {
-                self.classes.plain_attr_error(at, reason, || "compiler.err.prob.found.req".into());
+                self.classes.plain_inferred_error(at, reason);
             } else {
                 self.case_error(at, BodyError::Inference(reason, String::new()))?;
             }
@@ -5792,10 +5812,13 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// Whether `error` comes from a missing class, which is reported.
     fn report_missing_class(&mut self, error: &str, site: Option<usize>) -> bool {
-        if self.probing_types || self.diagnostics.is_none() || self.classes.recover_missing {
+        if self.probing_types || self.diagnostics.is_none() {
             return false;
         }
         let Some((name, at)) = crate::classpath::completion::unknown_class(error) else { return false };
+        if self.classes.recover_missing && !self.classes.hidden_import(name) {
+            return false;
+        }
         let Some(offset) = at.or(site).or(self.attribution_site) else { return false };
         let name = self.classes.missing_class_name(name);
         self.attribution_error(offset, BodyError::BadClass(name.to_owned()));
@@ -10280,7 +10303,10 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             array = c.unfolded().upper.clone();
         }
-        let mut erroneous = self.failed_since(&array, failed);
+        let mut erroneous = self.failed_since(&array, failed)
+            || self.classes.recover_missing
+                && !matches!(array, Type::Array(..))
+                && self.classes.erroneous_type(&array.erased())?;
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
         if !erroneous
             && let Some(site) = iterable.offset
@@ -10604,7 +10630,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.type_test_source.is_none() {
             self.type_test_source.clone_from(&source);
         }
-        if self.classes.erroneous_type(ty)? {
+        if self.classes.erroneous_type(ty)?
+            || source.as_ref().is_some_and(|source| self.classes.missing_type(source))
+        {
             return Ok(None);
         }
         let check = binding.map_or(site.operator, |local| local.name_offset);

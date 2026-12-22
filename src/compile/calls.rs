@@ -728,8 +728,7 @@ impl SelectedCall<'_, '_> {
         } else if method.generic() && !method.fixed_parameters {
             format!("compiler.err.prob.found.req: {reason}")
         } else {
-            let owner = crate::diagnostics::TypePrinter::new(classes)
-                .print(&method.owner.declaration_type());
+            let owner = crate::diagnostics::declared_type(classes, method.owner);
             let (kind, name) = if method.name == "<init>" {
                 (
                     "constructor",
@@ -2860,7 +2859,7 @@ impl<'a> Context<'a, '_> {
         match arg {
             Expr::Name(name, _) => self.local_index(name).is_some_and(|i| {
                 let ty = &self.locals[i].1;
-                ty.is_error() || self.classes.missing_type(ty)
+                ty.is_error() || self.classes.erroneous_type(ty).unwrap_or(false)
             }),
             Expr::Erroneous(..) => true,
             // A field of a missing type.
@@ -2868,7 +2867,23 @@ impl<'a> Context<'a, '_> {
                 self.erroneous_argument(base)
                     || matches!(self.evidence(arg), Some(Type::Null | Type::Error(_)))
             }
-            Expr::Call(Some(base), ..) | Expr::Index(base, ..) => self.erroneous_argument(base),
+            Expr::Call(base, ..) => {
+                base.as_ref().is_some_and(|base| self.erroneous_argument(base))
+                    || self.evidence(arg).is_some_and(|ty| {
+                        self.classes.erroneous_type(&ty).unwrap_or(false)
+                    })
+            }
+            Expr::Index(base, ..) => self.erroneous_argument(base),
+            Expr::Binary(left, _, right, _)
+            | Expr::Compare(left, _, right, _)
+            | Expr::And(left, right, _)
+            | Expr::Or(left, right, _) => {
+                self.erroneous_argument(left) || self.erroneous_argument(right)
+            }
+            Expr::Unary(_, value, _)
+            | Expr::Increment(value, ..)
+            | Expr::Assign(value, ..)
+            | Expr::Compound(value, ..) => self.erroneous_argument(value),
             // A diamond after a raw qualifier that fits no constructor.
             Expr::MemberNew(..) => arg.uses_diamond() && matches!(self.evidence(arg), Some(Type::Error(_))),
             _ => false,
@@ -2955,11 +2970,11 @@ impl<'a> Context<'a, '_> {
             first.collect_diagnostic_names(self.classes, names);
             second.collect_diagnostic_names(self.classes, names);
         });
-        let symbol = |m: &Candidate<'_>| {
+        let symbol = |m: &Candidate<'_>| -> (String, String) {
             let owner = crate::diagnostics::TypePrinter::new(self.classes)
                 .class_name(&m.symbol_owner().name);
             let (kind, name) = if m.name == "<init>" {
-                ("constructor", owner.rsplit('.').next().unwrap())
+                ("constructor", crate::diagnostics::names::simple(&owner))
             } else {
                 ("method", m.name.as_str())
             };
@@ -2982,12 +2997,18 @@ impl<'a> Context<'a, '_> {
                 && let Type::Parameterized(_, formals) = m.owner.declaration_type()
             {
                 let mut names = crate::diagnostics::print_types(self.classes, &formals);
+                let vars = match self.classes.plain_from_raw() && !vars.is_empty() {
+                    true => format!("<{}>", crate::diagnostics::names::type_parameters(self.classes, &vars[1..vars.len() - 1])),
+                    false => vars,
+                };
                 if let Some(method_vars) = vars.strip_prefix('<').and_then(|v| v.strip_suffix('>'))
                 {
                     names.push(',');
                     names.push_str(method_vars);
                 }
                 format!("<{names}>")
+            } else if self.classes.plain_from_raw() && !vars.is_empty() {
+                format!("<{}>", crate::diagnostics::names::type_parameters(self.classes, &vars[1..vars.len() - 1]))
             } else {
                 vars
             };
@@ -3005,6 +3026,10 @@ impl<'a> Context<'a, '_> {
                 name.to_owned(),
                 format!("kindname.{kind}, {vars}{symbol}({params}), {owner}"),
             )
+        };
+        let symbol = |m: &Candidate<'_>| match self.classes.plain_from_raw() {
+            true => crate::diagnostics::notes::within_symbol(m.method, || symbol(m)),
+            false => symbol(m),
         };
         let (name, a) = symbol(first);
         let (_, b) = symbol(second);
@@ -4777,7 +4802,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(plain) = plain {
-                self.classes.plain_attr_error(paren, plain, raw);
+                self.classes.plain_inferred_error(paren, plain);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -5280,7 +5305,7 @@ impl<'a> Context<'a, '_> {
                     self.case_error(paren, BodyError::Inference(conflict.raw(self.classes, target), String::new()))?;
                 } else if !reported {
                     let message = conflict.plain(self.classes, target, method.owner, self.lambda_site.is_some());
-                    self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+                    self.classes.plain_inferred_error(paren, message);
                 }
                 return Ok(None);
             }
@@ -5537,7 +5562,7 @@ impl<'a> Context<'a, '_> {
                     let raw = || format!("compiler.err.prob.found.req: {reason}");
                     if let Some(plain) = plain {
                         let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
-                        self.classes.plain_attr_error(paren, message, raw);
+                        self.classes.plain_inferred_error(paren, message);
                     } else {
                         self.case_error(paren, BodyError::Invocation(raw()))?;
                     }
@@ -5603,7 +5628,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(message) = plain {
-                self.classes.plain_attr_error(paren, message, raw);
+                self.classes.plain_inferred_error(paren, message);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -5769,7 +5794,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(message) = plain {
-                self.classes.plain_attr_error(paren, message, raw);
+                self.classes.plain_inferred_error(paren, message);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -6116,9 +6141,7 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 paren
                             };
-                            self.classes.plain_attr_error(position, message, || {
-                                format!("compiler.err.prob.found.req: {reason}")
-                            });
+                            self.classes.plain_inferred_error(position, message);
                             return Ok(ControlFlow::Break(None));
                         }
                         if self.report_inferred_argument_error(
@@ -7077,7 +7100,7 @@ impl<'a> Context<'a, '_> {
                 let raw = || format!("compiler.err.prob.found.req: {reason}");
                 if let Some(plain) = plain {
                     let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
-                    self.classes.plain_attr_error(paren, message, raw);
+                    self.classes.plain_inferred_error(paren, message);
                 } else {
                     self.case_error(paren, BodyError::Invocation(raw()))?;
                 }

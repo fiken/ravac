@@ -261,6 +261,13 @@ impl FileImports {
 }
 
 impl Imports {
+    pub(crate) fn on_demand_packages(&self) -> impl Iterator<Item = &str> {
+        self.file.on_demand.iter().filter_map(|import| match import {
+            OnDemand::Package(name) => Some(&**name),
+            _ => None,
+        })
+    }
+
     fn single_imports<'a>(
         &'a self,
         checks: Option<&'a SourceChecks>,
@@ -510,8 +517,9 @@ impl Parser<'_> {
                     if (self.lookup.check_import)(path).is_err() {
                         // javac reports the hidden package and still imports its classes.
                         let location =
-                            missing::Location::InvisiblePackage(path.into(), qualifier_offset);
+                            missing::Location::InvisiblePackage(path.into(), qualifier_offset, String::new());
                         self.record_missing_type(qualifier_offset, "*", location, vec![]);
+                        self.checks.hidden_packages.push(path.into());
                     } else {
                         self.checks
                             .imports
@@ -533,6 +541,7 @@ impl Parser<'_> {
                     {
                         // javac reports no use of the imported class of a hidden package.
                         file.add_single(simple, [path.to_owned()], offset, false);
+                        self.checks.hidden_imports.push(path.to_owned());
                     }
                 }
                 continue;

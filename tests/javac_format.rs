@@ -995,3 +995,50 @@ fn plain_errors_continue_after_the_first_of_a_class() {
         plain_errors_like_javac("javac-format-continue", "A.java", source);
     }
 }
+
+#[test]
+fn plain_errors_have_the_order_and_where_clauses_of_the_raw_ones() {
+    plain_errors_like_javac("javac-format-from-raw", "O1.java", r#"class O1 {
+    void a() throws Exception { try (AutoCloseable c = null) {} }
+    void b() { throw new Exception(); }
+    int q() {}
+    void c() { int u; u++; }
+    static class N { int r() {} void d() { int v; v++; } void e() { new Object() { void f() { throw new Exception(); } }; throw new Exception(); } }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "S1.java", r#"class S1 {
+    static void m() { new Object() {{ if (true) throw new ClassNotFoundException(); } void f() { throw new java.io.IOException(); } }; throw new java.io.IOException(); }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "I1.java", r#"import java.util.*;
+import java.util.function.*;
+class I1<T> {
+    static class Date {}
+    static <T> void f(List<T> l, T t) {}
+    interface G { <Z> void m(); }
+    void m(List<? extends T> l, java.util.Date d) {
+        String s = l.get(0);
+        Date e = d;
+        G g = () -> {};
+        f(new ArrayList<Integer>(), "s", 1);
+        Consumer<String> c = I1::zork;
+    }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "V4.java", r#"class V4 { void m() { int u; u++; } int g() { } void n() throws Exception { } void k() { n(); } int z() { } }"#);
+    plain_errors_like_javac("javac-format-from-raw", "V8.java", r#"class V8 {
+  void m(int i) throws Exception { try (AutoCloseable c = null) { } }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } throw new Exception(); }
+  int q() { }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "H2.java", r#"import nope.Missing;
+class H2 {
+    static final Tc[] C = null;
+    boolean b;
+    void take(int i) {}
+    void m(Missing res, String s) {
+        take("x" + res.info());
+        take(b ? res : 1);
+        test(java.util.List.of(C));
+    }
+    void test(java.util.List<String> l) {}
+    static class S extends Missing { void m() { super.foo(); super.run(); } }
+}"#);
+}

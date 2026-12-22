@@ -536,9 +536,7 @@ impl Context<'_, '_> {
                 )
             {
                 let message = crate::messages::text("compiler.err.prob.found.req", &[&reason.replace('\n', "\n    ")]);
-                self.classes.plain_attr_error(offset, format!("{message}{suffix}"), || {
-                    msg!("compiler.err.prob.found.req", self.target_errors[&offset].0)
-                });
+                self.classes.plain_inferred_error(offset, format!("{message}{suffix}"));
                 self.discard(from);
                 self.code.default_value(to);
                 return Ok(());

@@ -1062,7 +1062,7 @@ impl<'c, 'p> Relations<'c, 'p> {
             (
                 !self.variable(c),
                 std::cmp::Reverse(self.rank(c)),
-                name.map(|name| self.classes.qualified_name(name)),
+                name.map(|name| self.classes.display_name(name, true)),
             )
         });
         let mut skipped: Vec<Id> = vec![];

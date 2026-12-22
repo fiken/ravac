@@ -1978,6 +1978,10 @@ pub struct Classes<'a> {
     /// Top-level source classes in a package of another module. javac enters them in the unnamed
     /// module, where package lookups never find them.
     pub hidden_sources: crate::hash::HashSet<String>,
+    /// Classes of hidden packages that an import names, which javac makes erroneous types.
+    pub hidden_imports: crate::hash::HashSet<String>,
+    /// Hidden packages that an import on demand names.
+    pub hidden_packages: crate::hash::HashSet<String>,
     recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     /// Keep code for classes scheduled before a later body with an unresolved type.
@@ -2185,6 +2189,8 @@ impl<'a> Classes<'a> {
             rich_names: _,
             diagnostic_sources: _,
             hidden_sources: _,
+            hidden_imports: _,
+            hidden_packages: _,
             recover_missing: _,
             preserve_output: _,
             entered_with_errors: _,
@@ -2282,24 +2288,27 @@ impl<'a> Classes<'a> {
         }
     }
 
-    /// Whether raw diagnostics are made to be rendered as plain text, inside `rich_raw`.
+    /// Whether raw diagnostics are made to be rendered as plain text.
     pub fn plain_from_raw(&self) -> bool {
         self.rich.get()
     }
 
-    /// Runs `f` with raw diagnostics formatted like javac's rich formatter, with simple names
-    /// and where clauses, so that they can be rendered as plain text.
-    pub fn rich_raw<T>(&self, f: impl FnOnce() -> T) -> T {
-        let saved = (
-            self.rich.replace(true),
-            self.where_clauses.replace(true),
-            self.disambiguate_tvars.replace(true),
-        );
-        let result = f();
-        self.rich.set(saved.0);
-        self.where_clauses.set(saved.1);
-        self.disambiguate_tvars.set(saved.2);
-        result
+    pub fn set_rich(&self, rich: bool) {
+        self.rich.set(rich);
+    }
+
+    /// Whether a compact diagnostic was made, also in the round before the one that prints raw
+    /// messages as plain text.
+    pub fn compressed(&self) -> bool {
+        crate::diagnostics::plain::compressed(self.compressed_diagnostics.get())
+    }
+
+    /// `plain_attr_error` for a text that names the fresh variables of an inference.
+    pub fn plain_inferred_error(&self, offset: usize, text: String) {
+        self.plain_attr_error(offset, text, || "compiler.err.prob.found.req".into());
+        if let Some((_, _, message)) = self.plain_attr.borrow_mut().last_mut() {
+            message.inferred = true;
+        }
     }
 
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
@@ -2329,6 +2338,8 @@ impl<'a> Classes<'a> {
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
             hidden_sources: Default::default(),
+            hidden_imports: Default::default(),
+            hidden_packages: Default::default(),
             recovered_supers: FrozenMap::default(),
             recover_missing: false,
             preserve_output: Default::default(),
@@ -3260,11 +3271,20 @@ impl<'a> Classes<'a> {
         }
     }
 
+    /// The name of a class for raw diagnostics. For plain text, `plain::render` chooses between
+    /// the qualified and the simple name.
     pub fn qualified_name(&self, binary: &str) -> String {
-        self.display_name(binary, true)
+        let name = self.display_name(binary, true);
+        match self.simple_names().filter(|_| self.rich.get()) {
+            Some(names) => {
+                crate::diagnostics::notes::named(binary);
+                names.borrow().marked(self, binary, &name)
+            }
+            None => name,
+        }
     }
 
-    /// A class symbol in a raw diagnostic, simplified inside `rich_raw`.
+    /// A class symbol in a raw diagnostic, simplified for plain text.
     pub fn symbol_name(&self, binary: &str) -> String {
         if self.simple_names().is_some() {
             crate::diagnostics::TypePrinter::new(self).class_name(binary)
@@ -3825,6 +3845,41 @@ impl<'a> Classes<'a> {
         }
     }
 
+    pub fn hides_imports(&self) -> bool {
+        !self.hidden_imports.is_empty() || !self.hidden_packages.is_empty()
+    }
+
+    /// Whether javac makes the class `name` an erroneous type, as an import of it failed.
+    pub fn hidden_import(&self, name: &str) -> bool {
+        self.hidden_imports.contains(name)
+            || self.hidden_packages.contains(ArchiveIndex::package(name))
+    }
+
+    /// Whether the class file of `name` has the class `other` in its constant pool.
+    pub fn refers_to(&self, name: &str, other: &str) -> Result<bool> {
+        let refers = self.path.borrow_mut().read_class(name, self.platform(), false, |bytes, _, _| {
+            let Ok(bytes) = bytes else { return Ok(false) };
+            let pool = pool(&mut Reader(bytes.get(8..).ok_or("truncated class file")?))?;
+            Ok((0..pool.len()).any(|i| pool_class_bytes(&pool, i as u16) == Some(other.as_bytes())))
+        })?;
+        Ok(refers.unwrap_or(false))
+    }
+
+    /// Whether an import on demand of a hidden package names a class `simple`.
+    pub fn hidden_on_demand(&self, imports: &Imports, simple: &str) -> Result<bool> {
+        for package in imports.on_demand_packages().filter(|p| self.hidden_packages.contains(*p)) {
+            let name = format!("{package}/{simple}");
+            if self.find_hidden(&name)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn source_classes(&self) -> impl Iterator<Item = &Class> {
+        self.source.values().copied()
+    }
+
     pub fn source_class(&self, name: &str) -> Option<&Class> {
         self.source.get(name).copied()
     }
@@ -3839,6 +3894,14 @@ impl<'a> Classes<'a> {
             self.header_reads.record(header.id);
             return Ok(Some(class));
         }
+        if self.hides_imports() && self.hidden_import(name) {
+            return Ok(None);
+        }
+        self.find_hidden(name)
+    }
+
+    /// Finds a class that is not declared in the sources, also when a failed import hides it.
+    fn find_hidden(&self, name: &str) -> Result<Option<&Class>> {
         if let Some(class) = self.loaded(name) {
             return Ok(Some(class));
         }

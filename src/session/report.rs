@@ -48,7 +48,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             draw_diagnostics,
             ..
         } = *session;
-        let located = |file: usize, offset: usize, msg: String| locate.at(file, offset, msg);
+        let located = |file: usize, offset: usize, msg: String| locate.explained(classes, file, offset, msg);
         let module_report = module.map(|m| &m.report);
         let exports = session
             .module
@@ -76,7 +76,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             flow_ends,
             escape_hosts,
             mut erasure_errors,
-            lower_errors,
+            mut lower_errors,
             outputs:
                 Outputs {
                     mut compiled,
@@ -92,8 +92,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
         }
         // javac detects synthetic field conflicts in Lower, which runs only without earlier errors.
-        if schedule.is_none()
-            && binary.stop.allows(Phase::Lower, false)
+        if binary.stop.allows(Phase::Lower, false)
             && diagnostics.is_empty()
             && errors.is_empty()
             && header_errors.is_empty()
@@ -103,7 +102,8 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     && let Some((offset, message)) =
                         compile::synthetic_conflict(class, &classes, draw_diagnostics)?
                 {
-                    diagnostics.push(located(file, offset, message));
+                    let errors = if schedule.is_some() { &mut lower_errors } else { &mut diagnostics };
+                    errors.push(located(file, offset, message));
                 }
             }
         }
@@ -192,7 +192,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         }
         let has_paren_errors = diagnostics.len() != before_parens;
         // A batch prints the warnings of a clean module in order with those of the others.
-        let late = session.in_batch() && !session.signatures_only && schedule.is_none()
+        let late = !session.signatures_only && schedule.is_none()
+            && (session.in_batch()
+                || !lint.werror && warnings.iter().any(|s| s.events.iter().any(lint::Warning::needs_schedule)))
             && diagnostics.is_empty() && errors.is_empty() && erasure_errors.is_empty()
             && resolution_notes.is_empty();
         let schedule = schedule.or_else(|| late.then(|| phases::Schedule::new(
@@ -277,9 +279,12 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 ));
             }
         }
-        if schedule.is_none() && session.ordered_output
-            && (!diagnostics.is_empty() || lint.werror && (!report.flow_warnings.is_empty()
-                || !report.warn_warnings.is_empty()))
+        // Flow analysis follows the attribution of a class and stops after an earlier error.
+        let ordered = (report.needs_schedule || !flow_ends.is_empty())
+            && errors.is_empty() && diagnostics.len() + report.warnings.len() > 1;
+        if schedule.is_none() && !session.signatures_only
+            && (session.ordered_output || ordered)
+            && (!diagnostics.is_empty() || lint.werror && report.needs_schedule)
         {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
         }
@@ -325,7 +330,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 if i == leading {
                     lint.preview.flush_warnings();
                 }
-                schedule.entered(vec![diagnostic]);
+                schedule.entered(vec![diagnostic], true);
             }
             lint.preview.flush_imports(usize::MAX);
             lint.preview.flush_warnings();
@@ -351,11 +356,14 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 + count
                 + report.flow_warnings.len()
                 + report.warn_warnings.len()
+                + report.entered.len()
                 + listener_warnings;
             schedule.count_warnings(lint.warning_count + import_warnings + reserved);
+            schedule.entered(report.entered, false);
             schedule.listeners(report.listeners, &warnings);
             schedule.messages(report.warnings, &warnings, Phase::Attr, false);
             schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
+            schedule.order_flow(classes.compiler_level);
             schedule.messages(report.warn_warnings, &warnings, Phase::Warn, false);
             if let Some(recorded) = session.recorded.filter(|_| !session.signatures_only) {
                 // The batch reports the rest, in order with the diagnostics of the other modules.
@@ -389,9 +397,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 super::native_headers::Headers::default()
             };
             let (errors_seen, warnings_seen, mandatory) = schedule.publish(
-                compiled,
+                (!late).then(|| std::mem::take(&mut compiled)),
                 &classes,
-                dest,
+                (session.ordered_output || !session.ordered_messages && !late).then_some(dest),
                 module_errors,
                 source_output.as_ref(),
                 session.header_dir.map(|_| |file, class: &Class| {
@@ -409,8 +417,17 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 }
                 lint.error_count += 1;
             }
-            for note in lint.mandatory_notes(&mandatory, classes.compiler_level, draw_diagnostics) {
+            for note in lint.mandatory_notes(&mandatory, classes.compiler_level, draw_diagnostics && !console::rich()) {
                 diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
+            }
+            if late && lint.error_count == 0 && binary.stop.allows(Phase::Generate, false) {
+                return Ok(ControlFlow::Continue(Finished {
+                    outputs: Outputs { compiled, stream, prepared, split },
+                    deferred_bodies,
+                    source_checks,
+                    warnings,
+                    plain_types,
+                }));
             }
             // javac generates the module descriptors after Enter and
             // before attributing the ordinary classes on the module path.
@@ -420,6 +437,13 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             // A warning on the requiring module does not discard descriptors
             // generated for its dependencies.
             let early_descriptor = descriptors && module_errors == 0;
+            if classes.compressed() {
+                lint.expected.report(Some("compiler.note.compressed.diags"));
+                diagnosticln!(
+                    "{}",
+                    crate::lint::note(draw_diagnostics, "compiler.note.compressed.diags", &[])
+                );
+            }
             if let Some(module) = module.filter(|_| emit_descriptor)
                 && generate && (lint.error_count == 0 || early_descriptor)
             {
@@ -514,7 +538,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         for note in lint.mandatory_notes(&report.mandatory, classes.compiler_level, draw_diagnostics) {
             diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
-        if classes.compressed_diagnostics.get() {
+        if classes.compressed() {
             lint.expected.report(Some("compiler.note.compressed.diags"));
             diagnosticln!(
                 "{}",

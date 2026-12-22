@@ -1111,11 +1111,12 @@ impl<'a> Context<'a, '_> {
         } else {
             format!("<{names}>")
         };
-        let function = format!(
-            "{prefix}({}){}",
-            printer.print_types(params),
-            printer.print(result)
-        );
+        let mut print =
+            || format!("{prefix}({}){}", printer.print_types(params), printer.print(result));
+        let function = match self.classes.plain_from_raw() {
+            true => crate::diagnostics::notes::symbol(sam, print),
+            false => print(),
+        };
         let symbol = if let Type::Intersection(_) = target {
             printer.print(target)
         } else {
@@ -3120,7 +3121,7 @@ impl<'a> Context<'a, '_> {
         let Some(message) = infer::plain_descriptor_failure(
             self, method, &found.receiver, false, &args, &args, Some((caller, &variables)),
         ) else { return false };
-        self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+        self.classes.plain_inferred_error(paren, message);
         true
     }
 
@@ -4975,9 +4976,6 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         error: BodyError,
     ) -> Result<()> {
-        if let BodyError::Invocation(message) | BodyError::FunctionalTarget(message) = &error {
-            self.note_compressed_reference(message);
-        }
         self.case_error(offset, error)?;
         if !qualified {
             self.code.op(0x57, -1);
@@ -5169,9 +5167,7 @@ impl<'a> Context<'a, '_> {
                         return Ok(());
                     }
                     ReferenceError::Plain(message) => {
-                        self.classes.plain_attr_error(offset, message, || {
-                            "compiler.err.prob.found.req".into()
-                        });
+                        self.classes.plain_inferred_error(offset, message);
                         if !qualified {
                             self.code.op(0x57, -1);
                         }

@@ -304,6 +304,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 text.push_str(&clauses.render_plain(self.classes));
                 return Some(text);
             }
+            let name = self.vars[i].shown();
             return Some(format!("(compiler.misc.infer.no.conforming.assignment.exists: {name}, (compiler.misc.inconvertible.types: {}, {name}))", self.show(&actual)));
         }
         if !matches!(target, Type::Array(..)) { return None; }
@@ -617,7 +618,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 } else if plain {
                     self.named(b)
                 } else {
-                    self.named(&self.caller_labels(b))
+                    self.shown(&self.caller_labels(b))
                 }
             }).collect::<Vec<_>>()
         };
@@ -697,7 +698,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let key = "compiler.misc.incompatible.bounds";
             return Some(text(key, &[&var.name, &first_bounds, &second_bounds]));
         }
-        let name = self.variable_label(&var.name);
+        let name = match var.declared {
+            Some(_) => crate::diagnostics::TypePrinter::new(self.classes).print(&var.shown_type()),
+            None => self.variable_label(&var.name),
+        };
         Some(if first == second {
             format!(
                 "(compiler.misc.incompatible.{}.bounds: {}, {})",
@@ -951,22 +955,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn named(&self, t: &Type) -> Type {
+        self.named_by(t, &|var| Type::Variable(var.name.clone().into(), object().into()))
+    }
+
+    /// `named` for a raw diagnostic.
+    fn shown(&self, t: &Type) -> Type {
+        self.named_by(t, &Var::shown_type)
+    }
+
+    fn named_by(&self, t: &Type, name: &dyn Fn(&Var) -> Type) -> Type {
         crate::syntax::map_inference(t, &mut |i| {
             let var = self.vars.get(i as usize)?;
             Some(match &var.capture {
                 Some(capture) => {
                     let mut capture = CapturedType::clone(capture);
-                    capture.wildcard = self.named(&capture.wildcard);
-                    capture.upper = self.named(&capture.upper);
+                    capture.wildcard = self.named_by(&capture.wildcard, name);
+                    capture.upper = self.named_by(&capture.upper, name);
                     Type::Capture(capture.into())
                 }
-                None => Type::Variable(var.name.clone().into(), object().into()),
+                None => name(var),
             })
         })
     }
 
     pub(in crate::compile) fn show(&self, t: &Type) -> String {
-        crate::diagnostics::TypePrinter::new(self.classes).print(&self.named(t))
+        crate::diagnostics::TypePrinter::new(self.classes).print(&self.shown(t))
     }
 }
 
@@ -1025,8 +1038,8 @@ impl<'e> Solver<'_, '_, 'e> {
 fn variable_names<'a>(variables: impl IntoIterator<Item = &'a SharedVar>) -> String {
     variables
         .into_iter()
-        .map(|v| v.name.as_str())
-        .filter(|name| !name.is_empty())
+        .filter(|v| !v.name.is_empty())
+        .map(|v| v.shown())
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1300,7 +1313,7 @@ pub(in crate::compile) fn inferred_argument_error(
             }
         }
         Some(crate::diagnostics::where_clauses::InferredArgument {
-            variables: solver.vars.iter().map(|var| var.name.clone()).collect(),
+            variables: solver.vars.iter().map(|var| var.shown().into_owned()).collect(),
             methods,
             mismatch: reason,
             varargs: expanded,
@@ -1394,7 +1407,12 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
         };
         solver.vars[a].eq.push(value);
     }
-    solver.fresh_prefix = Some(super::fresh_prefix("uninferred."));
+    let mut prefix = super::fresh_prefix("uninferred.");
+    if ctx.classes.plain_from_raw() {
+        // Each candidate has its own variables.
+        prefix = format!("{prefix}{}.", method.descriptor()).into();
+    }
+    solver.fresh_prefix = Some(prefix);
     let mut values: Vec<Option<Type>> = solver
         .vars
         .iter()
@@ -1421,7 +1439,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
         (!javac_subtype(ctx.classes, (*actual)?, &formal)?).then(|| UninferredMismatch {
             index: i + hidden,
             varargs: i >= fixed,
-            variables: solver.vars.iter().map(|var| var.name.clone()).collect(),
+            variables: solver.vars.iter().map(|var| var.shown().into_owned()).collect(),
             methods: methods.clone(),
             formal,
         })
@@ -2281,7 +2299,7 @@ pub(in crate::compile) fn object_parent_reason(
     let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
     let bounds = [target.clone(), object()];
     let reason = if ctx.diagnostics.is_some() {
-        format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: java.lang.Object, {})", printer.print_types(&bounds))
+        format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {}, {})", ctx.classes.qualified_name("java/lang/Object"), printer.print_types(&bounds))
     } else {
         let mut printer = printer.simple();
         crate::messages::text("compiler.misc.inferred.do.not.conform.to.upper.bounds",
@@ -3047,7 +3065,7 @@ pub(super) fn callback_lower_error(
         let why = fragment(raw, "compiler.misc.incompatible.ret.type.in.lambda", &[&why]);
         fragment(raw, "compiler.misc.infer.no.conforming.assignment.exists", &[&vars, &why])
     };
-    let raw = format(true, variable_names(&nested.vars), nested.show(&actual), &nested.vars[i].name);
+    let raw = format(true, variable_names(&nested.vars), nested.show(&actual), &nested.vars[i].shown());
     if ctx.diagnostics.is_some() {
         return Some((raw, None));
     }
@@ -3760,7 +3778,7 @@ impl Solver<'_, '_, '_> {
         let actual = self.show(inferred);
         if self.incompatible_capture_arguments(inferred, declared) {
             return Some(format!("(compiler.misc.incompatible.upper.bounds: {}, {actual},{})",
-                self.vars[index].name, self.show(declared)));
+                self.vars[index].shown(), self.show(declared)));
         }
         Some(format!("(compiler.misc.inferred.do.not.conform.to.upper.bounds: {actual}, {actual},{})",
             self.show(declared)))
@@ -4695,7 +4713,7 @@ pub(in crate::compile) fn supplier_failure(
             (ctx.evidence(&args[1])? == prim).then_some(prim)
         }).unwrap_or(actual);
         let detail = format!("(compiler.misc.inconvertible.types: {}, {})",
-            solver.show(&actual), solver.vars[i].name);
+            solver.show(&actual), solver.vars[i].shown());
         let reason = argument_inference_error(&solver.vars, false, detail);
         let plain = if ctx.diagnostics.is_none() {
             let upper = Type::Intersection(solver.vars[i].upper.iter().rev().map(|t| solver.named(t)).collect());
@@ -4878,7 +4896,7 @@ pub(in crate::compile) fn supplier_failure(
     }
     let reason = if let Some(ty) = &mismatch {
         let types = format!("(compiler.misc.inconvertible.types: {}, {})",
-            solver.show(ty), solver.vars[mid].name);
+            solver.show(ty), solver.vars[mid].shown());
         let detail = if conditional {
             format!("(compiler.misc.incompatible.type.in.conditional: {types})")
         } else {

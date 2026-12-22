@@ -236,6 +236,7 @@ fn compile_inputs(
     let mut jobs = &[][..];
     let mut signatures_only = false;
     let mut parse_only = false;
+    let mut ordered_messages = false;
     let mut requested = None;
     let mut staged = None;
     let mut header_names = None;
@@ -1209,6 +1210,11 @@ fn compile_inputs(
         && (!keeps_load_order || libraries.untouched());
     let mut restarted = false;
     let mut replay = false;
+    let mut first_failure = None;
+    if !draw_diagnostics {
+        console::set_rich(false);
+        diagnostics::plain::clear_inferred();
+    }
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1226,7 +1232,12 @@ fn compile_inputs(
         lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
         let printed = console::printed();
+        let rich = console::rich();
+        if !draw_diagnostics && !rich {
+            console::hold();
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let rich = console::rich();
             let session = session::Session {
                 source_requests: &source_requests,
                 previous_inputs,
@@ -1245,11 +1256,12 @@ fn compile_inputs(
                 ordered_output: !signatures_only
                     && (header_dir.is_some() || current_descriptor || module.is_some()),
                 recorded,
-                draw_diagnostics,
+                draw_diagnostics: draw_diagnostics || rich,
                 duplicates: &[],
                 module: module.as_ref(),
                 defer_allowed,
                 replay,
+                ordered_messages,
             };
             session::compile(&session, &mut lint, &mut qualified_parents)
         }))
@@ -1260,7 +1272,46 @@ fn compile_inputs(
             Ok(Outcome::Restart(Reason::Deferred))
         });
         console::phase("returned");
-        let result = restart::finish(result);
+        let mut result = restart::finish(result);
+        if !draw_diagnostics && !rich {
+            // The raw messages are complete and in order. Make them again to print as plain text.
+            let failed = match &result {
+                Ok(Outcome::Done(code)) => *code != ExitCode::SUCCESS && !libraries.discovering(),
+                Ok(Outcome::Restart(reason)) => *reason == Reason::OrderedOutput,
+                Err(_) => true,
+            };
+            // The first round names the fresh variables of its inference failures itself.
+            if !failed || lint.error_count > 0 && lint.error_count == diagnostics::plain::inferred_count() {
+                console::release(true);
+            } else {
+                let held = console::take_held();
+                if !matches!(result, Ok(Outcome::Restart(_))) {
+                    first_failure = Some((held, result, lint.error_count, lint.warning_count));
+                }
+                console::set_rich(true);
+                if let Some(headers) = header_names {
+                    headers.discard_module(&dest);
+                }
+                // Loaded classes make packages exist.
+                if keeps_load_order || versions.source < 9 {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                }
+                ordered_messages = true;
+                defer_allowed = false;
+                replay = true;
+                continue;
+            }
+        } else if rich
+            && matches!(result, Ok(Outcome::Done(ExitCode::SUCCESS)))
+            && !libraries.discovering()
+            && let Some((held, first, errors, warnings)) = first_failure.take()
+        {
+            // Never lose an error that only the first round found.
+            console::put_back(held);
+            (lint.error_count, lint.warning_count) = (errors, warnings);
+            result = first;
+        }
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
                 defer_allowed = false;
@@ -1278,7 +1329,8 @@ fn compile_inputs(
             }
             Ok(Outcome::Restart(Reason::CompleteBodies)) => continue,
             Ok(Outcome::Restart(Reason::OrderedOutput)) => {
-                debug_assert!(!replay);
+                debug_assert!(!ordered_messages);
+                ordered_messages = true;
                 defer_allowed = false;
                 replay = true;
                 console::skip(console::printed() - printed);

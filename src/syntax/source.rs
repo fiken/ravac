@@ -76,6 +76,10 @@ pub struct SourceChecks {
     pub enter_issues: Vec<missing::EnterIssue>,
     /// Imports of classes that cannot be loaded, by position.
     pub bad_imports: Vec<(usize, String)>,
+    /// Imported classes of hidden packages, which javac makes erroneous types.
+    pub hidden_imports: Vec<String>,
+    /// Hidden packages that an import on demand names.
+    pub hidden_packages: Vec<String>,
     pub parse_warnings: Vec<(usize, crate::lint::ParseWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javac's position for each method call argument, keyed by the opening `(` position.

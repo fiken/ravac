@@ -365,6 +365,8 @@ pub struct Session<'a> {
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub ordered_output: bool,
+    /// Replays a failed round with a phase schedule, only to order its diagnostics.
+    pub ordered_messages: bool,
     /// Takes the diagnostics of a module in a batch, also with a current binary descriptor.
     pub recorded: Option<&'a std::cell::RefCell<Option<crate::phases::Recorded>>>,
     pub signatures_only: bool,
@@ -412,7 +414,12 @@ impl<'a> Session<'a> {
         libraries.lint_cast = lint.enabled(crate::lint::Category::Cast, false);
         libraries.analyzers = lint.analyzers;
         // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
-        if draw_diagnostics || lint.formatter.is_some() {
+        let rich = console::rich();
+        libraries.set_rich(rich);
+        if rich && lint.formatter.is_none() {
+            libraries.where_clauses.set(true);
+            libraries.disambiguate_tvars.set(true);
+        } else if draw_diagnostics || lint.formatter.is_some() {
             let default = diagnostics::names::FormatterOptions::new(draw_diagnostics);
             let formatter = lint.formatter.as_ref().unwrap_or(&default);
             libraries.where_clauses.set(formatter.where_clauses && draw_diagnostics);
@@ -422,7 +429,7 @@ impl<'a> Session<'a> {
             ));
         }
         libraries.compact_method_diagnostics =
-            lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
+            lint.compact_diagnostics.unwrap_or(!draw_diagnostics || rich);
         libraries.warn_forward_reference = lint.warn_forward_reference;
         libraries
     }
@@ -465,7 +472,7 @@ impl<'a> Locate<'a> {
         Self {
             inputs: session.inputs,
             texts: session.texts,
-            layout: lint.layout.clone().filter(|_| !session.draw_diagnostics),
+            layout: lint.layout.clone().filter(|_| !session.draw_diagnostics || console::rich()),
             track_keys: lint.expected.active(),
             draw_diagnostics: session.draw_diagnostics,
         }
@@ -492,11 +499,23 @@ impl<'a> Locate<'a> {
             .collect::<Vec<_>>()
     }
 
-    pub fn at(&self, file: usize, offset: usize, msg: String) -> Located {
+    /// `at`, with the where clauses of the types that plain text names.
+    pub fn explained(&self, classes: &Classes, file: usize, offset: usize, mut msg: String) -> Located {
+        if console::rich() {
+            msg = diagnostics::notes::finish(classes, &msg, &self.texts[file], offset);
+        }
+        self.at(file, offset, msg)
+    }
+
+    pub fn at(&self, file: usize, offset: usize, mut msg: String) -> Located {
         let key = (self.track_keys && self.draw_diagnostics)
             .then(|| diagnostics::keys::Message::raw_key(&msg))
             .flatten()
             .map(Into::into);
+        if console::rich() {
+            msg = diagnostics::plain::inferred(&self.inputs[file], offset, &msg)
+                .unwrap_or_else(|| diagnostics::plain::render(&msg));
+        }
         let text = if let Some(layout) = &self.layout {
             layout.format(Some((&self.inputs[file], &self.texts[file], offset)), &msg)
         } else {
@@ -518,6 +537,7 @@ impl<'a> Locate<'a> {
                 source_feature: None,
                 attribution_order: None,
                 mandatory: None,
+                inferred: false,
                 bad_class: None,
             },
         )

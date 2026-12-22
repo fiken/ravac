@@ -220,16 +220,17 @@ impl SimpleNames {
         self.record(short.rsplit('.').next().unwrap(), binary);
     }
 
-    /// A class symbol as javac prints it: qualified when the message has another class of its
-    /// name, else by its simple name after those of the classes it is an inner class of.
-    pub fn display_symbol(&self, classes: &Classes<'_>, binary: &str) -> String {
-        let short = classes.display_name(binary, false);
-        let simple = short.rsplit('.').next().unwrap();
-        let clash = |symbol: &Option<String>| symbol.as_deref() != Some(binary);
-        if !self.simplify || self.symbols.get(simple).is_some_and(clash) {
-            return classes.qualified_name(binary);
+    /// The qualified and the simple name of a class, for `plain::render` to choose from.
+    pub fn marked(&self, classes: &Classes<'_>, binary: &str, qualified: &str) -> String {
+        if !self.simplify {
+            return qualified.to_owned();
         }
-        let mut name = simple.to_owned();
+        format!("\u{1}{qualified}\u{2}{}\u{3}", self.short(classes, binary))
+    }
+
+    fn short(&self, classes: &Classes<'_>, binary: &str) -> String {
+        let short = classes.display_name(binary, false);
+        let mut name = short.rsplit('.').next().unwrap().to_owned();
         let mut class = binary;
         while let Some((owner, _)) = enclosing_instance(classes, class) {
             let short = classes.display_name(owner, false);
@@ -237,6 +238,21 @@ impl SimpleNames {
             class = owner;
         }
         name
+    }
+
+    /// A class symbol as javac prints it: qualified when the message has another class of its
+    /// name, else by its simple name after those of the classes it is an inner class of.
+    pub fn display_symbol(&self, classes: &Classes<'_>, binary: &str) -> String {
+        let short = classes.display_name(binary, false);
+        let simple = short.rsplit('.').next().unwrap();
+        let clash = |symbol: &Option<String>| symbol.as_deref() != Some(binary);
+        if self.simplify && self.symbols.get(simple).is_some_and(clash) {
+            return classes.display_name(binary, true);
+        }
+        if !self.simplify || classes.plain_from_raw() {
+            return classes.qualified_name(binary);
+        }
+        self.short(classes, binary)
     }
 
     pub fn display(&self, classes: &Classes<'_>, binary: &str) -> String {
@@ -253,6 +269,8 @@ impl SimpleNames {
             .get(simple)
             .is_some_and(|symbol| symbol.as_deref() != Some(binary))
         {
+            classes.display_name(binary, true)
+        } else if classes.plain_from_raw() {
             classes.qualified_name(binary)
         } else {
             simple.into()
@@ -273,7 +291,13 @@ pub(crate) fn raw_symbol(classes: &Classes<'_>, binary: &str) -> String {
         }
         class = owner;
     }
-    name.into()
+    classes.qualified_name(binary)
+}
+
+/// The simple name in a name from `Classes::qualified_name`.
+pub(crate) fn simple(name: &str) -> &str {
+    let name = name.trim_end_matches('\u{3}');
+    name.rsplit(['.', '\u{1}', '\u{2}']).next().unwrap()
 }
 
 fn enclosing_instance<'a>(classes: &'a Classes<'_>, binary: &str) -> Option<(&'a str, &'a str)> {
@@ -321,11 +345,15 @@ pub fn type_parameters(classes: &Classes<'_>, vars: &str) -> String {
     let names = classes.simple_names().unwrap().borrow();
     vars.split(',')
         .map(|v| {
-            names
+            let label = names
                 .scoped_variables
                 .iter()
                 .find(|(n, _)| n == v)
-                .map_or(v, |(_, label)| label)
+                .map_or(v, |(_, label)| label);
+            match classes.plain_from_raw() {
+                true => super::notes::parameter(v, label),
+                false => label.to_owned(),
+            }
         })
         .collect::<Vec<_>>()
         .join(",")

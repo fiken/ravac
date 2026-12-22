@@ -1,7 +1,7 @@
 use super::{Phase, StopPolicy};
 use crate::classpath::Classes;
 use crate::compile::ClassOutput;
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::lint::{Located, Mandatory, SourceWarnings};
 use crate::syntax::{Class, Result, Type};
 use std::path::{Path, PathBuf};
@@ -45,10 +45,10 @@ impl Policy {
     }
 }
 
-struct Message {
-    text: crate::diagnostics::keys::Message,
-    error: bool,
-    pos: usize,
+pub(super) struct Message {
+    pub text: crate::diagnostics::keys::Message,
+    pub error: bool,
+    pub pos: usize,
 }
 
 /// The diagnostics of one top-level class, by the phase that reports them.
@@ -108,6 +108,8 @@ struct Phases<'a> {
     werror: Option<String>,
     expected: crate::diagnostics::keys::ExpectedKeys,
     mandatory: Mandatory,
+    /// Classes that cannot be loaded. javac reports each once.
+    bad_classes: HashSet<Box<str>>,
 }
 
 /// A unit of one module in a batch, see `Schedule::record`.
@@ -384,6 +386,13 @@ impl<'a> Schedule<'a> {
         }
     }
 
+    /// Sorts the flow diagnostics of each class after all of them are added.
+    pub fn order_flow(&mut self, compiler_level: u8) {
+        for (unit, group) in self.phases.units.iter_mut().zip(&self.groups) {
+            super::flow_order::sort(&mut unit.queues.flow, group.members, compiler_level);
+        }
+    }
+
     pub fn lower_note(
         &mut self,
         owner: &str,
@@ -412,9 +421,13 @@ impl<'a> Schedule<'a> {
         std::mem::take(&mut self.phases.mandatory)
     }
 
-    pub fn entered(&mut self, entries: Vec<Located>) {
+    pub fn entered(&mut self, entries: Vec<Located>, error: bool) {
+        let check = !error && !entries.is_empty();
         for (_, pos, text) in entries {
-            self.phases.report(Message { text, error: true, pos }, Path::new(""));
+            self.phases.report(Message { text, error, pos }, Path::new(""));
+        }
+        if check {
+            self.phases.check_werror();
         }
     }
 
@@ -454,11 +467,13 @@ impl<'a> Schedule<'a> {
             .collect()
     }
 
+    /// Reports everything in order. Writes the classes generated before an error unless `dest`
+    /// is `None`. Without `compiled`, the caller writes the classes.
     pub fn publish(
         self,
-        compiled: Vec<(&Class, ClassOutput)>,
+        compiled: Option<Vec<(&Class, ClassOutput)>>,
         classes: &Classes<'_>,
-        dest: &Path,
+        dest: Option<&Path>,
         reported_errors: usize,
         source: Option<&crate::output::source::Output<'_>>,
         mut write_header: Option<impl FnMut(usize, &Class) -> Result<Option<Located>>>,
@@ -466,8 +481,10 @@ impl<'a> Schedule<'a> {
         let Self { mut phases, mut groups, .. } = self;
         phases.errors += reported_errors;
         let mut source_roots = Vec::new();
+        let encoded = compiled.is_none();
         let mut outputs: HashMap<&str, ClassOutput> = compiled
             .into_iter()
+            .flatten()
             .map(|(c, o)| (c.name.as_str(), o))
             .collect();
         let batches = phases.batches();
@@ -490,7 +507,7 @@ impl<'a> Schedule<'a> {
             }
             for &i in &batch {
                 phases.lower(i, &mut |i| {
-                    if classes.source_output.is_some() {
+                    if encoded || classes.source_output.is_some() {
                         return Ok(());
                     }
                     let Group { members, lowered, .. } = &mut groups[i];
@@ -523,6 +540,7 @@ impl<'a> Schedule<'a> {
                         }
                         continue;
                     }
+                    let Some(dest) = dest else { continue };
                     let mut files = Vec::with_capacity(group.lowered.len());
                     for (class, bytes) in std::mem::take(&mut group.lowered) {
                         if let Some(write_header) = &mut write_header {
@@ -582,6 +600,7 @@ impl<'a> Phases<'a> {
                 .werror
                 .then(|| lint.unpositioned(&crate::lint::warnings_error(raw), raw)),
             mandatory: Mandatory::default(),
+            bad_classes: HashSet::default(),
         }
     }
 
@@ -596,6 +615,9 @@ impl<'a> Phases<'a> {
         if let Some(k) = message.text.mandatory
             && !self.mandatory.report(k, path, self.warnings < self.warning_limit)
         {
+            return;
+        }
+        if message.text.bad_class.as_ref().is_some_and(|name| !self.bad_classes.insert(name.clone())) {
             return;
         }
         self.expected.report(message.text.key.as_deref());
@@ -638,7 +660,7 @@ impl<'a> Phases<'a> {
         if self.policy.verbose {
             diagnosticln!("[{label} {}]", unit.name.replace('/', "."));
         }
-        if diagnostics.iter().any(|d| !d.error) {
+        if phase != Phase::Flow && diagnostics.iter().any(|d| !d.error) {
             diagnostics.sort_by_key(|d| (d.pos, d.text.attribution_key()));
         }
         let path = unit.path;

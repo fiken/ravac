@@ -508,6 +508,7 @@ impl<'a> Parser<'a> {
                     let owner = self.in_local_class.then(|| class.name.clone());
                     self.checks.member_type_errors.push((offset, error, owner));
                 }
+                let declared_static = flags & STATIC != 0;
                 if self.peek() != "class" {
                     flags |= STATIC;
                 }
@@ -516,13 +517,16 @@ impl<'a> Parser<'a> {
                     self.enter_static_header(self.in_local_class);
                 }
                 self.header_boundary = Some(self.member_header_boundary(enclosing_boundary, flags));
-                let member = self.type_declaration(
+                let mut member = self.type_declaration(
                     declaration_start,
                     Some(&class.name),
                     flags,
                     annotations,
                     sealing,
                 )?;
+                if let Some(sites) = member.hierarchy_sites.as_deref_mut() {
+                    sites.declared_static = declared_static;
+                }
                 self.generated.push(member);
                 self.imports = imports;
                 continue;

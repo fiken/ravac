@@ -168,14 +168,22 @@ impl<'a> Context<'a, '_> {
                 .get(host.parent.as_deref().ok_or("no superclass")?)?;
             return Ok(receiver(host, owner, SuperState::Unavailable));
         }
+        // javac enters no `super` for a missing or erroneous superclass, and then finds that of an
+        // enclosing class.
+        if qualifier.is_none() && self.erroneous_parent(host)? {
+            let (mut outer, mut outer_static) = (host, static_only);
+            while let Some(enclosing) = outer.enclosing.as_deref() {
+                outer_static |= outer.flags & STATIC != 0
+                    || outer.local.as_ref().is_some_and(|local| !local.has_outer.get());
+                outer = self.classes.get(enclosing)?;
+                if !self.erroneous_parent(outer)? {
+                    (host, static_only) = (outer, outer_static);
+                    break;
+                }
+            }
+        }
         let parent = host.parent.as_deref().unwrap_or(&host.name);
-        // javac enters no `super` for a missing or erroneous superclass.
-        if host.parent.is_none()
-            || host.hierarchy_sites.as_ref().is_some_and(|s| s.invalid_parent)
-            || host.anonymous.is_none()
-                && self.classes.recover_missing
-                && self.classes.find(parent)?.is_none()
-        {
+        if self.erroneous_parent(host)? {
             let owner = self.classes.get(parent)?;
             let kind = if qualifier.is_some() {
                 BodyError::NotEnclosingClass(host.name.clone())
@@ -194,10 +202,23 @@ impl<'a> Context<'a, '_> {
         }
         let owner = self.classes.get(parent)?;
         if static_only {
-            self.non_static_variable("super", Some(offset))?;
+            if args.is_empty() || self.diagnostics.is_none() || self.probing_types {
+                self.non_static_variable("super", Some(offset))?;
+            } else {
+                let kind = BodyError::NonStaticVariable("super".into());
+                self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
+            }
             return Ok(receiver(host, owner, SuperState::Unavailable));
         }
         Ok(receiver(host, owner, SuperState::Valid))
+    }
+
+    fn erroneous_parent(&self, class: &Class) -> Result<bool> {
+        let Some(parent) = class.parent.as_deref() else { return Ok(true) };
+        Ok(class.hierarchy_sites.as_ref().is_some_and(|s| s.invalid_parent)
+            || class.anonymous.is_none()
+                && self.classes.recover_missing
+                && self.classes.find(parent)?.is_none())
     }
 
     pub(super) fn load_super_receiver(&mut self, target: SuperReceiver<'a>) -> Result<Type> {

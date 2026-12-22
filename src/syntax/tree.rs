@@ -310,6 +310,8 @@ pub struct HierarchySites {
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     pub(super) strict_context: bool,
+    /// Whether the declaration has the modifier `static` or is a member of an interface.
+    pub declared_static: bool,
     pub declaration: usize,
     /// Type parameters with their bounds.
     pub formals: Range<usize>,

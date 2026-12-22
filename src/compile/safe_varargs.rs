@@ -64,7 +64,8 @@ pub(super) fn check_declaration(
             None => format!("compiler.misc.varargs.trustme.on.non.varargs.meth: {symbol}"),
         };
         return Some(format!(
-            "compiler.err.varargs.invalid.trustme.anno: java.lang.SafeVarargs, ({reason})"
+            "compiler.err.varargs.invalid.trustme.anno: {}, ({reason})",
+            classes.qualified_name("java/lang/SafeVarargs")
         ));
     }
     if let Some(element) = element.filter(|e| e.reifiable()) {
@@ -90,7 +91,8 @@ pub(super) fn check_accessor(classes: &Classes<'_>, method: &Method) -> Option<(
     Some((
         offset,
         format!(
-            "compiler.err.varargs.invalid.trustme.anno: java.lang.SafeVarargs, (compiler.misc.varargs.trustme.on.non.varargs.accessor: {symbol})"
+            "compiler.err.varargs.invalid.trustme.anno: {}, (compiler.misc.varargs.trustme.on.non.varargs.accessor: {symbol})",
+            classes.qualified_name("java/lang/SafeVarargs")
         ),
     ))
 }

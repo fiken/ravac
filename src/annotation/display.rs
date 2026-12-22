@@ -9,7 +9,7 @@ impl Annotation {
         classes: &Classes<'_>,
         scope: Option<AnnotationScope<'_>>,
     ) -> String {
-        let mut text = format!("@{}", classes.qualified_name(&self.name));
+        let mut text = format!("@{}", classes.display_name(&self.name, true));
         if self.values.is_empty() {
             return text;
         }

@@ -147,7 +147,7 @@ pub(crate) fn message(
     Ok(match issue {
         Collision::Filename(message) => message.clone(),
         Collision::Duplicate(binary) => {
-            let name = classes.qualified_name(binary);
+            let name = classes.display_name(binary, true);
             crate::messages::diag!(raw, "compiler.err.duplicate.class", name)
         }
         Collision::Binary(first, second) => {

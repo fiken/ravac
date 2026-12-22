@@ -227,11 +227,12 @@ impl Classes<'_> {
                     crate::messages::diag!(raw, "compiler.misc.unable.to.access.file", file.cause)
                 }
             };
+            let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
             if raw {
                 let basename = file.rsplit('/').next().unwrap();
-                Ok(format!("compiler.misc.bad.class.file.header: {basename}, ({cause})"))
+                let file = crate::diagnostics::plain::file(basename, &path);
+                Ok(format!("compiler.misc.bad.class.file.header: {file}, ({cause})"))
             } else {
-                let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
                 Ok(crate::messages::msg!("compiler.misc.bad.class.file.header", path, cause))
             }
         });

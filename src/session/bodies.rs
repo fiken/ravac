@@ -67,7 +67,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             ..
         } = *session;
         let track_keys = locate.track_keys;
-        let located = |file: usize, offset: usize, msg: String| locate.at(file, offset, msg);
+        let located = |file: usize, offset: usize, msg: String| locate.explained(classes, file, offset, msg);
         let EnterState {
             mut warnings,
             mut source_checks,
@@ -119,11 +119,13 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 || !diagnostics.is_empty() || !errors.is_empty()
                 || !header_errors.is_empty() || !pending.is_empty()
                 || session.header_dir.is_some() && super::native_headers::collides(units, classes));
+        let schedule_messages = session.ordered_messages && !defer && !session.signatures_only;
         let mut schedule = binary
             .policy
             .or_else(|| {
                 (binary.source_output.is_some()
                     || schedule_output
+                    || schedule_messages
                     || binary.dump_lambda_deduplication
                     || lint.listener_messages.needs_schedule(lint.werror)
                     || classes.this_escape.is_some() && lint.werror
@@ -595,27 +597,17 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 classes.preserve_output.set(diagnostics.is_empty() && !errors.contains(&i));
             }
             let prior = track_sources.then(|| binary.pending_source_count());
-            // A class whose plain attempt failed without a plain diagnostic collects its
-            // diagnostics as with -XDrawDiagnostics, to print them as plain text.
-            let rich = !draw_diagnostics && diagnostics::plain::collected(&class.name);
-            let output = if rich {
-                classes.rich_raw(|| {
-                    compile::compile_shared(class, &classes, Some(&mut mismatches), &lookups)
-                })
-            } else {
-                compile::compile_shared(
-                    class,
-                    &classes,
-                    draw_diagnostics.then_some(&mut mismatches),
-                    &lookups,
-                )
-            };
-            if !draw_diagnostics
-                && !rich
-                && output.is_err()
-            {
-                diagnostics::plain::collect(&class.name);
-            }
+            let output = compile::compile_shared(
+                class,
+                &classes,
+                draw_diagnostics.then_some(&mut mismatches),
+                &lookups,
+            );
+            mismatches.retain(|error| match &error.kind {
+                diagnostics::BodyError::HiddenImport => false,
+                diagnostics::BodyError::BadClass(name) => !classes.hidden_import(name),
+                _ => true,
+            });
             if let Some(notes) = &classes.resolution_notes {
                 for (root, order, offset, message) in notes.take() {
                     if lint.quiet {
@@ -684,6 +676,10 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     continue;
                 }
                 flush(&mut diagnostics, &mut reported_positions, i, order, false);
+                if message.inferred || diagnostics::plain::names_fresh_variable(&message.text) {
+                    let path = &session.inputs[file];
+                    diagnostics::plain::keep_inferred(path, offset.unwrap_or(order), &message.text);
+                }
                 if let Some(mut entry) =
                     body_entry(file, order, offset, message.text, &mut reported_positions)
                 {
@@ -710,6 +706,10 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         .is_some_and(|(_, msg)| err.ends_with(&msg.text)) =>
                 {
                     let (offset, message) = failure.unwrap();
+                    if diagnostics::plain::names_fresh_variable(&message.text) {
+                        let path = &session.inputs[file];
+                        diagnostics::plain::keep_inferred(path, offset, &message.text);
+                    }
                     let mut entry = located(file, offset, message.text);
                     entry.2.key = message.key;
                     if message.bad_class.as_deref().is_none_or(|name| {
@@ -720,7 +720,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         diagnostics.push(entry);
                     }
                 }
-                Err(err) if schedule.is_some() => {
+                Err(err) if schedule.is_some() && !console::rich() => {
                     let offset = class.hierarchy_sites.as_ref().map_or(0, |s| s.declaration);
                     diagnostics.push((
                         file,
@@ -758,7 +758,6 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     erasure
                         .into_iter()
                         .map(|(pos, msg)| {
-                            let msg = if rich { diagnostics::plain::render(&msg) } else { msg };
                             (host, located(file, pos, msg))
                         }),
                 );
@@ -802,6 +801,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 }
                 sort_class_diagnostics |=
                     matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
+                let rich = console::rich();
                 let raw = if rich
                     && matches!(
                         error.kind,
@@ -810,10 +810,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 {
                     error.kind.plain_message(&classes)
                 } else if rich {
-                    classes.rich_raw(|| {
-                        let clauses = error.mismatch_clauses(&classes, class);
-                        diagnostics::plain::render(&(error.raw_message(&classes) + &clauses))
-                    })
+                    error.raw_message(&classes) + &error.mismatch_clauses(&classes, class)
                 } else {
                     error.raw_message(&classes)
                 };
@@ -957,7 +954,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             if !failures.is_empty() && !split.is_child() {
                 generate_failures.push(failures);
             }
-            if !draw_diagnostics && !split.is_child() && lint.removal_enabled(classes.compiler_level) {
+            if (!draw_diagnostics || console::rich()) && !split.is_child() && lint.removal_enabled(classes.compiler_level) {
                 let suppressed = |offset| warnings[file].is_suppressed(lint::Category::Removal, offset);
                 let missing = warnings[file].events.iter().enumerate().find_map(|(i, w)| match &w.kind {
                     lint::WarningKind::Deprecated(lint::api::Deprecation { missing: Some(missing), .. })
@@ -981,7 +978,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         });
                     }
                     let raw = classes.bad_class_message(&name, true);
-                    let mut entry = located(file, offset, classes.bad_class_message(&name, false));
+                    let mut entry = located(file, offset, classes.bad_class_message(&name, draw_diagnostics));
                     if track_keys {
                         entry.2 = entry.2.with_raw(&raw);
                     }
@@ -1394,7 +1391,7 @@ impl Reparse<'_> {
             self.qualified_parents,
             bodies,
             &mut checks,
-            self.draw_diagnostics || diagnostics::plain::collected_count() > 0,
+            self.draw_diagnostics,
             &mut warnings,
         ) else {
             return None;

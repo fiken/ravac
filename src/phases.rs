@@ -1,3 +1,4 @@
+mod flow_order;
 mod schedule;
 use crate::syntax::Result;
 pub(crate) use schedule::{Policy, Recorded, RecordedModule, Schedule, publish_modules};
