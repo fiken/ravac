@@ -3087,7 +3087,11 @@ impl<'a, 'p> Context<'a, 'p> {
             (ConditionalContext::Argument(ty), Expr::Switch(switch)) => {
                 self.switch_value(switch, YieldContext::Argument(ty.clone()))
             }
-            (ConditionalContext::Argument(_), Expr::Conditional(condition, yes, no, offsets)) => {
+            (
+                ConditionalContext::Argument(_) | ConditionalContext::Coerce(_),
+                Expr::Conditional(condition, yes, no, offsets),
+            ) => {
+                self.start_binding_root(expr);
                 self.conditional_value(condition, yes, no, Some(offsets), context)
             }
             (
@@ -3183,6 +3187,27 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => context,
         };
+        // Gen passes the type on to a nested conditional without parentheses.
+        let unreached = self.lowered_condition(condition)?.map(|value| !value);
+        // `Lower` casts the arm it keeps if the type differs.
+        let nested_pt = pt.filter(|pt| {
+            pt.numeric()
+                && !argument
+                && self.pool.emitting
+                && !self.probing_types
+                && offsets.is_none_or(|s| {
+                    !self.binding_conditionals.contains(&s.question)
+                        && if unreached.is_some() {
+                            self.probe_value_type(yes) == self.probe_value_type(no)
+                        } else {
+                            !s.grouped
+                        }
+                })
+        });
+        let arm_context = |arm: &Expr| match (nested_pt, arm) {
+            (Some(pt), Expr::Conditional(_, _, _, site)) if !site.grouped => ConditionalContext::Coerce(pt),
+            _ => context,
+        };
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let reverse = false;
@@ -3223,7 +3248,6 @@ impl<'a, 'p> Context<'a, 'p> {
         // descendants once per enclosing arm.
         let attach_yes = offsets.is_none_or(|s| s.arms[0].may_have_switch) && yes.contains_switch();
         let attach_no = offsets.is_none_or(|s| s.arms[1].may_have_switch) && no.contains_switch();
-        let unreached = self.lowered_condition(condition)?.map(|value| !value);
         let dropped = unreached.filter(|_| attach_yes || attach_no);
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
@@ -3237,11 +3261,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 s.deferring_read(yes, |s| {
                     if split {
                         let (ty, state) =
-                            s.value_outcomes(yes, |s| s.conditional_arm(yes, context))?;
+                            s.value_outcomes(yes, |s| s.conditional_arm(yes, arm_context(yes)))?;
                         yes_false = Some(state);
                         return Ok(ty);
                     }
-                    s.conditional_arm(yes, context)
+                    s.conditional_arm(yes, arm_context(yes))
                 })
             });
             s.truncate_locals(scope);
@@ -3271,11 +3295,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 s.deferring_read(no, |s| {
                     if split {
                         let (ty, state) =
-                            s.value_outcomes(no, |s| s.conditional_arm(no, context))?;
+                            s.value_outcomes(no, |s| s.conditional_arm(no, arm_context(no)))?;
                         no_false = Some(state);
                         return Ok(ty);
                     }
-                    s.conditional_arm(no, context)
+                    s.conditional_arm(no, arm_context(no))
                 })
             });
             s.truncate_locals(scope);
@@ -3477,19 +3501,21 @@ impl<'a, 'p> Context<'a, 'p> {
         // a long or int must round to float before widening to double.
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
-            && !(ty == Type::Float && *pt == Type::Double
-                && offsets.is_some_and(|s| s.grouped || self.binding_conditionals.contains(&s.question)))
+            && !offsets.is_some_and(|s| {
+                s.grouped && unreached.is_none() || self.binding_conditionals.contains(&s.question)
+            })
         {
+            let cast = unreached.map(|_| &ty);
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
-                s.coerce_arm(no, &right, pt)
+                s.coerce_arm(no, &right, pt, cast)
             })?;
             self.finals.merge(yes_state);
             self.within_code(&mut left_code, |s| {
                 if let Some(read) = left_erased {
                     s.coerce_read(&read, &ty)?;
                 }
-                s.coerce_arm(yes, &left, pt)
+                s.coerce_arm(yes, &left, pt, cast)
             })?;
             self.code.append_expression(left_code)?;
             let end = self.code.jump(0xa7, -pt.width());
@@ -3536,9 +3562,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
                 .map(|s| s.arms[usize::from(index)].value)
         };
+        // `Item.coerce` also narrows a `byte` to `short`.
+        let narrows = |arm: &Type| {
+            ty == Type::Short
+                && *arm == Type::Byte
+                && (pt.is_some_and(|pt| *pt == ty || pt.reference()) || offsets.is_some_and(|s| s.grouped))
+        };
         self.within_code(&mut right_code, |s| {
             let read = s.take_erased_read(no);
-            s.convert_arm(read, &right, &ty, no, joins, arm_site(!reverse))
+            if right != Type::Byte || ty != Type::Short {
+                return s.convert_arm(read, &right, &ty, no, joins, arm_site(!reverse));
+            }
+            if narrows(&right) && s.constant(no)?.is_none() {
+                s.narrow_integer(&ty);
+            }
+            Ok(())
         })?;
         self.finals.merge(yes_state);
         if left_erased.is_some()
@@ -3553,6 +3591,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.within_code(&mut left_code, |s| {
                 s.convert_arm(left_erased, &left, &ty, yes, joins, arm_site(reverse))
             })?;
+        }
+        if narrows(&left) && self.constant(yes)?.is_none() {
+            self.within_code(&mut left_code, |s| s.narrow_integer(&ty));
         }
         self.code.append_expression(left_code)?;
         let end = self.code.jump(0xa7, -ty.width());
@@ -3587,8 +3628,14 @@ impl<'a, 'p> Context<'a, 'p> {
         self.convert_assignment_at(&actual, ty, expr, site)
     }
 
-    /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack.
-    fn coerce_arm(&mut self, expr: &Expr, ty: &Type, pt: &Type) -> Result<()> {
+    /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack. `Lower` replaces a
+    /// conditional on a constant with a `cast` of the arm.
+    fn coerce_arm(&mut self, expr: &Expr, ty: &Type, pt: &Type, cast: Option<&Type>) -> Result<()> {
+        if let Some(cast) = cast.filter(|&cast| types::unboxed(ty).as_ref().unwrap_or(ty) != cast) {
+            self.coerce_arm(expr, ty, cast, None)?;
+            self.convert_numeric(cast, pt);
+            return Ok(());
+        }
         if self.constant(expr)?.is_some()
             && let Some(value) = self.code.take_constant_push()
         {

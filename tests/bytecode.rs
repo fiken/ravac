@@ -2828,3 +2828,25 @@ class Main {
     };
     assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
 }
+
+#[test]
+fn conditionals_convert_their_arms_to_the_type_gen_expects() {
+    let source = r#"package demo;
+class Pc { static int i; static short s; static char c; static boolean b; static float f; static long l; static double d; static byte y;
+ long a(){ return (b?1:i); } long a2(){ return b?1:i; } long a3(){ return ((b?1:i)); } double a4(){ return (b?1:l); } float a5(){ return (b?s:c); } long a6(){ return (b?1:2); } double a7(){ return (b?f:i); }
+ void g(){ l=(b?i:s); l=b?i:s; long q=(b?i:s); d+=(b?i:l); long[] z={(b?i:1),b?i:1}; z[(b?1:i)]=(b?i:2); u((b?1:i)); u(b?1:i); l=(b?i:s)+l; l=l+(b?i:s); l=l+(b?1:s)*2; if (l==(b?i:1)) i++; if (l==(b?0:0)) i++; Object o=(Object)(long)(b?i:1); d=(double)(b?i:1); d=(b?i:1)/2.0; d=l*(b?1:0); }
+ void u(long x){} long sw(int k){ return switch(k){ case 1->(b?1:i); case 2->b?1:i; default-> { yield (b?1:i); } }; } long nest(){ return (b?(b?1:i):b?i:2); } long nest2(){ return b?(b?1:i):b?i:2; } long bx(Integer w){ return (b?w:1); } long bx2(Integer w){ return b?w:i; } Long bx3(){ return (b?1L:i); } long asg(){ return (i=(b?1:2)); } java.util.function.LongSupplier ls=()->(b?1:i); long pat(Object o){ return (o instanceof String t && b ? 1 : i); } long pat2(Object o){ return o instanceof String t && b ? 1 : i; } long cst(){ return (true?1:i); } long cst2(){ return (true?i:1); } long wid(byte p){ return (b?p:s); } double wid2(){ return (b?p():1.0f); } static long p(){ return 1; }
+}
+class Pd { static short s; static byte y; static boolean b; static char c; static Object o;
+ short a(){ return b?y:s; } short a2(){ return (b?y:s); } int a3(){ return b?y:s; } int a4(){ return (b?y:s); } void a5(){ s=b?y:s; int i=(b?y:s)+1; i=b?s:y; o=b?y:s; u(b?y:s); o=""+(b?y:s); i=(b?y:s)<<1; int[] z={1}; i=z[b?y:s]; long l=(b?y:s); i=y=(b?y:(byte)1); if ((b?y:s)==1) i=0; c=(b?c:(char)1); }
+ void u(int x){} byte a6(boolean q){ return q?1:y; } Short bx(){ return b?y:s; }
+}
+class Pg { static boolean z; static short sh; static Short Sh; static Byte Bt; static byte by; static byte p(){return 1;} static byte[] ar; static char ch; static class G<X>{X x;} static G<Byte> g;
+ long a(){ return (z ? Sh : Bt); } long b(){ return (z?sh:p()); } long c(){ return (z?sh:ar[0]); } long d(){ return (z?sh:Bt); } long e(){ return (z?Sh:by); } long f(){ return (z?sh:(byte)ch); } long h(){ return (z?Bt:sh);} long i(){ return (z?sh:by++);} long j(){ return (z?sh:(by+=1));} long k(){ return (z?sh:g.x);} long l(){ return (z?sh:(z?by:Bt));} long n(){ return z?sh:(by=3);} short o(){ return z?sh:z?by:p(); } short q(){ return z?sh:z?Sh:Bt; }
+}
+class Pi { static boolean b; static byte y; static short s; static Object o; int a3(){ return b?s:y; } short a4(){ return b?s:y; } void a5(){ s=b?s:y; int i=(b?s:y)+1; i=b?s:y; o=b?s:y; u(b?s:y); o=""+(b?s:y); int[] z={1}; i=z[b?s:y]; long l=b?s:y; Short q=b?s:y; } void u(int x){} }
+class Pj { static int c; static boolean z; static final boolean T=true; double a(){ return (T?c:1.5f); } double b(){ return (T?z?1.5f:c:2f); } long d(){ return z?(z?1:c):z?c:2; } }
+class Main { public static void main(String[] a) { Pj.c = 1 << 30 | 1; System.out.println(new Pj().a() + " " + new Pj().b()); } }"#;
+    let classes = ["demo.Pc", "demo.Pd", "demo.Pg", "demo.Pi", "demo.Pj"];
+    common::compare_instructions("conditional-arm-types", source, &classes);
+}
