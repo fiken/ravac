@@ -527,10 +527,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut scan = self.scan();
         scan.statement(statement);
         let mut decls = scan.decls;
-        // A switch before it may have declared its preserved bindings.
+        // A label or `switch` around it may have declared its preserved bindings.
+        let early = decls.iter().any(|d| self.early_bindings.contains(&d.key));
         decls.retain(|d| self.placeholder(d.key).is_none());
         if decls.is_empty() {
-            return None;
+            return early.then_some(self.locals.len());
         }
         if !self.unnamed_hoisted() {
             decls.retain(|d| !d.unnamed);
@@ -572,6 +573,7 @@ impl<'a, 'p> Context<'a, 'p> {
             decls.retain(|d| !d.unnamed);
         }
         if let Some(first) = decls.first().map(|d| d.key) {
+            self.early_bindings.extend(decls.iter().map(|d| d.key));
             self.register(decls);
             self.hoisted_slot(first);
         }

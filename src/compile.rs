@@ -1084,6 +1084,8 @@ struct Context<'a, 'p> {
     switch_site: Option<usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
     hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
+    /// Bindings that were declared before the statement whose context they belong to.
+    early_bindings: HashSet<usize>,
     /// The slot the next `push_local` aliases.
     pending_alias: Option<usize>,
     /// Keys javac's `processCases` replaces with another case's binding.
@@ -1275,6 +1277,7 @@ impl<'a, 'p> Context<'a, 'p> {
             hoist_roots: HashMap::default(),
             pending_alias: None,
             hoist_aliases: HashMap::default(),
+            early_bindings: Default::default(),
             merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,

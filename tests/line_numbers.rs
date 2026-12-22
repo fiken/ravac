@@ -3193,3 +3193,47 @@ class Main { int n; void p(Object x){} Integer bx; boolean q; Object o;
         &["demo.Main"],
     );
 }
+
+#[test]
+fn labeled_bindings_position_the_match_exception() {
+    compare_lines(
+        "line-numbers-labeled-pattern",
+        r#"package demo;
+class Main { record R(Object a, int b) {} static boolean c(int i){return i>3;} static void f(int i){} 
+ static void a(int k,Object o){
+  while (!(o instanceof String w)) {
+   if (!(o instanceof R(var w1, int z1)))
+    f(6);
+  }
+ }
+ static void b(int k,Object o){
+  L: while (!(o instanceof String w)) {
+   if (!(o instanceof R(var w1, int z1)))
+    f(6);
+  }
+ }
+ static void d(int k,Object o){
+  if (!(o instanceof String w)) {
+   if (!(o instanceof R(var w1, int z1)))
+    f(6);
+   return;
+  }
+ }
+ static void e(int k,Object o){
+  if (o instanceof String w) {
+   if (!(o instanceof R(var w1, int z1)))
+    f(6);
+  }
+ }
+ static void g(int k,Object o){
+  if (c(k)) {
+   if (!(o instanceof R(var w1, int z1)))
+    f(6);
+  }
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
