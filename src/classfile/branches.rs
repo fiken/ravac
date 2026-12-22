@@ -541,8 +541,14 @@ impl Code {
     }
 
     /// Replaces a constant condition's code from `start` with javac's: a `goto` if `taken`, else
-    /// nothing. Returns the remaining jumps, or `None` if metadata points into the code.
-    pub fn drop_condition(&mut self, start: usize, taken: bool) -> Option<Vec<usize>> {
+    /// nothing. Returns the remaining jumps, or `None` if metadata points into the code. `lines`
+    /// is the state before the code, if known.
+    pub fn drop_condition(
+        &mut self,
+        start: usize,
+        taken: bool,
+        lines: Option<super::debug::LineState>,
+    ) -> Option<Vec<usize>> {
         let classes = self.take_class_references(start);
         let discarded = self.discard_since(start);
         self.class_references.extend(classes.map(|class| (start, class)));
@@ -550,7 +556,10 @@ impl Code {
             return None;
         }
         // The next instruction gets the line that the code took.
-        self.debug.reopen_line(start);
+        match lines {
+            Some(lines) => self.debug.restore_lines(lines),
+            None => self.debug.reopen_line(start),
+        }
         Some(if taken {
             vec![self.constant_goto()]
         } else {
