@@ -787,9 +787,7 @@ impl Code {
         {
             self.constant_push = Some((base + start, value));
         }
-        if let Some((at, max)) = expression.last_op
-            && at + 1 == expression.bytes.len()
-        {
+        if let Some((at, max)) = expression.last_op {
             self.last_op = Some((base + at, max_stack.max(depth + max)));
         }
         if expression.adopting.is_some_and(|at| at > 0 && at == expression.bytes.len()) {
@@ -1367,6 +1365,11 @@ impl Code {
         }
         self.bytes.truncate(start);
         self.depth -= value.ty().width();
+        if let Some((at, max_stack)) = self.last_op
+            && at == start
+        {
+            self.max_stack = max_stack;
+        }
         Some(value)
     }
     pub fn default_value(&mut self, ty: &Type) {

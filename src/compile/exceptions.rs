@@ -339,7 +339,9 @@ impl Context<'_, '_> {
         }
         let initial = self.finals.clone();
         // javac's genTry reads the position before and after the body. Lower drops an empty one.
-        if !body.is_empty() {
+        if body.is_empty() {
+            self.code.set_pending_line(None);
+        } else {
             self.code.resolve_pending();
         }
         let covered = self.coverage_start();

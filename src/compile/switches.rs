@@ -3836,10 +3836,10 @@ impl Context<'_, '_> {
             }
             if matches!(target.context, YieldContext::Condition(..)) {
                 self.restore_stash(&target.stash)?;
-                // javac's `endScopes` for the stashed operands and Lower's temporaries reads the
-                // position.
-                if !target.stash.is_empty() || condition_try && (string_selector || trans_patterns)
-                {
+                // javac's `endScopes` for the stashed operands and the temporaries for the selector
+                // and index reads the position.
+                let string = ty == Type::Object("java/lang/String".into());
+                if !target.stash.is_empty() || indy || string && !switch.groups.is_empty() {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;

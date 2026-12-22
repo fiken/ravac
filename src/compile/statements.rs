@@ -208,9 +208,24 @@ impl<'a, 'p> Context<'a, 'p> {
             self.cover_assert(start, covered, range, condition, detail.is_some(), &success.jumps);
         }
         self.truncate_locals(scope);
+        let covered = self.coverage_start();
+        if self.code.alive() {
+            self.throw_assertion_error(stmt, detail)?;
+        } else {
+            self.ungenerated(|s| s.throw_assertion_error(stmt, detail))?;
+        }
+        self.cover_detail(covered.filter(|_| detail.is_some()), stmt.offset);
+        let mut exits = success.jumps;
+        exits.push(disabled);
+        self.land_all(exits)?;
+        self.finals = success.taken;
+        self.finals.merge(before);
+        Ok(true)
+    }
+
+    fn throw_assertion_error(&mut self, stmt: &Statement, detail: &Option<Expr>) -> Result<()> {
         let error = "java/lang/AssertionError";
         // Lower's `new AssertionError(detail)`.
-        let covered = self.coverage_start();
         let allocation = self.code.position();
         self.source_line(stmt.offset);
         self.code.indexed(0xbb, self.pool.class(error), 1);
@@ -247,13 +262,7 @@ impl<'a, 'p> Context<'a, 'p> {
             -1 - arg.as_ref().map_or(0, Type::width),
         );
         self.code.op(0xbf, -1);
-        self.cover_detail(covered.filter(|_| detail.is_some()), stmt.offset);
-        let mut exits = success.jumps;
-        exits.push(disabled);
-        self.land_all(exits)?;
-        self.finals = success.taken;
-        self.finals.merge(before);
-        Ok(true)
+        Ok(())
     }
 
     fn yield_statement(
@@ -708,6 +717,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let branch = self.branch_keys(start, None, true);
         let tested = reaches_test && self.code.alive();
         let mut falls = reaches_test;
+        let mut folded = false;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
                 self.loop_constant(condition)?
@@ -728,10 +738,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
-                    self.lower_conditional = self.folded_boolean(condition, None, false)?.is_some();
+                    folded = self.folded_boolean(condition, None, false)?.is_some();
+                    self.lower_conditional = folded;
                     self.condition_start = Some(site);
                     self.coverage_role = CoverageRole::STATEMENT;
-                    let edges = self.condition_jumps(condition, true)?;
+                    let edges =
+                        self.condition_arm(!alive, |s| s.condition_jumps(condition, true))?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;
@@ -779,7 +791,11 @@ impl<'a, 'p> Context<'a, 'p> {
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
-        let (test, branch) = if tested && constant.is_none() { (Some(condition), None) } else { (None, branch) };
+        let (test, branch) = if tested && constant.is_none() {
+            (Some(condition).filter(|_| !folded), None)
+        } else {
+            (None, branch)
+        };
         self.note_open_bindings(reached, test, branch, &[], scope)?;
         Ok(falls)
     }
