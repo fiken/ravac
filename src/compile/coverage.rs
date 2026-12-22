@@ -537,7 +537,7 @@ impl Context<'_, '_> {
     }
 
     /// Whether Lower qualifies a name or moves a switch.
-    fn replaced(&self, expr: &Expr) -> bool {
+    pub(super) fn replaced(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Name(name, _) => {
                 self.slot(name).is_none()

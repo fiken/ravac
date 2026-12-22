@@ -666,6 +666,13 @@ impl Context<'_, '_> {
         self.operand_start(value, None, true).or_else(|| value.start(value_site(value)))
     }
 
+    /// What `expr` assigns if Lower rewrites it as an assignment to unbox and box the operand.
+    fn boxed_place<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let (Expr::Compound(place, ..) | Expr::Increment(place, ..)) = expr else { return None };
+        let ty = self.probe_value_type(place)?;
+        (ty.reference() && types::unboxed(&ty).is_some()).then_some(&**place)
+    }
+
     /// Where the statement that LambdaToMethod makes of `value` starts.
     pub(super) fn lambda_value_start(&self, value: &Expr, at: Option<usize>) -> Option<usize> {
         // From JDK 25, Lower runs first.
@@ -687,6 +694,14 @@ impl Context<'_, '_> {
         if let Some(arm) = kept(value) {
             return self.tree_start(arm).or_else(|| self.lowered_site(value));
         }
+        let rewritten = |e: &Expr| match e {
+            _ if !lowered => None,
+            Expr::Name(_, site) => site.filter(|_| self.replaced(e)),
+            _ => self.boxed_place(e).and_then(|place| self.tree_start(place)),
+        };
+        if let Some(start) = rewritten(value) {
+            return Some(start);
+        }
         if let Some(group) = group(value) {
             return Some(group);
         }
@@ -694,6 +709,9 @@ impl Context<'_, '_> {
         let start = loop {
             if let Some(arm) = kept(first) {
                 break self.tree_start(arm).or_else(|| self.lowered_site(first))?;
+            }
+            if let Some(start) = rewritten(first) {
+                break start;
             }
             if let Some(group) = group(first) {
                 break group;
@@ -709,7 +727,10 @@ impl Context<'_, '_> {
             first = first.first_operand()?;
         };
         // Parentheses around the whole value come first.
-        let whole = at.is_some_and(|at| value.start(None).is_some_and(|start| at < start));
+        let dropped = group(first);
+        let whole = at.is_some_and(|at| {
+            value.start(None).is_some_and(|start| at < start) && dropped.is_none_or(|own| at < own)
+        });
         (!whole).then_some(start)
     }
 

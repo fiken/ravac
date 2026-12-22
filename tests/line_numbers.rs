@@ -2167,3 +2167,83 @@ fn coverage_of_long_conditions_is_fast() {
     };
     assert_eq!(rows(ranges("ravac")), rows(ranges("javac")));
 }
+
+#[test]
+fn unboxing_starts_at_what_lower_rewrites() {
+    compare_lines(
+        "line-numbers-rewritten-operands",
+        r#"package demo;
+class Main {
+    public static void main(String[] args) {}
+    Integer fld; static Integer bx = 2; Integer[] ar; Main nx; String s; static Integer st() { return 1; }
+    static int g(int i) { return i; }
+    int a() {
+        return (
+            nx.fld += 3);
+    }
+    int b() {
+        return (
+            nx
+            .fld++);
+    }
+    int c() {
+        return (
+            ++
+            nx
+            .fld);
+    }
+    int d() {
+        return (
+            ar
+            [2] += 3) + (
+            this
+            .fld++);
+    }
+    int e() {
+        return (
+            nx.nx
+            .fld -=
+            3) * g((
+            fld--));
+    }
+    boolean f() { return (
+        bx += 2) > 4; }
+    int h() { return g((
+        fld)); }
+    String i() { return (
+        s += "a"); }
+    int j() { int k = (
+        bx++) + 1; k += (
+        bx--); return -(
+          --bx); }
+    java.util.function.IntSupplier k() { return () -> (
+        bx++); }
+    java.util.function.IntSupplier k1() { return () -> (
+        ++bx); }
+    java.util.function.IntSupplier k2() { return () -> (
+        bx += 1); }
+    java.util.function.Supplier<Integer> k3() { return () -> (
+        bx += 1); }
+    class In {
+        int a() { return (
+            fld); }
+        int b() { return (
+            fld += 1); }
+        int c() { return (
+            fld) + 1; }
+        int d() { return g((
+            bx)); }
+        int e() { return (
+            nx.fld); }
+    }
+}
+class L6c {
+    int a() { return (
+            Main.bx); }
+    int b() { return (
+            Main.st()); }
+}
+"#,
+        &["demo.Main", "demo.Main$In", "demo.L6c"],
+    );
+}
