@@ -1129,11 +1129,18 @@ impl Code {
         }
         self.compact()?;
         let Some(super::OuterStore {
-            start, end, stack, ..
+            start,
+            end,
+            stack,
+            other_return,
+            ..
         }) = self.outer_this_store.take()
         else {
             return Ok(());
         };
+        if let Some(line) = other_return {
+            self.debug.set_last_line(self.bytes.len() - 1, line);
+        }
         if null_check {
             self.max_stack = self.max_stack.max(stack - 1);
             self.rewrite(&[(start, start + 1, &[]), (end - 3, end, &[0x57])])

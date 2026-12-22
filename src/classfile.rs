@@ -462,6 +462,8 @@ struct OuterStore {
     end: usize,
     stack: i32,
     pool_start: usize,
+    /// The line of the last instruction without the store, if that changes it.
+    other_return: Option<Option<u16>>,
 }
 
 /// javac's `Gen` cannot describe a call because the class of a parameter is missing.
@@ -609,7 +611,14 @@ impl Code {
             end: self.position(),
             stack: std::mem::replace(&mut self.max_stack, previous_stack),
             pool_start: pool.items.len(),
+            other_return: None,
         });
+    }
+    /// Sets the line of the final return if the store of `this$N` is removed.
+    pub fn return_without_outer_this(&mut self, line: Option<u16>) {
+        if let Some(store) = &mut self.outer_this_store {
+            store.other_return = Some(line);
+        }
     }
     pub fn map_frame_locals(&mut self, map: impl Fn(Vec<Type>) -> Vec<Type>) {
         for frame in self.frames.values_mut() {

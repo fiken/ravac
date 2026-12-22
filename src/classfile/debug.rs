@@ -281,6 +281,16 @@ impl Code {
 }
 
 impl DebugTables {
+    /// Gives the last instruction, at `pc`, another line.
+    pub(super) fn set_last_line(&mut self, pc: usize, line: Option<u16>) {
+        self.lines.pop_if(|last| last.0 == pc);
+        if let Some(line) = line
+            && self.lines.last().is_none_or(|last| last.1 != line)
+        {
+            self.lines.push((pc, line));
+        }
+    }
+
     pub(super) fn has_local_ranges(&self) -> bool {
         !self.locals.is_empty()
     }

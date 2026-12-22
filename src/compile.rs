@@ -1395,6 +1395,17 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.source_line(end);
             self.code.op(0xb1, 0);
+            if method.source_span.is_none()
+                && method.name == "<init>"
+                && self.classes.compiler_level >= 24
+                && !self.classes.null_check_outer_this
+                && self.class.has_instance_initializers()
+                && self.class.local_captures().next().is_none()
+            {
+                // Only once all classes have compiled is it known whether that block is there.
+                let line = self.line_at(self.assigned_end());
+                self.code.return_without_outer_this(line);
+            }
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
@@ -2107,42 +2118,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 return declaration;
             }
             // Lower's block with the captures around the super() call comes last.
-            let outer = self.class.outer_instance().is_some()
-                && (self.classes.null_check_outer_this
-                    || self.classes.emits_outer_this(self.class).unwrap_or(true));
-            if outer || self.class.local_captures().next().is_some() {
+            if self.class.outer_instance().is_some() || self.class.local_captures().next().is_some() {
                 return declaration;
             }
-            // Otherwise Gen's block, at the last field that it turned into an assignment.
-            let fields = &self.class.fields;
-            let instance = fields.iter().rposition(|f| f.initializer.is_some());
-            let assigned = self.class.methods.iter().find(|m| m.name == "<clinit>");
-            let assigned = assigned.and_then(|clinit| {
-                clinit.body.iter().rev().find_map(|stmt| match stmt.kind {
-                    Stmt::InitStatic(index, _)
-                        if !fields[index].hidden_synthetic()
-                            && fields[index].constant.get().is_none() =>
-                    {
-                        Some(index)
-                    }
-                    _ => None,
-                })
-            });
-            return if assigned > instance {
-                assigned.and_then(|index| fields[index].offset)
-            } else {
-                // Without one, the position is still where desugaring began, unless Lower or Gen
-                // moved it for another class in the same top level class.
-                let alone = || {
-                    let inner = format!("{}$", self.class.name);
-                    self.class.enclosing.is_none()
-                        && !self.classes.source_names().any(|name| name.starts_with(&inner))
-                };
-                match instance {
-                    Some(index) => self.field_start(&fields[index]),
-                    None => alone().then_some(0),
-                }
-            };
+            return self.assigned_end();
         }
         let field = self
             .class
@@ -2154,6 +2133,38 @@ impl<'a, 'p> Context<'a, 'p> {
             (Some(block), None) => Some(block.end),
             (_, Some(index)) => self.field_start(&self.class.fields[index]),
             (None, None) => None,
+        }
+    }
+    /// javac 24's position of Gen's block: the last field that it turned into an assignment.
+    fn assigned_end(&self) -> Option<usize> {
+        let fields = &self.class.fields;
+        let instance = fields.iter().rposition(|f| f.initializer.is_some());
+        let assigned = self.class.methods.iter().find(|m| m.name == "<clinit>");
+        let assigned = assigned.and_then(|clinit| {
+            clinit.body.iter().rev().find_map(|stmt| match stmt.kind {
+                Stmt::InitStatic(index, _)
+                    if !fields[index].hidden_synthetic()
+                        && fields[index].constant.get().is_none() =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+        });
+        if assigned > instance {
+            assigned.and_then(|index| fields[index].offset)
+        } else {
+            // Without one, the position is still where desugaring began, unless Lower or Gen
+            // moved it for another class in the same top level class.
+            let alone = || {
+                let inner = format!("{}$", self.class.name);
+                self.class.enclosing.is_none()
+                    && !self.classes.source_names().any(|name| name.starts_with(&inner))
+            };
+            match instance {
+                Some(index) => self.field_start(&fields[index]),
+                None => alone().then_some(0),
+            }
         }
     }
     /// Whether a later local has cleared the pattern variable `name`. Counts as assigned after.

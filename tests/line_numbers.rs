@@ -1710,3 +1710,26 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn outer_instance_used_after_the_constructor_moves_its_return() {
+    compare_lines(
+        "line-numbers-late-outer-instance",
+        r#"package demo;
+public class Main {
+    boolean on = true;
+    class Used {
+        int n = 1;
+        boolean on() { return on; }
+    }
+    class Unused {
+        int n = 1;
+    }
+    public static void main(String[] args) {
+        System.out.println(new Main().new Used().on());
+    }
+}
+"#,
+        &["demo.Main$Used", "demo.Main$Unused"],
+    );
+}
