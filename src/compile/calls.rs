@@ -626,7 +626,7 @@ impl SelectedCall<'_, '_> {
                     .collect()
             });
         ctx.warn_unsafe_varargs_arguments(
-            method.flags & VARARGS != 0,
+            method.method,
             &declared,
             params,
             self.expand,

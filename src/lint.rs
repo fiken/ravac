@@ -1123,7 +1123,7 @@ impl WarningKind {
                 };
                 return Some(warn(
                     raw,
-                    None,
+                    (classes.compiler_level >= 25).then_some("auxiliaryclass"),
                     "compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file",
                     &[&class_name(class), &file],
                 ));

@@ -98,6 +98,18 @@ fn auxiliary_classes_are_reported_outside_their_file() {
             flags,
         );
     }
+    let w = Workspace::new("auxiliary-plain");
+    std::fs::write(w.0.join("User.java"), USER).unwrap();
+    std::fs::write(w.0.join("Other.java"), OTHER).unwrap();
+    let plain = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&w.0)
+            .args(["-Xlint:auxiliaryclass", "-d", "out", "User.java", "Other.java"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(plain(ravac()), plain(jdk("javac")));
 }
 
 #[test]
@@ -1782,4 +1794,31 @@ fn switch_expressions_do_not_warn_about_falling_through() {
         };
     }
 }"#)], &["-Xlint:fallthrough"]);
+}
+
+#[test]
+fn deprecated_constants_in_labels_and_concatenations_are_reported() {
+    compare_diagnostics("deprecated-constant-use", &[("CC.java", r#"class CD { static final @Deprecated String K = "k"; static final @Deprecated int I = 1; }
+class CC { void f(String s, int i) { String t = CD.K + "a"; if (CD.I == 1) {} int q = CD.I + 2;
+  switch (s) { case CD.K: case CD.K + "u": }
+  switch (i) { case CD.I: case CD.I + 1: }
+  int r = switch (s) { case CD.K -> 1; default -> 2; };
+} }"#)], &["-Xlint:deprecation"]);
+}
+
+#[test]
+fn unsafe_varargs_uses_against_type_variables_are_reported() {
+    compare_diagnostics("unsafe-varargs-variables", &[("VA.java", r#"import java.util.*;
+class VA<E> {
+    void inst(E... e) {}
+    static <A> void st(A... a) {}
+    static <Q> void arr(Q[] a) {}
+    static <Q> void one(Q a) {}
+    @SafeVarargs final void a(E... v) {
+        Arrays.asList(v); st(v); inst(v); one(v); arr(v); Objects.requireNonNull(v);
+        Arrays.asList(1, v); List.of(v); a(v);
+    }
+    @SafeVarargs static <T extends List<String>> T[] b(T... v) { b(v); return v; }
+}
+class VB<E> extends VA<List<E>> { @SafeVarargs final void q(List<E>... v) { inst(v); a(v); } }"#)], &["-Xlint:varargs"]);
 }

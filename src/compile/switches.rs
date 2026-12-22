@@ -486,7 +486,13 @@ impl Context<'_, '_> {
         }
         let constant = match known {
             Some(known) => Some(known),
-            None => self.constant(expr)?,
+            None => {
+                let constant = self.constant(expr)?;
+                if constant.is_some() {
+                    self.warn_constant_fields(expr)?;
+                }
+                constant
+            }
         };
         let primitive = types::wrapper_primitive(selector);
         let target = primitive.as_ref().unwrap_or(selector);

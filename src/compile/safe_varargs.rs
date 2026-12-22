@@ -154,12 +154,11 @@ impl Context<'_, '_> {
         }
     }
 
-    /// javac checks selected call arguments against instantiated parameter types. Whether
-    /// substitution preserves the original varargs type depends on whether javac creates a new
-    /// type. Ravac warns only for parameters without type variables.
+    /// javac checks selected call arguments against instantiated parameter types. A substitution
+    /// that changes the element type of a varargs parameter gives a plain array type.
     pub(super) fn warn_unsafe_varargs_arguments(
         &self,
-        varargs: bool,
+        method: &Method,
         declared: &[Type],
         params: &[Type],
         expand: bool,
@@ -172,13 +171,25 @@ impl Context<'_, '_> {
         let Some(last) = params.len().checked_sub(1) else {
             return;
         };
+        let varargs = method.flags & VARARGS != 0;
+        let formals = method.binary_signature.as_deref().and_then(crate::signature::formals);
+        let own = |ty: &Type| {
+            let Type::Variable(name, _) = ty else { return false };
+            formals.as_ref().is_some_and(|(vars, _)| vars.iter().any(|(n, _)| *n == &**name))
+        };
         for (index, arg) in args.iter().enumerate() {
-            if declared.get(index.min(last)).is_none_or(mentions_variable) {
-                continue;
-            }
-            let (target, varargs_target) = match &params[index.min(last)] {
-                Type::Array(element, _) if expand && index >= last => (&**element, false),
-                param => (param, varargs && index == last && !expand),
+            let param = &params[index.min(last)];
+            let Some(declared) = declared.get(index.min(last)) else { continue };
+            let replaced = mentions_variable(declared)
+                && (declared != param || declared.contains_variable(&own));
+            // A type variable instantiated to the argument's type keeps it.
+            let kept = |declared: &Type| matches!(declared, Type::Variable(..));
+            let (target, varargs_target) = match param {
+                Type::Array(element, _) if expand && index >= last => (
+                    &**element,
+                    matches!(declared, Type::Array(e, _) if kept(e)),
+                ),
+                param => (param, varargs && index == last && !expand && !replaced || kept(declared)),
             };
             self.warn_unsafe_varargs_use(
                 arg,

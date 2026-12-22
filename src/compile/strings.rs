@@ -350,6 +350,44 @@ impl Context<'_, '_> {
         Ok(())
     }
 
+    /// Warns about deprecated fields in a constant expression that is folded without being
+    /// compiled.
+    pub(super) fn warn_constant_fields(&self, expr: &Expr) -> Result<()> {
+        if !self.pool.emitting {
+            return Ok(());
+        }
+        let found = match expr {
+            Expr::Name(name, _) if self.slot(name).is_none() => match self.lexical_field(name)? {
+                Some(found) => FieldSearch::Found(found.owner, found.field),
+                None => self.classes.search_imported_field(self.class, name)?,
+            },
+            Expr::Field(receiver, name, _) => match self.class_qualifier(receiver)? {
+                Some(owner) => self.qualified_field(owner, name, receiver.qualifier_variable())?,
+                None => return Ok(()),
+            },
+            Expr::Unary(_, value, _) | Expr::ReferenceCast(_, value, ..) => {
+                return self.warn_constant_fields(value);
+            }
+            Expr::Binary(left, _, right, _)
+            | Expr::Compare(left, _, right, _)
+            | Expr::And(left, right, _)
+            | Expr::Or(left, right, _) => {
+                self.warn_constant_fields(left)?;
+                return self.warn_constant_fields(right);
+            }
+            Expr::Conditional(condition, yes, no, _) => {
+                self.warn_constant_fields(condition)?;
+                self.warn_constant_fields(yes)?;
+                return self.warn_constant_fields(no);
+            }
+            _ => return Ok(()),
+        };
+        if let FieldSearch::Found(owner, field) = found {
+            crate::lint::api::field(self.classes, self.class, owner, field, expr.member_offset());
+        }
+        Ok(())
+    }
+
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
         self.constant_with(expr, self.pool.emitting && self.classes.lint_cast, None)
     }
@@ -522,6 +560,8 @@ impl Context<'_, '_> {
             && let (Some(l), Some(r)) = (prefix, self.constant(right)?)
         {
             if let Some(text) = l.concat(&r) {
+                self.warn_constant_fields(left)?;
+                self.warn_constant_fields(right)?;
                 self.check_string_constant(&text, Some(site.operator))?;
                 self.emit_string(&text);
                 return Ok(string);
