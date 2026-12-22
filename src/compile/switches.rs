@@ -3415,7 +3415,7 @@ impl Context<'_, '_> {
                 resources: self.resources.len(),
             });
         }
-        let initial = self.finals.clone();
+        let mut initial = self.finals.clone();
         let mut direct = initial.clone();
         let mut exits = vec![];
         let mut joined = None;
@@ -3624,8 +3624,12 @@ impl Context<'_, '_> {
                 }) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
-                        let reused = self.reused_addresses.get(&local.name_offset);
-                        direct.unassigned.extend(reused.into_iter().flatten().cloned());
+                        for name in self.reused_addresses.get(&local.name_offset).into_iter().flatten() {
+                            for state in [&mut direct, &mut initial] {
+                                state.unassigned.insert(name.clone());
+                                state.local_writes.remove(name);
+                            }
+                        }
                         // A direct case entry bypasses the initializer. Carry the
                         // write only along the fall-through path, which may end
                         // before a later label. Final locals still forbid writes.

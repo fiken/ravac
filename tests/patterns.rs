@@ -3279,3 +3279,26 @@ fn a_for_each_variable_assigns_the_pattern_variable_at_its_address() {
         &[],
     );
 }
+
+#[test]
+fn a_case_local_clears_the_pattern_variable_at_its_address_in_later_cases() {
+    common::compare_program(
+        "case-binding-address",
+        r#"package demo; class Main { static void run(Runnable r) { r.run(); }
+ static void a(Object o, int n) { for (; !(o instanceof Long l);) { } run(() -> System.out.println(l)); switch (n) { case 1: long q; case 2: l = 5L; break; default: } }
+ static void b(Object o, int n) { for (; !(o instanceof Long l);) { } run(() -> System.out.println(l)); switch (n) { case 1: long q; case 2: break; } l = 5L; }
+ public static void main(String[] x) { for (int i = 0; i < 3; i++) { a(4L, i); b(5L, i); } } }"#,
+    );
+    common::compare_diagnostics(
+        "case-binding-addresses",
+        &[(
+            "U.java",
+            r#"class U {
+ static void p(long x) { } static void run(Runnable r) { }
+ void a(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: case 2: long w; l = 5L; } p(l); }
+ void b(Object o, int n) { for (; !(o instanceof Long l);) { } run(() -> p(l)); switch (n) { case 1: long q; l = 4L; case 2: l = 5L; } }
+}"#,
+        )],
+        &[],
+    );
+}
