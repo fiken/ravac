@@ -1370,7 +1370,7 @@ impl<'a> Context<'a, '_> {
             let reads =
                 local_classes::lambda_reads(self.classes, self.class, lambda, fields.iter().copied())?;
             if !reads.names.is_empty() {
-                if self.classes.compiler_level < 24 || !reads.may_prune {
+                if self.classes.compiler_level < 24 || !reads.has_condition || reads.has_class {
                     return Ok(LambdaReceiver::Required);
                 }
                 lowered_fields.extend(fields);
@@ -1931,7 +1931,7 @@ impl<'a> Context<'a, '_> {
         };
         // Class captures enter at the creation site, independent of simple name reads.
         let lowered =
-            if self.classes.compiler_level >= 24 && reads.may_prune && !reads.names.is_empty() {
+            if self.classes.compiler_level >= 24 && reads.has_condition && !reads.names.is_empty() {
                 let names = reads.names.iter().map(String::as_str).collect();
                 Some(local_classes::lambda_lowered_reads(self, lambda, names)?)
             } else {
@@ -1940,6 +1940,7 @@ impl<'a> Context<'a, '_> {
         // An earlier use in a discarded branch no longer determines the capture
         // order. Leave implicit receivers and class captures at their creation sites.
         if let Some(names) = &lowered
+            && !reads.has_class
             && names.len() > 1
             && outer.iter().all(|(name, _, source)| {
                 source.is_ok() && !created.contains(name) && !name.contains('@')

@@ -1439,3 +1439,28 @@ class Main {
 }"#;
     assert_eq!(compare_program("labeled-lambda-returns", source), b"F3\nI1\nF2\n");
 }
+
+#[test]
+fn lambdas_with_classes_do_not_capture_variables_from_folded_operands() {
+    // The class that javac 21 writes does not verify.
+    if common::javac_major() < 24 {
+        return;
+    }
+    common::compare_program(
+        "folded-captures-with-classes",
+        r#"package demo;
+import java.util.function.BooleanSupplier;
+public class Main {
+    static boolean sup(BooleanSupplier s) { return s.getAsBoolean(); }
+    static void run(boolean a, boolean b) {
+        int y;
+        BooleanSupplier p = () -> (true ? b : y > 1) || sup(new BooleanSupplier() { public boolean getAsBoolean() { return a; } });
+        BooleanSupplier q = () -> { class L { boolean z = b; } if (false) System.out.println(y); return new L().z; };
+        BooleanSupplier r = () -> null == null || sup(new BooleanSupplier() { public boolean getAsBoolean() { return a; } });
+        boolean s = a && (null != null && sup(() -> b));
+        System.out.println(sup(p) + " " + sup(q) + " " + sup(r) + " " + s);
+    }
+    public static void main(String[] args) { run(true, false); run(false, true); run(false, false); }
+}"#,
+    );
+}

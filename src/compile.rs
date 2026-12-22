@@ -10974,12 +10974,17 @@ impl<'a, 'p> Context<'a, 'p> {
             return f(self);
         }
         let lambdas = self.pool.lambda_mark();
-        let result = self.unemitted(f);
+        let result = self.unemitted(false, f);
         self.drop_pruned_lambdas(lambdas);
         result
     }
     /// Compiles code that javac attributes and lowers but Gen skips, then removes it.
-    fn unemitted<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Only the code of a `condition` is self-contained.
+    fn unemitted<T>(
+        &mut self,
+        condition: bool,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let alive = self.code.alive();
         let start = self.code.position();
         let before = self.code.before_discard();
@@ -10994,7 +10999,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.skipped -= 1;
         self.code.forget_since(start, before);
-        if self.code.position() > start {
+        if self.code.position() > start && !(condition && self.code.discard_since(start)) {
             self.code.discard_empty_try(start);
         }
         self.code.set_alive(alive);
@@ -11137,10 +11142,17 @@ impl<'a, 'p> Context<'a, 'p> {
                     // Lower keeps only `b` after a constant, and only `a` if it decides.
                     let lowered = self.lowered_condition(a)?;
                     self.lower_conditional = lowered == Some(!short_value);
+                    // A null comparison that decides is still generated.
+                    let decides =
+                        lowered == Some(short_value) && self.folded_boolean(a, false)?.is_none();
                     self.operand_condition = true;
-                    let first = self.condition_jumps(a, short_value)?;
+                    let mut first =
+                        self.condition_jumps(a, if decides { when_true } else { short_value })?;
+                    if decides && when_true != short_value {
+                        std::mem::swap(&mut first.taken, &mut self.finals);
+                    }
                     let failed_left = self.failed_value(a);
-                    let pruned = lowered == Some(short_value) && !self.code.alive();
+                    let pruned = decides || lowered == Some(short_value) && !self.code.alive();
                     if pruned && !self.probing_types && self.pool.emitting {
                         self.omit_dead_operand(b);
                     }
@@ -11148,21 +11160,28 @@ impl<'a, 'p> Context<'a, 'p> {
                         // Its bindings keep the slots TransPatterns declared.
                         (self.pool.lambda_mark(), self.code.max_stack)
                     });
-                    let mut second = if let Some(left) = &left
-                        && self
-                            .condition_operand(b)
-                            .is_some_and(|t| !operators::boolean(&t))
-                    {
-                        let right = self.expr(b)?;
-                        self.reject_logical(op, *site, (left, &Type::Void), &right)?;
-                        ConditionBranch {
-                            jumps: vec![self.rejected_condition_jump(when_true)],
-                            taken: self.enter_condition_arm(None, when_true),
-                            primitive_boolean: true,
+                    let right = |s: &mut Self| {
+                        if let Some(left) = &left
+                            && s
+                                .condition_operand(b)
+                                .is_some_and(|t| !operators::boolean(&t))
+                        {
+                            let right = s.expr(b)?;
+                            s.reject_logical(op, *site, (left, &Type::Void), &right)?;
+                            Ok(ConditionBranch {
+                                jumps: vec![s.rejected_condition_jump(when_true)],
+                                taken: s.enter_condition_arm(None, when_true),
+                                primitive_boolean: true,
+                            })
+                        } else {
+                            s.operand_condition = true;
+                            s.scoped(scope, |s| s.condition_jumps(b, when_true))
                         }
+                    };
+                    let mut second = if decides {
+                        self.unemitted(true, right)?
                     } else {
-                        self.operand_condition = true;
-                        self.scoped(scope, |s| s.condition_jumps(b, when_true))?
+                        right(self)?
                     };
                     if let Some((lambdas, max_stack)) = dropped {
                         self.code.max_stack = max_stack;
@@ -11173,13 +11192,20 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     let clashed = self.logical_binding_clashes(a, b, *site)?;
                     second.primitive_boolean = true;
+                    if decides {
+                        second.jumps.clear();
+                    }
                     if short_value == when_true {
                         second.jumps.extend(first.jumps);
                         second.taken.merge(first.taken);
                     } else {
                         self.finish_scoped_locals(scoped_start)?;
                         self.truncate_locals(scope);
-                        self.land_all(first.jumps)?;
+                        if decides {
+                            second.jumps = first.jumps;
+                        } else {
+                            self.land_all(first.jumps)?;
+                        }
                         self.finals.merge(first.taken);
                     }
                     if clashed {

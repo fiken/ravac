@@ -61,7 +61,7 @@ impl Context<'_, '_> {
         self.finals = self.enter_condition_arm(Some(true), false);
         self.join_dead_writes();
         let start = self.code.position();
-        let result = self.unemitted(|s| {
+        let result = self.unemitted(false, |s| {
             let result = f(s);
             s.code.discard_since(start);
             result

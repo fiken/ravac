@@ -547,7 +547,8 @@ type FreeVariables = indexmap::IndexMap<String, Option<Type>>;
 #[derive(Default)]
 pub(super) struct LambdaReads {
     pub names: HashSet<String>,
-    pub may_prune: bool,
+    pub has_condition: bool,
+    pub has_class: bool,
 }
 
 /// The enclosing variables among `names` that a lambda in `class` reads, not ones of its own.
@@ -561,11 +562,10 @@ pub(super) fn lambda_reads<'a>(
     let mut free = FreeNames::new(classes, class, &names);
     free.in_lambda = true;
     free.lambda(lambda)?;
-    // Class constructors can read variables indirectly, even if a member only
-    // mentions them in a discarded branch. Preserve their constructor arguments.
     Ok(LambdaReads {
         names: free.used.into_keys().collect(),
-        may_prune: free.has_condition && !free.has_class,
+        has_condition: free.has_condition,
+        has_class: free.has_class,
     })
 }
 
@@ -677,6 +677,14 @@ pub(super) fn needed_first(classes: &Classes, class: &Class, other: &Class) -> b
         })
 }
 
+/// javac 24+'s `Lower.noClassDefIn` keeps an arm that declares a class.
+fn droppable(arm: &Expr) -> bool {
+    analyzers::declares_no_class_with_lambdas(&[Statement {
+        offset: None,
+        kind: Stmt::Eval(arm.clone()),
+    }])
+}
+
 struct FreeNames<'a, 'v> {
     classes: &'a Classes<'a>,
     root: &'a Class,
@@ -761,7 +769,10 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             }
             Expr::Conditional(test, yes, no, site) => {
                 let taken = self.condition(test, Some(site.start))?.value();
-                let operand = if taken { yes } else { no };
+                let (operand, other) = if taken { (yes, no) } else { (no, yes) };
+                if !droppable(other) {
+                    return None;
+                }
                 return self.condition(operand, Some(site.arms[usize::from(!taken)].start));
             }
             Expr::And(a, b, site) | Expr::Or(a, b, site) => {
@@ -860,6 +871,9 @@ impl<'a, 'v> FreeNames<'a, 'v> {
     }
     fn class(&mut self, c: &'a Class) -> Result<()> {
         self.has_class = true;
+        // Class constructors can read variables indirectly, even if a member only
+        // mentions them in a discarded branch. Preserve their constructor arguments.
+        let folded = self.field_constant.take();
         let scope = self.hidden.len();
         self.reached.insert(c.name.clone());
         if let Some(parent) = &c.parent {
@@ -925,6 +939,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         }
         self.scopes.pop();
         self.hidden.truncate(scope);
+        self.field_constant = folded;
         Ok(())
     }
     fn block(&mut self, body: &[Statement]) -> Result<()> {
@@ -1015,8 +1030,11 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 }
                 Stmt::If(e, a, b, _) => {
                     if let Some(taken) = self.condition(e, None).map(LoweredCondition::value) {
-                        self.block(if taken { a } else { b })?;
-                        continue;
+                        let (kept, other) = if taken { (a, b) } else { (b, a) };
+                        if analyzers::declares_no_class_with_lambdas(other) {
+                            self.block(kept)?;
+                            continue;
+                        }
                     }
                     self.expr(e)?;
                     let scope = self.hidden.len();
@@ -1254,6 +1272,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 if let Some(taken) = self
                     .condition(a, Some(site.start))
                     .map(LoweredCondition::value)
+                    .filter(|&taken| droppable(if taken { c } else { b }))
                 {
                     return self.expr(if taken { b } else { c });
                 }
