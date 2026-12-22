@@ -3580,3 +3580,40 @@ class N1 { static final boolean K = true, F = false; static boolean a, b; static
 class Main { public static void main(String[] x) { N1.a(); N1.h(); N1.l(); } }"#;
     common::compare_instructions("declared-binding-goto", source, &["demo.N1"]);
 }
+
+#[test]
+fn guards_that_lower_folds_to_true_leave_no_restart() {
+    let source = r#"package demo;
+class G1 { static final boolean K = true, F = false; static boolean a, b; static int k; static Object o() { return null; } static void u() {}
+ static void a(Object o) { switch (o) { case String p when K || a -> { int z; u(); } default -> {} } }
+ static void b(Object o) { switch (o) { case String p when K || a -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void c(Object o) { switch (o) { case String p when K || a && b -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void d(Object o) { switch (o) { case String p when a || K -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void e(Object o) { switch (o) { case String p when !F -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void f(Object o) { switch (o) { case String p when a -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void g(Object o) { switch (o) { case String p when a || b -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void h(Object o) { switch (o) { case String p when null == null -> { if (o() instanceof String q) u(); } default -> {} } }
+ static void i(Object o) { switch (o) { case String p when (K) || (a) && b -> { u(); if (o() instanceof String q) u(); } default -> {} } }
+ static void j(Object o) { switch (o) { case String p when K || a && b -> { int z; if (a) z = 1; } default -> {} } }
+ static void l(Object o) { switch (o) { case String p when K || a && b -> { while (o() instanceof String q) u(); } default -> {} } }
+ static void m(Object o) { if (K || a) { if (o() instanceof String q) u(); } u(); if (a) { if (K || b) { int z; u(); } } }
+ static void n(Object o) { while (K || a) { if (o() instanceof String q) u(); } }
+ static void p(Object o) { if (a && (K || b)) { if (o() instanceof String q) u(); } if (a && (K || b)) { int z; u(); } }
+ static void q(Object o) { for (; K || a; ) { int z; if (o() instanceof String q) u(); } }
+ static int r(Object o) { return switch (o) { case String p when K || a -> { if (o() instanceof String q) u(); yield 1; } default -> 2; }; }
+}
+class G2 { static final boolean K = true, F = false; static boolean a, b; static int k; static Object o() { return null; } static void u() {}
+ record R(Object x, Object y) {} sealed interface I {} record A(int x) implements I {} record B(String s) implements I {}
+ static void a(Object o) { switch (o) { case R(String p, var q) when K || a -> { int z; u(); } default -> {} } }
+ static void b(Object o) { switch (o) { case R(String p, var q) when K || a -> { if (o() instanceof String s) u(); } case R(Integer p, var q) when a || K -> u(); case R(Long p, var q) when a -> u(); default -> {} } }
+ static void c(Object o) { switch (o) { case String p when a -> u(); case String p when K || a && b -> { if (o() instanceof String q) u(); } default -> {} } }
+ static int d(I o) { return switch (o) { case A(int x) when K || a -> { int y = x; yield y; } case A(var x) -> 1; case B(var s) when a || K -> 3; case B b -> 2; }; }
+ static int f(Object o) { switch (o) { case String p when K || o() instanceof String q -> { return 1; } case Integer i when !(o() instanceof String q) || K -> { return 2; } default -> { return 3; } } }
+ static void g(Object o) { switch (o) { case String p when a && (K || b) -> { int z; u(); } case Integer i when (a || K) && b -> u(); case Long l when K && (a || K) -> u(); default -> u(); } }
+ static void h(Object o) { switch (o) { case String p when K ? K || a : a -> { int z; u(); } case Integer i when a ? K : K -> u(); case Long l when !(F && a) -> { int z; u(); } default -> u(); } }
+ static void i(Object o) { for (;;) { switch (o) { case String p when K || a: int z; if (a) continue; case null: default: u(); break; } } }
+ static boolean j(Object o) { return switch (o) { case String p when K || a -> a || b; default -> !a; } && b; }
+}
+class Main { public static void main(String[] x) { G1.a("s"); G1.b("s"); G1.i(1); System.out.println(G1.r("s") + G2.f("s") + G2.f(1)); } }"#;
+    common::compare_instructions("always-true-guard", source, &["demo.G1", "demo.G2"]);
+}

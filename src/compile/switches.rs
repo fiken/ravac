@@ -2760,13 +2760,18 @@ impl Context<'_, '_> {
         } else {
             tests
         };
-        if misses.is_empty() && !guarded {
+        // Lower drops the restart of a guard that always holds.
+        let holds = taken.is_some() && !self.code.alive();
+        if misses.is_empty() && (!guarded || holds) {
             // A label that always matches, like javac's `t || true`, leaves no restart.
             let mut body = body;
             if self.code.wide() && (records || !types.is_empty()) {
                 body.push(self.code.jump(0xa7, 0));
             }
             self.land_all(body)?;
+            if let Some(taken) = taken {
+                self.finals = taken;
+            }
             return Ok(false);
         }
         // A record's bindings may be unassigned where its components fail.
