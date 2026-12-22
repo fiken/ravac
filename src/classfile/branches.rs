@@ -133,13 +133,12 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
 }
 
 fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = usize> {
-    let base = pc + 1 + switch_padding(pc);
-    let (first, stride) = if bytes[pc] == 0xaa {
-        (base + 12, 4)
-    } else {
-        (base + 12, 8)
-    };
-    std::iter::once(base).chain((first..end).step_by(stride))
+    offset_positions(bytes[pc], pc + 1 + switch_padding(pc), end)
+}
+
+fn offset_positions(op: u8, base: usize, end: usize) -> impl Iterator<Item = usize> {
+    let stride = if op == 0xaa { 4 } else { 8 };
+    std::iter::once(base).chain((base + 12..end).step_by(stride))
 }
 
 pub(super) fn switch_targets<'a>(
@@ -730,7 +729,7 @@ impl Code {
                     bytes.extend(offset.to_be_bytes());
                 }
             } else if matches!(op.op, 0xaa | 0xab) {
-                relocate_switch(&self.bytes, op.pc, op.end, &offsets, &mut bytes);
+                relocate_switch(&self.bytes[op.pc..op.end], op.pc, &offsets, &mut bytes);
             } else {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
@@ -802,6 +801,9 @@ impl Code {
             *pc = offsets[*pc];
             keep
         });
+        for (pc, _) in &mut self.enum_switches {
+            *pc = offsets[*pc];
+        }
         self.missing_parameters.retain(|(pc, _)| live[*pc]);
         self.class_references.retain_mut(|(pc, _)| {
             let keep = *pc == len || reachable[*pc];
@@ -838,18 +840,62 @@ fn switch_padding(pc: usize) -> usize {
     (4 - (pc + 1) % 4) % 4
 }
 
-fn relocate_switch(bytes: &[u8], pc: usize, end: usize, offsets: &[usize], out: &mut Vec<u8>) {
+/// Appends the instruction `switch`, which was at `pc`.
+fn relocate_switch(switch: &[u8], pc: usize, offsets: &[usize], out: &mut Vec<u8>) {
     let next = out.len();
-    out.push(bytes[pc]);
+    out.push(switch[0]);
     out.resize(out.len() + switch_padding(next), 0);
-    let mut start = pc + 1 + switch_padding(pc);
-    for at in switch_entries(bytes, pc, end) {
-        out.extend_from_slice(&bytes[start..at]);
-        let target = pc.wrapping_add_signed(word(bytes, at) as isize);
+    let mut start = 1 + switch_padding(pc);
+    for at in offset_positions(switch[0], start, switch.len()) {
+        out.extend_from_slice(&switch[start..at]);
+        let target = pc.wrapping_add_signed(word(switch, at) as isize);
         out.extend(((offsets[target] as i64 - next as i64) as i32).to_be_bytes());
         start = at + 4;
     }
-    out.extend_from_slice(&bytes[start..end]);
+    out.extend_from_slice(&switch[start..]);
+}
+
+/// javac's choice between `tableswitch` and `lookupswitch` in `Gen.handleSwitch`.
+fn fits_table(low: i32, high: i32, count: usize) -> bool {
+    let (width, count) = (i64::from(high) - i64::from(low) + 1, count as i64);
+    count > 0 && 4 + width + 3 * 3 <= 3 + 2 * count + 3 * count
+}
+
+/// The switch at `pc` with other keys, given in pairs of the old and the new key.
+fn rekeyed_switch(bytes: &[u8], pc: usize, keys: &[(i32, i32)]) -> Vec<u8> {
+    let base = pc + 1 + switch_padding(pc);
+    let target = |key: i32| {
+        if bytes[pc] == 0xaa {
+            word(bytes, base + 12 + (key - word(bytes, base + 4)) as usize * 4)
+        } else {
+            let mut pairs = (base + 8..).step_by(8);
+            word(bytes, pairs.find(|&at| word(bytes, at) == key).unwrap() + 4)
+        }
+    };
+    let mut keys: Vec<_> = keys.iter().map(|&(old, new)| (new, target(old))).collect();
+    keys.sort_unstable();
+    let (low, high) = (keys[0].0, keys[keys.len() - 1].0);
+    let table = fits_table(low, high, keys.len());
+    let mut out = vec![if table { 0xaa } else { 0xab }];
+    out.resize(1 + switch_padding(pc), 0);
+    let default = word(bytes, base);
+    out.extend(default.to_be_bytes());
+    if table {
+        out.extend(low.to_be_bytes());
+        out.extend(high.to_be_bytes());
+        let mut keys = keys.into_iter().peekable();
+        for key in low..=high {
+            let target = keys.next_if(|&(k, _)| k == key).map_or(default, |(_, to)| to);
+            out.extend(target.to_be_bytes());
+        }
+    } else {
+        out.extend((keys.len() as i32).to_be_bytes());
+        for (key, target) in keys {
+            out.extend(key.to_be_bytes());
+            out.extend(target.to_be_bytes());
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -871,9 +917,7 @@ impl Code {
             [first, .., last] => (first.0, last.0),
             [only] => (only.0, only.0),
         };
-        let width = i64::from(high) - i64::from(low) + 1;
-        let count = keys.len() as i64;
-        let table = count > 0 && 4 + width + 3 * 3 <= 3 + 2 * count + 3 * count;
+        let table = fits_table(low, high, keys.len());
         let switch = self.position();
         self.op(if table { 0xaa } else { 0xab }, -1);
         self.bytes
@@ -1157,6 +1201,29 @@ impl Code {
     /// Replaces whole instructions in `start..end` with branch-free `with` and relocates the rest.
     /// The edits are in order.
     pub(super) fn rewrite(&mut self, edits: &[(usize, usize, &[u8])]) -> Result<()> {
+        self.rewrite_with(edits, &[])
+    }
+
+    /// Replaces the keys of the switches at given positions, in pairs of the old and the new key.
+    pub(super) fn change_switch_keys(&mut self, switches: &[(usize, Vec<(i32, i32)>)]) -> Result<()> {
+        let mut switches: Vec<_> = switches
+            .iter()
+            .map(|(pc, keys)| (*pc, rekeyed_switch(&self.bytes, *pc, keys)))
+            .collect();
+        switches.sort_by_key(|(pc, _)| *pc);
+        self.rewrite_with(&[], &switches)
+    }
+
+    /// `switches` replaces switches by position, with offsets in the old code.
+    fn rewrite_with(
+        &mut self,
+        edits: &[(usize, usize, &[u8])],
+        switches: &[(usize, Vec<u8>)],
+    ) -> Result<()> {
+        let switch = |pc: usize| {
+            let at = switches.binary_search_by_key(&pc, |(at, _)| *at).ok()?;
+            Some(&switches[at].1)
+        };
         let edit = |pc: usize| {
             let next = edits.partition_point(|(start, ..)| *start <= pc);
             edits[..next].last().filter(|(_, end, _)| pc < *end)
@@ -1181,7 +1248,10 @@ impl Code {
                         0
                     }
                 }
-                (None, 0xaa | 0xab) => size - switch_padding(pc) + switch_padding(next),
+                (None, 0xaa | 0xab) => {
+                    let size = switch(pc).map_or(size, Vec::len);
+                    size - switch_padding(pc) + switch_padding(next)
+                }
                 (None, _) => size,
             };
         }
@@ -1210,7 +1280,10 @@ impl Code {
                     out.push(op);
                     out.extend((target(word(bytes, pc + 1)) as i32).to_be_bytes());
                 }
-                0xaa | 0xab => relocate_switch(bytes, pc, pc + size, &offsets, &mut out),
+                0xaa | 0xab => {
+                    let instruction = switch(pc).map_or(&bytes[pc..pc + size], Vec::as_slice);
+                    relocate_switch(instruction, pc, &offsets, &mut out);
+                }
                 _ => out.extend(&bytes[pc..pc + size]),
             }
         }
@@ -1232,6 +1305,9 @@ impl Code {
             store.end = offsets[store.end];
         }
         for (pc, _) in &mut self.class_references {
+            *pc = offsets[*pc];
+        }
+        for (pc, _) in &mut self.enum_switches {
             *pc = offsets[*pc];
         }
         let ranges = LocalRanges::default();

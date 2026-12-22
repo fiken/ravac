@@ -484,6 +484,8 @@ pub struct Code {
     /// differs from the intersection's erasure.
     read: Option<(usize, Type)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
+    /// The switches on `$SwitchMap$` keys in compacted code.
+    enum_switches: Vec<(usize, synthetic::EnumSwitch)>,
     /// Calls of methods whose descriptors name missing classes, by position.
     missing_parameters: Vec<(usize, MissingParameter)>,
     labeled_goto: bool,
@@ -507,6 +509,8 @@ pub struct Code {
     unreachable: bool,
     /// Depth of statements javac skips because they start in dead code.
     pub skipped: u32,
+    /// Nonzero in code that javac's `Lower` removes.
+    pub pruned: u32,
     /// Expected position of a nested buffer's start, for switch padding.
     origin: usize,
     switches: bool,
@@ -960,6 +964,7 @@ impl Code {
             origin: self.origin + self.position(),
             dead: self.dead,
             skipped: self.skipped,
+            pruned: self.pruned,
             wide: self.wide,
             max_locals: self.max_locals,
             ..Code::default()

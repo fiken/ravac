@@ -4,16 +4,22 @@ use crate::syntax::{Class, FINAL, Result, STATIC, SYNTHETIC};
 use indexmap::{IndexMap, IndexSet};
 use std::path::{Path, PathBuf};
 
+/// When javac's `Lower` reaches a switch: by its end, as it translates the operands first. Before
+/// JDK 24, `LambdaToMethod` had moved lambda bodies to the end of the class.
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 pub(crate) struct Site {
-    after_selector: usize,
+    class_end: usize,
+    lambda: usize,
+    end: usize,
     start: usize,
 }
 
 impl Site {
     pub(crate) fn new(switch: &crate::syntax::Switch) -> Self {
         Self {
-            after_selector: switch.groups.first().map_or(switch.end, |g| g.offset),
+            class_end: switch.end,
+            lambda: 0,
+            end: switch.end,
             start: switch.offset,
         }
     }
@@ -26,16 +32,29 @@ pub(crate) struct Helper {
     /// javac's `Lower.assertionsDisabledClass`: holds `$assertionsDisabled` for interfaces, set
     /// up at the first `assert`.
     assertions: Option<usize>,
+    settled: bool,
 }
 
 struct MappedEnum {
     field: String,
     constants: IndexSet<String>,
     first_use: Option<Site>,
+    switches: Vec<(Site, Vec<String>)>,
+    /// The final key by provisional key, if they differ.
+    keys: Option<Vec<i32>>,
+}
+
+/// A switch on the keys of `$SwitchMap$`.
+#[derive(Clone)]
+pub(super) struct EnumSwitch {
+    owner: String,
+    site: Site,
+    labels: Vec<String>,
 }
 
 pub(super) enum Use {
     EnumMap { owner: String, site: Site },
+    EnumSwitch(EnumSwitch),
     Constructor { owner: String, index: usize },
 }
 
@@ -49,6 +68,14 @@ impl Code {
             },
         ));
         self.indexed(0xb2, field, 1);
+    }
+
+    /// Notes that the next instruction switches on the provisional keys of `labels`.
+    pub(crate) fn enum_switch(&mut self, owner: &str, site: Site, labels: &[(usize, String)]) {
+        let labels = labels.iter().map(|(_, label)| label.clone()).collect();
+        let owner = owner.into();
+        let usage = Use::EnumSwitch(EnumSwitch { owner, site, labels });
+        self.helper_uses.push((self.position(), usage));
     }
 
     pub(crate) fn constructor_access(&mut self, owner: &str, index: usize) {
@@ -79,15 +106,29 @@ impl ClassGen {
             .iter_mut()
             .chain(&mut self.access_methods)
             .map(|(_, code)| code);
-        for code in methods.iter_mut().chain(synthetic).flatten() {
+        let class_end = class.hierarchy_sites.as_ref().map(|s| s.end);
+        let class_end = class_end.filter(|_| classes.compiler_level < 24);
+        for (i, code) in methods.iter_mut().chain(synthetic).enumerate() {
+            let Some(code) = code else { continue };
             if code.helper_uses.is_empty() {
                 continue;
             }
             code.compact()?;
             let host = classes.nest_host(class)?;
             let mut helpers = classes.synthetic_helpers.borrow_mut();
-            for (_, usage) in code.helper_uses.drain(..) {
+            let lambda = code.lambda_site.and(class_end);
+            let reached = |site: Site| match lambda {
+                Some(class_end) => Site { class_end, lambda: i + 1, ..site },
+                None => site,
+            };
+            for (pc, usage) in code.helper_uses.drain(..) {
                 match usage {
+                    Use::EnumSwitch(switch) => {
+                        let enums = &mut helpers.get_mut(&host.name).unwrap().enums;
+                        let mapped = enums.get_mut(&switch.owner).unwrap();
+                        mapped.switches.push((reached(switch.site), switch.labels.clone()));
+                        code.enum_switches.push((pc, switch));
+                    }
                     Use::EnumMap { owner, site } => {
                         let mapped = helpers
                             .get_mut(&host.name)
@@ -95,6 +136,7 @@ impl ClassGen {
                             .enums
                             .get_mut(&owner)
                             .unwrap();
+                        let site = reached(site);
                         mapped.first_use = Some(mapped.first_use.map_or(site, |old| old.min(site)));
                         has_map = true;
                     }
@@ -120,7 +162,62 @@ impl ClassGen {
     }
 }
 
+/// Gives the switches of `class` the keys in the order of `Lower`. The whole nest is compiled.
+pub(crate) fn settle_keys(
+    class: &Class,
+    classes: &Classes<'_>,
+    pool: &mut ClassGen,
+    methods: &mut [Option<Code>],
+) -> Result<()> {
+    if pool.enum_map.is_none() {
+        return Ok(());
+    }
+    let host = classes.nest_host(class)?;
+    let mut helpers = classes.synthetic_helpers.borrow_mut();
+    let Some(helper) = helpers.get_mut(&host.name) else {
+        return Ok(());
+    };
+    helper.settle();
+    let synthetic = pool.synthetic_methods.iter_mut().map(|(_, code)| code);
+    for code in methods.iter_mut().chain(synthetic).flatten() {
+        let mut switches = vec![];
+        for (pc, switch) in std::mem::take(&mut code.enum_switches) {
+            let mapped = &helper.enums[&switch.owner];
+            if let Some(keys) = &mapped.keys {
+                let pairs = switch.labels.iter().map(|label| {
+                    let new = mapped.constants.get_index_of(label).unwrap() as i32 + 1;
+                    let old = keys.iter().position(|&key| key == new).unwrap() as i32 + 1;
+                    (old, new)
+                });
+                switches.push((pc, pairs.collect()));
+            }
+        }
+        if !switches.is_empty() {
+            code.change_switch_keys(&switches)?;
+        }
+    }
+    Ok(())
+}
+
 impl Helper {
+    /// Numbers the constants by the first switch that `Lower` reaches with each.
+    fn settle(&mut self) {
+        if std::mem::replace(&mut self.settled, true) {
+            return;
+        }
+        for mapped in self.enums.values_mut() {
+            mapped.switches.sort_by_key(|(site, _)| *site);
+            let mut constants: IndexSet<String> = IndexSet::default();
+            constants.extend(std::mem::take(&mut mapped.switches).into_iter().flat_map(|(_, l)| l));
+            constants.extend(mapped.constants.iter().cloned());
+            if !constants.iter().eq(&mapped.constants) {
+                let key = |name| constants.get_index_of(name).unwrap() as i32 + 1;
+                mapped.keys = Some(mapped.constants.iter().map(key).collect());
+                mapped.constants = constants;
+            }
+        }
+    }
+
     pub fn new(host: &Class, classes: &Classes<'_>) -> Self {
         let name = (1..)
             .map(|i| format!("{}${i}", host.name))
@@ -131,6 +228,7 @@ impl Helper {
             enums: Default::default(),
             constructor_tag: false,
             assertions: None,
+            settled: false,
         }
     }
 
@@ -158,12 +256,18 @@ impl Helper {
                     field,
                     constants: Default::default(),
                     first_use: None,
+                    switches: vec![],
+                    keys: None,
                 },
             );
         }
         &self.enums[owner].field
     }
-    pub fn keys(&mut self, owner: &str, labels: &[(usize, String)]) -> Vec<(i32, usize)> {
+    /// Provisional keys. `Lower` maps no constants for a `pruned` switch.
+    pub fn keys(&mut self, owner: &str, labels: &[(usize, String)], pruned: bool) -> Vec<(i32, usize)> {
+        if pruned {
+            return labels.iter().zip(1..).map(|((group, _), key)| (key, *group)).collect();
+        }
         let constants = &mut self.enums.get_mut(owner).unwrap().constants;
         labels
             .iter()
@@ -346,10 +450,11 @@ pub(crate) fn output(
 ) -> Result<Option<(PathBuf, Vec<u8>)>> {
     classes
         .synthetic_helpers
-        .borrow()
-        .get(&class.name)
+        .borrow_mut()
+        .get_mut(&class.name)
         .filter(|map| map.used())
         .map(|map| {
+            map.settle();
             Ok((
                 crate::output::class_path(dest, class, &map.name),
                 map.encode(class, classes)?,

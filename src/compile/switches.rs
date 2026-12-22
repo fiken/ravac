@@ -763,7 +763,7 @@ impl Context<'_, '_> {
             .borrow_mut()
             .get_mut(&host.name)
             .unwrap()
-            .keys(owner, labels))
+            .keys(owner, labels, self.code.pruned > 0))
     }
 
     fn ordinary_enum_cases(
@@ -808,7 +808,7 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .get_mut(&host.name)
                 .unwrap()
-                .keys(owner, labels)
+                .keys(owner, labels, self.code.pruned > 0)
         };
         self.code.load(slot, ty)?;
         self.code
@@ -819,6 +819,9 @@ impl Context<'_, '_> {
         if keys.is_empty() {
             self.code.op(0x57, -1);
             return Ok(());
+        }
+        if !direct {
+            self.code.enum_switch(owner, crate::classfile::synthetic::Site::new(switch), labels);
         }
         let (edges, defaults) = self.code.integer_switch(&mut keys);
         for (group, edge) in edges {
@@ -1464,6 +1467,10 @@ impl Context<'_, '_> {
                     .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
                 if direct == Some(DirectSwitch::EnumMap) {
                     self.code.op(0x2e, -1);
+                    if !ordinary.is_empty() {
+                        let site = crate::classfile::synthetic::Site::new(switch);
+                        self.code.enum_switch(owner, site, &ordinary);
+                    }
                 }
             } else if let Some(primitive) = &primitive {
                 self.value_start = Some(switch.selector_offset);

@@ -1870,3 +1870,27 @@ fn pattern_label_error_precedes_selector_check_in_the_same_file() {
         &["--release", "17", "-XDshould-stop.at=FLOW"],
     );
 }
+
+#[test]
+fn enum_map_keys_follow_the_order_of_lower() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+import java.nio.file.*;
+import java.util.concurrent.*;
+class Main {
+ int f = switch(TimeUnit.DAYS){ case HOURS -> 1; default -> 2; };
+ static { switch(TimeUnit.DAYS){ case MINUTES: } }
+ int a(TimeUnit u, StandardOpenOption o){ switch(u){ case DAYS: switch(o){ case READ: switch(u){ case SECONDS: } } break; case HOURS: switch(o){ case WRITE: } } return 0; }
+ int b(TimeUnit u){ Runnable r=()->{ switch(u){ case NANOSECONDS: Runnable q=()->{ switch(u){case MICROSECONDS:}}; } }; Runnable s=()->{ switch(u){case MILLISECONDS:} }; return 0; }
+ static class N { int c(RetentionPolicy p, TimeUnit u){ Runnable s=()->{ switch(u){case MILLISECONDS: switch(p){case CLASS:}} }; switch(p){ case SOURCE: } return switch(p){ case RUNTIME->switch(u){case DAYS->1; default->2;}; default->1; }; } }
+ Object d(TimeUnit u, RetentionPolicy p){ Object o=new Object(){ int z=switch(p){ case CLASS->3; default->4;}; }; switch(p){ case SOURCE: } return o; }
+ static class M { enum E { A(1){ int q(TimeUnit u){ switch(u){case DAYS: return 1; default: return 2;} } }, B(switch(TimeUnit.DAYS){ case HOURS->3; default->4; }); E(int i){} int q(TimeUnit u){ switch(u){case MINUTES: return 1; default: return 2;} } }
+ int q(TimeUnit u){ if (false) switch(u){case SECONDS: return 1; } switch(u){case NANOSECONDS: return 1; default: return 2;} } M(TimeUnit u){ switch(u){case MICROSECONDS:} } { switch(TimeUnit.DAYS){case MILLISECONDS:} } int g=switch(TimeUnit.DAYS){case SECONDS->1; default->2;}; static int h=switch(TimeUnit.DAYS){case HOURS->1; default->2;}; }
+ public static void main(String[] args) {
+  Main m = new Main();
+  for (TimeUnit u : TimeUnit.values()) System.out.println(m.a(u, StandardOpenOption.READ) + " " + m.f + new M(u).q(u) + M.E.A.q(u) + M.E.B.q(u) + new N().c(RetentionPolicy.RUNTIME, u));
+ }
+}"#;
+    let classes = ["demo.Main", "demo.Main$1", "demo.Main$2", "demo.Main$N", "demo.Main$M", "demo.Main$M$E", "demo.Main$M$E$1"];
+    common::compare_instructions("enum-map-key-order", source, &classes);
+}

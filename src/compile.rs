@@ -10970,6 +10970,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (max_stack, max_locals) = (self.code.max_stack, self.code.max_locals);
         self.code.set_alive(false);
         self.code.skipped += 1;
+        self.code.pruned += 1;
         // Lower removes the branch, so its exits leave no finalizer gaps.
         let gaps: Vec<usize> = self.resources.iter().map(|r| r.gaps.len()).collect();
         let result = f(self);
@@ -10977,6 +10978,7 @@ impl<'a, 'p> Context<'a, 'p> {
             cleanup.gaps.truncate(len);
         }
         self.code.skipped -= 1;
+        self.code.pruned -= 1;
         self.code.forget_since(start, before);
         if self.code.position() > start {
             self.code.discard_empty_try(start);
@@ -11122,6 +11124,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if pruned && !self.probing_types && self.pool.emitting {
                         self.omit_dead_operand(b);
                     }
+                    self.code.pruned += u32::from(pruned);
                     let dropped = pruned.then(|| {
                         // Its bindings keep the slots TransPatterns declared.
                         (self.pool.lambda_mark(), self.code.max_stack)
@@ -11142,6 +11145,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.operand_condition = true;
                         self.scoped(scope, |s| s.condition_jumps(b, when_true))?
                     };
+                    self.code.pruned -= u32::from(pruned);
                     if let Some((lambdas, max_stack)) = dropped {
                         self.code.max_stack = max_stack;
                         self.drop_pruned_lambdas(lambdas);
@@ -11361,7 +11365,9 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.nested_code_ahead(ahead, |s| {
                 let limits = (s.code.max_stack, s.code.max_locals);
                 s.code.skipped += 1;
+                s.code.pruned += 1;
                 let result = f(s);
+                s.code.pruned -= 1;
                 s.code.skipped -= 1;
                 (s.code.max_stack, s.code.max_locals) = limits;
                 result
