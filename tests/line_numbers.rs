@@ -3699,3 +3699,73 @@ class Main { static boolean c(int i){return i>0;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn constant_switches_in_conditions_keep_the_goto_that_javac_keeps() {
+    let conditions = [
+        "SW { default -> false; } && SW { default -> false; }",
+        "SW { default -> false; } && SW { default -> false; } && c()",
+        "SW { default -> false; } && !(SW { default -> false; })",
+        "SW { default -> true; } || SW { default -> true; }",
+        "SW { default -> true; } && F && SW { default -> false; }",
+        "c() && SW { default -> false; } && c()",
+        "(c() && F) && c() && SW { default -> false; }",
+        "(c() && (F && F)) && SW { default -> false; }",
+        "SW { default: int v = n; yield false; } && c()",
+        "SW { default: int v = n; yield false; }",
+        "SW { default: int v; yield false; } && c()",
+        "SW { case 1: int w = n; default: yield false; } && c()",
+        "SW { default -> o instanceof String s; }",
+        "c() || SW { default -> o instanceof String s; }",
+    ];
+    let loops = [
+        "do { } while (C);",
+        "do { u(); } while (C);",
+        "while (C) ;",
+        "for (; C; ) ;",
+        "for (; C; n++) { u(); }",
+        "boolean r = C;",
+    ];
+    let next = [
+        "",
+        "u();",
+        "try { u(); } finally { n++; }",
+        "try { u(); } catch (Error e) { }",
+        "while (c()) u();",
+        "do { u(); } while (c());",
+        "for (;;) { u(); }",
+    ];
+    let mut methods = String::new();
+    for (i, condition) in conditions.iter().enumerate() {
+        let condition = condition.replace("SW", "switch (n)");
+        for (j, code) in loops.iter().enumerate() {
+            // javac's range for the binding wraps around when code follows the dropped `goto`.
+            if condition.contains("instanceof") && code.contains("n++") {
+                continue;
+            }
+            let code = code.replace('C', &condition);
+            for (k, next) in next.iter().enumerate() {
+                methods.push_str(&format!("static void m{i}_{j}_{k}(Object o) {{ {code} {next} }}\n"));
+            }
+        }
+    }
+    let source = format!(
+        "package demo; class Main {{ static int n; static final boolean F = false; static boolean c() {{ return n++ > 3; }} static void u() {{ }}
+{methods} public static void main(String[] a) {{ }} }}"
+    );
+    for option in ["-g", "-g:none"] {
+        compare_lines_with("constant-switch-goto", &[option], &source, &["demo.Main"]);
+    }
+}
+
+#[test]
+fn a_binding_has_no_range_over_a_goto_that_javac_drops() {
+    let source = r#"package demo; class Main { static int n; static boolean c(int i) { return n++ > 3; } static void f(int i) { }
+ static void a(Object o) { while (c(1)) { if (c(2)) { if (!(o instanceof String w)) f(6); else if (c(4) && !(o instanceof String w1)) try { } finally { } } } }
+ static void b(Object o) { while (c(1)) { if (c(2)) { L: if (c(3) ? !(o instanceof String w) : c(5)) { for (int q = 0; o instanceof String w1; q++) { break; } } } } }
+ static void d(Object o) { while (c(1)) { if (c(2)) { for (int q = 0; o instanceof String w && c(4); q++) { L: while (o instanceof String w1) { break; } } } } }
+ static void e(Object o) { while (c(1)) { if (!(o instanceof String w)) { if (!(o instanceof String w1)) try { } finally { } if (true) { try { f(1); } finally { n++; } } else f(6); } } }
+ public static void main(String[] a) { }
+}"#;
+    compare_lines_with("dropped-goto-range", &["-g"], source, &["demo.Main"]);
+}

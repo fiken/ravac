@@ -2127,6 +2127,7 @@ impl Context<'_, '_> {
         match self.positioned_switch(switch, Some(YieldContext::Condition(when_true, operand)))? {
             SwitchOutcome::Condition(mut branch) => {
                 self.code.emits_constant_goto();
+                self.condition_goto = Some(true);
                 branch.taken.keep_dead_writes(&self.dead_writes);
                 self.join_dead_writes();
                 Ok(branch)
@@ -3899,10 +3900,14 @@ impl Context<'_, '_> {
             }
             if matches!(target.context, YieldContext::Condition(..)) {
                 self.restore_stash(&target.stash)?;
-                // javac's `endScopes` for the stashed operands and the temporaries for the selector
-                // and index reads the position.
+                // javac's `endScopes` for the stashed operands, the last case's locals and the
+                // temporaries for the selector and index reads the position.
                 let string = ty == Type::Object("java/lang/String".into());
-                if !target.stash.is_empty() || indy || string && !switch.groups.is_empty() {
+                if !target.stash.is_empty()
+                    || indy
+                    || open_range
+                    || string && !switch.groups.is_empty()
+                {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;

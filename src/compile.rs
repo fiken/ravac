@@ -1147,6 +1147,9 @@ struct Context<'a, 'p> {
     discarded_catch: bool,
     /// The code around parts that javac generates nothing for.
     ungenerated: Vec<Ungenerated>,
+    /// Whether the last branch of Gen's `CondItem` is `goto_` or `dontgoto`. With no other
+    /// outcome, `isTrue` or `isFalse` holds.
+    condition_goto: Option<bool>,
     /// The labels of the statement that is about to be compiled.
     statement_labels: Vec<String>,
     /// Number of locals preceding the current `when` guard.
@@ -1330,6 +1333,7 @@ impl<'a, 'p> Context<'a, 'p> {
             early_lambda: false,
             discarded_catch: false,
             ungenerated: vec![],
+            condition_goto: None,
             statement_labels: vec![],
             guard_locals: None,
             observe: None,
@@ -11500,6 +11504,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.coverage_moved = false;
             self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             branch.jumps.clear();
+            self.condition_goto = Some(value);
             if !statement && value == when_true {
                 let start = self.coverage_here();
                 branch.jumps.push(self.code.constant_goto());
@@ -11596,6 +11601,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.failed_value_site = Some(site.operator);
                 }
                 branch.primitive_boolean = true;
+                self.condition_goto = self.condition_goto.map(|goto| !goto);
                 return Ok(branch);
             }
             Expr::Unary(UnaryOp::Not, value, site) => {
@@ -11641,6 +11647,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.omit_dead_operand(b);
                     }
                     let lambdas = pruned.then(|| self.pool.lambda_mark());
+                    let certain =
+                        decides || decided && self.condition_goto == Some(short_value);
+                    let visits = decided && !certain && Self::dead_condition_switch(b);
                     let mut second = if let Some(left) = &left
                         && self
                             .condition_operand(b)
@@ -11671,6 +11680,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     if let Some(lambdas) = lambdas {
                         self.drop_pruned_lambdas(lambdas);
+                    }
+                    if visits {
+                        // The cases are alive to Gen, which drops only the last of two `goto`s.
+                        self.code.fix_position();
+                    } else if certain {
+                        self.condition_goto = Some(short_value);
+                    } else if decided {
+                        self.condition_goto = None;
                     }
                     if failed_left || self.failed_value(b) {
                         self.failed_value_site = Some(site.operator);
@@ -11780,6 +11797,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.forget_constant_goto(test_end);
                 }
                 let lambdas = self.pool.lambda_mark();
+                let first_goto = self.condition_goto;
                 let mut result = self.condition_arm(always, |s| {
                     let pruned = u32::from(kept == Some(true));
                     s.code.pruned += pruned;
@@ -11795,6 +11813,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     s.code.pruned -= pruned;
                     branch
                 })?;
+                if always {
+                    self.condition_goto = first_goto;
+                }
                 if marks && kept.is_none() {
                     let arm = offsets.arms[usize::from(!reverse)].value;
                     self.coverage_arm = self.expression_range(no, Some(arm), true, false);
@@ -11893,6 +11914,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Constant::Bool(b)) => Some(b),
             _ => None,
         };
+        self.condition_goto = constant;
         if self.pool.emitting
             && let [jump] = jumps.as_slice()
         {
@@ -11909,6 +11931,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 from = at;
             }
             if let Some(value) = known {
+                self.condition_goto = known;
                 let taken = value == when_true;
                 let lines = (from == start).then_some(lines);
                 match self.code.drop_condition(from, taken, lines) {
@@ -11927,6 +11950,16 @@ impl<'a, 'p> Context<'a, 'p> {
             taken: self.enter_condition_arm(constant, when_true),
             primitive_boolean,
         })
+    }
+    /// Whether Gen's `genCond` reaches a switch in `expr` in dead code. `genExpr` stops there.
+    fn dead_condition_switch(expr: &Expr) -> bool {
+        match expr {
+            Expr::Switch(_) => true,
+            Expr::Conditional(test, yes, no, _) => {
+                [test, yes, no].into_iter().any(|e| Self::dead_condition_switch(e))
+            }
+            _ => false,
+        }
     }
     /// Compiles a part of a condition, which generates no code if `dropped`.
     fn condition_arm(
