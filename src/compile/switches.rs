@@ -760,13 +760,19 @@ impl Context<'_, '_> {
         }
         // A selector with an error has no map yet.
         self.enum_map_field(owner)?;
+        let dropped = self.lower_drops_code();
         Ok(self
             .classes
             .synthetic_helpers
             .borrow_mut()
             .get_mut(&host.name)
             .unwrap()
-            .keys(owner, labels, self.code.pruned > 0))
+            .keys(owner, labels, dropped))
+    }
+
+    /// Whether `Lower` drops the code being compiled, alone or with its class.
+    fn lower_drops_code(&self) -> bool {
+        self.code.pruned > 0 || self.classes.omitted(self.class)
     }
 
     fn ordinary_enum_cases(
@@ -794,6 +800,7 @@ impl Context<'_, '_> {
                 .map(|(group, name)| (ordinals[name.as_str()], *group))
                 .collect()
         } else {
+            let dropped = self.lower_drops_code();
             let field = self.enum_map_field(owner)?;
             self.code.load_enum_map(
                 field,
@@ -805,7 +812,7 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .get_mut(&host.name)
                 .unwrap()
-                .keys(owner, labels, self.code.pruned > 0)
+                .keys(owner, labels, dropped)
         };
         self.code.load(slot, ty)?;
         self.code
@@ -1465,7 +1472,7 @@ impl Context<'_, '_> {
                     self.code.op(0x2e, -1);
                     if !ordinary.is_empty() {
                         let site = crate::classfile::synthetic::Site::new(switch);
-                        if self.code.drops_lowered() {
+                        if self.code.drops_lowered() && !self.classes.omitted(self.class) {
                             // Lower mapped the constants of code that Gen drops.
                             let site = site.within(self.class, self.lambda_site, self.classes)?;
                             let host = &self.classes.nest_host(self.class)?.name;
