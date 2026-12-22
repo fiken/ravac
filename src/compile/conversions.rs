@@ -214,7 +214,7 @@ impl Context<'_, '_> {
             let unboxed = types::wrapper_primitive(to);
             let narrow = unboxed.as_ref().unwrap_or(to);
             if self.int_constant_fits(expr, narrow)? {
-                return self.convert(narrow, to);
+                return self.convert_value(narrow, to, expr, offset);
             }
         }
         if let Some(offset) = offset {
@@ -487,6 +487,7 @@ impl Context<'_, '_> {
         offset: Option<usize>,
         expr: Option<&Expr>,
     ) -> Result<()> {
+        let start = self.value_start.take();
         let forced = offset.is_some_and(|o| {
             self.forced_target_errors.contains(&o) && self.target_errors.contains_key(&o)
         });
@@ -571,6 +572,7 @@ impl Context<'_, '_> {
             && let Some((class, _)) = types::wrapper(from)
         {
             let sig = format!("({})L{class};", from.descriptor());
+            self.mark_value(start, expr, offset);
             self.code.indexed(
                 0xb8,
                 self.pool.method(class, "valueOf", &sig),
@@ -586,6 +588,7 @@ impl Context<'_, '_> {
                 self.checkcast(&Type::Object(class.into()))?;
             }
             let sig = format!("(){}", primitive.descriptor());
+            self.mark_value(start, expr, offset);
             self.code.indexed(
                 0xb6,
                 self.pool.method(class, method, &sig),
@@ -598,6 +601,63 @@ impl Context<'_, '_> {
             self.byte_to_short(from, to);
         }
         Ok(())
+    }
+
+    /// Gives a boxing or unboxing call javac's position, the start of the converted value.
+    fn mark_value(&mut self, start: Option<usize>, expr: Option<&Expr>, offset: Option<usize>) {
+        let start = start
+            .or_else(|| expr.and_then(|e| self.converted_start(e, offset)))
+            .or(offset);
+        self.source_line(start);
+    }
+
+    /// Records where `value`, on the stack, starts for its conversion.
+    pub(super) fn start_value(
+        &mut self,
+        from: &Type,
+        to: Option<&Type>,
+        value: &Expr,
+        at: Option<usize>,
+    ) {
+        let converts = match to {
+            Some(to) => from.reference() != to.reference(),
+            None => types::unboxed(from).is_some(),
+        };
+        self.value_start = if converts {
+            self.converted_start(value, at)
+        } else {
+            None
+        };
+    }
+
+    /// javac's `getStartPos` stops at the cast that TransTypes puts around an erased read, which
+    /// has the read's position.
+    pub(super) fn erased_read_start(&self, value: &Expr) -> Option<usize> {
+        self.read_start(value).filter(|_| self.code.ends_in_cast())
+    }
+
+    /// Where a cast of the read starts, which is inside any parentheses.
+    pub(super) fn read_start(&self, value: &Expr) -> Option<usize> {
+        let site = value.read_site()?;
+        let source = self.class.source.as_ref()?;
+        Some(source.grouped_read(site).unwrap_or(site))
+    }
+
+    fn converted_start(&mut self, value: &Expr, at: Option<usize>) -> Option<usize> {
+        self.converted_read = self.erased_read_start(value);
+        self.converted_read.or_else(|| value.start(at))
+    }
+
+    /// Converts the value of `value`, which javac positions at `at`.
+    pub(super) fn convert_value(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        value: &Expr,
+        at: Option<usize>,
+    ) -> Result<()> {
+        self.start_value(from, Some(to), value, at);
+        self.convert(from, to)
     }
 
     /// Gen's `coerce` truncates a `byte` widened to `short` unless it is a constant.

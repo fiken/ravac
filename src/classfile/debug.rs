@@ -57,20 +57,16 @@ impl DebugOptions {
 /// The line table's length and its last entry.
 pub(super) type LineMark = (usize, Option<(usize, u16)>);
 
-/// The line table before a block statement.
-pub struct BlockLines {
-    pub(super) start: usize,
-    pub(super) mark: LineMark,
-}
-
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
     coverage: Vec<(usize, usize, u32, u32, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
-    /// The line table where javac last recorded a line without code after it.
-    pub(super) settled: Option<(usize, LineMark)>,
+    /// First position that needed no entry because it repeats the line of the only one.
+    repeated: Option<usize>,
+    /// javac's `pendingStatPos`: the line that the next instruction starts.
+    pub(super) pending: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -144,23 +140,49 @@ impl Code {
         }
     }
 
+    /// javac's `Code.statBegin`. Statements it skips as dead leave no line.
     pub fn mark_line(&mut self, line: Option<u16>) {
-        let Some(line) = line else { return };
-        // Matches javac's `Code.addLineNumber`.
-        let pc = self.position();
-        add_line(&mut self.debug.lines, pc, line);
-    }
-
-    /// javac's `Code.entryPoint` records the pending line.
-    pub fn settle_line(&mut self) {
-        self.debug.settle_line(self.position());
-    }
-
-    pub fn block_lines(&self) -> BlockLines {
-        BlockLines {
-            start: self.position(),
-            mark: self.debug.line_mark(),
+        if line.is_some() && self.skipped == 0 {
+            self.debug.pending = line;
         }
+    }
+
+    /// javac's `Code.markStatBegin`.
+    #[inline]
+    pub fn settle_line(&mut self) {
+        if let Some(line) = self.debug.pending.take()
+            && !self.dead
+        {
+            self.debug.add_line(self.bytes.len(), line);
+        }
+    }
+
+    /// Settles the line of a `goto` to here that javac emits and later drops.
+    pub fn settle_dropped_goto(&mut self) {
+        if self.adopting != Some(self.bytes.len()) {
+            self.settle_line();
+            self.adopting = Some(self.bytes.len());
+        }
+    }
+
+    /// Gen's `unwind` reads the position for each `try` that a jump leaves, which lands pending
+    /// jumps here.
+    pub fn leave_try(&mut self) {
+        self.adopting = None;
+    }
+
+    pub fn set_first_line(&mut self, line: Option<u16>) {
+        if let Some(line) = line {
+            self.debug.set_first_line(line);
+        }
+    }
+
+    pub fn pending_line(&self) -> Option<u16> {
+        self.debug.pending
+    }
+
+    pub fn set_pending_line(&mut self, line: Option<u16>) {
+        self.debug.pending = line;
     }
 
     pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
@@ -234,41 +256,19 @@ impl DebugTables {
         self.lines.extend(last);
     }
 
-    /// javac keeps the line entry of a `goto` it elides and of a loop's start.
-    pub(super) fn settle_line(&mut self, pc: usize) {
-        self.settled = Some((pc, self.line_mark()));
-    }
-
-    /// Brings back the line table settled at `pc`.
-    pub(super) fn restore_settled(&mut self, pc: usize) -> bool {
-        match self.settled {
-            Some((at, mark)) if at == pc => self.restore_lines(mark),
-            _ => return false,
-        }
-        true
-    }
-
-    /// Drops a line entry at `pc` that no code follows, unless it is settled.
-    pub(super) fn drop_pending_line(&mut self, pc: usize) -> bool {
-        if self.restore_settled(pc) {
-            return false;
-        }
-        if self.lines.last().is_some_and(|last| last.0 == pc) {
-            self.lines.pop();
-        }
-        true
-    }
-
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
     pub(super) fn retract(&mut self, start: usize, end: usize) {
         self.lines.retain(|(pc, _)| *pc <= start);
-        self.settled = self.settled.filter(|(pc, _)| *pc <= start);
         for range in &mut self.locals {
             if range.end > start && range.end <= end {
                 range.end = start;
             }
         }
         self.locals.retain(|r| r.start < r.end);
+        for (from, to, ..) in &mut self.coverage {
+            *from = (*from).min(start);
+            *to = (*to).min(start);
+        }
         for (_, range) in &mut self.open {
             range.start = range.start.min(start);
         }
@@ -278,15 +278,9 @@ impl DebugTables {
             *start = offsets[*start];
             *end = offsets[*end];
         }
-        let mut lines = Vec::new();
-        for (pc, line) in self.lines.drain(..) {
-            let pc = offsets[pc];
-            if lines.last().is_some_and(|&(old, _)| old == pc) {
-                lines.pop();
-            }
-            lines.push((pc, line));
+        for (pc, line) in std::mem::take(&mut self.lines) {
+            self.add_line(offsets[pc], line);
         }
-        self.lines = lines;
         for (_, var) in &mut self.open {
             var.start = offsets[var.start];
         }
@@ -318,8 +312,9 @@ impl DebugTables {
                 .map(|(start, end, lo, hi, flags)| (start + base, end + base, lo, hi, flags)),
         );
         for (pc, line) in other.lines {
-            add_line(&mut self.lines, base + pc, line);
+            self.add_line(base + pc, line);
         }
+        self.pending = other.pending.or(self.pending);
         self.open
             .extend(other.open.into_iter().map(|(depth, mut var)| {
                 var.start += base;
@@ -405,16 +400,37 @@ impl DebugTables {
     }
 }
 
-fn add_line(lines: &mut Vec<(usize, u16)>, pc: usize, line: u16) {
-    if lines.last().is_some_and(|last| last.0 == pc) {
-        lines.pop();
-    }
-    if lines.last().is_none_or(|last| last.1 != line) {
-        lines.push((pc, line));
-    }
-}
-
 impl DebugTables {
+    /// javac's `Code.addLineNumber`.
+    fn add_line(&mut self, pc: usize, line: u16) {
+        let lines = &mut self.lines;
+        if lines.last().is_some_and(|last| last.0 == pc) {
+            lines.pop();
+        }
+        if lines.last().is_none_or(|last| last.1 != line) {
+            lines.push((pc, line));
+        } else if lines.len() == 1 {
+            self.repeated.get_or_insert(pc);
+        }
+    }
+
+    /// Changes the line that the code starts with.
+    fn set_first_line(&mut self, line: u16) {
+        let [(0, first), rest @ ..] = &mut self.lines[..] else {
+            return;
+        };
+        let old = std::mem::replace(first, line);
+        if old == line {
+            return;
+        }
+        let next = rest.first().copied();
+        if let Some(pc) = self.repeated.filter(|&pc| next.is_none_or(|next| pc < next.0)) {
+            self.lines.insert(1, (pc, old));
+        } else if next.is_some_and(|next| next.1 == line) {
+            self.lines.remove(1);
+        }
+    }
+
     pub(super) fn shift(&mut self, map: &impl Fn(usize) -> usize) {
         for (start, end, ..) in &mut self.coverage {
             *start = map(*start);

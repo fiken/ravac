@@ -223,6 +223,7 @@ impl Context<'_, '_> {
             let unboxed = types::unboxed(&declared).unwrap_or_else(|| declared.clone());
             (unboxed, declared.clone())
         } else {
+            self.start_value(&declared, None, value, Some(site.right));
             let unboxed = self.unbox_operand(&declared)?;
             (unboxed.clone(), unboxed)
         };
@@ -251,6 +252,7 @@ impl Context<'_, '_> {
                 Ok(Type::Boolean)
             }
             UnaryOp::Complement => {
+                self.start_value(&declared, None, value, Some(site.right));
                 self.binary_value(declared, BinaryOp::BitXor, &Expr::Int(-1), site, false)
             }
             UnaryOp::Neg | UnaryOp::Plus => {

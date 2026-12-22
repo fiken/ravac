@@ -13,6 +13,8 @@ pub(super) struct MergeCheck {
     /// Path of the record whose accessor reads the component.
     source: Vec<usize>,
     component: usize,
+    /// Where the component's pattern starts.
+    start: usize,
     /// The accessor's value, after javac's cast to the erased component type.
     cast: Type,
     /// The erased pattern type.
@@ -78,6 +80,10 @@ pub(super) struct MergePlan {
 }
 
 pub(super) struct NestedLevel {
+    /// javac's position for the nested switch.
+    site: usize,
+    /// Where it last was when it translated the label of the current case.
+    label_site: usize,
     temp: usize,
     ty: Type,
     index: usize,
@@ -97,6 +103,10 @@ pub(super) struct NestedLevel {
 #[derive(Default)]
 pub(super) struct MergeState {
     pub(super) levels: Vec<NestedLevel>,
+    /// Where `TransPatterns` is when it merges the cases of the switch.
+    pub(super) site: usize,
+    /// Where the record pattern of the top-level merged case starts.
+    top_site: usize,
     /// Locals before the top-level merged case.
     pub(super) previous: usize,
     pub(super) top_restarted: bool,
@@ -108,6 +118,10 @@ impl MergeState {
         self.levels
             .last()
             .map(|level| ((level.index, level.restart), level.current as i32))
+    }
+
+    pub(super) fn innermost_site(&self) -> usize {
+        self.levels.last().map_or(self.site, |level| level.site)
     }
 }
 
@@ -238,10 +252,10 @@ pub(super) fn completes_normally(statements: &[Statement]) -> Option<bool> {
         | Stmt::Locals(_)
         | Stmt::Empty
         | Stmt::Assert(..) => Some(true),
-        Stmt::Block(body) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
+        Stmt::Block(body, _) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
             completes_normally(body)
         }
-        Stmt::Try(body, catches) => {
+        Stmt::Try(body, catches, _) => {
             let mut falls = completes_normally(body)?;
             for handler in catches {
                 falls |= completes_normally(&handler.body)?;
@@ -294,6 +308,10 @@ impl Context<'_, '_> {
                 return Ok(false);
             };
             let ty = types.erased.clone();
+            let start = match child {
+                Pattern::Record(inner) => inner.span.start,
+                Pattern::Bind(local, _) => local.type_offset,
+            };
             let (label, nullable, key, is_record, unnamed) = match child {
                 Pattern::Record(inner) => {
                     let Some(inner_ty) = inner.ty.declared() else {
@@ -338,6 +356,7 @@ impl Context<'_, '_> {
             out.push(MergeCheck {
                 source: path.to_vec(),
                 component: i,
+                start,
                 primitive,
                 unconditional: nullable || javac22 && primitive && ty == label,
                 cast: types.value.clone(),
@@ -534,6 +553,8 @@ impl Context<'_, '_> {
                     let target = self
                         .hoisted_slot(hoisting::record_key(record))
                         .ok_or("merged case without a hoisted slot")?;
+                    state.top_site = record.span.start;
+                    self.source_line(Some(record.span.start));
                     self.code.load(slot, selector)?;
                     self.cast_case_selector(selector, &ty)?;
                     self.bind_merged(target, &ty)?;
@@ -545,16 +566,23 @@ impl Context<'_, '_> {
                         (
                             hoisting::record_key(record),
                             record.ty.declared().unwrap().erased(),
+                            record.span.start,
                         )
                     } else {
                         let parent = checks
                             .iter()
                             .find(|c| c.record && c.path() == check.source)
                             .ok_or("merged check without its record")?;
-                        (parent.key.unwrap(), parent.label.clone())
+                        (parent.key.unwrap(), parent.label.clone(), parent.start)
+                    };
+                    // javac merges the cases of a nested switch after the label two levels out.
+                    let site = match level {
+                        1 => state.site,
+                        2 => state.top_site,
+                        _ => state.levels[level - 3].label_site,
                     };
                     let shape = (&labels[..], *tail);
-                    self.open_nested(*level, check, source, shape, state)?;
+                    self.open_nested((*level, site), check, source, shape, state)?;
                 }
                 MergeEvent::Case(level, number) => {
                     let nested = &mut state.levels[level - 1];
@@ -565,10 +593,13 @@ impl Context<'_, '_> {
                     let locals = self.frame_locals();
                     self.code.land_switch(&edges, locals);
                     let check = &checks[level - 1];
+                    // javac 22+ binds nothing to an unnamed variable.
                     if check.unnamed && self.classes.compiler_level >= 22 {
-                        // javac 22+ binds nothing to an unnamed variable.
+                        nested.label_site = nested.site;
                         continue;
                     }
+                    nested.label_site = check.start;
+                    self.source_line(Some(check.start));
                     let target = self
                         .hoisted_slot(check.key.ok_or("merged label without a binding")?)
                         .ok_or("merged label without a hoisted slot")?;
@@ -609,9 +640,9 @@ impl Context<'_, '_> {
 
     fn open_nested(
         &mut self,
-        level: usize,
+        (level, site): (usize, usize),
         check: &MergeCheck,
-        (source_key, source_ty): (usize, Type),
+        (source_key, source_ty, accessor): (usize, Type, usize),
         (labels, NestedTail { unconditional, total, retry_null }): (&[Type], NestedTail),
         state: &mut MergeState,
     ) -> Result<()> {
@@ -625,7 +656,9 @@ impl Context<'_, '_> {
             .as_deref()
             .ok_or("merged source has no record components")?[check.component];
         let descriptor = format!("(){}", component.ty.descriptor());
+        self.source_line(Some(site));
         self.code.load(source, &source_ty)?;
+        self.source_line(Some(accessor));
         let start = self.code.position();
         self.code.indexed(
             0xb6,
@@ -656,6 +689,7 @@ impl Context<'_, '_> {
         let temp = self.declare(&format!("<merged-selector:{base}>"), &ty)?;
         self.code.store(temp, &ty)?;
         self.record_accessor_ranges(vec![(start, end)], base)?;
+        self.source_line(Some(site));
         let index = self.declare(&format!("<merged-index:{base}>"), &Type::Int)?;
         self.code.op(0x03, 1);
         self.code.store(index, &Type::Int)?;
@@ -731,6 +765,8 @@ impl Context<'_, '_> {
             None => usize::MAX,
         };
         state.levels.push(NestedLevel {
+            site,
+            label_site: site,
             temp,
             ty,
             index,
@@ -784,8 +820,10 @@ impl Context<'_, '_> {
                     top
                 }
             };
+            self.source_line(Some(state.innermost_site()));
             self.code.integer(number + 1, self.pool);
             self.code.store(index, &Type::Int)?;
+            self.source_line(Some(nested.site));
             self.code.goto(restart)?;
             if nested.restarted {
                 self.code.fix_position();

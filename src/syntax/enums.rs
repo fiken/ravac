@@ -4,6 +4,8 @@ pub(super) struct Constant {
     deprecated: bool,
     name: String,
     offset: usize,
+    /// Where the constant starts, with its annotations.
+    start: usize,
     annotations: Vec<Annotation>,
     args: InvocationArgs,
     subclass: Option<String>,
@@ -137,6 +139,7 @@ impl Parser<'_> {
             .scope(&annotations, start..self.words[self.pos].0);
         body.constants.push(Constant {
             offset,
+            start,
             deprecated: self.deprecated(start, &annotations, offset, offset),
             name,
             annotations,
@@ -274,7 +277,7 @@ pub(super) fn lower(
             None => Expr::EnumNew(args.into()),
         };
         init.push(Statement {
-            offset: Some(c.offset),
+            offset: Some(c.start),
             kind: Stmt::InitStatic(i, LocatedExpr::synthetic(value)),
         });
         names.push(c.name);
@@ -310,12 +313,7 @@ pub(super) fn lower(
     factory.flags = PRIVATE | STATIC | 0x1000;
     class.methods.push(factory);
     let create = Expr::Call(None, helper, vec![], None, None);
-    // javac assigns synthetic methods and the `$VALUES` assignment the enum declaration's line.
-    let declaration = class.hierarchy_sites.as_ref().map(|s| s.declaration);
-    init.push(Statement {
-        offset: declaration,
-        kind: Stmt::InitStatic(class.fields.len() - 1, LocatedExpr::synthetic(create)),
-    });
+    init.push(Stmt::InitStatic(class.fields.len() - 1, LocatedExpr::synthetic(create)).into());
     init.append(initializers);
     *initializers = init;
     class.methods.splice(
@@ -330,16 +328,5 @@ pub(super) fn lower(
             ),
         ],
     );
-    for m in class.methods.iter_mut().filter(|m| !m.body.is_deferred()) {
-        if let [
-            stmt @ Statement {
-                kind: Stmt::EnumArray(_) | Stmt::EnumValues(_) | Stmt::EnumValueOf,
-                offset: None,
-            },
-        ] = m.body.as_mut_slice()
-        {
-            stmt.offset = declaration;
-        }
-    }
     Ok(())
 }

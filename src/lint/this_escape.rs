@@ -894,7 +894,7 @@ impl<'a> Analyzer<'a> {
                         &args.positions,
                     );
                 }
-                Stmt::Block(b) | Stmt::For(b) | Stmt::Labeled(_, _, b) => self.block(b),
+                Stmt::Block(b, _) | Stmt::For(b) | Stmt::Labeled(_, _, b) => self.block(b),
                 Stmt::Locals(b) => self.statements(b),
                 Stmt::Synchronized(e, b, _) => {
                     self.expr(e);
@@ -908,7 +908,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Switch(sw) => {
                     self.switch(sw);
                 }
-                Stmt::Try(b, catches) => {
+                Stmt::Try(b, catches, _) => {
                     self.block(b);
                     for c in catches {
                         self.frame.locals.push((&c.name, NONE));
@@ -942,11 +942,11 @@ impl<'a> Analyzer<'a> {
                     a.block(body);
                     a.block(step);
                 }),
-                Stmt::DoWhile(body, cond) => self.looped(|a| {
+                Stmt::DoWhile(body, cond, _) => self.looped(|a| {
                     a.block(body);
                     a.expr(cond);
                 }),
-                Stmt::ForEach(d, e, b) => self.looped(|a| {
+                Stmt::ForEach(d, e, b, _) => self.looped(|a| {
                     let array = a.expr(&e.expr);
                     let element = if a
                         .calls

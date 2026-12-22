@@ -201,11 +201,13 @@ impl Context<'_, '_> {
     /// javac's `unwind`: runs the finalizers from the innermost entry down to `depth`. Returns
     /// whether the code is still reachable.
     pub(super) fn unwind(&mut self, depth: usize) -> Result<bool> {
+        let line = self.code.pending_line();
         for index in (depth..self.resources.len()).rev() {
             if !self.finalize(index, true)? {
                 return Ok(false);
             }
         }
+        self.code.set_pending_line(line);
         Ok(true)
     }
 
@@ -214,6 +216,7 @@ impl Context<'_, '_> {
         let position = self.code.position();
         for cleanup in &mut self.resources[depth..] {
             if cleanup.gaps.len() % 2 == 1 {
+                self.code.settle_line();
                 cleanup.gaps.push(position);
             }
         }
@@ -224,6 +227,7 @@ impl Context<'_, '_> {
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
+                self.code.settle_line();
                 self.resources[index].gaps.push(position);
                 Ok(true)
             }
@@ -243,12 +247,15 @@ impl Context<'_, '_> {
             } => {
                 let body_end = *body_end;
                 let (slot, close, checked) = (*slot, close.clone(), *checked);
+                self.code.settle_line();
                 self.resources[index].gaps.push(position);
                 self.source_line(Some(body_end));
                 self.close_resource(slot, close.as_deref(), checked)?;
+                self.code.set_pending_line(None);
                 Ok(true)
             }
             &Finalizer::Finally { body, end } => {
+                self.code.settle_line();
                 self.resources[index].gaps.push(position);
                 // SAFETY: the statements outlive the entry, which `try_finally` pops.
                 let body = unsafe { &*body };
@@ -319,7 +326,7 @@ impl Context<'_, '_> {
             let preview = classes.preview_errors.borrow().len();
             let notes = classes.lambda_notes.borrow().len();
             let annotations = self.code.annotation_counts();
-            let result = self.block(body);
+            let result = self.block_to(body, Some(end));
             self.code.discard_finally_copy_sites(annotations);
             classes.lambda_notes.borrow_mut().truncate(notes);
             classes.preview_errors.borrow_mut().truncate(preview);
@@ -391,6 +398,9 @@ impl Context<'_, '_> {
             if target.yields != self.yields.len() && !self.code.empty_stack() {
                 return Err("break or continue cannot exit a switch expression".into());
             }
+            if target.tries < self.tries {
+                self.code.leave_try();
+            }
         }
         if self.unwind(depth)? {
             let edge = self.code.jump(0xa7, 0);
@@ -454,10 +464,7 @@ impl Context<'_, '_> {
         }
     }
 
-    pub(super) fn emit_return(&mut self) -> Result<()> {
-        self.emit_return_at(None)
-    }
-
+    /// Emits a return, whose instruction gets the line of the statement after any finalizers.
     pub(super) fn emit_return_at(&mut self, line: Option<u16>) -> Result<()> {
         let ty = self.method.ret.clone();
         let op = match ty {
@@ -469,6 +476,7 @@ impl Context<'_, '_> {
             _ => 0xac,
         };
         if self.resources.is_empty() {
+            self.code.mark_line(line);
             self.code.op(op, -ty.width());
             return Ok(());
         }
@@ -526,7 +534,13 @@ impl Context<'_, '_> {
     /// Starts javac's catch-all handler for code from `start` minus `gaps`, with the exception
     /// stored in a new register segment.
     /// `site` is the offset of the protected block.
-    fn begin_catch_all(&mut self, start: usize, gaps: &[usize], site: usize) -> Result<CatchAll> {
+    fn begin_catch_all(
+        &mut self,
+        start: usize,
+        gaps: &[usize],
+        site: usize,
+        line: usize,
+    ) -> Result<CatchAll> {
         let handler = self.code.position();
         self.code.try_site = site;
         self.code.handlers(
@@ -546,6 +560,7 @@ impl Context<'_, '_> {
             let name = format!("<segment:{}>", self.locals.len());
             self.locals.push((name, Type::Int));
         }
+        self.source_line(Some(line));
         let throwable = Type::Object("java/lang/Throwable".into());
         let scope = self.locals.len();
         let exception = self.declare(&format!("<exception:{scope}>"), &throwable)?;
@@ -566,10 +581,10 @@ impl Context<'_, '_> {
         catch_all: CatchAll,
         gap: usize,
         falls: bool,
-        line: Option<usize>,
+        line: usize,
     ) -> Result<()> {
         if falls {
-            self.source_line(line);
+            self.source_line(Some(line));
             self.code.load(
                 catch_all.exception,
                 &Type::Object("java/lang/Throwable".into()),
@@ -590,7 +605,7 @@ impl Context<'_, '_> {
         &mut self,
         monitor: &Expr,
         body: &[Statement],
-        site: usize,
+        (site, end): (usize, usize),
         offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
@@ -626,7 +641,8 @@ impl Context<'_, '_> {
         self.code.op(0xc2, -1);
         let index = self.push_cleanup(Finalizer::Monitor(slot), None);
         let start = self.code.position();
-        let normal = self.block(body)?;
+        let normal = self.block_to(body, Some(end))?;
+        self.source_line(Some(end));
         let exit = if normal {
             self.finalize(index, true)?;
             let edge = self.code.jump(0xa7, 0);
@@ -636,10 +652,10 @@ impl Context<'_, '_> {
             None
         };
         let gaps = self.resources[index].gaps.clone();
-        let catch_all = self.begin_catch_all(start, &gaps, site)?;
+        let catch_all = self.begin_catch_all(start, &gaps, site, end)?;
         self.finalize(index, false)?;
         let gap = self.resources[index].gaps[gaps.len()];
-        self.end_catch_all(catch_all, gap, true, None)?;
+        self.end_catch_all(catch_all, gap, true, end)?;
         self.resources.pop();
         self.truncate_locals(scope);
         if let Some(exit) = exit {
@@ -656,7 +672,10 @@ impl Context<'_, '_> {
         site: FinallySite,
     ) -> Result<bool> {
         let end = site.end;
-        let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(end);
+        let first = cleanup
+            .first()
+            .and_then(|stmt| self.statement_position(stmt))
+            .unwrap_or(site.start);
         let scope = self.locals.len();
         let index = self.push_cleanup(
             Finalizer::Finally {
@@ -670,18 +689,20 @@ impl Context<'_, '_> {
         self.protected_writes.push(Default::default());
         let body_writes = self.final_write_sites.len();
         let outer = self.thrown.replace(vec![]);
+        let mut dropped = false;
         let (normal, exits) = match body {
             [
                 Statement {
-                    kind: Stmt::Try(inner, catches),
+                    kind: Stmt::Try(inner, catches, body_end),
                     offset,
                     ..
                 },
             ] => {
                 self.source_line(*offset);
-                self.try_catch_exits(inner, catches, Some(index))?
+                dropped = inner.is_empty();
+                self.try_catch_exits(inner, catches, Some(index), (*body_end, end))?
             }
-            _ => self.try_catch_exits(body, &[], Some(index))?,
+            _ => self.try_catch_exits(body, &[], Some(index), (site.body_end, end))?,
         };
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         let writes = self.protected_writes.pop().unwrap();
@@ -697,14 +718,15 @@ impl Context<'_, '_> {
         let finalizer_writes = self.final_write_sites.len();
         let falls = if empty {
             // Like javac, a `try` without code leaves only its finalizer.
-            self.finalize(index, false)?
+            let falls = self.finalize(index, false)?;
+            self.source_line(Some(end).filter(|_| !dropped));
+            falls
         } else {
             let gaps = self.resources[index].gaps.clone();
-            self.source_line(Some(first));
-            let catch_all = self.begin_catch_all(start, &gaps, site.body)?;
+            let catch_all = self.begin_catch_all(start, &gaps, site.body, first)?;
             let falls = self.finalize(index, false)?;
             let gap = self.resources[index].gaps[gaps.len()];
-            self.end_catch_all(catch_all, gap, falls, Some(end))?;
+            self.end_catch_all(catch_all, gap, falls, end)?;
             falls
         };
         let cleanup = self.resources.pop().unwrap();
@@ -747,15 +769,20 @@ impl Context<'_, '_> {
         &mut self,
         finally: Option<usize>,
         jump: bool,
+        (end, tree_end): (usize, usize),
         exits: &mut Vec<usize>,
     ) -> Result<()> {
+        self.source_line(Some(end));
         let Some(index) = finally else {
+            self.code.settle_line();
             if jump {
+                self.source_line(Some(tree_end));
                 exits.push(self.code.jump(0xa7, 0));
             }
             return Ok(());
         };
         if self.finalize(index, true)? {
+            self.source_line(Some(tree_end));
             exits.push(self.code.jump(0xa7, 0));
         }
         self.end_gaps(index);
@@ -811,7 +838,11 @@ impl Context<'_, '_> {
         site: ResourceSite,
     ) -> Result<bool> {
         let offset = site.variable;
-        self.source_line(Some(offset));
+        let body_end = match body {
+            [Statement { kind: Stmt::Resource(.., inner), .. }] if inner.statement == site.statement => None,
+            _ => Some(site.body_end),
+        };
+        self.source_line(Some(local.map_or(site.statement, |local| local.name_offset)));
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
@@ -823,7 +854,7 @@ impl Context<'_, '_> {
                 Some(ty) => ty,
                 None => {
                     self.declaring = declaring;
-                    return self.handler_block(body);
+                    return self.handler_block(body, body_end);
                 }
             },
             Some(LocalDecl { ty: Some(ty), .. }) => {
@@ -878,7 +909,7 @@ impl Context<'_, '_> {
                 self.final_locals
                     .insert(name.into(), (self.loops.len(), AssignmentError::Resource));
             }
-            let normal = self.handler_block(body)?;
+            let normal = self.handler_block(body, body_end)?;
             self.truncate_locals(scope);
             return Ok(normal);
         }
@@ -895,7 +926,7 @@ impl Context<'_, '_> {
                 self.final_locals
                     .insert(name.into(), (self.loops.len(), AssignmentError::Resource));
             }
-            let normal = self.handler_block(body)?;
+            let normal = self.handler_block(body, body_end)?;
             self.truncate_locals(scope);
             return Ok(normal);
         }
@@ -951,9 +982,13 @@ impl Context<'_, '_> {
             },
             Some(name.into()),
         );
+        if !body.is_empty() {
+            self.source_line(Some(site.statement));
+            self.code.settle_line();
+        }
         let start = self.code.position();
         let outer = self.thrown.replace(vec![]);
-        let normal = self.handler_block(body)?;
+        let normal = self.handler_block(body, body_end)?;
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         if lint_resource
             && let Some(used) = self.resource_uses.remove(name)
@@ -982,12 +1017,14 @@ impl Context<'_, '_> {
             self.annotate_resource(local, scope_start, slot)?;
             self.truncate_locals(scope);
             self.code.resolve_pending();
+            self.code.set_pending_line(None);
             return Ok(normal);
         }
         let end = self.code.position();
         let gaps = self.resources[index].gaps.clone();
         let normal_exit = if normal {
             self.finalize(index, true)?;
+            self.source_line(Some(site.body_end));
             Some(self.code.jump(0xa7, 0))
         } else {
             None
@@ -1059,7 +1096,9 @@ impl Context<'_, '_> {
         if let Some(exit) = normal_exit {
             self.land(exit)?;
         }
+        self.source_line(Some(site.statement));
         self.code.resolve_pending();
+        self.code.set_pending_line(None);
         Ok(normal)
     }
 

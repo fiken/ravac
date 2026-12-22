@@ -428,6 +428,12 @@ pub(super) fn deserialize_method(
         ]
     };
     let mut code = Code::default();
+    code.mark_line(
+        class
+            .source
+            .as_ref()
+            .and_then(|source| source.line(class.generated_start()?)),
+    );
     code.max_locals = 3;
     code.use_wide_jumps(wide::find(class, || {
         format!("$deserializeLambda$(L{SERIALIZED_LAMBDA};)Ljava/lang/Object;")

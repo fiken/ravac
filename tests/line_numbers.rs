@@ -297,6 +297,445 @@ fn coverage_records_statement_and_method_ranges() {
 }
 
 #[test]
+fn coverage_survives_removed_jumps() {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new("coverage-removed-jump");
+    let source = r#"class Jumps {
+    public static void main(String[] args) {
+        System.out.print("ok");
+        for (final boolean b; true; b = true)
+            break;
+    }
+}"#;
+    std::fs::write(workspace.0.join("Jumps.java"), source).unwrap();
+    success(ravac().current_dir(&workspace.0).args(["-Xjcov", "-d", "out", "Jumps.java"]));
+    let classes = workspace.0.join("out");
+    let run = success(jdk("java").args(["-Xverify:all", "-cp"]).arg(&classes).arg("Jumps"));
+    assert_eq!(run.stdout, b"ok");
+}
+
+#[test]
+fn unboxed_generic_reads_start_at_the_cast_or_its_parentheses() {
+    compare_lines(
+        "line-numbers-generic-reads",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<T> {
+        T value;
+        T get() { return value; }
+    }
+    static int field;
+    static int local(Map<String, Integer> m) {
+        int x = m
+            .get("k");
+        return x;
+    }
+    static long widened(Box<Integer> b) {
+        long x = b
+            .get();
+        return x;
+    }
+    static int grouped(Box<Integer> b) {
+        int x = (b
+            .get());
+        return x;
+    }
+    static int receiver(Box<Integer> b) {
+        int x = (b)
+            .get();
+        return x + ((b)
+            .get());
+    }
+    static int member(Box<Integer> b) {
+        int x = b
+            .value;
+        return x;
+    }
+    static void assigned(Box<Integer> b) {
+        int x;
+        x = b
+            .get();
+        field = b
+            .get();
+        field = (b
+            .get());
+    }
+    static int returned(Box<Integer> b) {
+        return b
+            .get();
+    }
+    static void stored(int[] a, Box<Integer> b) {
+        a[0] = b
+            .get();
+        a[b
+            .get()] = 1;
+    }
+    static int[] elements(Box<Integer> b) {
+        return new int[] {
+            1,
+            b
+                .get() };
+    }
+    static int[] dimension(Box<Integer> b) {
+        return new int[b
+            .get()];
+    }
+    static void loop(Box<Integer> b) {
+        for (int i = b
+                .get(); i < 1; i++) { }
+    }
+    static int yielded(int k, Box<Integer> b) {
+        return switch (k) {
+            case 0 -> b
+                .get();
+            default -> {
+                yield b
+                    .get();
+            }
+        };
+    }
+    static IntSupplier lambda(Box<Integer> b) {
+        return () -> b
+            .get();
+    }
+    static IntSupplier groupedLambda(Box<Integer> b) {
+        return () -> (b
+            .get());
+    }
+    static LongSupplier longLambda(Box<Integer> b) {
+        return () -> b
+            .get();
+    }
+    static IntSupplier calls(Box<Integer> b) {
+        return () -> take(b
+            .get());
+    }
+    static IntSupplier block(Box<Integer> b) {
+        return () -> {
+            return b
+                .get();
+        };
+    }
+    static int take(int i) { return i; }
+    static int takeAll(int... i) { return i[0]; }
+    static int arguments(Box<Integer> b) {
+        return take((b
+            .get())) + takeAll(1, b
+            .get(), (b
+            .get()));
+    }
+    static int conditions(Box<Boolean> z) {
+        if (z
+            .get()) return 1;
+        while (z
+            .get()) { }
+        do { field++; } while (z
+            .get());
+        for (; z
+            .get(); ) { }
+        if (!z
+            .get()) return 2;
+        if (!(z
+            .get())) return 2;
+        if (z
+            .get() && (z
+            .get()) || z
+            .get()) return 3;
+        return (z
+            .get()) ? 1 : z
+            .get() ? 2 : 3;
+    }
+    static boolean conditional(boolean c, Box<Boolean> z) {
+        boolean r = c && (z
+            .get());
+        return c || z
+            .get();
+    }
+    static int selectors(Box<Integer> b) {
+        switch (b
+            .get()) {
+            case 1: return 1;
+        }
+        return switch (b
+            .get()) {
+            case 1 -> 1;
+            default -> 2;
+        };
+    }
+    static int arithmetic(boolean c, Box<Integer> b) {
+        int x = c ? b
+            .get() : (b
+            .get());
+        x += b
+            .get();
+        x += (b
+            .get());
+        x = -b
+            .get() + -(b
+            .get());
+        x = b
+            .get() * 2 + (b
+            .get()) * 3;
+        return (int) b
+            .get() + (int) (b
+            .get());
+    }
+    static void run(String name, Runnable r) {
+        try {
+            r.run();
+            System.out.println(name);
+        } catch (RuntimeException e) {
+            for (StackTraceElement s : e.getStackTrace()) {
+                if (!s.getClassName().equals("demo.Main")) continue;
+                System.out.println(name + " " + s.getLineNumber());
+                break;
+            }
+        }
+    }
+    public static void main(String[] args) {
+        Box<Integer> b = new Box<>();
+        Box<Boolean> z = new Box<>();
+        run("local", () -> local(new HashMap<>()));
+        run("widened", () -> widened(b));
+        run("grouped", () -> grouped(b));
+        run("receiver", () -> receiver(b));
+        run("member", () -> member(b));
+        run("assigned", () -> assigned(b));
+        run("returned", () -> returned(b));
+        run("stored", () -> stored(new int[1], b));
+        run("elements", () -> elements(b));
+        run("dimension", () -> dimension(b));
+        run("loop", () -> loop(b));
+        run("yielded", () -> yielded(0, b));
+        run("yielded", () -> yielded(1, b));
+        run("lambda", () -> lambda(b).getAsInt());
+        run("lambda", () -> groupedLambda(b).getAsInt());
+        run("lambda", () -> longLambda(b).getAsLong());
+        run("calls", () -> calls(b).getAsInt());
+        run("arguments", () -> arguments(b));
+        run("conditions", () -> conditions(z));
+        run("conditional", () -> conditional(true, z));
+        run("selectors", () -> selectors(b));
+        run("arithmetic", () -> arithmetic(true, b));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn unassigned_locals_do_not_keep_the_line_of_a_branch_end() {
+    compare_lines(
+        "line-numbers-unassigned-locals",
+        r#"package demo;
+public class Main {
+    static int scan(boolean narrow, int[] in, int i, int end) {
+        while (true) {
+            if (narrow) {
+                int b;
+                while (i < end) {
+                    b = in[i++];
+                    if (b == 3)
+                        return i;
+                }
+                if (i == end) {
+                    end = in.length;
+                    if (end <= 5)
+                        return -1;
+                    i = 0;
+                }
+            } else {
+                i++;
+                narrow = i > 2;
+            }
+        }
+    }
+    static String normalize(String s, boolean replace) {
+        StringBuilder sb = new StringBuilder();
+        if (replace) {
+            char ch;
+            for (int i = 0; i < s.length(); i++) {
+                ch = s.charAt(i);
+                if (ch != 'a')
+                    sb.append(ch);
+                else
+                    sb.append('b');
+            }
+        } else {
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+    static int joined(int k) {
+        while (k < 10) {
+            if (k > 2) {
+                int x;
+                if (k > 5) {
+                    x = 1;
+                    k += x;
+                }
+            } else {
+                k++;
+            }
+            k++;
+        }
+        return k;
+    }
+    public static void main(String[] args) {
+        System.out.println(scan(false, new int[] {1, 2, 4, 5, 6, 3}, 0, 5));
+        System.out.println(normalize("abc", true) + joined(0));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn code_after_an_empty_try_keeps_its_lines() {
+    compare_lines(
+        "line-numbers-empty-try",
+        r#"package demo;
+public class Main {
+    static int k = 4;
+    static int zero;
+    static int divided() {
+        try {
+        } catch (RuntimeException e) {
+            return 9;
+        } finally {
+            k++;
+            k = k / zero;
+        }
+        return k;
+    }
+    static int dropped(int n) {
+        while (n < 3)
+            try {
+            } catch (RuntimeException e) {
+                return 9;
+            }
+        return n;
+    }
+    public static void main(String[] args) {
+        try {
+            divided();
+        } catch (ArithmeticException e) {
+            System.out.println(e.getStackTrace()[0].getLineNumber());
+        }
+        System.out.println(dropped(3));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn blank_locals_get_no_line() {
+    compare_lines(
+        "line-numbers-blank-local",
+        r#"package demo;
+public class Main {
+    static int k;
+    static boolean c() {
+        return k++ < 3;
+    }
+    static void u(int i) {
+        System.out.print(i);
+    }
+    static void last() {
+        while (c()) {
+            u(1);
+            int v1;
+        }
+        u(2);
+    }
+    public static void main(String[] args) {
+        last();
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn blank_locals_resolve_pending_jumps() {
+    compare_lines(
+        "line-numbers-blank-jumps",
+        r#"package demo;
+public class Main {
+    static boolean c(int i) {
+        return i > 1;
+    }
+    static void u(int i) {
+        System.out.print(i);
+    }
+    static int nested(boolean c) {
+        {
+            int v;
+            if (c)
+                v = 3;
+            else {
+                int w;
+            }
+        }
+        return 1;
+    }
+    static void alone(boolean c) {
+        if (c)
+            u(1);
+        else {
+            int w;
+        }
+    }
+    static void loop(boolean d, boolean c) {
+        do {
+            int v;
+            if (d)
+                v = 2;
+            if (c)
+                continue;
+            int w;
+        } while (d);
+    }
+    static void negated(int a) {
+        if (!(switch (a) {
+            case 0 -> { u(2); yield c(0); }
+            default -> false;
+        })) {
+            int v;
+        }
+        u(3);
+    }
+    static void joined(int a) {
+        if (c(1) && switch (a) {
+            case 0 -> { yield c(0); }
+            default -> false;
+        }) {
+        }
+        int v;
+        u(4);
+    }
+    public static void main(String[] args) {
+        u(nested(true) + nested(false));
+        alone(true);
+        alone(false);
+        loop(false, true);
+        negated(0);
+        joined(0);
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");
@@ -382,4 +821,410 @@ public class Main implements AutoCloseable {
     let expected = lines(jdk("javac"), "reference");
     assert!(!expected.is_empty());
     assert_eq!(lines(ravac(), "ours"), expected);
+}
+
+/// Compares output, instructions and line tables of `classes`, without the stack map frames.
+fn compare_lines(name: &str, source: &str, classes: &[&str]) {
+    use common::{Workspace, execute, jdk, ravac, success};
+    let workspace = Workspace::new(name);
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut tool: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(tool.current_dir(&workspace.0).args(args));
+        let classes = workspace.0.join(out);
+        let output = execute(&classes).stdout;
+        (classes, output)
+    };
+    let (ours, output) = compile(ravac(), "ravac");
+    let (reference, expected) = compile(jdk("javac"), "javac");
+    assert_eq!(output, expected);
+    for class in classes {
+        let listing = |classes: &std::path::Path| {
+            let args = ["-c", "-l", "-p", "-cp"];
+            let output = success(jdk("javap").args(args).arg(classes).arg(class));
+            let listing = String::from_utf8(output.stdout).unwrap();
+            let lines = listing.lines().map(|line| {
+                let words = line.split_whitespace().filter(|word| !word.starts_with('#'));
+                words.collect::<Vec<_>>().join(" ")
+            });
+            lines.collect::<Vec<_>>()
+        };
+        assert_eq!(listing(&ours), listing(&reference), "{class}");
+    }
+}
+
+#[test]
+fn boxing_and_unboxing_get_the_line_of_the_converted_value() {
+    compare_lines(
+        "line-numbers-boxing",
+        r#"package demo;
+import java.util.*;
+class Main {
+  int n; Integer w;
+  static void a(Main t) {
+    int i = 0;
+    do {
+      i++;
+    } while (t.n < 5);
+  }
+  static void b(Integer i) {
+    System.out.println(
+        i + 1);
+  }
+  static void c(Integer i) {
+    List<Object> l = List.of(1,
+        i * 2);
+  }
+  static void d(Main t) {
+    Object o = Map.of("a",
+        t.w + 1);
+  }
+  static void e(Main t) {
+    if (t.n == 0
+        && t.w > 0) { }
+  }
+  static void f(Main t) {
+    foo("x",
+        t.w);
+  }
+  static void foo(String s, int i) {}
+  static void g(Main t) {
+    Object[] o = {
+        "a",
+        t.w + 1 };
+  }
+  static void h(Main t) {
+    foo2("x",
+        t.n);
+  }
+  static void foo2(String s, Integer i) {}
+  static void t(String n, Runnable r) { try { r.run(); System.out.println(n + " ok"); } catch (Throwable e) { StringBuilder s = new StringBuilder(n); for (var x : e.getStackTrace()) if (x.getClassName().equals("demo.Main") && !x.getMethodName().matches("main|t|lambda.*")) s.append(":").append(x.getLineNumber()); System.out.print(s + " "); } }
+  public static void main(String[] v) { t("a", () -> a(null)); t("b", () -> b(null)); t("c", () -> c(null)); t("d", () -> d(new Main())); t("e", () -> e(new Main())); t("f", () -> f(new Main())); t("g", () -> g(new Main())); t("h", () -> h(null)); System.out.println(); }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn operands_and_exits_get_their_own_lines() {
+    compare_lines(
+        "line-numbers-operands",
+        r#"package demo;
+import java.util.*;
+class Main {
+  static int z(int i) { if (i > 0) throw new RuntimeException("x"); return i; }
+  static Object n;
+  int[] arr = {
+    1,
+    z(0)
+  };
+  static int a(int k) {
+    int r = k > 0
+      ? z(0)
+      : z(1);
+    return r +
+      z(k > 5
+        ? 1
+        : 0) +
+      n.hashCode();
+  }
+  static String b(String s) {
+    try {
+      return s
+        .trim()
+        .concat(
+          n.toString()
+        );
+    } finally {
+      s = null;
+    }
+  }
+  static void c(int[] q) {
+    q[
+      0
+    ] =
+      q[1] /
+      q[0];
+    q[0]++; q
+      [5] = 1;
+  }
+  static Object d() {
+    synchronized (Main.class) {
+      return new ArrayList<Object>(
+        List.of(1))
+        .get(
+          z(1));
+    }
+  }
+  static boolean e(Object o) {
+    return o == null
+      || o.hashCode() == 0
+      && n.hashCode() == 1
+      || z(1) > 0;
+  }
+  static void f(Object o) {
+    for (int i = 0;
+         i < n.hashCode();
+         i++) { }
+  }
+  static void g(Object o) {
+    while (true) {
+      switch (o) {
+        case String s
+          when n.equals(s) -> { }
+        default -> n.notify();
+      }
+    }
+  }
+  static void h(Object o) {
+    Runnable r = () ->
+      n.hashCode();
+    if (o != null)
+      r.run();
+    else
+      throw
+        new IllegalStateException(
+          "" + z(1));
+  }
+  static void t(Runnable r) { try { r.run(); } catch (Throwable e) { StringBuilder s = new StringBuilder(e.getClass().getSimpleName()); for (var x : e.getStackTrace()) if (x.getClassName().startsWith("demo.Main") && !x.getMethodName().equals("main")) s.append(" ").append(x.getMethodName().replaceAll("lambda.*", "l")).append(":").append(x.getLineNumber()); System.out.println(s); } }
+  public static void main(String[] v) { t(() -> a(0)); t(() -> a(1)); t(() -> a(9)); t(() -> b("s")); t(() -> b(null)); t(() -> c(new int[]{0, 1})); t(() -> c(new int[]{1, 1})); t(() -> d()); t(() -> e("")); t(() -> e("a")); t(() -> f(null)); t(() -> g("s")); t(() -> h(1)); t(() -> h(null)); }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn pattern_bindings_get_the_line_of_their_test() {
+    compare_lines(
+        "line-numbers-bindings",
+        r#"package demo;
+class Main {
+  sealed interface S permits A, B {}
+  record A(String s) implements S { public String s() { if (s == null) throw new RuntimeException("acc"); return s; } }
+  record B(Main o) implements S {}
+  Main head; Object pat; int n; int[] arr;
+  static boolean a(Main t) {
+    boolean r = t != null &&
+        t.head.pat instanceof String s &&
+        s.length() > 0;
+    return r;
+  }
+  static boolean b(Main t, Main u) {
+    if ((t.n == 1 || t.n == 0) &&
+        t.pat instanceof String s &&
+        u.head.n > 0 &&
+        s.isEmpty()) {
+      return true;
+    }
+    return false;
+  }
+  static void c(Main t) {
+    if (t.n == 0 &&
+        t.head.pat instanceof String s &&
+        s.length() == 1) {
+      System.out.println();
+    }
+  }
+  static int d(S x, Main q) {
+    return switch (x) {
+      case A(String s)
+          when s.length() > 5 -> 1;
+      case A a -> q.n;
+      case B(Main o) -> o
+          .head.n;
+    };
+  }
+  static String e(Main t) {
+    return "a"
+        + t.n
+        + t.head
+            .n
+        + t.head.pat;
+  }
+  static void f(Main t) {
+    t.arr = new int[] {1,
+        t.head == null ? 1 : 2,
+        t.head.n};
+  }
+  static void g(Integer i, Main t) {
+    throw new IllegalStateException(String.format("a %s %s",
+        i + 1, t.n));
+  }
+  static int h(Object o, Main t) {
+    return switch (o) {
+      case Integer i -> t.head.n;
+      case String s -> s.length() +
+          t.head.n;
+      default -> 0;
+    };
+  }
+  static void i(Main t) { Object o = t;
+    do {
+      t = t.head;
+    } while (t.n
+        < 5);
+  }
+  static void t(String n, Runnable r) { try { r.run(); System.out.println(n + " ok"); } catch (Throwable e) { StringBuilder s = new StringBuilder(n + e.getClass().getSimpleName()); for (var x : e.getStackTrace()) if (x.getClassName().startsWith("demo.Main") && !x.getMethodName().equals("main")) s.append(" ").append(x.getMethodName().replaceAll("lambda.*", "l")).append(":").append(x.getLineNumber()); System.out.println(s); } }
+  public static void main(String[] v) { Main z = new Main(), y = new Main(); y.pat = "s"; Main w = new Main(); w.head = y;
+    t("a", () -> a(z)); t("b1", () -> b(null, z)); t("c", () -> c(z)); t("d", () -> d(new A(null), z)); t("e", () -> e(z)); t("f", () -> f(z)); t("g", () -> g(null, z)); t("h", () -> h(1, z)); t("h3", () -> h("s", null)); t("i", () -> i(w)); }
+}
+"#,
+        &["demo.Main", "demo.Main$A"],
+    );
+}
+
+#[test]
+fn merged_record_cases_follow_the_positions_of_trans_patterns() {
+    compare_lines(
+        "line-numbers-merged-cases",
+        r#"package demo;
+public class Main {
+    sealed interface I permits A, B { String name(); }
+    record A(String name) implements I {}
+    record B(String name) implements I {}
+    record R(I a, I b) {
+        public I b() {
+            if (b == null) throw new IllegalStateException();
+            return b;
+        }
+    }
+    static String merged(R r) {
+        return switch (r) {
+            case R(A a, A b) -> "aa" + a.name();
+            case R(A a, B b) when b.name() != null -> "ab";
+            case R(A a, B b) -> "a?";
+            case R(B a, A b) -> "ba";
+            case R(B a, B b) -> b.name();
+        };
+    }
+    static int statement(Object o) {
+        int result = 0;
+        switch (o) {
+            case R(A(String a), A b):
+                result = 1;
+                break;
+            case R(A(String a), B b):
+                result = 2;
+                break;
+            case Integer i when i > 3:
+                result = 3;
+            default:
+                result += 4;
+        }
+        return result;
+    }
+    static void run(Runnable r) {
+        try {
+            r.run();
+        } catch (RuntimeException e) {
+            for (var x : e.getStackTrace()) {
+                String m = x.getMethodName();
+                if (m.equals("merged") || m.equals("statement")) {
+                    System.out.println(m + ":" + x.getLineNumber());
+                }
+            }
+        }
+    }
+    public static void main(String[] args) {
+        A a = new A("a");
+        B b = new B(null);
+        System.out.println(merged(new R(a, a)) + merged(new R(a, b)) + merged(new R(b, a)));
+        System.out.println(statement(new R(a, b)) + statement(5) + statement(1));
+        run(() -> merged(new R(a, null)));
+        run(() -> statement(new R(a, null)));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn generated_members_have_line_numbers() {
+    compare_lines(
+        "line-numbers-generated",
+        r#"package demo;
+import java.util.function.*;
+
+public class Main {
+    @Deprecated
+    record Point(
+        int x, int y) {
+        Point {
+            assert
+                x > 0;
+        }
+    }
+
+    enum Color {
+        RED,
+        GREEN
+    }
+
+    interface Shape<T> { T area(T t); }
+
+    static class Square
+        implements Shape<Integer> {
+        private int side;
+        public Integer area(Integer n) { return n * side; }
+        class Part { int read() { return side++; } }
+    }
+
+    static int colors(Color c) {
+        int n = 0;
+        do {
+            switch (c) {
+                case RED -> n += 2;
+                case GREEN -> n++;
+            }
+        } while (
+            n < 3);
+        try {
+            n /= n - 3;
+        } catch (ArithmeticException e) {
+            n = 7;
+        } finally {
+            n++;
+        }
+        return n;
+    }
+
+    static int policy(java.lang.annotation.RetentionPolicy p) {
+        switch (p) {
+            case CLASS:
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
+    static int text(String s) {
+        return switch (s) {
+            case "a" ->
+                1;
+            case "b" -> 2;
+            default -> 3;
+        };
+    }
+
+    public static void main(String[] args) {
+        System.out.println(new Point(1, 2) + " " + new Point(1, 2).equals(new Point(1, 3)));
+        System.out.println(colors(Color.RED) + colors(Color.GREEN) + text("b")
+            + policy(java.lang.annotation.RetentionPolicy.CLASS));
+        Shape<Integer> shape = new Square();
+        System.out.println(shape.area(4) + new Square().new Part().read());
+    }
+}
+"#,
+        &[
+            "demo.Main",
+            "demo.Main$Point",
+            "demo.Main$Color",
+            "demo.Main$Square",
+            "demo.Main$Square$Part",
+            "demo.Main$1",
+        ],
+    );
 }

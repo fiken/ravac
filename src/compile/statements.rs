@@ -5,8 +5,9 @@ use super::*;
 impl<'a, 'p> Context<'a, 'p> {
     pub(super) fn compile_statement_inner(&mut self, stmt: &Statement) -> Result<bool> {
         crate::check_stack();
-        let lines = self.code.block_lines();
-        self.source_line(stmt.offset);
+        if self.code.alive() {
+            self.source_line(self.statement_position(stmt));
+        }
         match &stmt.kind {
             Stmt::LocalClass(binary) => {
                 self.prepare_local_class(binary)?;
@@ -29,16 +30,16 @@ impl<'a, 'p> Context<'a, 'p> {
             } => return self.yield_statement(stmt, expr, *parenthesized),
             // `Lower.visitTry` drops an empty `finally` without catch clauses. With them, Gen
             // still covers the statement with a catch-all handler.
-            Stmt::Finally(body, cleanup, _)
+            Stmt::Finally(body, cleanup, site)
                 if cleanup.is_empty()
                     && !matches!(body.as_slice(), [Statement {
-                        kind: Stmt::Try(inner, _),
+                        kind: Stmt::Try(inner, _, _),
                         ..
                     }] if !inner.is_empty()) =>
             {
                 let first_site = self.final_write_sites.len();
                 self.protected_writes.push(Default::default());
-                let falls = self.block(body);
+                let falls = self.block_to(body, Some(site.body_end));
                 let writes = self.protected_writes.pop().unwrap();
                 let falls = falls?;
                 if !falls {
@@ -58,7 +59,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Synchronized(monitor, body, site) => {
                 return self.synchronized_block(monitor, body, *site, stmt.offset);
             }
-            Stmt::Try(body, catches) => return self.try_catch(body, catches),
+            Stmt::Try(body, catches, end) => return self.try_catch(body, catches, *end),
             Stmt::This(args) | Stmt::Super(_, args) => {
                 let qualifier = match &stmt.kind {
                     Stmt::Super(base, _) => base.as_ref(),
@@ -86,9 +87,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.land(next, self.frame_locals())?;
                 self.code.assertion_init_end = self.code.position();
             }
-            Stmt::ForEach(local, iterable, body) => {
+            Stmt::ForEach(local, iterable, body, site) => {
                 let first = self.final_write_sites.len();
-                self.for_each(local, iterable, stmt.offset, body)?;
+                self.for_each(local, iterable, stmt.offset, body, *site)?;
                 self.end_loop_writes(first);
             }
             Stmt::Throw(expr) => return self.throw_statement(stmt, expr),
@@ -141,10 +142,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 parenthesized,
             } => return self.return_statement(stmt, value, *parenthesized),
             Stmt::Empty => {}
-            Stmt::Block(body) => {
-                let falls = self.scoped(self.locals.len(), |s| s.block(body))?;
-                self.code.end_block_lines(lines);
-                return Ok(falls);
+            Stmt::Block(body, end) => {
+                let Some(end) = *end else {
+                    return self.scoped(self.locals.len(), |s| s.block(body));
+                };
+                return self.scoped(self.locals.len(), |s| s.block_to(body, Some(end)));
             }
             Stmt::For(body) => {
                 let first = self.final_write_sites.len();
@@ -152,17 +154,40 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.end_loop_writes(first);
                 return Ok(falls);
             }
-            Stmt::StaticBlock(offset, _, body) => return self.initializer(body, *offset),
-            Stmt::DoWhile(body, condition) => return self.do_while(body, condition),
-            Stmt::Loop(Some(test), body, updates, _) if test.any_binding(false, &|_| true) => {
-                return self.exit_binding_loop(test, body, updates);
+            Stmt::StaticBlock(offset, end, body) => return self.initializer(body, *offset, *end),
+            Stmt::DoWhile(body, condition, site) => {
+                return self.do_while(body, condition, *site);
             }
-            Stmt::Loop(condition, body, updates, body_offset) => {
-                return self.loop_statement(condition, body, updates, *body_offset);
+            Stmt::Loop(Some(test), body, updates, site) if test.any_binding(false, &|_| true) => {
+                return self.exit_binding_loop(test, body, updates, *site);
             }
-            Stmt::If(condition, yes, no, _) => return self.if_statement(condition, yes, no),
+            Stmt::Loop(condition, body, updates, site) => {
+                return self.loop_statement(condition, body, updates, *site);
+            }
+            Stmt::If(condition, yes, no, has_else) => {
+                return self.if_statement(stmt.offset, condition, yes, no, *has_else);
+            }
         }
         Ok(true)
+    }
+
+    /// javac's position of members it generates.
+    pub(super) fn class_start(&self) -> Option<usize> {
+        self.class.generated_start()
+    }
+
+    /// javac's position of a statement.
+    pub(super) fn statement_position(&self, stmt: &Statement) -> Option<usize> {
+        match &stmt.kind {
+            Stmt::Local(local, _) => Some(local.name_offset),
+            Stmt::Locals(items) => self.statement_position(items.first()?),
+            Stmt::InitStatic(index, _) if self.class.fields[*index].flags & ENUM != 0 => stmt.offset,
+            Stmt::InitStatic(index, _) if !self.class.fields[*index].hidden_synthetic() => {
+                self.class.fields[*index].offset.or(stmt.offset)
+            }
+            Stmt::InitStatic(..) | Stmt::AssertionStatus => self.class_start(),
+            _ => stmt.offset,
+        }
     }
 
     fn assert_statement(
@@ -183,6 +208,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let error = "java/lang/AssertionError";
         // Lower's `new AssertionError(detail)`.
         let allocation = self.code.position();
+        self.source_line(stmt.offset);
         self.code.indexed(0xbb, self.pool.class(error), 1);
         self.code.op(0x59, 1);
         let arg = if let Some(detail) = detail {
@@ -259,12 +285,11 @@ impl<'a, 'p> Context<'a, 'p> {
         cleanup: &[Statement],
         site: FinallySite,
     ) -> Result<bool> {
-        self.source_line(body.first().and_then(|stmt| stmt.offset));
         let falls = self.try_finally(body, cleanup, site)?;
         let caught: Vec<_> = match body {
             [
                 Statement {
-                    kind: Stmt::Try(_, catches),
+                    kind: Stmt::Try(_, catches, _),
                     ..
                 },
             ] => catches
@@ -550,6 +575,7 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Option<LocatedExpr>,
         parenthesized: Option<usize>,
     ) -> Result<bool> {
+        let line = self.code.pending_line();
         let initializer = match self.method.name.as_str() {
             "<clinit>" => true,
             "<init>" => self.in_initializer_block || self.initializing_field.is_some(),
@@ -652,7 +678,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if actual == Type::Void {
                     self.code.op(0x01, 1);
                 } else {
-                    self.convert(&actual, ty)?;
+                    self.convert_value(&actual, ty, &expr.expr, expr.offset)?;
                 }
             }
             (_, Some(expr)) => {
@@ -661,23 +687,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.wrap_lambda_returns(first, &expr.expr);
             }
         }
-        if self.resources.is_empty() {
-            self.emit_return()?;
-        } else {
-            let line = stmt
-                .offset
-                .and_then(|pos| self.class.source.as_ref()?.line(pos));
-            self.emit_return_at(line)?;
-        }
+        self.emit_return_at(line)?;
         Ok(false)
     }
 
-    fn do_while(&mut self, body: &[Statement], condition: &Expr) -> Result<bool> {
+    fn do_while(&mut self, body: &[Statement], condition: &Expr, site: usize) -> Result<bool> {
         let scope = self.locals.len();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
-        let reaches_test = self.loop_body(body)?;
+        let reaches_test = self.loop_body_in(body, None)?;
         let mut falls = reaches_test;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
@@ -686,6 +705,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 None
             };
         if reaches_test {
+            self.source_line(Some(site));
             match constant {
                 Some(crate::constant::Constant::Bool(true)) => {
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -696,6 +716,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => {
                     let alive = self.code.alive();
                     self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
+                    self.condition_start = Some(site);
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -797,7 +818,7 @@ impl<'a, 'p> Context<'a, 'p> {
             match body.last().map(|stmt| &stmt.kind) {
                 Some(Stmt::Finally(..)) => true,
                 Some(
-                    Stmt::Block(b)
+                    Stmt::Block(b, _)
                     | Stmt::Locals(b)
                     | Stmt::Labeled(_, _, b)
                     | Stmt::Synchronized(_, b, _),
@@ -817,26 +838,28 @@ impl<'a, 'p> Context<'a, 'p> {
         condition: &Option<Expr>,
         body: &[Statement],
         updates: &[Statement],
-        body_offset: usize,
+        site: LoopSite,
     ) -> Result<bool> {
         let scope = self.locals.len();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
         let end = if let Some(test) = condition {
+            self.source_line(Some(site.condition));
             match self.loop_constant(test)? {
                 Some(crate::constant::Constant::Bool(true)) => None,
                 other => {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
-                        self.unreachable_statement(Some(body_offset))?;
+                        self.unreachable_statement(Some(site.body))?;
                     }
+                    self.condition_start = Some(site.condition);
                     Some(self.condition_jumps(test, false)?)
                 }
             }
         } else {
             None
         };
-        let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates))?;
+        let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))?;
         if repeats {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
@@ -888,15 +911,31 @@ impl<'a, 'p> Context<'a, 'p> {
             .is_some_and(|test| !test.bindings(true).is_empty() || test.tests_record(true))
         {
             self.code.resolve_pending();
+            self.code.set_pending_line(None);
+        }
+        Ok(falls)
+    }
+
+    /// Compiles a branch or loop body, which is empty for `{}`.
+    pub(super) fn branch_body(&mut self, body: &[Statement]) -> Result<bool> {
+        if body.is_empty() {
+            self.code.set_pending_line(None);
+        }
+        let falls = self.block(body)?;
+        // Only the end of a block drops the line.
+        if !matches!(body, [Statement { kind: Stmt::Empty, .. }]) {
+            self.code.set_pending_line(None);
         }
         Ok(falls)
     }
 
     fn if_statement(
         &mut self,
+        offset: Option<usize>,
         condition: &Expr,
         yes: &[Statement],
         no: &[Statement],
+        has_else: bool,
     ) -> Result<bool> {
         let scope = self.locals.len();
         let reverse = false;
@@ -921,12 +960,21 @@ impl<'a, 'p> Context<'a, 'p> {
         });
         let start = self.code.position();
         self.lower_condition = lowered.is_some();
+        let line = self.code.pending_line().filter(|_| lowered.is_some());
+        if line.is_some() {
+            self.code.set_pending_line(None);
+        }
+        // The parentheses are taken to start on the line of `if`.
+        self.condition_start = offset;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
-            s.scoped(scope, |s| s.block(yes))
+            s.scoped(scope, |s| s.branch_body(yes))
         })?;
+        if !has_else && yes_continues && lowered.is_none() && self.code.alive() {
+            self.code.settle_dropped_goto();
+        }
         // Without `else`, javac elides the `goto`, unless jumps are wide.
         let wide_end = (self.code.wide() && yes_continues && lowered.is_none())
             .then(|| self.code.jump(0xa7, 0));
@@ -942,7 +990,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.land_all(otherwise.jumps)?;
         let no_continues =
-            self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.block(no)))?;
+            self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
+        // Lower leaves an empty statement of an `if` it drops.
+        if !has_else && lowered == Some(false) {
+            self.code.set_pending_line(line);
+        }
         self.code.close_locals(scope);
         self.hide_bindings(scope);
         if yes_continues && !no_continues {
@@ -977,6 +1029,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // reads the position while the last branch emitted still has them defined.
         if !condition.bindings(no.is_empty()).is_empty() || condition.tests_record(no.is_empty()) {
             self.code.resolve_pending();
+            self.code.set_pending_line(None);
         }
         Ok(yes_continues || no_continues)
     }

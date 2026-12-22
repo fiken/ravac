@@ -458,6 +458,7 @@ impl<'s> Parsed<'s> {
                         || !source_checks[i].name_parens.is_empty()
                         || !source_checks[i].call_arguments.is_empty()
                         || !source_checks[i].grouped_arguments.is_empty()
+                        || !source_checks[i].grouped_reads.is_empty()
                         || !source_checks[i].repeated_groups.is_empty()
                         || deferred_here
                         || source_checks[i]
@@ -486,6 +487,7 @@ impl<'s> Parsed<'s> {
                             grouped_arguments: std::mem::take(
                                 &mut source_checks[i].grouped_arguments,
                             ),
+                            grouped_reads: std::mem::take(&mut source_checks[i].grouped_reads),
                             file: binary.debug.source.then(|| {
                                 path.file_name()
                                     .unwrap_or_default()

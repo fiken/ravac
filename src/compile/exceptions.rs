@@ -171,8 +171,16 @@ impl Context<'_, '_> {
         Ok(Some(handled))
     }
 
-    pub(super) fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
-        let falls = self.try_catch_exits(body, catches, None)?.0;
+    pub(super) fn try_catch(
+        &mut self,
+        body: &[Statement],
+        catches: &[Catch],
+        end: usize,
+    ) -> Result<bool> {
+        let tree_end = catches.last().map_or(end, |c| c.body_end);
+        let falls = self
+            .try_catch_exits(body, catches, None, (end, tree_end))?
+            .0;
         let caught: Vec<_> = catches
             .iter()
             .flat_map(|c| &c.alternatives)
@@ -223,6 +231,21 @@ impl Context<'_, '_> {
         body: &[Statement],
         catches: &[Catch],
         finally: Option<usize>,
+        ends: (usize, usize),
+    ) -> Result<(bool, Vec<usize>)> {
+        let tries = self.tries;
+        self.tries += usize::from(!catches.is_empty());
+        let exits = self.caught_exits(body, catches, finally, ends);
+        self.tries = tries;
+        exits
+    }
+
+    fn caught_exits(
+        &mut self,
+        body: &[Statement],
+        catches: &[Catch],
+        finally: Option<usize>,
+        (body_end, tree_end): (usize, usize),
     ) -> Result<(bool, Vec<usize>)> {
         let outer = self.catches.len();
         let mut invalid = false;
@@ -312,13 +335,17 @@ impl Context<'_, '_> {
         }
         let initial = self.finals.clone();
         // javac's genTry reads the position before and after the body.
+        if body.is_empty() {
+            self.code.set_pending_line(None);
+        }
         self.code.resolve_pending();
         let start = self.code.position();
+        let alive = self.code.alive();
         let before = self.code.before_discard();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
-        let normal = self.handler_block(body);
+        let normal = self.handler_block(body, Some(body_end));
         self.code.resolve_pending();
         let gaps = self.pop_catches();
         let normal = normal?;
@@ -339,7 +366,7 @@ impl Context<'_, '_> {
         let mut exits = vec![];
         let mut joined = normal.then(|| self.finals.clone());
         if normal && !(empty && finally.is_some()) {
-            self.finish_protected(finally, true, &mut exits)?;
+            self.finish_protected(finally, true, (body_end, tree_end), &mut exits)?;
             if let Some(state) = &joined {
                 self.finals = state.clone();
             }
@@ -457,9 +484,10 @@ impl Context<'_, '_> {
                 self.finals.local_writes.insert(catch.name.clone());
             }
             let caught = self.locals.last().unwrap().1.clone();
+            self.source_line(Some(catch.offset));
             self.code.store(slot, &caught)?;
             let start = self.code.position();
-            let falls = self.block(&catch.body)?;
+            let falls = self.block_to(&catch.body, Some(catch.body_end))?;
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
             if falls {
@@ -477,8 +505,10 @@ impl Context<'_, '_> {
             if falls && !(empty && finally.is_some()) {
                 let state = self.finals.clone();
                 let jump = finally.is_some() || i + 1 < catches.len();
-                self.finish_protected(finally, jump, &mut exits)?;
+                self.finish_protected(finally, jump, (catch.body_end, tree_end), &mut exits)?;
                 self.finals = state;
+            } else if !falls {
+                self.source_line(Some(catch.body_end));
             }
         }
         let catch_events = std::mem::replace(&mut self.thrown, outer_events).unwrap();
@@ -499,7 +529,12 @@ impl Context<'_, '_> {
         if let Some(checkpoint) = checkpoint {
             self.code.forget_since(start, before);
             self.code.discard_empty_try(start);
+            self.code.set_alive(alive);
             self.pool.discard_unused(checkpoint);
+            self.code.set_pending_line(None);
+            if !body.is_empty() {
+                self.source_line(Some(tree_end));
+            }
         }
         Ok((continues, exits))
     }

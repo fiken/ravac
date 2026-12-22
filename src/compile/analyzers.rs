@@ -19,10 +19,10 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
         | Stmt::Resource(_, e, ..)
         | Stmt::Throw(e)
         | Stmt::Eval(e)
-        | Stmt::DoWhile(_, e)
+        | Stmt::DoWhile(_, e, _)
         | Stmt::If(e, ..)
         | Stmt::Loop(Some(e), ..) => each(e),
-        Stmt::ForEach(_, e, _) => each(&mut e.expr),
+        Stmt::ForEach(_, e, _, _) => each(&mut e.expr),
         Stmt::Switch(s) => each(&mut s.selector),
         Stmt::Super(e, args) => {
             if let Some(e) = e {
@@ -124,14 +124,14 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
         match &stmt.kind {
             Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
-            | Stmt::ForEach(_, _, b)
+            | Stmt::ForEach(_, _, b, _)
             | Stmt::Labeled(_, _, b)
-            | Stmt::DoWhile(b, _)
+            | Stmt::DoWhile(b, _, _)
             | Stmt::Locals(b)
-            | Stmt::Block(b)
+            | Stmt::Block(b, _)
             | Stmt::For(b)
             | Stmt::StaticBlock(_, _, b)
-            | Stmt::Try(b, _) => nested_classes(b, found)?,
+            | Stmt::Try(b, _, _) => nested_classes(b, found)?,
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 nested_classes(a, found)?;
                 nested_classes(b, found)?;
@@ -153,13 +153,13 @@ fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
         match &stmt.kind {
             Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
-            | Stmt::ForEach(_, _, b)
+            | Stmt::ForEach(_, _, b, _)
             | Stmt::Labeled(_, _, b)
-            | Stmt::DoWhile(b, _)
+            | Stmt::DoWhile(b, _, _)
             | Stmt::Locals(b)
-            | Stmt::Block(b)
+            | Stmt::Block(b, _)
             | Stmt::For(b)
-            | Stmt::Try(b, _) => declared_names(b, names),
+            | Stmt::Try(b, _, _) => declared_names(b, names),
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 declared_names(a, names);
                 declared_names(b, names);
@@ -180,13 +180,13 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
         match &stmt.kind {
             Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
-            | Stmt::ForEach(_, _, b)
+            | Stmt::ForEach(_, _, b, _)
             | Stmt::Labeled(_, _, b)
-            | Stmt::DoWhile(b, _)
+            | Stmt::DoWhile(b, _, _)
             | Stmt::Locals(b)
-            | Stmt::Block(b)
+            | Stmt::Block(b, _)
             | Stmt::For(b)
-            | Stmt::Try(b, _) => used_names(b, names),
+            | Stmt::Try(b, _, _) => used_names(b, names),
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 used_names(a, names);
                 used_names(b, names);
@@ -410,7 +410,7 @@ impl<'a> Context<'a, '_> {
         let (local, init) = match &stmt.kind {
             Stmt::Local(local, Some(init)) => (local, &init.expr),
             Stmt::Resource(Some(local), init, ..) => (local, init),
-            Stmt::ForEach(local, iterable, _) => {
+            Stmt::ForEach(local, iterable, _, _) => {
                 if let Some(declared) = &local.ty
                     && let Some(element) = self.element_type(&iterable.expr, before)
                     && types::upward(self.classes, element) == *declared
@@ -601,14 +601,14 @@ fn dead_classes(statements: &[Statement], found: &mut Vec<String>) {
             Stmt::LocalClass(name) => found.push(name.clone()),
             Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
-            | Stmt::ForEach(_, _, b)
+            | Stmt::ForEach(_, _, b, _)
             | Stmt::Labeled(_, _, b)
-            | Stmt::DoWhile(b, _)
+            | Stmt::DoWhile(b, _, _)
             | Stmt::Locals(b)
-            | Stmt::Block(b)
+            | Stmt::Block(b, _)
             | Stmt::For(b)
             | Stmt::StaticBlock(_, _, b) => dead_classes(b, found),
-            Stmt::Try(b, catches) => {
+            Stmt::Try(b, catches, _) => {
                 dead_classes(b, found);
                 for catch in catches {
                     dead_classes(&catch.body, found);
@@ -661,14 +661,14 @@ fn collect_lambdas(statements: &[Statement], found: &mut Vec<Lambda>) {
         match &stmt.kind {
             Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _)
-            | Stmt::ForEach(_, _, b)
+            | Stmt::ForEach(_, _, b, _)
             | Stmt::Labeled(_, _, b)
-            | Stmt::DoWhile(b, _)
+            | Stmt::DoWhile(b, _, _)
             | Stmt::Locals(b)
-            | Stmt::Block(b)
+            | Stmt::Block(b, _)
             | Stmt::For(b)
             | Stmt::StaticBlock(_, _, b)
-            | Stmt::Try(b, _) => collect_lambdas(b, found),
+            | Stmt::Try(b, _, _) => collect_lambdas(b, found),
             Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
                 collect_lambdas(a, found);
                 collect_lambdas(b, found);

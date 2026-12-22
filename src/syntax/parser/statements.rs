@@ -502,7 +502,7 @@ impl<'a> Parser<'a> {
             if body.is_empty() {
                 return Ok(vec![]);
             }
-            let block = Stmt::Block(body);
+            let block = Stmt::Block(body, Some(self.words[self.pos - 1].0));
             self.cover_statement(offset, &block, 3);
             return Ok(vec![block.at(offset)]);
         }
@@ -733,8 +733,10 @@ impl<'a> Parser<'a> {
         }
         self.catch_writes.push((name.clone(), false));
         let body = self.block()?;
+        let body_end = self.words[self.pos - 1].0;
         let (_, reassigned) = self.catch_writes.pop().unwrap();
         Ok(Catch {
+            body_end,
             name_offset,
             offset: catch_offset,
             alternatives,
@@ -813,7 +815,7 @@ impl<'a> Parser<'a> {
             };
             self.syntax_error_end = error_end;
             self.report_syntax_error(offset, error);
-            return Ok(Stmt::Block(body));
+            return Ok(Stmt::Block(body, None));
         }
         if identifier(self.peek()) && self.words.get(self.pos + 1).is_some_and(|t| t.1 == ":") {
             let label = self.name()?;
@@ -840,10 +842,13 @@ impl<'a> Parser<'a> {
             let monitor = self.expr(0)?;
             self.need(")")?;
             let body = self.words[self.pos].0;
-            return Ok(Stmt::Synchronized(monitor, self.block()?, body));
+            let statements = self.block()?;
+            let site = (body, self.words[self.pos - 1].0);
+            return Ok(Stmt::Synchronized(monitor, statements, site));
         }
         if self.peek() == "{" {
-            return Ok(Stmt::Block(self.block()?));
+            let body = self.block()?;
+            return Ok(Stmt::Block(body, Some(self.words[self.pos - 1].0)));
         }
         let selector = self.words[self.pos].0;
         let constructor_types = if let Some(end) = self.type_arguments_end(self.pos)
@@ -986,6 +991,7 @@ impl<'a> Parser<'a> {
                     .push((try_offset, DeclarationError::PlainTry));
             }
             let mut body = body?;
+            let mut body_end = self.words[self.pos - 1].0;
             for (local, init, offset) in resources.into_iter().rev() {
                 let site = ResourceSite {
                     variable: offset,
@@ -994,26 +1000,31 @@ impl<'a> Parser<'a> {
                 };
                 body = vec![Stmt::Resource(local.map(Box::new), init, body, site).into()];
                 body_offset = try_offset;
+                // javac positions the block it makes at the `try`.
+                body_end = try_offset;
             }
             let mut catches = vec![];
             while self.take("catch") {
                 catches.push(self.catch_clause()?);
             }
             if !catches.is_empty() {
-                body = vec![Stmt::Try(body, catches).into()];
+                body = vec![Stmt::Try(body, catches, body_end).into()];
             } else if !has_resource && self.peek() != "finally" {
                 self.declaration_errors
                     .push((try_offset, DeclarationError::PlainTry));
             }
             return if self.take("finally") {
+                let start = self.words[self.pos].0;
                 let cleanup = self.block()?;
                 let site = FinallySite {
                     body: body_offset,
+                    body_end,
+                    start,
                     end: self.words[self.pos - 1].0,
                 };
                 Ok(Stmt::Finally(body, cleanup, site))
             } else {
-                Ok(Stmt::Block(body))
+                Ok(Stmt::Block(body, None))
             };
         }
         if self.take("throw") {
@@ -1035,10 +1046,16 @@ impl<'a> Parser<'a> {
                 scoped.extend(self.statement_expressions()?);
             }
             self.need(";")?;
-            let condition = if self.peek() == ";" {
-                None
+            let (condition, condition_offset) = if self.peek() == ";" {
+                (None, 0)
             } else {
-                Some(self.condition()?)
+                let start = self.words[self.pos].0;
+                let mut offset = start;
+                let condition = self.expr_at(0, &mut offset)?.as_condition(offset);
+                if self.last_group == Some((start, self.pos)) {
+                    offset = start;
+                }
+                (Some(condition), offset)
             };
             self.need(";")?;
             let updates = if self.peek() == ")" {
@@ -1047,23 +1064,28 @@ impl<'a> Parser<'a> {
                 self.statement_expressions()?
             };
             self.need(")")?;
-            let body_offset = self.words[self.pos].0;
-            let lp = Stmt::Loop(condition, self.flow_arm()?, updates, body_offset);
+            let site = LoopSite {
+                body: self.words[self.pos].0,
+                condition: condition_offset,
+            };
+            let lp = Stmt::Loop(condition, self.flow_arm()?, updates, site);
             scoped.push(lp.into());
             return Ok(Stmt::For(scoped));
         }
         if self.take("do") {
             let body = self.flow_arm()?;
             self.need("while")?;
+            let condition_offset = self.words[self.pos].0;
             self.need("(")?;
             let condition = self.condition()?;
             self.need(")")?;
             self.accept_semicolon()?;
-            return Ok(Stmt::DoWhile(body, condition));
+            return Ok(Stmt::DoWhile(body, condition, condition_offset));
         }
         if matches!(self.peek(), "if" | "while") {
             let is_loop = self.peek() == "while";
             self.pos += 1;
+            let condition_offset = self.words[self.pos].0;
             self.need("(")?;
             let condition = self.condition()?;
             let closed = self.take(")");
@@ -1081,7 +1103,11 @@ impl<'a> Parser<'a> {
                 Err(error) => return Err(error),
             };
             if is_loop {
-                return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
+                let site = LoopSite {
+                    body: body_offset,
+                    condition: condition_offset,
+                };
+                return Ok(Stmt::Loop(Some(condition), yes, vec![], site));
             }
             if empty && self.peek() != "else" {
                 self.warnings.events.push(crate::lint::Warning {
@@ -1691,6 +1717,7 @@ impl<'a> Parser<'a> {
             if for_loop && locals.is_empty() && self.take(":") {
                 self.attach_doc_comments(docs, local.name_offset);
                 let declared = self.checks.enter_issues.len();
+                let start = self.words[self.pos].0;
                 let iterable = self.located_expr()?;
                 self.need(")")?;
                 // javac's `visitForeachLoop` attributes the expression before the variable.
@@ -1703,7 +1730,23 @@ impl<'a> Parser<'a> {
                         issue.anchor = Some(anchor);
                     }
                 }
-                return Ok(Stmt::ForEach(local.into(), iterable, self.flow_arm()?));
+                let body = self.flow_arm()?;
+                let last = self.words[self.pos - 1].0;
+                let body_end = match body.first() {
+                    None => last,
+                    Some(stmt) => match &stmt.kind {
+                        Stmt::Block(..)
+                        | Stmt::Synchronized(..)
+                        | Stmt::Switch(_)
+                        | Stmt::Finally(..) => last,
+                        _ => stmt.offset.unwrap_or(last),
+                    },
+                };
+                let site = ForEachSite {
+                    iterable: start,
+                    body_end,
+                };
+                return Ok(Stmt::ForEach(local.into(), iterable, body, site));
             }
             let begin = self.words[self.pos].0;
             if self.peek() != "="

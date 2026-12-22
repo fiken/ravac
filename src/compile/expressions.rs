@@ -168,7 +168,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Some(outcome) => *outcome = Some(no),
                     None => self.finals.merge(no),
                 }
-                self.convert(&ty, &Type::Boolean)?;
+                self.convert_value(&ty, &Type::Boolean, b, None)?;
                 Ok(Type::Boolean)
             }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
@@ -190,8 +190,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Unary(op, value, site) => self.unary_value(*op, value, *site),
             Expr::Binary(lhs, BinaryOp::Add, rhs, site) => self.add(lhs, rhs, *site),
             Expr::Binary(lhs, op, rhs, site) => {
-                let lhs = self.expr(lhs)?;
-                self.binary_value(lhs, *op, rhs, *site, false)
+                let left = self.expr(lhs)?;
+                self.start_value(&left, None, lhs, Some(site.left));
+                self.binary_value(left, *op, rhs, *site, false)
             }
         }
     }
@@ -351,7 +352,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 || types::unboxed(&actual)
                     .is_some_and(|p| types::assignable(self.classes, &p, ty).unwrap_or(false))
             {
-                self.convert(&actual, ty)?;
+                self.convert_value(&actual, ty, value, Some(site.operand))?;
             } else {
                 let (name, _) = types::wrapper(ty).unwrap();
                 let boxed = Type::Object(name.into());
@@ -362,14 +363,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));
                 }
                 self.checkcast(&boxed)?;
-                self.convert(&boxed, ty)?;
+                self.convert_value(&boxed, ty, value, Some(site.operand))?;
             }
             self.instruction_annotations(annotations)?;
             return Ok(ty.clone());
         }
         let name = ty.class_name().ok_or("expected reference cast")?;
         if types::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
-            self.convert(&actual, ty)?;
+            self.convert_value(&actual, ty, value, Some(site.operand))?;
             self.instruction_annotations(annotations)?;
             return Ok(ty.clone());
         }

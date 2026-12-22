@@ -492,6 +492,10 @@ pub struct Code {
     landing: (usize, Vec<usize>),
     /// The landing before `landing`, which a removed `goto` exposes again.
     previous_landing: (usize, Vec<usize>),
+    /// Position that only pending jumps reach, where javac's `branch(goto_)` emits no goto.
+    adopting: Option<usize>,
+    /// The end of the last `checkcast`.
+    cast_end: usize,
     /// Branches javac resolved before a later `goto` could adopt them.
     resolved: Vec<usize>,
     /// javac's `!Code.alive`: no path reaches the position, counting folded conditions.
@@ -628,6 +632,7 @@ impl Code {
         let base = self.position();
         let start = expression.inherited_at;
         if !expression.bytes.is_empty() {
+            self.start_line();
             self.read = read.map(|(_, ty)| (base + expression.position(), ty));
         }
         let handler_base = self.handlers.len();
@@ -753,9 +758,22 @@ impl Code {
             self.last_op = Some((base + at, max_stack.max(depth + max)));
         }
         self.bytes.extend(expression.bytes);
+        if expression.cast_end != 0 && expression.cast_end + base == self.bytes.len() {
+            self.cast_end = self.bytes.len();
+        }
         Ok(())
     }
+    /// Like javac's `Code.emitop`, gives an instruction starting here the pending line.
+    #[inline]
+    fn start_line(&mut self) {
+        if !self.dead {
+            self.settle_line();
+        }
+    }
     pub fn op(&mut self, opcode: u8, delta: i32) {
+        if opcode != 0xa7 || self.adopting != Some(self.bytes.len()) {
+            self.start_line();
+        }
         self.unreachable |= self.dead;
         if matches!(opcode, 0xa7 | 0xa9..=0xb1 | 0xbf | 0xc8) {
             self.dead = true;
@@ -863,6 +881,12 @@ impl Code {
     pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
         self.op(opcode, delta);
         u2(&mut self.bytes, index);
+        if opcode == 0xc0 {
+            self.cast_end = self.bytes.len();
+        }
+    }
+    pub fn ends_in_cast(&self) -> bool {
+        self.cast_end != 0 && self.cast_end == self.bytes.len()
     }
     /// RHS branches use a relative stack depth above the initialized receiver.
     pub fn hold_field_receiver(&mut self, class: u16) {
@@ -1043,6 +1067,7 @@ impl Code {
 
     pub fn emit_pure_values(&mut self, bytes: &[u8], values: i32) {
         self.unreachable |= self.dead;
+        self.start_line();
         self.bytes.extend_from_slice(bytes);
         self.depth += values;
         self.max_stack = self.max_stack.max(self.depth + self.held_width);
@@ -1168,6 +1193,7 @@ impl Code {
                 self.bytes.push(slot);
             }
             (_, Err(_)) => {
+                self.start_line();
                 self.bytes.push(0xc4);
                 self.op(opcode, delta);
                 u2(&mut self.bytes, wide);
@@ -1184,6 +1210,7 @@ impl Code {
                 self.bytes.extend([slot, delta as u8]);
             }
             _ => {
+                self.start_line();
                 self.bytes.push(0xc4);
                 self.op(0x84, 0);
                 u2(&mut self.bytes, wide);
@@ -1383,6 +1410,7 @@ impl Code {
     /// Like javac's `Code.entryPoint`, makes the position reachable.
     pub fn enter(&mut self) {
         self.dead = false;
+        self.adopting = None;
     }
     pub fn goto(&mut self, target: usize) -> Result<()> {
         let edge = self.jump(0xa7, 0);
@@ -1396,6 +1424,9 @@ impl Code {
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
         if target == self.position() {
             if !self.dead_jumps.contains(&branch) {
+                if self.dead {
+                    self.adopting = Some(target);
+                }
                 self.dead = false;
             }
             if self.landing.0 != target {
@@ -1507,10 +1538,30 @@ impl Code {
         if self.skipped > 0 {
             return;
         }
-        // javac's `resolvePending` first drops a pending `goto` to here.
-        let end = self.position();
-        if self.wide {
+        // javac's `resolvePending` first drops a pending `goto` to here. Dead code has no jumps there.
+        let mut end = self.position();
+        while self.landing.0 == end
+            && self.fixed.last() != Some(&end)
+            && let Some(jump) = end.checked_sub(3)
+            && self.dead_jumps.contains(&jump)
+            && self.landing.1.contains(&jump)
+            && self.elide_goto(jump)
+        {
+            end -= 3;
+        }
+        if self.wide || end != self.position() {
             // Wide jumps stay.
+        } else if self.landing.0 == end && self.dead_jumps.contains(&end.wrapping_sub(3)) {
+            let mut last = end - 3;
+            while self.dead_jumps.contains(&last.wrapping_sub(3)) {
+                last -= 3;
+            }
+            if self.fixed.last().is_none_or(|&at| at < last)
+                && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == last)
+                && self.bytes[jump] == 0xa7
+            {
+                self.blank_jump(jump);
+            }
         } else if self.landing.0 == end
             && self.fixed.last() != Some(&end)
             && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
@@ -1534,10 +1585,15 @@ impl Code {
         {
             self.blank_jump(jump);
         }
+        self.settle_line();
+        self.adopting = None;
         self.fix_position();
         if self.landing.0 == self.position() {
             self.resolved.append(&mut self.landing.1);
         }
+    }
+    pub fn jumps_pending(&self) -> bool {
+        self.landing.0 == self.position() && !self.landing.1.is_empty()
     }
     pub fn fix_position(&mut self) {
         if self.skipped > 0 {

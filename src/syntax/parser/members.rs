@@ -939,6 +939,12 @@ impl<'a> Parser<'a> {
                             InnerStatic::Field(class.fields.len()),
                         ));
                     }
+                    if initializer.is_some()
+                        && flags & STATIC == 0
+                        && let Some(sites) = &mut class.hierarchy_sites
+                    {
+                        sites.initialized_fields.push((name_offset, declaration_start));
+                    }
                     class.fields.push(Field {
                         deprecated: self.deprecated(
                             declaration_start,
@@ -1611,7 +1617,11 @@ impl<'a> Parser<'a> {
                 flags |= STRICTFP;
             }
             if compact {
-                body.extend(records::assignments(params.iter().map(|(name, _)| name)));
+                let assignments = records::assignments(params.iter().map(|(name, _)| name));
+                body.extend(assignments.into_iter().map(|mut statement| {
+                    statement.offset = Some(name_offset);
+                    statement
+                }));
             }
             let generic = generic_throws
                 || !formals.is_empty()

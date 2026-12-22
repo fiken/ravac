@@ -300,6 +300,8 @@ pub struct HierarchySites {
     pub inner_depth: usize,
     /// Names of the interface fields with the modifier `static`, which is implied.
     pub static_fields: Vec<usize>,
+    /// Names of the instance fields with an initializer, and where their declarations start.
+    pub initialized_fields: Vec<(usize, usize)>,
     /// Whether the initializer of such a field declares the class.
     pub in_static_field: bool,
     pub unresolved_supertype: bool,
@@ -426,6 +428,13 @@ impl Class {
             return scan();
         }
         index.get(name).map(|&i| &self.fields[i])
+    }
+
+    /// Where javac positions the members it adds to the class.
+    pub(crate) fn generated_start(&self) -> Option<usize> {
+        self.hierarchy_sites.as_ref().map(|s| {
+            if self.anonymous.is_some() { s.declaration } else { s.start }
+        })
     }
 
     pub fn implicitly_declared(&self) -> bool {
@@ -1155,6 +1164,7 @@ pub struct Catch {
     pub readonly: bool,
     pub name: String,
     pub body: Vec<Statement>,
+    pub body_end: usize,
 }
 
 #[derive(Clone)]
@@ -1214,12 +1224,12 @@ impl Switch {
                 Stmt::Assert(test, detail) => nested(test) || detail.as_ref().is_some_and(nested),
                 Stmt::Yield { value, .. }
                 | Stmt::Local(_, Some(value))
-                | Stmt::ForEach(_, value, _) => nested(&value.expr),
+                | Stmt::ForEach(_, value, _, _) => nested(&value.expr),
                 Stmt::Synchronized(value, _, _)
                 | Stmt::Resource(_, value, ..)
                 | Stmt::Throw(value)
                 | Stmt::Eval(value)
-                | Stmt::DoWhile(_, value)
+                | Stmt::DoWhile(_, value, _)
                 | Stmt::If(value, ..)
                 | Stmt::Loop(Some(value), ..) => nested(value),
                 Stmt::Assign(target, value) => nested(target) || nested(&value.expr),
@@ -1231,25 +1241,25 @@ impl Switch {
             body.iter().any(|statement| operands(statement) || match &statement.kind {
                 // Lower drops the `try` of a resource without a body, keeping only the close.
                 Stmt::Resource(_, _, body, _) => !body.is_empty(),
-                Stmt::Try(body, _) => !body.is_empty(),
+                Stmt::Try(body, _, _) => !body.is_empty(),
                 Stmt::Finally(body, cleanup, _) => match body.as_slice() {
                     _ if cleanup.is_empty() => any(body),
                     [
                         Statement {
-                            kind: Stmt::Try(inner, _),
+                            kind: Stmt::Try(inner, _, _),
                             ..
                         },
                     ] if inner.is_empty() => any(cleanup),
                     [] => any(cleanup),
                     _ => true,
                 },
-                Stmt::Block(body)
+                Stmt::Block(body, _)
                 | Stmt::Locals(body)
                 | Stmt::For(body)
                 | Stmt::Labeled(_, _, body)
-                | Stmt::ForEach(_, _, body)
+                | Stmt::ForEach(_, _, body, _)
                 | Stmt::Synchronized(_, body, _)
-                | Stmt::DoWhile(body, _) => any(body),
+                | Stmt::DoWhile(body, _, _) => any(body),
                 Stmt::Loop(_, body, update, _) => any(body) || any(update),
                 Stmt::If(_, yes, no, _) => any(yes) || any(no),
                 Stmt::Switch(switch) => switch.groups.iter().any(|g| any(&g.body)),
@@ -1272,6 +1282,17 @@ pub struct SwitchGroup {
     pub block: bool,
 }
 
+impl SwitchGroup {
+    /// Where the first pattern label starts.
+    pub fn pattern_start(&self) -> Option<usize> {
+        self.labels.iter().find_map(|label| match label {
+            CaseLabel::Pattern(Pattern::Record(record), _) => Some(record.span.start),
+            CaseLabel::Pattern(Pattern::Bind(local, _), _) => Some(local.type_offset),
+            _ => None,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalDecl {
     pub type_offset: usize,
@@ -1288,7 +1309,24 @@ pub struct LocalDecl {
 #[derive(Clone, Copy)]
 pub struct FinallySite {
     pub body: usize,
+    pub body_end: usize,
+    pub start: usize,
     pub end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct LoopSite {
+    pub body: usize,
+    /// javac's position of the condition.
+    pub condition: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct ForEachSite {
+    /// Where the iterated expression starts.
+    pub iterable: usize,
+    /// javac's `TreeInfo.endPos` of the body.
+    pub body_end: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1302,6 +1340,8 @@ pub struct ResourceSite {
 pub struct ConditionalSite {
     pub grouped: bool,
     pub start: usize,
+    /// javac's position of the condition.
+    pub condition: usize,
     pub question: usize,
     pub arms: [ConditionalArmSite; 2],
 }
@@ -1318,6 +1358,13 @@ pub struct ConditionalArmSite {
 pub struct LocatedExpr {
     pub expr: Expr,
     pub offset: Option<usize>,
+}
+
+impl ConditionalArmSite {
+    /// javac's position of the arm.
+    pub fn position(&self) -> usize {
+        if self.grouped { self.start } else { self.value }
+    }
 }
 
 impl LocatedExpr {
@@ -1352,14 +1399,15 @@ pub enum Stmt {
     Empty,
     LocalClass(String),
     Assert(Expr, Option<Expr>),
-    /// The offset of the block is last.
-    Synchronized(Expr, Vec<Statement>, usize),
+    /// The offsets of the block and its closing brace are last.
+    Synchronized(Expr, Vec<Statement>, (usize, usize)),
     Switch(Switch),
     Yield {
         value: LocatedExpr,
         parenthesized: Option<usize>,
     },
-    Try(Vec<Statement>, Vec<Catch>),
+    /// The end of the body is last.
+    Try(Vec<Statement>, Vec<Catch>, usize),
     Finally(Vec<Statement>, Vec<Statement>, FinallySite),
     Resource(Option<Box<LocalDecl>>, Expr, Vec<Statement>, ResourceSite),
     Super(Option<Expr>, InvocationArgs),
@@ -1371,7 +1419,7 @@ pub enum Stmt {
     /// javac's `if ($assertionsDisabled) ;` that loads an interface's assertion status, held
     /// in a synthetic class, as the interface initializes.
     AssertionStatus,
-    ForEach(Box<LocalDecl>, LocatedExpr, Vec<Statement>),
+    ForEach(Box<LocalDecl>, LocatedExpr, Vec<Statement>, ForEachSite),
     Throw(Expr),
     Labeled(String, bool, Vec<Statement>),
     Break(Option<String>),
@@ -1386,11 +1434,13 @@ pub enum Stmt {
         value: Option<LocatedExpr>,
         parenthesized: Option<usize>,
     },
-    Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, usize),
-    DoWhile(Vec<Statement>, Expr),
+    Loop(Option<Expr>, Vec<Statement>, Vec<Statement>, LoopSite),
+    /// javac's position of the condition is last.
+    DoWhile(Vec<Statement>, Expr, usize),
     Locals(Vec<Statement>),
     If(Expr, Vec<Statement>, Vec<Statement>, bool),
-    Block(Vec<Statement>),
+    /// The closing brace is last, unless the block only holds a `try` statement.
+    Block(Vec<Statement>, Option<usize>),
     /// A `for` loop with initialization, represented by the initializer statements followed by the
     /// loop.
     For(Vec<Statement>),
@@ -1833,6 +1883,34 @@ impl Expr {
                 | Self::Erroneous(..)
                 | Self::InvalidWrite(..)
         )
+    }
+
+    /// javac's `TreeInfo.getStartPos`, for an expression at `at` or a later position. The
+    /// parser keeps no position for a literal.
+    pub fn start(&self, at: Option<usize>) -> Option<usize> {
+        let first = match self {
+            Self::Binary(left, _, _, site)
+            | Self::Compound(left, _, _, site)
+            | Self::Compare(left, _, _, site)
+            | Self::And(left, _, site)
+            | Self::Or(left, _, site) => left.start(Some(site.left)),
+            Self::InstanceOf(value, _, _, site) | Self::Matches(value, _, site) => {
+                value.start(Some(site.value))
+            }
+            Self::Conditional(_, _, _, site) => Some(site.start),
+            Self::Assign(place, ..) | Self::Index(place, ..) => place.start(None),
+            Self::Increment(_, _, true, operator) => Some(*operator),
+            Self::Increment(place, ..) => place.start(None),
+            Self::Field(base, _, site) => base.start(site.map(|s| s.receiver)),
+            Self::Call(Some(receiver), _, _, _, _) => receiver.start(None),
+            Self::Call(None, _, _, _, site) => site.map(|s| s.selector),
+            Self::MemberNew(outer, new) => outer.start(Some(new.base_site)),
+            Self::Unary(_, _, site) => Some(site.operator),
+            Self::ReferenceCast(_, _, site, _) => Some(site.cast),
+            Self::This(at) => Some(*at),
+            _ => self.member_offset(),
+        };
+        first.into_iter().chain(at).min()
     }
 
     pub fn leftmost_name(&self) -> Option<usize> {

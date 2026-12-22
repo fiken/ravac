@@ -1445,19 +1445,20 @@ impl Context<'_, '_> {
             let mut keys = direct_keys;
             if let Some(owner) = enum_selector {
                 keys = self.enum_keys(&ordinary, owner)?;
+                self.source_line(Some(switch.offset));
                 self.code
                     .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
                 if direct == Some(DirectSwitch::EnumMap) {
                     self.code.op(0x2e, -1);
                 }
             } else if let Some(primitive) = &primitive {
+                self.value_start = Some(switch.selector_offset);
                 self.convert(ty, primitive)?;
             } else if text {
                 if switch.groups.is_empty() {
-                    self.code.op(0x59, 1);
-                    self.null_check();
+                    self.check_not_null(value_site(&switch.selector));
                 } else {
-                    keys = self.string_positions(text_keys)?;
+                    keys = self.string_positions(text_keys, switch.offset)?;
                 }
             }
             if switch.groups.is_empty() {
@@ -2059,13 +2060,59 @@ impl Context<'_, '_> {
         value: Option<YieldContext>,
     ) -> Result<SwitchOutcome> {
         let outcome = self.switch_body(switch, value)?;
-        let pattern = |label: &CaseLabel| matches!(label, CaseLabel::Pattern(..));
-        let mut groups = switch.groups.iter().rev();
-        if let Some(last) = groups.find(|g| g.labels.iter().any(pattern)) {
-            self.pool.pattern_site = last.offset;
+        if let Some(site) = self.switch_site.take() {
+            self.pool.pattern_site = site;
         }
         Ok(outcome)
     }
+    /// The last case whose pattern `TransPatterns` tests.
+    fn last_pattern_case(&self, switch: &Switch) -> Option<usize> {
+        let copies = self.classes.compiler_level >= 22;
+        (0..switch.groups.len()).rev().find(|&i| {
+            let group = &switch.groups[i];
+            let entered = |previous: &SwitchGroup| {
+                !previous.arrow && merged_cases::completes_normally(&previous.body) == Some(true)
+            };
+            let record = |label: &CaseLabel| {
+                matches!(label, CaseLabel::Pattern(Pattern::Record(r), _) if !r.components.is_empty())
+            };
+            group.labels.iter().any(|label| matches!(label, CaseLabel::Pattern(..)))
+                && (i == 0
+                    || !entered(&switch.groups[i - 1])
+                    || group.guard.is_some()
+                    || copies && group.labels.iter().any(record))
+        })
+    }
+
+    /// javac's `TreeInfo.endPos` for the statement before a `break` that it appends to a case.
+    fn appended_break(&self, group: &SwitchGroup) -> Option<usize> {
+        if group.block {
+            return Some(group.end);
+        }
+        match group.body.last() {
+            Some(Statement { kind: Stmt::Block(_, end), .. }) => *end,
+            Some(last) => self.statement_position(last),
+            None => Some(group.offset),
+        }
+    }
+
+    /// The last position that `TransPatterns` visits before it merges cases.
+    fn merge_site(&self, switch: &Switch) -> usize {
+        let last = switch.groups.last().filter(|group| {
+            group.arrow || merged_cases::completes_normally(&group.body) == Some(true)
+        });
+        let record = |label: &CaseLabel| match label {
+            CaseLabel::Pattern(Pattern::Record(record), _) => Some(record.span.start),
+            _ => None,
+        };
+        last.and_then(|group| self.appended_break(group))
+            .or_else(|| {
+                let mut labels = switch.groups.iter().rev().flat_map(|g| g.labels.iter().rev());
+                labels.find_map(record)
+            })
+            .unwrap_or(switch.offset)
+    }
+
     /// Checks label combinations and fallthrough to and from patterns as javac does. Like
     /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).
     /// `unnamed_source` is the source level when multiple pattern labels need unnamed variables.
@@ -2244,6 +2291,7 @@ impl Context<'_, '_> {
                         readonly: false,
                     },
                     blank_default: Some(at),
+                    unassigned_at: at,
                 });
             }
             self.locals.extend(shared);
@@ -2315,6 +2363,7 @@ impl Context<'_, '_> {
                 readonly: false,
             },
             blank_default: Some(at),
+            unassigned_at: at,
         });
         Ok(slot)
     }
@@ -2453,7 +2502,10 @@ impl Context<'_, '_> {
         (slot, selector): (usize, &Type),
         number: i32,
         (index, restart): (usize, usize),
+        merged: Option<usize>,
     ) -> Result<bool> {
+        let start = group.pattern_start();
+        self.source_line(start);
         let shared = self.locals.len();
         let mut misses = vec![];
         let mut tests = vec![];
@@ -2644,6 +2696,7 @@ impl Context<'_, '_> {
         } else {
             types.len().max(1)
         };
+        self.source_line(merged.or(start));
         self.code.integer(number + labels as i32, self.pool);
         self.code.store(index, &Type::Int)?;
         self.code.goto(restart)?;
@@ -2780,26 +2833,18 @@ impl Context<'_, '_> {
             })
     }
 
-    fn null_check(&mut self) {
-        let require = self.pool.method(
-            "java/util/Objects",
-            "requireNonNull",
-            "(Ljava/lang/Object;)Ljava/lang/Object;",
-        );
-        self.code.indexed(0xb8, require, 0);
-        self.code.op(0x57, -1);
-    }
-
     /// javac's `Lower.visitStringSwitch`: stores the selector and maps it to the label's position
     /// with a switch on its hash code. Returns the keys for the switch on the position.
     fn string_positions(
         &mut self,
         labels: Vec<(String, usize, usize)>,
+        site: usize,
     ) -> Result<Vec<(i32, usize)>> {
         let string = Type::Object("java/lang/String".into());
         let scope = self.locals.len();
         let selector = self.declare(&format!("<switch-string:{scope}>"), &string)?;
         self.code.store(selector, &string)?;
+        self.source_line(Some(site));
         let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
         self.code.op(0x02, 1);
         self.code.store(index, &Type::Int)?;
@@ -3033,6 +3078,16 @@ impl Context<'_, '_> {
             None => self.prepare_enum_map(switch)?,
         };
         let failed = self.failed_value_site;
+        // TransPatterns and Lower's string switch store the selector in a statement.
+        if expression
+            && (trans_patterns
+                || string_selector
+                || self.evidence(&switch.selector).is_some_and(|ty| {
+                    matches!(&ty, Type::Object(n) if n == "java/lang/String")
+                }))
+        {
+            self.source_line(Some(switch.offset));
+        }
         let mut ty = self.materialized_expr(&switch.selector)?;
         let read = ty
             .intersection_bounds()
@@ -3109,8 +3164,7 @@ impl Context<'_, '_> {
             usize::MAX
         } else {
             if indy && !Self::handles_null(switch) && ty.reference() {
-                self.code.op(0x59, 1);
-                self.null_check();
+                self.check_not_null(value_site(&switch.selector));
             }
             let slot = self.declare(&selector_name, &ty)?;
             self.code.store(slot, &ty)?;
@@ -3142,6 +3196,7 @@ impl Context<'_, '_> {
         }
         let restart = if indy {
             let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
+            self.source_line(Some(switch.offset));
             self.code.op(0x03, 1);
             self.code.store(index, &Type::Int)?;
             if trans_patterns && let Some((slot, ty)) = &mut result {
@@ -3344,6 +3399,7 @@ impl Context<'_, '_> {
             None => vec![],
         };
         let mut merge = merged_cases::MergeState::default();
+        merge.site = self.merge_site(switch);
         let mut merge_top = 0;
         let mut blanked = vec![];
         let label_end = self.diagnostic_len();
@@ -3442,7 +3498,9 @@ impl Context<'_, '_> {
                     .ok_or("merged case outside a nested switch")?;
                 // The shared record is bound; the switch's selector only types its pattern.
                 self.merged_prefix = Some(Self::consumed_paths(checks, schedule.depth));
-                let restarts = self.indy_case(group, cases, bindings, (slot, &ty), current, nested);
+                let site = Some(merge.innermost_site());
+                let restarts =
+                    self.indy_case(group, cases, bindings, (slot, &ty), current, nested, site);
                 self.merged_prefix = None;
                 if restarts? {
                     merge.levels.last_mut().unwrap().restarted = true;
@@ -3451,7 +3509,7 @@ impl Context<'_, '_> {
                 && (!falls || group.guard.is_some())
             {
                 restarted |=
-                    self.indy_case(group, cases, bindings, (slot, &ty), number, restart)?;
+                    self.indy_case(group, cases, bindings, (slot, &ty), number, restart, None)?;
             } else if !group.body.is_empty() {
                 // Only reachable with javac's flows.through.to.pattern; keep the names resolvable.
                 for binding in bindings {
@@ -3562,6 +3620,8 @@ impl Context<'_, '_> {
                     continue;
                 }
                 merge_state(&mut joined, &self.finals);
+                let site = self.appended_break(group);
+                self.source_line(site);
                 exits.push(self.code.jump(0xa7, 0));
                 falls = false;
             }
@@ -3577,9 +3637,15 @@ impl Context<'_, '_> {
             }
         }
         restarted |= merge.top_restarted;
+        self.switch_site = self.last_pattern_case(switch).map(|index| {
+            let merged = merge_plan.as_ref().is_some_and(|plan| plan.run_of(index).is_some());
+            if merged { merge.site } else { switch.groups[index].offset }
+        });
         self.order_case_diagnostics(label_start, label_end, &label_marks, &body_marks);
         if indy && falls && !expression {
             // TransPatterns appends a `break` to a last case that completes normally.
+            let site = switch.groups.last().and_then(|group| self.appended_break(group));
+            self.source_line(site);
             merge_state(&mut joined, &self.finals);
             exits.push(self.code.jump(0xa7, 0));
             falls = false;
@@ -3631,6 +3697,13 @@ impl Context<'_, '_> {
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
+            if self.classes.compiler_level >= 25 {
+                // Lower builds new switches for enums and strings, without an end position.
+                let rebuilt = !indy
+                    && matches!(&ty, Type::Object(n) if n == "java/lang/String"
+                        || self.classes.get(n).is_ok_and(|c| c.flags & ENUM != 0));
+                self.source_line(Some(if rebuilt { switch.offset } else { switch.end }));
+            }
             if target.exits.is_empty() && target.taken.is_empty() {
                 let code = if switch.groups.is_empty() {
                     "compiler.err.switch.expression.empty"
@@ -3810,7 +3883,11 @@ impl Context<'_, '_> {
             let string_temps =
                 ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();
             if indy || string_temps {
+                if string_temps && !indy {
+                    self.source_line(Some(switch.end));
+                }
                 self.code.resolve_pending();
+                self.code.set_pending_line(None);
             }
             if !dispatch.unmatched_switch.is_empty() {
                 let locals = self.frame_locals();

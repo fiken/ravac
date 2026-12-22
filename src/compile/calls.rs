@@ -427,7 +427,11 @@ impl Candidate<'_> {
 }
 
 pub(super) struct ArgumentCode {
+    /// Position of the call or field that is the argument.
+    read: Option<usize>,
     code: Code,
+    /// javac's start of the argument.
+    start: Option<usize>,
     erased_read: Option<Box<erasure::ErasedRead>>,
 }
 
@@ -2210,6 +2214,7 @@ impl<'a> Context<'a, '_> {
             .pool
             .method(&method.owner.name, &method.name, &descriptor);
         let opcode = if is_static { 0xb8 } else { 0xb6 };
+        self.source_line(site.map(|s| s.arguments));
         self.code.indexed(opcode, index, result.width() - slots);
         Ok(result)
     }
@@ -3491,6 +3496,8 @@ impl<'a> Context<'a, '_> {
             );
             code.push(ArgumentCode {
                 code: self.code.take(),
+                start: arg.start(self.argument_position(index)),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
         }
@@ -3962,6 +3969,8 @@ impl<'a> Context<'a, '_> {
             actual.push(targets[0].clone());
             code.push(ArgumentCode {
                 code: self.code.take(),
+                start: arg.start(self.argument_position(index)),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
             return Ok(TypedArgument::Recorded);
@@ -4004,6 +4013,8 @@ impl<'a> Context<'a, '_> {
             actual.push(Type::Error(None));
             code.push(ArgumentCode {
                 code: self.code.take(),
+                start: arg.start(self.argument_position(index)),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
             return Ok(TypedArgument::Recorded);
@@ -6068,6 +6079,8 @@ impl<'a> Context<'a, '_> {
                     self.code.default_value(param);
                     code[i] = ArgumentCode {
                         code: std::mem::replace(&mut self.code, outer),
+                        start: None,
+                        read: None,
                         erased_read: None,
                     };
                     actual[i] = param.clone();
@@ -7631,6 +7644,7 @@ impl<'a> Context<'a, '_> {
                 // Like javac's `TransTypes.translateArgs`, coerce to the erased instantiated type.
                 self.checkcast(&Type::Object(to))?;
             }
+            self.value_start = arg.read.filter(|_| self.code.ends_in_cast()).or(arg.start);
             self.convert(ty, param)?;
             if branching {
                 self.code.hold_value(target);
@@ -7657,6 +7671,7 @@ impl<'a> Context<'a, '_> {
                 if let Some(read) = arg.erased_read {
                     self.coerce_read(&read, element)?;
                 }
+                self.value_start = arg.read.filter(|_| self.code.ends_in_cast()).or(arg.start);
                 self.convert(ty, element)?;
                 if branching {
                     self.code.release(3);

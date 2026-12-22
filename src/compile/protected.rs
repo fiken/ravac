@@ -778,6 +778,7 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
     calls.sort_by_key(|b| b.sequence);
     for call in calls.into_iter().filter(|b| b.used) {
         let mut ctx = Context::new(class, classes, &call.bridge, pool);
+        ctx.source_line(class.hierarchy_sites.as_ref().map(|s| s.declaration));
         if let Some(update) = &call.update {
             ctx.update_access_body(&call, update)?;
             let code = ctx.code;
@@ -787,7 +788,6 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
         let mut slot = 0;
         let mut params = call.bridge.params.as_slice();
         if call.name == "<init>" {
-            ctx.source_line(class.hierarchy_sites.as_ref().map(|s| s.declaration));
             ctx.code.local(0x19, slot, 1)?;
             slot += 1;
             if class.outer_instance().is_some() {
@@ -825,7 +825,7 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
             call.bridge.ret.width()
         };
         ctx.code.indexed(call.opcode, index, produced - slot as i32);
-        ctx.emit_return()?;
+        ctx.emit_return_at(None)?;
         let code = ctx.code;
         pool.add_access_method(call.bridge, code);
     }
@@ -925,6 +925,6 @@ impl Context<'_, '_> {
             index,
             -width - i32::from(instance),
         );
-        self.emit_return()
+        self.emit_return_at(None)
     }
 }

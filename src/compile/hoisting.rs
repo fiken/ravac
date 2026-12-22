@@ -124,13 +124,13 @@ impl Scan<'_, '_, '_> {
                 self.statements(updates);
                 self.statements(body);
             }
-            Stmt::DoWhile(body, condition) => {
+            Stmt::DoWhile(body, condition, _) => {
                 self.statements(body);
                 self.expr(condition);
             }
             Stmt::For(statements) | Stmt::Locals(statements) => self.statements(statements),
             Stmt::Labeled(_, _, body) => self.statements(body),
-            Stmt::ForEach(_, value, body) => {
+            Stmt::ForEach(_, value, body, _) => {
                 self.expr(&value.expr);
                 self.statements(body);
             }
@@ -301,6 +301,13 @@ fn root_kind(expr: &Expr) -> bool {
         // An erased operand's test becomes a binary expression.
         Expr::InstanceOf(_, ty, ..) => !ty.reference(),
         _ => false,
+    }
+}
+
+fn root_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Matches(.., site) | Expr::InstanceOf(.., site) => Some(site.operator),
+        _ => value_site(expr),
     }
 }
 
@@ -564,7 +571,7 @@ impl<'a, 'p> Context<'a, 'p> {
             | Stmt::Return {
                 value: Some(value), ..
             } => exprs.push(&value.expr),
-            Stmt::ForEach(_, value, _) => exprs.push(&value.expr),
+            Stmt::ForEach(_, value, _, _) => exprs.push(&value.expr),
             Stmt::Assign(target, value) => {
                 exprs.push(target);
                 exprs.push(&value.expr);
@@ -594,21 +601,46 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut roots = vec![];
         self.expression_roots(expr, &mut roots);
         if !roots.is_empty() {
-            self.pool.pattern_site = value_site(expr).or(offset).unwrap_or_default();
+            self.pool.pattern_site = value_site(expr).or(offset).or_else(|| root_site(expr)).unwrap_or_default();
         }
-        for (question, mut decls) in roots {
+        for (root, question, mut decls) in roots {
             if decls.iter().any(|d| self.placeholder(d.key).is_some()) {
                 continue;
             }
             if let Some(site) = question {
                 self.binding_conditionals.push(site);
             }
+            self.binding_roots.push(root);
             decls.reverse();
             self.register(decls);
         }
     }
 
-    fn expression_roots(&self, expr: &Expr, roots: &mut Vec<(Option<usize>, Vec<HoistDecl>)>) {
+    /// Starts the line of the declarations that TransPatterns puts before `expr`, if any.
+    pub(super) fn start_binding_root(&mut self, expr: &Expr) {
+        if self.binding_roots.is_empty() || !root_kind(expr) {
+            return;
+        }
+        if let Some(i) = self.binding_roots.iter().position(|&root| std::ptr::eq(root, expr)) {
+            self.binding_roots.swap_remove(i);
+            self.source_line(root_site(expr));
+        }
+    }
+
+    /// The position of the `LetExpr` that TransPatterns makes of a value with patterns.
+    pub(super) fn bound_value_site(&self, expr: &Expr) -> Option<usize> {
+        match expr {
+            Expr::Switch(switch) => switch.groups.iter().rev().find_map(|g| g.pattern_start()),
+            _ if self.binding_roots.iter().any(|&root| std::ptr::eq(root, expr)) => root_site(expr),
+            _ => None,
+        }
+    }
+
+    fn expression_roots(
+        &self,
+        expr: &Expr,
+        roots: &mut Vec<(*const Expr, Option<usize>, Vec<HoistDecl>)>,
+    ) {
         if root_kind(expr) {
             let mut scan = self.scan();
             scan.expr(expr);
@@ -617,7 +649,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Expr::Conditional(_, _, _, site) => Some(site.question),
                     _ => None,
                 };
-                roots.push((question, scan.decls));
+                roots.push((expr, question, scan.decls));
             }
             return;
         }
@@ -669,6 +701,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(None);
         }
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
+        self.start_value(&ty, None, expr, None);
         self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
         let jumps = vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)];
         if when_true {

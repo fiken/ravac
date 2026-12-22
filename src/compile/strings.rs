@@ -633,6 +633,7 @@ impl Context<'_, '_> {
                 let terms = std::iter::once((rhs, site)).chain(terms);
                 return self.concat_from_value(ty, site.left, terms, &None);
             }
+            self.start_value(&ty, None, first, Some(site.left));
             ty = self.add_terms(ty, rhs, site, &mut terms, false)?;
         }
         Ok(ty)
@@ -1042,6 +1043,7 @@ impl Context<'_, '_> {
             self.append_string(&rhs)?;
             return self.append_terms(rest, site.operator, &None);
         }
+        self.start_value(&rhs, None, right, Some(site.right));
         let unboxed = self.unbox_operand(&rhs)?;
         if !(lhs.numeric() && unboxed.numeric()) {
             self.note_failed_operand(right, site.right);
