@@ -13,6 +13,8 @@ struct Target<'a> {
     labels: &'a [&'a str],
     innermost: bool,
     breaks: bool,
+    /// Also counts jumps that a `finally` overrides, like javac's `breaksToTree`.
+    overridden: bool,
 }
 
 impl Liveness<'_> {
@@ -42,7 +44,7 @@ impl Liveness<'_> {
                 test.as_ref().is_some_and(|test| !self.0(test)) || self.breaks(body, &[], true)
             }
             Stmt::DoWhile(body, test, _) => {
-                let continues = Target { labels: &[], innermost: true, breaks: false };
+                let continues = Target { labels: &[], innermost: true, breaks: false, overridden: false };
                 !self.0(test) && (self.completes(body) || self.leaves(body, continues))
                     || self.breaks(body, &[], true)
             }
@@ -63,7 +65,11 @@ impl Liveness<'_> {
     }
 
     fn breaks(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
-        self.leaves(body, Target { labels, innermost, breaks: true })
+        self.leaves(body, Target { labels, innermost, breaks: true, overridden: false })
+    }
+
+    fn has_break(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
+        self.leaves(body, Target { labels, innermost, breaks: true, overridden: true })
     }
 
     fn leaves(&self, body: &[Statement], to: Target<'_>) -> bool {
@@ -86,7 +92,8 @@ impl Liveness<'_> {
             }
             Stmt::If(_, yes, no, _) => self.leaves(yes, to) || self.leaves(no, to),
             Stmt::Finally(body, cleanup, _) => {
-                self.leaves(cleanup, to) || self.completes(cleanup) && self.leaves(body, to)
+                self.leaves(cleanup, to)
+                    || (to.overridden || self.completes(cleanup)) && self.leaves(body, to)
             }
             Stmt::Try(body, catches, _) => {
                 self.leaves(body, to) || catches.iter().any(|c| self.leaves(&c.body, to))
@@ -109,7 +116,7 @@ impl Liveness<'_> {
     ) {
         let mut keep = |body: &[Statement], bindings: Vec<&LocalDecl>| {
             // Attr's `addBindings2Scope` drops them if a `break` leaves the statement's label.
-            if !bindings.is_empty() && !self.breaks(body, labels, false) {
+            if !bindings.is_empty() && !self.has_break(body, labels, false) {
                 out.extend(bindings.iter().map(|local| local.name_offset));
             }
         };
@@ -131,7 +138,7 @@ impl Liveness<'_> {
                 all(&[yes, no], out);
             }
             Stmt::Loop(Some(test), body, ..) | Stmt::DoWhile(body, test, _) => {
-                if !self.breaks(body, &[], true) {
+                if !self.has_break(body, &[], true) {
                     keep(body, test.bindings(false));
                 }
                 all(&[body], out);

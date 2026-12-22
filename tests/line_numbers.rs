@@ -3549,3 +3549,22 @@ fn coverage_of_false_loop_conditions_keeps_the_jump() {
         &["Main"],
     );
 }
+
+#[test]
+fn bindings_end_at_a_loop_with_an_overridden_break() {
+    compare_lines(
+        "line-numbers-overridden-break",
+        r#"package demo;
+class Main { static boolean c(int i){return i>3;} static void f(int i){}
+ static void a(Object o){ while (!(o instanceof String w)) { try { break; } finally { throw new RuntimeException(); } } int z = 2; f(z); }
+ static void b(Object o){ while (!(o instanceof String w)) { try { if (c(1)) break; } finally { return; } } int z = 2; f(z); }
+ static void d(Object o){ L: while (!(o instanceof String w)) { while (c(2)) try { break L; } finally { return; } } int z = 2; f(z); }
+ static void e(Object o){ L: if (!(o instanceof String w)) { try { break L; } finally { return; } } int z = 2; f(z); }
+ static void h(Object o){ while (!(o instanceof String w)) { try { f(1); } finally { throw new RuntimeException(); } } int z = 2; f(z); }
+ static void i(Object o){ while (!(o instanceof String w)) { try { continue; } finally { return; } } int z = 2; f(z); }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
