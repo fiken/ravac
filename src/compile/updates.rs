@@ -859,12 +859,12 @@ impl<'a> Context<'a, '_> {
     }
 
     /// javac's `AssignopDependencyScanner`: whether `expr` updates `field` by a compound
-    /// assignment or an increment.
+    /// assignment or has it as the operand of a unary operator.
     fn updates_field(&self, expr: &Expr, field: &Field) -> bool {
         expr.any_operand(&|e| {
             let (place, increment): (&Expr, _) = match e {
                 Expr::Compound(place, ..) => (place, false),
-                Expr::Increment(place, ..) => (place, true),
+                Expr::Increment(place, ..) | Expr::Unary(_, place, _) => (place, true),
                 _ => return false,
             };
             let receiver = match place {

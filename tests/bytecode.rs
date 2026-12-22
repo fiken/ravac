@@ -2873,3 +2873,16 @@ class Jc { static boolean a, b; static void u() {} static int i;
 class Main { public static void main(String[] a) {} }"#;
     common::compare_instructions("continue-in-try", source, &["demo.Ja", "demo.Jc"]);
 }
+
+#[test]
+fn compound_assignments_with_the_field_under_a_unary_operator_are_rewritten() {
+    let source = r#"package demo;
+class Jf { int n; long el; byte b; String s; static long st; Jf o; Jf m(){return this;}
+ void a(Jf x){ el+=-x.el; el-=~el; b+=-x.b; b+=-b; n-=+n; st+=-st; x.el^=~x.el; m().el|=~el; m().n<<=-x.n; this.el+=-el; o.o.n*=-n; n+=x.n; n+=(-x.n); n+=1-x.b; n+=-(x.n+1); }
+ int c(Jf x){ return (n+=-x.n)+(b-=-x.b); } void d(){ Runnable r=()->{ n+=-n; o.n+=-n; }; } class I { void e(){ n+=-n; el&=~el; } }
+ static class K { private int p; private static int q; } void f(K k){ k.p+=-k.p; K.q+=-K.q; k.p+=~K.q; }
+ void g(){ final Jf q=o; q.n+=-n; int n=2; this.n+=-n; n+=-n; n+=-this.n; }
+}
+class Main { public static void main(String[] a) { Jf x = new Jf(); x.n = 3; x.n += -x.n; System.out.println(x.n); } }"#;
+    common::compare_instructions("unary-operand-updates", source, &["demo.Jf", "demo.Jf$I"]);
+}
