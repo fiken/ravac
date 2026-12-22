@@ -310,9 +310,16 @@ impl<'u> Entered<'u> {
         if !final_supers.is_empty() && diagnostics.is_empty() && errors.is_empty() {
             recoverable = true;
         }
+        let merges_supers = missing_types && enter_issues && (diagnostics.is_empty() || recoverable);
         for (file, offset, msg) in final_supers {
             if reported_positions.insert((file, offset)) {
-                diagnostics.push(located!(file, offset, msg));
+                let error = located!(file, offset, msg);
+                // javac completes each class before the next, so missing types mix with these.
+                if merges_supers {
+                    member_duplicates.push(error);
+                } else {
+                    diagnostics.push(error);
+                }
             }
         }
         // javac completes the imports of a file before the supertypes of its classes.

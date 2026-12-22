@@ -973,7 +973,9 @@ impl<'a> Candidate<'a> {
                     "interface"
                 } else if method.owner.flags & ENUM != 0 {
                     "enum"
-                } else if method.owner.parent.as_deref() == Some("java/lang/Record") {
+                } else if method.owner.parent.as_deref() == Some("java/lang/Record")
+                    && (method.owner.components.is_some() || method.owner.hierarchy_sites.is_none())
+                {
                     "record"
                 } else {
                     "class"

@@ -135,9 +135,7 @@ pub(crate) fn check_inheritance(
             })?;
             // javac's Attr goes on after TypeEnter's supertype errors.
             for (offset, msg) in found {
-                let fatal =
-                    msg.contains("invalid.supertype.record") || msg.starts_with("only records");
-                ordered.borrow_mut().push((file, offset, msg, fatal));
+                ordered.borrow_mut().push((file, offset, msg, false));
             }
         } else {
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
@@ -187,17 +185,22 @@ pub(crate) fn check_inheritance(
             continue;
         }
         if incomplete {
-            // With missing types, javac still reports a final superclass and attributes the class.
+            // With missing types, javac still reports a final superclass or `Record` and attributes the
+            // class.
             if root.local.is_none()
                 && root.anonymous.is_none()
                 && let Some((name, site)) = root.parent.as_ref().zip(sites.parent.as_ref())
                 && let Some(base) = classes.find(name)?
-                && let Some(error @ crate::diagnostics::bounds::SupertypeKind::Final(_)) =
-                    crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
             {
-                ordered
-                    .borrow_mut()
-                    .push((file, site.offset, error.message(classes, raw), false));
+                let mut ordered = ordered.borrow_mut();
+                if let Some(error @ crate::diagnostics::bounds::SupertypeKind::Final(_)) =
+                    crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
+                {
+                    ordered.push((file, site.offset, error.message(classes, raw), false));
+                }
+                if name == "java/lang/Record" {
+                    ordered.push((file, sites.declaration, record_superclass(classes, raw), false));
+                }
             }
         }
         let mut cycles = Vec::new();
@@ -739,14 +742,7 @@ pub(super) fn check_supertype_kinds(
         }
         if !interface {
             if base.name == "java/lang/Record" {
-                report(
-                    sites.declaration,
-                    if raw {
-                        format!("compiler.err.invalid.supertype.record: {}", classes.qualified_name(&base.name))
-                    } else {
-                        "only records can extend java.lang.Record".into()
-                    },
-                );
+                report(sites.declaration, record_superclass(classes, raw));
             }
         }
     }
@@ -754,6 +750,10 @@ pub(super) fn check_supertype_kinds(
         report(offset, diag!(raw, "compiler.err.repeated.interface"));
     }
     Ok(())
+}
+
+fn record_superclass(classes: &Classes<'_>, raw: bool) -> String {
+    diag!(raw, "compiler.err.invalid.supertype.record", classes.qualified_name("java/lang/Record"))
 }
 
 /// An enum as the superclass of `class`, which javac's Attr reports, after `TypeEnter` checked all
