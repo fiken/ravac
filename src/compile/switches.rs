@@ -686,9 +686,8 @@ impl Context<'_, '_> {
         Ok(self.pool.field(&map.name, &field, "[I"))
     }
 
-    /// Loads the `$SwitchMap` array before the selector: onto the stack, or into a slot if the
-    /// selector needs an empty stack.
-    fn prepare_enum_map(&mut self, switch: &Switch) -> Result<(Option<usize>, bool)> {
+    /// Loads the `$SwitchMap` array onto the stack before the selector.
+    fn prepare_enum_map(&mut self, switch: &Switch) -> Result<bool> {
         if !self.pool.emitting
             || !switch.groups.iter().flat_map(|g| &g.labels).all(|label| {
                 matches!(
@@ -701,19 +700,19 @@ impl Context<'_, '_> {
                 )
             })
         {
-            return Ok((None, false));
+            return Ok(false);
         }
         // Load the table before the selector because enum class initialization can have side
         // effects.
         let Ok(Type::Object(owner)) = self.type_probe(&mut Pool::default()).expr(&switch.selector)
         else {
-            return Ok((None, false));
+            return Ok(false);
         };
         let Some(class) = self.classes.find(&owner)? else {
-            return Ok((None, false));
+            return Ok(false);
         };
         if !class.is_enum_declaration() || self.knows_ordinals(class)? {
-            return Ok((None, false));
+            return Ok(false);
         }
         let field = self.enum_map_field(&owner)?;
         self.code.load_enum_map(
@@ -721,13 +720,7 @@ impl Context<'_, '_> {
             &owner,
             crate::classfile::synthetic::Site::new(switch),
         );
-        if !switch.selector.branches() {
-            return Ok((None, true));
-        }
-        let ty = Type::Int.array_of(1);
-        let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
-        self.code.store(slot, &ty)?;
-        Ok((Some(slot), false))
+        Ok(true)
     }
 
     /// Lower's `enumNamesFor`: the ordinals of enums in this nest are known, except in the body
@@ -767,13 +760,19 @@ impl Context<'_, '_> {
         }
         // A selector with an error has no map yet.
         self.enum_map_field(owner)?;
+        let dropped = self.lower_drops_code();
         Ok(self
             .classes
             .synthetic_helpers
             .borrow_mut()
             .get_mut(&host.name)
             .unwrap()
-            .keys(owner, labels))
+            .keys(owner, labels, dropped))
+    }
+
+    /// Whether `Lower` drops the code being compiled, alone or with its class.
+    fn lower_drops_code(&self) -> bool {
+        self.code.pruned > 0 || self.classes.omitted(self.class)
     }
 
     fn ordinary_enum_cases(
@@ -784,7 +783,6 @@ impl Context<'_, '_> {
         ty: &Type,
         groups: &mut [Arm],
         switch: &Switch,
-        map_slot: Option<usize>,
     ) -> Result<()> {
         let host = self.classes.nest_host(self.class)?;
         let class = self.classes.get(owner)?;
@@ -802,23 +800,19 @@ impl Context<'_, '_> {
                 .map(|(group, name)| (ordinals[name.as_str()], *group))
                 .collect()
         } else {
-            if let Some(map_slot) = map_slot {
-                self.code
-                    .load(map_slot, &Type::Int.array_of(1))?;
-            } else {
-                let field = self.enum_map_field(owner)?;
-                self.code.load_enum_map(
-                    field,
-                    owner,
-                    crate::classfile::synthetic::Site::new(switch),
-                );
-            }
+            let dropped = self.lower_drops_code();
+            let field = self.enum_map_field(owner)?;
+            self.code.load_enum_map(
+                field,
+                owner,
+                crate::classfile::synthetic::Site::new(switch),
+            );
             self.classes
                 .synthetic_helpers
                 .borrow_mut()
                 .get_mut(&host.name)
                 .unwrap()
-                .keys(owner, labels)
+                .keys(owner, labels, dropped)
         };
         self.code.load(slot, ty)?;
         self.code
@@ -829,6 +823,9 @@ impl Context<'_, '_> {
         if keys.is_empty() {
             self.code.op(0x57, -1);
             return Ok(());
+        }
+        if !direct {
+            self.code.enum_switch(owner, crate::classfile::synthetic::Site::new(switch), labels);
         }
         let (edges, defaults) = self.code.integer_switch(&mut keys);
         for (group, edge) in edges {
@@ -947,7 +944,6 @@ impl Context<'_, '_> {
         slot: usize,
         ty: &Type,
         unresolved: bool,
-        map_slot: Option<usize>,
         direct: Option<DirectSwitch>,
         indy: Option<&Type>,
     ) -> Result<Dispatch> {
@@ -1475,6 +1471,20 @@ impl Context<'_, '_> {
                     .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
                 if direct == Some(DirectSwitch::EnumMap) {
                     self.code.op(0x2e, -1);
+                    let dropped =
+                        self.code.drops_lowered() && !self.classes.omitted(self.class);
+                    if dropped || !ordinary.is_empty() {
+                        let site = crate::classfile::synthetic::Site::new(switch);
+                        if dropped {
+                            // Lower mapped the enum of code that Gen drops, also without labels.
+                            let site = site.within(self.class, self.lambda_site, self.classes)?;
+                            let host = &self.classes.nest_host(self.class)?.name;
+                            let mut helpers = self.classes.synthetic_helpers.borrow_mut();
+                            helpers.get_mut(host).unwrap().note_switch(owner, site, &ordinary);
+                        } else {
+                            self.code.enum_switch(owner, site, &ordinary);
+                        }
+                    }
                 }
             } else if let Some(primitive) = &primitive {
                 self.value_start = Some(switch.selector_offset);
@@ -1502,7 +1512,7 @@ impl Context<'_, '_> {
                 None => unmatched_switch = defaults,
             }
         } else if !enhanced && let Some(owner) = enum_selector {
-            self.ordinary_enum_cases(&ordinary, owner, slot, ty, &mut groups, switch, map_slot)?;
+            self.ordinary_enum_cases(&ordinary, owner, slot, ty, &mut groups, switch)?;
         }
         for (owner, labels) in enum_counts {
             let class = self.classes.get(&owner)?;
@@ -1734,8 +1744,10 @@ impl Context<'_, '_> {
             && self.classes.compiler_level < 25
             && match declared {
                 Type::Intersection(bounds) => {
-                    let converted = targeted && self.code.read_type().is_none();
-                    let stack = self.code.stack_type(&ty);
+                    // A targeted conditional or switch has the erasure of the target.
+                    let erased = targeted && matches!(expr, Expr::Conditional(..) | Expr::Switch(_));
+                    let converted = targeted && !erased && self.code.read_type().is_none();
+                    let stack = if erased { declared.erased() } else { self.code.stack_type(&ty) };
                     let mut all = true;
                     for bound in bounds {
                         all &= types::assignable(self.classes, &stack, &bound.erased())?;
@@ -1825,7 +1837,7 @@ impl Context<'_, '_> {
             };
             if self.unwind(depth)? {
                 self.reload_switch_result(&stash, slot, &ty)?;
-                let edge = self.exit_jump(depth);
+                let edge = self.code.jump(0xa7, 0);
                 self.end_gaps(depth);
                 self.route(target, edge, self.finals.clone());
                 self.code.set_depth(0);
@@ -1841,7 +1853,7 @@ impl Context<'_, '_> {
             self.reload_switch_result(stash, slot, &ty)?;
         }
         let reload = reload.is_some();
-        let jump = self.exit_jump(depth);
+        let jump = self.code.jump(0xa7, 0);
         self.end_gaps(depth);
         let entry = self.yields.last_mut().unwrap();
         entry.exits.push(YieldExit {
@@ -1877,7 +1889,7 @@ impl Context<'_, '_> {
                 self.branch_to(target, self.finals.clone())?;
             } else if self.unwind(depth)? {
                 self.load_stash(stash)?;
-                let edge = self.exit_jump(depth);
+                let edge = self.code.jump(0xa7, 0);
                 self.end_gaps(depth);
                 self.route(target, edge, self.finals.clone());
                 self.code.set_depth(0);
@@ -1889,7 +1901,7 @@ impl Context<'_, '_> {
         if self.unwind(depth)? {
             self.load_stash(stash)?;
         }
-        let jump = self.exit_jump(depth);
+        let jump = self.code.jump(0xa7, 0);
         self.end_gaps(depth);
         if !stash.is_empty() {
             self.code.set_depth(0);
@@ -2080,6 +2092,7 @@ impl Context<'_, '_> {
         self.reserve_switch_root(switch);
         match self.positioned_switch(switch, Some(YieldContext::Condition(when_true, operand)))? {
             SwitchOutcome::Condition(mut branch) => {
+                self.code.emits_constant_goto();
                 branch.taken.keep_dead_writes(&self.dead_writes);
                 self.join_dead_writes();
                 Ok(branch)
@@ -3022,7 +3035,7 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
-        map: Option<(Option<usize>, bool)>,
+        map: Option<bool>,
     ) -> Result<SwitchOutcome> {
         // Only a switch expression with a try defers its enum map. Reuse
         // the caller's scan, which includes all nested switch expressions.
@@ -3115,7 +3128,7 @@ impl Context<'_, '_> {
                 .filter(|ty| *ty != Type::Void),
             Some(_) => None,
         };
-        let (map_slot, map_on_stack) = match map {
+        let map_on_stack = match map {
             Some(map) => map,
             None => self.prepare_enum_map(switch)?,
         };
@@ -3130,7 +3143,26 @@ impl Context<'_, '_> {
         {
             self.source_line(Some(switch.offset));
         }
-        let mut ty = self.materialized_expr(&switch.selector)?;
+        // javac's variable for the selector takes its slot before the selector runs.
+        let reserved = ((!self.binding_roots.is_empty()
+                || matches!(*switch.selector, Expr::Switch(_)))
+            && (trans_patterns
+                || self.evidence(&switch.selector).is_some_and(|ty| {
+                    matches!(&ty, Type::Object(n) if n == "java/lang/String")
+                })))
+        .then(|| self.reserve_slots(1));
+        let map_held = map_on_stack && switch.selector.branches();
+        if map_held {
+            self.code.hold_below(vec![Held::Value(Type::Int.array_of(1))])?;
+        }
+        let selector = self.materialized_expr(&switch.selector);
+        if map_held {
+            self.code.release(1);
+        }
+        if let Some(scope) = reserved {
+            self.truncate_locals(scope);
+        }
+        let mut ty = selector?;
         let read = ty
             .intersection_bounds()
             .map(|_| self.code.stack_type(&ty));
@@ -3175,7 +3207,6 @@ impl Context<'_, '_> {
         } else if !erroneous
             && !unresolved
             && !patterns
-            && map_slot.is_none()
             && (stack || !expression)
             && self.direct_selector(switch, &ty)?
         {
@@ -3269,7 +3300,6 @@ impl Context<'_, '_> {
                 slot,
                 &ty,
                 unresolved,
-                map_slot,
                 direct,
                 Some(&stored.as_ref().map_or(&ty, |(_, ty)| ty).erased()),
             );
@@ -3348,7 +3378,6 @@ impl Context<'_, '_> {
                 slot,
                 &ty,
                 unresolved,
-                map_slot,
                 direct,
                 None,
             );
@@ -3788,10 +3817,10 @@ impl Context<'_, '_> {
             }
             if matches!(target.context, YieldContext::Condition(..)) {
                 self.restore_stash(&target.stash)?;
-                // javac's `endScopes` for the stashed operands and Lower's temporaries reads the
-                // position.
-                if !target.stash.is_empty() || condition_try && (string_selector || trans_patterns)
-                {
+                // javac's `endScopes` for the stashed operands and the temporaries for the selector
+                // and index reads the position.
+                let string = ty == Type::Object("java/lang/String".into());
+                if !target.stash.is_empty() || indy || string && !switch.groups.is_empty() {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;

@@ -412,7 +412,7 @@ impl<'a> Context<'a, '_> {
         if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
             return Ok(None);
         }
-        let value = match self.constant(rhs)? {
+        let value = match self.lowered_constant(rhs)? {
             Some(Constant::Byte(v)) => i32::from(v),
             Some(Constant::Short(v)) => i32::from(v),
             Some(Constant::Char(v)) => i32::from(v),
@@ -431,6 +431,25 @@ impl<'a> Context<'a, '_> {
         } else {
             value.wrapping_neg()
         }))
+    }
+
+    /// The constant `Lower` leaves of `expr`, also where it keeps one arm of an int conditional.
+    fn lowered_constant(&mut self, expr: &Expr) -> Result<Option<Constant>> {
+        let mut arm = expr;
+        while !self.binding_root(arm)
+            && let Expr::Conditional(condition, yes, no, site) = arm
+            && let Some(value) = self.lowered_condition(condition, Some(site.start))?
+        {
+            let (taken, other) = if value { (yes, no) } else { (no, yes) };
+            if !self.droppable_arm(other) {
+                return Ok(None);
+            }
+            arm = taken;
+        }
+        if !std::ptr::eq(arm, expr) && !self.probe_value_type(expr).is_some_and(|t| t.int_subrange()) {
+            return self.constant(expr);
+        }
+        self.constant(arm)
     }
 
     /// javac's `checkLossOfPrecision` for compound assignment (`-Xlint:lossy-conversions`).
@@ -871,12 +890,12 @@ impl<'a> Context<'a, '_> {
     }
 
     /// javac's `AssignopDependencyScanner`: whether `expr` updates `field` by a compound
-    /// assignment or an increment.
+    /// assignment or has it as the operand of a unary operator.
     fn updates_field(&self, expr: &Expr, field: &Field) -> bool {
         expr.any_operand(&|e| {
             let (place, increment): (&Expr, _) = match e {
                 Expr::Compound(place, ..) => (place, false),
-                Expr::Increment(place, ..) => (place, true),
+                Expr::Increment(place, ..) | Expr::Unary(_, place, _) => (place, true),
                 _ => return false,
             };
             let receiver = match place {

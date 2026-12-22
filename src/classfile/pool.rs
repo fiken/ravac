@@ -86,9 +86,43 @@ pub struct ConstantPool {
     /// How many of them it uses before it stores the outer instance.
     pub(super) constructor_store: usize,
     in_constructor: bool,
+    /// Classes that `Gen.normalizeDefs` enters for the initializers of constant fields.
+    pub initial_classes: Vec<u16>,
+    /// Classes in the conditions and constants that `Lower` removed, entered last first.
+    pub pruned_classes: Vec<u16>,
 }
 
 impl ConstantPool {
+    /// Finds the constants at their new indices, where 0 drops one.
+    pub(super) fn reindex(&mut self, items: &[Constant], map: impl Fn(u16) -> u16) {
+        self.utf_indices.retain(|_, index| {
+            *index = map(*index);
+            *index != 0
+        });
+        self.indices.clear();
+        for (item, index) in items.iter().zip(1..) {
+            if !matches!(item, Constant::Utf8(_) | Constant::Reserved) {
+                self.indices.entry(item.clone()).or_insert(index);
+            }
+        }
+    }
+
+    pub(super) fn renumber_uses(&mut self, map: impl Fn(u16) -> u16) {
+        self.bootstrap_entries = self.bootstrap_entries.drain().map(&map).filter(|&i| i != 0).collect();
+        self.bootstraps = std::mem::take(&mut self.bootstraps)
+            .into_iter()
+            .map(|bootstrap| match bootstrap {
+                bootstrap::Bootstrap::Indexed(handle, args) => bootstrap::Bootstrap::Indexed(
+                    map(handle),
+                    args.into_iter().map(&map).collect(),
+                ),
+                other => other,
+            })
+            .collect();
+        // The code uses them in this order now.
+        self.constructor_uses.clear();
+        self.constructor_store = 0;
+    }
     pub(crate) fn note_constructor(&mut self, on: bool) {
         self.in_constructor = on;
     }

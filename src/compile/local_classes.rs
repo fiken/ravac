@@ -792,6 +792,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         }
         Context::fold_boolean_with(
             expr,
+            start,
             true,
             &|_| Ok(None),
             &|e| Ok(matches!(e, Expr::String(_))),

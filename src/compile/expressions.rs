@@ -31,7 +31,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::ClassLiteral(ty, _) => self.class_literal(ty),
             Expr::ReferenceCast(ty, value, site, annotations) => {
-                self.reference_cast_expr(ty, value, site, annotations)
+                let ty = self.reference_cast_expr(ty, value, site, annotations)?;
+                // The cast of a constant arm that Lower keeps is no constant itself.
+                self.code.forget_constant_push();
+                Ok(ty)
             }
             Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None, None),
             Expr::Boolean(v) => {
@@ -140,8 +143,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Matches(_, Pattern::Bind(local, _), _) if local.name != "_" => {
-                self.boolean_value(expr)
+            Expr::Matches(value, Pattern::Bind(local, _), _) if local.name != "_" => {
+                let ty = self.boolean_value(expr)?;
+                // The scope of javac's temporary for `value` ends here.
+                if !matches!(&**value, Expr::Name(name, _) if self.slot(name).is_some()) {
+                    self.code.resolve_pending();
+                }
+                Ok(ty)
             }
             Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
@@ -158,7 +166,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             // javac's Lower keeps only the right operand after a constant that does not decide.
             Expr::And(a, b, site) | Expr::Or(a, b, site)
-                if self.lowered_condition(a)? == Some(matches!(expr, Expr::And(..)))
+                if self.lowered_condition(a, Some(site.left))? == Some(matches!(expr, Expr::And(..)))
                     && self.condition_operand(a).is_none_or(|t| operators::boolean(&t))
                     && self
                         .probe_value_type(b)

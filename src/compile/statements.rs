@@ -15,7 +15,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Assert(condition, detail) => {
                 // Lower.visitAssert skips constant true assertions, but their
                 // condition and detail still need attribution and flow checks.
-                let skip = self.folded_boolean(condition, false)? == Some(true);
+                let skip = self.folded_boolean(condition, None, false)? == Some(true);
                 return self.pruned_branch(skip, |s| s.assert_statement(stmt, condition, detail));
             }
             Stmt::Resource(local, init, body, offset) => {
@@ -90,7 +90,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb2, flag, 1);
                 let next = self.jump_if(0x99, -1);
                 self.code.land(next, self.frame_locals())?;
-                self.code.assertion_init_end = self.code.position();
+                self.code.end_assertion_init();
             }
             Stmt::ForEach(local, iterable, body, site) => {
                 let first = self.final_write_sites.len();
@@ -114,7 +114,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let falls = self.init_static(*index, expr)?;
                 let field = &self.class.fields[*index];
                 if field.hidden_synthetic() && field.name == ASSERTIONS_DISABLED {
-                    self.code.assertion_init_end = self.code.position();
+                    self.code.end_assertion_init();
                 }
                 return Ok(falls);
             }
@@ -170,9 +170,6 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::DoWhile(body, condition, site) => {
                 return self.do_while(body, condition, *site);
             }
-            Stmt::Loop(Some(test), body, updates, site) if test.any_binding(false, &|_| true) => {
-                return self.exit_binding_loop(test, body, updates, *site);
-            }
             Stmt::Loop(condition, body, updates, site) => {
                 return self.loop_statement(condition, body, updates, *site);
             }
@@ -210,13 +207,27 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<bool> {
         let scope = self.locals.len();
         let before = self.finals.clone();
-        let live = self.code.skipped == 0;
+        let live = self.code.pruned == 0;
         self.pool.uses_assertion_status |= live;
         let flag = self.assertion_flag(if live { stmt.offset } else { None })?;
         self.code.indexed(0xb2, flag, 1);
         let disabled = self.jump_if(0x9a, -1);
         let success = self.condition_jumps(condition, true)?;
         self.truncate_locals(scope);
+        if self.code.alive() {
+            self.throw_assertion_error(stmt, detail)?;
+        } else {
+            self.ungenerated(|s| s.throw_assertion_error(stmt, detail))?;
+        }
+        let mut exits = success.jumps;
+        exits.push(disabled);
+        self.land_all(exits)?;
+        self.finals = success.taken;
+        self.finals.merge(before);
+        Ok(true)
+    }
+
+    fn throw_assertion_error(&mut self, stmt: &Statement, detail: &Option<Expr>) -> Result<()> {
         let error = "java/lang/AssertionError";
         // Lower's `new AssertionError(detail)`.
         let allocation = self.code.position();
@@ -255,12 +266,7 @@ impl<'a, 'p> Context<'a, 'p> {
             -1 - arg.as_ref().map_or(0, Type::width),
         );
         self.code.op(0xbf, -1);
-        let mut exits = success.jumps;
-        exits.push(disabled);
-        self.land_all(exits)?;
-        self.finals = success.taken;
-        self.finals.merge(before);
-        Ok(true)
+        Ok(())
     }
 
     fn yield_statement(
@@ -558,7 +564,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let field = &self.class.fields[index];
         let name = &field.name;
         if field.constant.get().is_some() {
-            self.record_constant_classes(&expr.expr, true)?;
+            self.record_constant_classes(&expr.expr, true, strings::ConstantUse::Field)?;
             if self.classes.lint_cast || self.classes.warn_forward_reference {
                 self.initializing_field = Some(field);
                 self.constant(&expr.expr)?;
@@ -714,6 +720,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes_before = self.finals.local_writes.clone();
         let reaches_test = self.loop_body_in(body, None)?;
         let mut falls = reaches_test;
+        let mut binds = false;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
                 self.loop_constant(condition)?
@@ -722,6 +729,9 @@ impl<'a, 'p> Context<'a, 'p> {
             };
         if reaches_test {
             self.source_line(Some(site));
+            if constant.is_some() {
+                self.record_constant_classes(condition, true, strings::ConstantUse::Code)?;
+            }
             match constant {
                 Some(crate::constant::Constant::Bool(true)) => {
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -731,18 +741,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
-                    self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
+                    let folded = self.folded_boolean(condition, None, false)?.is_some();
+                    self.lower_conditional = folded;
                     self.condition_start = Some(site);
-                    let edges = self.condition_jumps(condition, true)?;
+                    let edges =
+                        self.condition_arm(!alive, |s| s.condition_jumps(condition, true))?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;
-                    if alive && !edges.jumps.is_empty() {
+                    if alive && self.code.any_emitted(&edges.jumps) {
+                        self.code.restore_goto();
                         self.code.fix_position();
                     }
                     for edge in edges.jumps {
                         self.code.patch_jump(edge, head)?;
                     }
+                    binds = alive && !folded && self.ends_with_binding(condition)?;
                 }
             }
         } else {
@@ -778,7 +792,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.match_bindings.retain(|&i| i < scope);
         }
         self.end_loop_writes(writes.first_site);
-        self.finish_break_target(falls)
+        let falls = self.finish_break_target(falls)?;
+        // TransPatterns declares the bindings in a block around the loop, whose
+        // `endScopes` reads the position.
+        if binds {
+            self.code.resolve_pending();
+            self.code.set_pending_line(None);
+        }
+        Ok(falls)
     }
 
     fn loop_statement(
@@ -795,7 +816,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = if let Some(test) = condition {
             self.source_line(Some(site.condition));
             match self.loop_constant(test)? {
-                Some(crate::constant::Constant::Bool(true)) => None,
+                Some(crate::constant::Constant::Bool(true)) => {
+                    self.record_constant_classes(test, true, strings::ConstantUse::Code)?;
+                    None
+                }
                 other => {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
                         self.unreachable_statement(Some(site.body))?;
@@ -818,6 +842,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.truncate_locals(scope);
         let falls = end.is_some();
         if let Some(exit) = end {
+            // Bindings of a false condition stay visible if no `break` exits the loop.
+            if let Some(test) = condition
+                && !self.loop_breaks()
+            {
+                self.push_outcome_bindings(&test.recovered_bindings(false), false);
+            }
             self.land_all(exit.jumps)?;
             self.finals = exit.taken;
         } else {
@@ -859,24 +889,20 @@ impl<'a, 'p> Context<'a, 'p> {
         has_else: bool,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let reverse = false;
         let false_bindings = condition.recovered_bindings(false);
         // javac's Lower keeps only the branch a constant condition takes, unless the other
         // declares a class.
-        let lowered = if reverse {
-            None
-        } else {
-            self.lowered_condition(condition)?
-        }
-        .filter(|&value| {
+        // The parentheses start before the condition.
+        let grouped = Some(usize::MAX);
+        let lowered = self.lowered_condition(condition, grouped)?.filter(|&value| {
             let other = if value { no } else { yes };
             if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
                 self.omit_dead_classes(other);
             }
-            if self.classes.compiler_level >= 24 {
-                analyzers::declares_no_class_with_lambdas(other)
-            } else {
-                analyzers::declares_no_class(other)
+            match self.classes.compiler_level {
+                ..=21 => true,
+                22 | 23 => analyzers::declares_no_class(other),
+                _ => analyzers::declares_no_class_with_lambdas(other),
             }
         });
         let start = self.code.position();
@@ -887,12 +913,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // The parentheses are taken to start on the line of `if`.
         self.condition_start = offset;
-        let otherwise = self.condition_jumps(condition, reverse)?;
+        let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
+        let tested = self.code.position();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
+        let yes_emitted = self.code.position() != tested;
         if !has_else && yes_continues && lowered.is_none() && self.code.alive() {
             self.code.settle_dropped_goto();
         }
@@ -911,6 +939,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;
+        let otherwise = self.code.position();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
         self.dead_writes.extend(yes_writes);
@@ -945,12 +974,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals = yes_finals;
             }
         }
+        let no_emitted = self.code.position() != otherwise;
         if let Some(end) = end {
             self.land(end)?;
         }
         // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
-        // reads the position while the last branch emitted still has them defined.
-        if !condition.bindings(no.is_empty()).is_empty() || condition.tests_record(no.is_empty()) {
+        // reads the position while the last code emitted still has them defined.
+        let defined = |outcome| {
+            !condition.bindings(outcome).is_empty() || condition.tests_record(outcome)
+        };
+        let open = if no_emitted {
+            defined(false)
+        } else if yes_emitted {
+            defined(true)
+        } else {
+            self.ends_with_binding(condition)?
+        };
+        if open {
             self.code.resolve_pending();
             self.code.set_pending_line(None);
         }

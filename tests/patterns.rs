@@ -3505,3 +3505,41 @@ static void e(Object o) { for (; !(o instanceof Long v);) { } for (int i : new i
 public static void main(String[] args) { a(1L); b(1L); d(1L); e(1L); } }"#,
     );
 }
+
+#[test]
+fn loops_keep_the_bindings_after_a_null_comparison_that_decides() {
+    common::compare_program(
+        "dropped-loop-bindings",
+        r#"package demo; class Main { static boolean b; static Object o = "x"; static void u(int i) { System.out.println(i); }
+ static void a() { while (null != null && o instanceof Integer p) { u(1); if (b) u(2); u(3); } }
+ static void c() { if (null == null || !(o instanceof Integer p)) { u(1); } else u(p); }
+ public static void main(String[] x) { a(); c(); } }"#,
+    );
+}
+
+#[test]
+fn do_loops_end_at_the_scope_of_their_bindings() {
+    let mut source = String::from(
+        "package demo; class T { static final boolean K = true; static Object o; static boolean a, b; static int i; record R(String a, int b) { }\n",
+    );
+    let conditions = [
+        "o instanceof String p && p.length() > 1",
+        "!(o instanceof String p) || p.length() > 1",
+        "a || o instanceof String p",
+        "o instanceof R(String p, int q) && q > 1",
+        "true || o instanceof String p",
+        "o instanceof String",
+    ];
+    for (i, test) in conditions.iter().enumerate() {
+        source.push_str(&format!(
+            "static void a{i}() {{ while (b) {{ do {{ i++; }} while ({test}); }} }}
+static void b{i}() {{ if (b) {{ do {{ i++; if (a) break; }} while ({test}); }} else i--; }}
+static void c{i}() {{ do {{ i++; if (a) break; }} while ({test}); }}\n"
+        ));
+    }
+    source.push_str(
+        "static void d() { while (b) { do { if (a) break; if (K || b) return; } while (o instanceof String p); } }",
+    );
+    source.push_str("} class Main { public static void main(String[] a) { } }");
+    common::compare_instructions("do-binding-scope", &source, &["demo.T"]);
+}

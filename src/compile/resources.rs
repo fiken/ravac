@@ -214,15 +214,6 @@ impl Context<'_, '_> {
         Ok(true)
     }
 
-    /// The jump after `unwind`. After a finalizer in dead code it would be in the protected range,
-    /// but javac's `Code.branch` emits none.
-    pub(super) fn exit_jump(&mut self, depth: usize) -> usize {
-        if self.resources.len() > depth && !self.code.alive() && self.code.skipped == 0 {
-            return crate::classfile::NO_JUMP;
-        }
-        self.code.jump(0xa7, 0)
-    }
-
     /// javac's `endFinalizerGaps`.
     pub(super) fn end_gaps(&mut self, depth: usize) {
         let position = self.code.position();
@@ -242,7 +233,8 @@ impl Context<'_, '_> {
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
-                self.code.settle_line();
+                self.code.resolve_pending();
+                let position = self.code.position();
                 self.resources[index].gaps.push(position);
                 Ok(true)
             }
@@ -425,7 +417,7 @@ impl Context<'_, '_> {
             }
         }
         if self.unwind(depth)? {
-            let edge = self.exit_jump(depth);
+            let edge = self.code.jump(0xa7, 0);
             self.end_gaps(depth);
             self.route(destination, edge, state);
         } else {
@@ -1043,6 +1035,9 @@ impl Context<'_, '_> {
                 .chain(recovered_throws)
             {
                 self.escape(event.at_close(local.map(|decl| decl.name.as_str()), offset))?;
+            }
+            for event in body_exceptions {
+                self.escape(event)?;
             }
             self.annotate_resource(local, scope_start, slot)?;
             self.truncate_locals(scope);

@@ -1870,3 +1870,197 @@ fn pattern_label_error_precedes_selector_check_in_the_same_file() {
         &["--release", "17", "-XDshould-stop.at=FLOW"],
     );
 }
+
+#[test]
+fn enum_map_keys_follow_the_order_of_lower() {
+    let source = r#"package demo;
+import java.lang.annotation.*;
+import java.nio.file.*;
+import java.util.concurrent.*;
+class Main {
+ int f = switch(TimeUnit.DAYS){ case HOURS -> 1; default -> 2; };
+ static { switch(TimeUnit.DAYS){ case MINUTES: } }
+ int a(TimeUnit u, StandardOpenOption o){ switch(u){ case DAYS: switch(o){ case READ: switch(u){ case SECONDS: } } break; case HOURS: switch(o){ case WRITE: } } return 0; }
+ int b(TimeUnit u){ Runnable r=()->{ switch(u){ case NANOSECONDS: Runnable q=()->{ switch(u){case MICROSECONDS:}}; } }; Runnable s=()->{ switch(u){case MILLISECONDS:} }; return 0; }
+ static class N { int c(RetentionPolicy p, TimeUnit u){ Runnable s=()->{ switch(u){case MILLISECONDS: switch(p){case CLASS:}} }; switch(p){ case SOURCE: } return switch(p){ case RUNTIME->switch(u){case DAYS->1; default->2;}; default->1; }; } }
+ Object d(TimeUnit u, RetentionPolicy p){ Object o=new Object(){ int z=switch(p){ case CLASS->3; default->4;}; }; switch(p){ case SOURCE: } return o; }
+ static class M { enum E { A(1){ int q(TimeUnit u){ switch(u){case DAYS: return 1; default: return 2;} } }, B(switch(TimeUnit.DAYS){ case HOURS->3; default->4; }); E(int i){} int q(TimeUnit u){ switch(u){case MINUTES: return 1; default: return 2;} } }
+ int q(TimeUnit u){ if (false) switch(u){case SECONDS: return 1; } switch(u){case NANOSECONDS: return 1; default: return 2;} } M(TimeUnit u){ switch(u){case MICROSECONDS:} } { switch(TimeUnit.DAYS){case MILLISECONDS:} } int g=switch(TimeUnit.DAYS){case SECONDS->1; default->2;}; static int h=switch(TimeUnit.DAYS){case HOURS->1; default->2;}; }
+ public static void main(String[] args) {
+  Main m = new Main();
+  for (TimeUnit u : TimeUnit.values()) System.out.println(m.a(u, StandardOpenOption.READ) + " " + m.f + new M(u).q(u) + M.E.A.q(u) + M.E.B.q(u) + new N().c(RetentionPolicy.RUNTIME, u));
+ }
+}"#;
+    let classes = ["demo.Main", "demo.Main$1", "demo.Main$2", "demo.Main$N", "demo.Main$M", "demo.Main$M$E", "demo.Main$M$E$1"];
+    common::compare_instructions("enum-map-key-order", source, &classes);
+}
+
+#[test]
+fn selectors_with_bindings_or_branches_use_javacs_slots() {
+    let source = r#"package demo;
+class I11 { static int W,i; static Object O;
+static int s1(){ return switch(O instanceof String t ? W : 1){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s2(){ return switch((O instanceof String t && t.length()>W) ? "a" : "b"){ case "a" -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s3(){ return i+switch(O instanceof String t ? W : 1){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s4(){ switch(O instanceof String t ? W : 1){ case 2: int x=W; return x; default: int y=3; return y; } }
+static int s5(){ switch(O instanceof String t ? "a" : "b"){ case "a": int x=W; return x; default: int y=3; return y; } }
+static int s6(){ return switch(W){ case 2 -> { int x=O instanceof String t ? W : 1; yield x; } default->{ int y=O instanceof String t?t.length():2; int z=y; yield z; } }; }
+static int s7(){ return switch(O instanceof String t ? O : "b"){ case Integer q when q>1 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s8(){ return (O instanceof String t ? W : 1)+switch(W){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s9(){ return switch(O instanceof String t ? Thread.State.NEW : Thread.State.BLOCKED){ case NEW -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+}
+class I12 { static int W,i; static boolean c; static Object O; static Thread.State E;static void u(){}
+static int e1(){ switch(c?Thread.State.NEW:E){ case NEW: return 1; default: return 2; } }
+static int e2(){ return W+switch(c?Thread.State.NEW:E){ case NEW -> 1; default -> 2; }; }
+static int e3(){ return W+switch(switch(i){case 1->E; default->{ try { u(); yield E; } catch(RuntimeException x){ yield Thread.State.NEW; } }}){ case NEW -> 1; default -> 2; }; }
+static int e4(){ return W+switch(switch(i){case 1->E; default->{ Thread.State q=E; yield q; }}){ case NEW -> 1; default -> { try { u(); yield 2; } finally { u(); } } }; }
+static boolean e5(){ if (switch(c?E:Thread.State.NEW){ case NEW->c; default->{ int k=1; yield k>W; } }) return true; return false; }
+static int f1(){ return switch(switch(i){case 1->"a"; default->{ String q="b"; yield q; }}){ case "a" -> 1; default -> {int y=W; yield y;} }; }
+static int f2(){ return switch(O instanceof String s && s.length()>1 ? s : "z"){ case "a" -> 1; case String q when q.length()>2 -> 4; default -> {int y=W; yield y;} }; }
+static int f3(Object o){ switch(o instanceof String s ? s : "z"){ case "a": int z=1; return z; case "b": u(); default : {int y=W; return y;} } }
+static int f4(Object o){ switch(o instanceof Integer s ? s : W){ case 1: int z=1; return z; case 2: u(); default : {int y=W; return y;} } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("selector-slots", source, &["demo.I11", "demo.I12"]);
+}
+
+#[test]
+fn yielded_conditionals_get_javacs_intersection_cast() {
+    let source = r#"package demo;
+import java.util.function.*;
+class I18 { static int i; static final String S="w"; static String s; static Object o; static <T> T id(T t){return t;} static <A> A sup(Supplier<A> s){return s.get();}
+static void g1(boolean t){ var x=id(switch(i){ case 1->t?t:S; default->S; }); }
+static void g2(boolean t){ var x=id(switch(i){ case 1->t?t:s; default->S; }); }
+static void g3(boolean t){ var x=id(t?t:S); }
+static void g4(boolean t){ var x=id(t?(t?t:S):S); }
+static void g5(boolean t){ var x=id(t?(t?t:S):1); }
+static void g6(boolean t){ var x=sup(()->t?t:S); }
+static void g7(boolean t){ var x=sup(()->{ return t?t:S; }); }
+static void g8(boolean t){ var x=sup(()->t?(t?1:S):S); }
+static void g9(boolean t){ var x=id(switch(i){ case 1->t?S:t; default->S; }); }
+static void h1(boolean t){ var x=id(switch(i){ case 1->t?t:1; default->S; }); }
+static void h2(boolean t){ var x=id(switch(i){ case 1->{ yield t?t:S; } default->S; }); }
+static void h3(boolean t){ var x=id(switch(i){ case 1->switch(i){case 2->t;default->S;}; default->S; }); }
+static void h4(boolean t){ var x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h5(boolean t){ Object x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h6(boolean t){ java.io.Serializable x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h7(boolean t){ Comparable<?> x=id(switch(i){ case 1->t?t:S; default->S; }); }
+static void h8(boolean t){ var x=id(switch(i){ case 1->t?t:(s==null?S:1); default->S; }); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("yielded-intersection-cast", source, &["demo.I18"]);
+}
+
+#[test]
+fn enum_maps_number_switches_that_only_gen_drops() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class K4 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: c++; } new Object(){}; } switch(u){ case HOURS: c++; } }
+}
+class K5 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: c+=new Object(){int g(){return 1;}}.g(); } } switch(u){ case HOURS: c++; } }
+}
+class K6 { static final boolean F=false; static int c; 
+static void m1(TimeUnit u){ if (F) { switch(u){ case NANOSECONDS: new Object(){}; } } switch(u){ case HOURS: c++; } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    let classes = ["K4", "K4$2", "K5", "K5$2", "K6", "K6$2"].map(|c| format!("demo.{c}"));
+    common::compare_instructions("dropped-enum-switches", source, &classes.each_ref().map(|c| &**c));
+}
+
+#[test]
+fn enum_maps_follow_the_order_in_which_lower_reaches_lambdas_and_their_classes() {
+    let source = r#"package demo;
+class T { static int i; static E e = E.K; static G g = G.K; static void run(Runnable r) { r.run(); }
+static void a() { run(() -> { class L { void z() { switch (e) { case L: i++; default: } } } new L().z(); });
+    run(() -> { new Object() { void z() { run(() -> { switch (e) { case O: i++; default: } }); switch (g) { case M: i++; default: } } }.z(); }); }
+interface If { static void d() { switch (e) { case N: i++; default: } } }
+static void b() { try { int k; } catch (RuntimeException x) { run(() -> { switch (g) { case O: i++; default: } }); switch (g) { case L: i++; default: } } } }
+class U { static int i; static void m(E e) { try { int k; } catch (RuntimeException x) { switch (e) { case O: i++; default: } } } }
+enum E { K, L, M, N, O } enum G { K, L, M, N, O }
+class Main { public static void main(String[] a) { } }"#;
+    let classes = ["T", "T$1L", "T$1", "T$2", "T$If", "U", "U$1"].map(|c| format!("demo.{c}"));
+    common::compare_instructions("lambda-enum-switches", source, &classes.each_ref().map(|c| &**c));
+}
+
+#[test]
+fn conditions_keep_the_goto_after_the_temporaries_of_a_switch() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class T { static boolean a, b; static final boolean F = false, K = true; static TimeUnit t;
+static void m1(int[] x) { for (int v : x) { if (switch ("") { default -> F && a; }) { } } }
+static void m2(Object o, int[] x) { for (int v : x) { if (switch (o) { case null, default -> F && a; }) { } } }
+static void m3(int[] x) { for (int v : x) { if (switch (v) { default -> F && a; }) { } } }
+static void m4(int x) { do { x--; } while ((F && b) || (F ? (switch (t) { case DAYS -> a; default -> b; }) : a)); }
+static void m5(int x) { do { x--; } while (switch (t) { case HOURS -> a; default -> b; }); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("switch-condition-temporaries", source, &["demo.T", "demo.T$1"]);
+}
+
+#[test]
+fn classes_in_dead_branches_map_no_enum_constants() {
+    let source = r#"package demo;
+class T { static final boolean K = true; static int i; static E e;
+static void a() { if (false) { new Object() { void z() { switch (e) { case A: i++; case B: i++; } } }.z(); } switch (e) { case B: i++; } }
+static void b() { if (!K) { class L { void z() { switch (e) { case C: i++; } } } new L().z(); } switch (e) { case D: i++; } } }
+class U { static E e; static int i; static void a() { if (false) { new Object() { void z() { switch (e) { case A: i++; } } }.z(); } } }
+enum E { A, B, C, D }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dead-class-enum-map", source, &["demo.T"]);
+}
+
+#[test]
+fn dropped_enum_switches_name_no_map_class() {
+    let source = r#"package demo;
+class T { static int i; static E e;
+static class A { static void a() { if (false) { new Object() { }.hashCode(); switch (e) { case A: i++; } } } }
+static class B { static void a() { switch (e) { case B: i++; } } } }
+enum E { A, B }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_class_files(
+        "dropped-enum-map-class",
+        &[("Main.java", source)],
+        &["demo.T$A"],
+    );
+}
+
+#[test]
+fn enum_map_class_is_listed_where_the_code_names_it() {
+    let source = r#"package demo;
+class T { static E e; static int i; static class A { } static class B { }
+static class C { static void a() { new A(); switch (e) { case B: i++; } new B(); } } }
+enum E { A, B }
+class Main { public static void main(String[] a) { } }"#;
+    let workspace = Workspace::new("enum-map-inner-order");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let listed = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        let text = common::javap(&workspace.0.join(out), "demo.T$C");
+        let entries = text.split("InnerClasses:").nth(1).unwrap().lines();
+        entries.map(|l| l.split("//").last().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(ravac(), "ours"), listed(jdk("javac"), "reference"));
+}
+
+#[test]
+fn dropped_enum_switches_without_constants_still_map_the_enum() {
+    let source = r#"package demo;
+class T { static boolean a; static E e;
+static void m() { if (true) throw new RuntimeException("x"); while (switch (e) { default -> !a; }); } }
+class U { static E e = E.B; static G g = G.C; static int i;
+static void m() { try { int k; } catch (IllegalStateException x) { switch (e) { } } switch (e) { case B: switch (g) { case A: i++; } } } }
+enum E { A, B } enum G { A, B, C }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dropped-enum-default", source, &["demo.T", "demo.T$1", "demo.U", "demo.U$1"]);
+}
+
+#[test]
+fn arms_that_only_gen_drops_keep_their_enum_constants() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class T { static final boolean K = true, F = false; static boolean b; static TimeUnit t; static long l; static int i;
+static void a() { l = (!(K || b)) ? switch (t) { case DAYS -> 1; default -> l; } : 2 * l; }
+static void b() { l = F ? switch (t) { case SECONDS -> 1; default -> l; } : 2 * l; }
+static void c() { switch (t) { case HOURS: i++; } } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("gen-dropped-arm", source, &["demo.T", "demo.T$1"]);
+}

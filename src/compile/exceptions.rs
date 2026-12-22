@@ -248,7 +248,11 @@ impl Context<'_, '_> {
     ) -> Result<(bool, Vec<usize>)> {
         let tries = self.tries;
         self.tries += usize::from(!catches.is_empty());
+        let ungenerated = self.ungenerated.len();
         let exits = self.caught_exits(body, catches, finally, ends);
+        while self.ungenerated.len() > ungenerated {
+            self.end_ungenerated();
+        }
         self.tries = tries;
         exits
     }
@@ -347,19 +351,20 @@ impl Context<'_, '_> {
             common_types.push((common, diagnostics));
         }
         let initial = self.finals.clone();
-        // javac's genTry reads the position before and after the body.
+        // javac's genTry reads the position before and after the body. Lower drops an empty one.
         if body.is_empty() {
             self.code.set_pending_line(None);
+        } else {
+            self.code.resolve_pending();
         }
-        self.code.resolve_pending();
         let start = self.code.position();
-        let alive = self.code.alive();
-        let before = self.code.before_discard();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
         let normal = self.handler_block(body, Some(body_end));
-        self.code.resolve_pending();
+        if !body.is_empty() {
+            self.code.resolve_pending();
+        }
         let gaps = self.pop_catches();
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
@@ -389,10 +394,24 @@ impl Context<'_, '_> {
         self.catches.truncate(outer);
         let mut exits = vec![];
         let mut joined = normal.then(|| self.finals.clone());
-        if normal && !(empty && finally.is_some()) {
+        if normal && !empty {
             self.finish_protected(finally, true, (body_end, tree_end), &mut exits)?;
             if let Some(state) = &joined {
                 self.finals = state.clone();
+            }
+        }
+        if empty {
+            // Gen skips the handlers of an empty range.
+            self.begin_ungenerated();
+        }
+        // Lower drops the handlers of an empty body.
+        let dropped = body.is_empty().then(|| self.pool.lambda_mark());
+        if dropped.is_some() {
+            self.code.pruned += 1;
+            if !self.probing_types && self.pool.emitting {
+                for catch in catches {
+                    self.omit_dead_statements(catch.body.clone());
+                }
             }
         }
         let mut ranges = vec![];
@@ -512,7 +531,10 @@ impl Context<'_, '_> {
             self.source_line(Some(catch.offset));
             self.code.store(slot, &caught)?;
             let start = self.code.position();
-            let falls = self.block_to(&catch.body, Some(catch.body_end))?;
+            self.push_catches();
+            let falls = self.block_to(&catch.body, Some(catch.body_end));
+            self.pop_catches();
+            let falls = falls?;
             dead_writes.extend(self.take_dead_writes());
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
@@ -546,6 +568,13 @@ impl Context<'_, '_> {
         for event in catch_events {
             self.escape(event)?;
         }
+        if let Some(lambdas) = dropped {
+            self.drop_pruned_lambdas(lambdas);
+        }
+        if empty {
+            self.end_ungenerated();
+            exits.clear();
+        }
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);
         self.dead_writes = dead_writes;
@@ -557,9 +586,6 @@ impl Context<'_, '_> {
         }
         self.discarded_catch = outer_discard;
         if let Some(checkpoint) = checkpoint {
-            self.code.forget_since(start, before);
-            self.code.discard_empty_try(start);
-            self.code.set_alive(alive);
             self.pool.discard_unused(checkpoint);
             self.code.set_pending_line(None);
             if !body.is_empty() {

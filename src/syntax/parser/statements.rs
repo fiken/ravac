@@ -475,7 +475,7 @@ impl<'a> Parser<'a> {
             name: simple.clone(),
             enclosing_method: enclosing_member,
             declaration: Default::default(),
-            in_lambda: self.lambda_names.len() > self.class_lambdas,
+            lambda: self.lambda_names[self.class_lambdas..].last().map(|l| l.offset),
         }));
         let docs = self.save_doc_comments(Some(start), self.words[self.pos].0);
         let mut class = self.members(class, &simple)?;
