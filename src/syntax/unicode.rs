@@ -30,6 +30,7 @@ pub(crate) struct SourceInfo {
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
+    pub grouped_reads: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<u32>,
     /// Positions in bodies parsed after the rest of the file.
@@ -40,6 +41,7 @@ pub(crate) struct BodySites {
     pub type_applications: super::TypeApplications,
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
+    pub grouped_reads: std::collections::BTreeMap<usize, usize>,
 }
 
 impl SourceInfo {
@@ -65,6 +67,11 @@ impl SourceInfo {
             .get()
             .and_then(|b| b.grouped_arguments.get(&offset));
         body.or_else(|| self.grouped_arguments.get(&offset))
+    }
+
+    pub fn grouped_read(&self, offset: usize) -> Option<usize> {
+        let body = self.bodies.get().and_then(|b| b.grouped_reads.get(&offset));
+        body.or_else(|| self.grouped_reads.get(&offset)).copied()
     }
 }
 

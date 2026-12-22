@@ -603,7 +603,7 @@ impl Context<'_, '_> {
     /// Gives a boxing or unboxing call javac's position, the start of the converted value.
     fn mark_value(&mut self, start: Option<usize>, expr: Option<&Expr>, offset: Option<usize>) {
         let start = start
-            .or_else(|| expr.and_then(|e| e.start(offset)))
+            .or_else(|| expr.and_then(|e| self.converted_start(e, offset)))
             .or(offset);
         self.source_line(start);
     }
@@ -621,7 +621,7 @@ impl Context<'_, '_> {
             None => types::unboxed(from).is_some(),
         };
         self.value_start = if converts {
-            self.erased_read_start(value).or_else(|| value.start(at))
+            self.converted_start(value, at)
         } else {
             None
         };
@@ -630,7 +630,19 @@ impl Context<'_, '_> {
     /// javac's `getStartPos` stops at the cast that TransTypes puts around an erased read, which
     /// has the read's position.
     pub(super) fn erased_read_start(&self, value: &Expr) -> Option<usize> {
-        value.read_site().filter(|_| self.code.ends_in_cast())
+        self.read_start(value).filter(|_| self.code.ends_in_cast())
+    }
+
+    /// Where a cast of the read starts, which is inside any parentheses.
+    pub(super) fn read_start(&self, value: &Expr) -> Option<usize> {
+        let site = value.read_site()?;
+        let source = self.class.source.as_ref()?;
+        Some(source.grouped_read(site).unwrap_or(site))
+    }
+
+    fn converted_start(&mut self, value: &Expr, at: Option<usize>) -> Option<usize> {
+        self.converted_read = self.erased_read_start(value);
+        self.converted_read.or_else(|| value.start(at))
     }
 
     /// Converts the value of `value`, which javac positions at `at`.

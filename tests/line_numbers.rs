@@ -297,6 +297,218 @@ fn coverage_records_statement_and_method_ranges() {
 }
 
 #[test]
+fn unboxed_generic_reads_start_at_the_cast_or_its_parentheses() {
+    compare_lines(
+        "line-numbers-generic-reads",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Box<T> {
+        T value;
+        T get() { return value; }
+    }
+    static int field;
+    static int local(Map<String, Integer> m) {
+        int x = m
+            .get("k");
+        return x;
+    }
+    static long widened(Box<Integer> b) {
+        long x = b
+            .get();
+        return x;
+    }
+    static int grouped(Box<Integer> b) {
+        int x = (b
+            .get());
+        return x;
+    }
+    static int receiver(Box<Integer> b) {
+        int x = (b)
+            .get();
+        return x + ((b)
+            .get());
+    }
+    static int member(Box<Integer> b) {
+        int x = b
+            .value;
+        return x;
+    }
+    static void assigned(Box<Integer> b) {
+        int x;
+        x = b
+            .get();
+        field = b
+            .get();
+        field = (b
+            .get());
+    }
+    static int returned(Box<Integer> b) {
+        return b
+            .get();
+    }
+    static void stored(int[] a, Box<Integer> b) {
+        a[0] = b
+            .get();
+        a[b
+            .get()] = 1;
+    }
+    static int[] elements(Box<Integer> b) {
+        return new int[] {
+            1,
+            b
+                .get() };
+    }
+    static int[] dimension(Box<Integer> b) {
+        return new int[b
+            .get()];
+    }
+    static void loop(Box<Integer> b) {
+        for (int i = b
+                .get(); i < 1; i++) { }
+    }
+    static int yielded(int k, Box<Integer> b) {
+        return switch (k) {
+            case 0 -> b
+                .get();
+            default -> {
+                yield b
+                    .get();
+            }
+        };
+    }
+    static IntSupplier lambda(Box<Integer> b) {
+        return () -> b
+            .get();
+    }
+    static IntSupplier groupedLambda(Box<Integer> b) {
+        return () -> (b
+            .get());
+    }
+    static LongSupplier longLambda(Box<Integer> b) {
+        return () -> b
+            .get();
+    }
+    static IntSupplier calls(Box<Integer> b) {
+        return () -> take(b
+            .get());
+    }
+    static IntSupplier block(Box<Integer> b) {
+        return () -> {
+            return b
+                .get();
+        };
+    }
+    static int take(int i) { return i; }
+    static int takeAll(int... i) { return i[0]; }
+    static int arguments(Box<Integer> b) {
+        return take((b
+            .get())) + takeAll(1, b
+            .get(), (b
+            .get()));
+    }
+    static int conditions(Box<Boolean> z) {
+        if (z
+            .get()) return 1;
+        while (z
+            .get()) { }
+        do { field++; } while (z
+            .get());
+        for (; z
+            .get(); ) { }
+        if (!z
+            .get()) return 2;
+        if (!(z
+            .get())) return 2;
+        if (z
+            .get() && (z
+            .get()) || z
+            .get()) return 3;
+        return (z
+            .get()) ? 1 : z
+            .get() ? 2 : 3;
+    }
+    static boolean conditional(boolean c, Box<Boolean> z) {
+        boolean r = c && (z
+            .get());
+        return c || z
+            .get();
+    }
+    static int selectors(Box<Integer> b) {
+        switch (b
+            .get()) {
+            case 1: return 1;
+        }
+        return switch (b
+            .get()) {
+            case 1 -> 1;
+            default -> 2;
+        };
+    }
+    static int arithmetic(boolean c, Box<Integer> b) {
+        int x = c ? b
+            .get() : (b
+            .get());
+        x += b
+            .get();
+        x += (b
+            .get());
+        x = -b
+            .get() + -(b
+            .get());
+        x = b
+            .get() * 2 + (b
+            .get()) * 3;
+        return (int) b
+            .get() + (int) (b
+            .get());
+    }
+    static void run(String name, Runnable r) {
+        try {
+            r.run();
+            System.out.println(name);
+        } catch (RuntimeException e) {
+            for (StackTraceElement s : e.getStackTrace()) {
+                if (!s.getClassName().equals("demo.Main")) continue;
+                System.out.println(name + " " + s.getLineNumber());
+                break;
+            }
+        }
+    }
+    public static void main(String[] args) {
+        Box<Integer> b = new Box<>();
+        Box<Boolean> z = new Box<>();
+        run("local", () -> local(new HashMap<>()));
+        run("widened", () -> widened(b));
+        run("grouped", () -> grouped(b));
+        run("receiver", () -> receiver(b));
+        run("member", () -> member(b));
+        run("assigned", () -> assigned(b));
+        run("returned", () -> returned(b));
+        run("stored", () -> stored(new int[1], b));
+        run("elements", () -> elements(b));
+        run("dimension", () -> dimension(b));
+        run("loop", () -> loop(b));
+        run("yielded", () -> yielded(0, b));
+        run("yielded", () -> yielded(1, b));
+        run("lambda", () -> lambda(b).getAsInt());
+        run("lambda", () -> groupedLambda(b).getAsInt());
+        run("lambda", () -> longLambda(b).getAsLong());
+        run("calls", () -> calls(b).getAsInt());
+        run("arguments", () -> arguments(b));
+        run("conditions", () -> conditions(z));
+        run("conditional", () -> conditional(true, z));
+        run("selectors", () -> selectors(b));
+        run("arithmetic", () -> arithmetic(true, b));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");

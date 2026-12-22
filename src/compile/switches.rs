@@ -1452,8 +1452,8 @@ impl Context<'_, '_> {
                     self.code.op(0x2e, -1);
                 }
             } else if let Some(primitive) = &primitive {
-                let at = Some(switch.selector_offset);
-                self.convert_value(ty, primitive, &switch.selector, at)?;
+                self.value_start = Some(switch.selector_offset);
+                self.convert(ty, primitive)?;
             } else if text {
                 if switch.groups.is_empty() {
                     self.check_not_null(value_site(&switch.selector));

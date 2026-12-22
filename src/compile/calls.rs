@@ -3499,7 +3499,7 @@ impl<'a> Context<'a, '_> {
             code.push(ArgumentCode {
                 code: self.code.take(),
                 start: arg.start(self.argument_position(index)),
-                read: arg.read_site(),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
         }
@@ -3972,7 +3972,7 @@ impl<'a> Context<'a, '_> {
             code.push(ArgumentCode {
                 code: self.code.take(),
                 start: arg.start(self.argument_position(index)),
-                read: arg.read_site(),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
             return Ok(TypedArgument::Recorded);
@@ -4016,7 +4016,7 @@ impl<'a> Context<'a, '_> {
             code.push(ArgumentCode {
                 code: self.code.take(),
                 start: arg.start(self.argument_position(index)),
-                read: arg.read_site(),
+                read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
             return Ok(TypedArgument::Recorded);

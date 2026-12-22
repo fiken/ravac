@@ -1317,6 +1317,7 @@ impl Reparse<'_> {
             type_applications: checks.type_applications,
             call_arguments: checks.call_arguments,
             grouped_arguments: checks.grouped_arguments,
+            grouped_reads: checks.grouped_reads,
         });
         let mut events = warnings.body_type_events(file_warnings, classes);
         events.append(&mut empty_ifs);

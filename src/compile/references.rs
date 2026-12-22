@@ -2324,9 +2324,12 @@ impl<'a> Context<'a, '_> {
                     }
                 } else {
                     let first = inner.diagnostic_count();
+                    inner.converted_read = None;
                     inner.return_value(value, &result)?;
                     inner.wrap_lambda_returns(first, expr);
-                    if let Some(read) = inner.erased_read_start(expr) {
+                    let read = inner.read_start(expr);
+                    let converted = read.filter(|_| inner.converted_read == read);
+                    if let Some(read) = inner.erased_read_start(expr).or(converted) {
                         line = inner.line_at(Some(read));
                         inner.code.set_first_line(line);
                     }

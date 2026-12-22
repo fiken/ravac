@@ -165,7 +165,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return self.loop_statement(condition, body, updates, *site);
             }
             Stmt::If(condition, yes, no, has_else) => {
-                return self.if_statement(condition, yes, no, *has_else);
+                return self.if_statement(stmt.offset, condition, yes, no, *has_else);
             }
         }
         Ok(true)
@@ -712,6 +712,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => {
                     let alive = self.code.alive();
                     self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
+                    self.condition_start = Some(site);
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -847,6 +848,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
                         self.unreachable_statement(Some(site.body))?;
                     }
+                    self.condition_start = Some(site.condition);
                     Some(self.condition_jumps(test, false)?)
                 }
             }
@@ -925,6 +927,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn if_statement(
         &mut self,
+        offset: Option<usize>,
         condition: &Expr,
         yes: &[Statement],
         no: &[Statement],
@@ -957,6 +960,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if line.is_some() {
             self.code.set_pending_line(None);
         }
+        // The parentheses are taken to start on the line of `if`.
+        self.condition_start = offset;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;

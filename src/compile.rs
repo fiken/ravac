@@ -877,6 +877,10 @@ struct Context<'a, 'p> {
     failed_value_site: Option<usize>,
     /// Where the value converted next starts, if known.
     value_start: Option<usize>,
+    /// The read behind the last conversion, if erasure cast it.
+    converted_read: Option<usize>,
+    /// Where the parentheses of the condition compiled next start.
+    condition_start: Option<usize>,
     /// A parameterized class path value can expose an unresolved type argument
     /// through a later selection, such as api.items.get(0).
     class_path_value: Option<ClassPathValue>,
@@ -1108,6 +1112,8 @@ impl<'a, 'p> Context<'a, 'p> {
             lambda_receivers: Default::default(),
             failed_value_site: None,
             value_start: None,
+            converted_read: None,
+            condition_start: None,
             class_path_value: None,
             inaccessible_write: None,
             own_result: false,
@@ -9933,6 +9939,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
         self.source_line(Some(site.condition));
+        self.condition_start = Some(site.condition);
         let enter = self.condition_jumps(test, true)?;
         let exit = self.code.jump(0xa7, 0);
         self.code.close_locals(scope);
@@ -10862,6 +10869,7 @@ impl<'a, 'p> Context<'a, 'p> {
         when_true: bool,
         offset: Option<usize>,
     ) -> Result<ConditionBranch> {
+        let grouped = self.condition_start.take();
         self.start_binding_root(expr);
         let start = self.code.position();
         let mut value_jump = false;
@@ -11076,6 +11084,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     let site = erasure::read_site(value).or(value_site(value)).or(offset);
                     self.start_value(&ty, None, value, offset.or(site));
+                    if let Some(at) = grouped
+                        && value.start(None).is_some_and(|start| at < start)
+                    {
+                        self.value_start = Some(at);
+                    }
                     self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
