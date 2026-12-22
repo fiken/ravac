@@ -202,6 +202,20 @@ impl<'a, 'p> Context<'a, 'p> {
         let disabled = self.jump_if(0x9a, -1);
         let success = self.condition_jumps(condition, true)?;
         self.truncate_locals(scope);
+        if self.code.alive() {
+            self.throw_assertion_error(stmt, detail)?;
+        } else {
+            self.ungenerated(|s| s.throw_assertion_error(stmt, detail))?;
+        }
+        let mut exits = success.jumps;
+        exits.push(disabled);
+        self.land_all(exits)?;
+        self.finals = success.taken;
+        self.finals.merge(before);
+        Ok(true)
+    }
+
+    fn throw_assertion_error(&mut self, stmt: &Statement, detail: &Option<Expr>) -> Result<()> {
         let error = "java/lang/AssertionError";
         // Lower's `new AssertionError(detail)`.
         let allocation = self.code.position();
@@ -240,12 +254,7 @@ impl<'a, 'p> Context<'a, 'p> {
             -1 - arg.as_ref().map_or(0, Type::width),
         );
         self.code.op(0xbf, -1);
-        let mut exits = success.jumps;
-        exits.push(disabled);
-        self.land_all(exits)?;
-        self.finals = success.taken;
-        self.finals.merge(before);
-        Ok(true)
+        Ok(())
     }
 
     fn yield_statement(
