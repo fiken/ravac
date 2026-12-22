@@ -10624,9 +10624,23 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Lower.visitAssert checks the translated expression's constant type. Unlike
     /// an if, it does not apply Lower.expValue to null comparisons.
     fn folded_boolean(&mut self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
-        Self::fold_boolean_with(condition, fold_null, &|e| self.constant(e), &|e| {
-            self.lowered_literal(e)
-        })
+        Self::fold_boolean_with(
+            condition,
+            fold_null,
+            &|e| self.constant(e),
+            &|e| self.lowered_literal(e),
+            &|e| self.droppable_arm(e),
+        )
+    }
+
+    /// javac 22+'s `Lower.noClassDefIn` keeps an arm that declares a class.
+    fn droppable_arm(&self, arm: &Expr) -> bool {
+        let arm = || [Statement { offset: None, kind: Stmt::Eval(arm.clone()) }];
+        match self.classes.compiler_level {
+            ..=21 => true,
+            22 | 23 => analyzers::declares_no_class(&arm()),
+            _ => analyzers::declares_no_class_with_lambdas(&arm()),
+        }
     }
 
     fn fold_boolean_with(
@@ -10634,6 +10648,7 @@ impl<'a, 'p> Context<'a, 'p> {
         fold_null: bool,
         constant: &impl Fn(&Expr) -> Result<Option<crate::constant::Constant>>,
         literal: &impl Fn(&Expr) -> Result<bool>,
+        droppable: &impl Fn(&Expr) -> bool,
     ) -> Result<Option<bool>> {
         if let Some(crate::constant::Constant::Bool(value)) = constant(condition)? {
             return Ok(Some(value));
@@ -10641,9 +10656,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
             let and = matches!(condition, Expr::And(..));
             return Ok(
-                match Self::fold_boolean_with(a, fold_null, constant, literal)? {
+                match Self::fold_boolean_with(a, fold_null, constant, literal, droppable)? {
                     Some(value) if value == and => {
-                        Self::fold_boolean_with(b, fold_null, constant, literal)?
+                        Self::fold_boolean_with(b, fold_null, constant, literal, droppable)?
                     }
                     decided => decided,
                 },
@@ -10653,10 +10668,13 @@ impl<'a, 'p> Context<'a, 'p> {
             && !matches!(**yes, Expr::Null)
             && !matches!(**no, Expr::Null)
         {
-            return match Self::fold_boolean_with(condition, true, constant, literal)? {
+            return match Self::fold_boolean_with(condition, true, constant, literal, droppable)? {
                 Some(value) => {
-                    let arm = if value { yes } else { no };
-                    Self::fold_boolean_with(arm, fold_null, constant, literal)
+                    let (arm, other) = if value { (yes, no) } else { (no, yes) };
+                    if !droppable(other) {
+                        return Ok(None);
+                    }
+                    Self::fold_boolean_with(arm, fold_null, constant, literal, droppable)
                 }
                 None => Ok(None),
             };
@@ -10700,11 +10718,11 @@ impl<'a, 'p> Context<'a, 'p> {
         })
     }
     /// Compiles a branch that javac's Lower drops when `pruned`, then removes its code.
-    fn pruned_branch(
+    fn pruned_branch<T>(
         &mut self,
         pruned: bool,
-        f: impl FnOnce(&mut Self) -> Result<bool>,
-    ) -> Result<bool> {
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         if !pruned {
             return f(self);
         }

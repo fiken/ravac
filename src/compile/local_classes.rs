@@ -776,9 +776,13 @@ impl<'a, 'v> FreeNames<'a, 'v> {
         if let Some(Constant::Bool(value)) = self.constant(expr).ok()? {
             return Some(LoweredCondition::Constant(value));
         }
-        Context::fold_boolean_with(expr, true, &|_| Ok(None), &|e| {
-            Ok(matches!(e, Expr::String(_)))
-        })
+        Context::fold_boolean_with(
+            expr,
+            true,
+            &|_| Ok(None),
+            &|e| Ok(matches!(e, Expr::String(_))),
+            &|_| true,
+        )
         .ok()
         .flatten()
         .map(LoweredCondition::NullTest)

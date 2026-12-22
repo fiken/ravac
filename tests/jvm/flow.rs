@@ -1089,3 +1089,64 @@ class Main {
 }"#;
     compare_instructions("dropped-finally-body", source, &["demo.Main"]);
 }
+
+#[test]
+fn a_dropped_operand_is_still_checked() {
+    let error = |name: &str, operand: &str, after: &str| {
+        let source = format!(
+            "class Main {{ static boolean th() throws Exception {{ return true; }}
+    static void f(boolean b) {{ int y; final int w; int z = 4; boolean q = {operand} && b; {after} }} }}"
+        );
+        compare_diagnostics(name, &[("Main.java", &source)], &["-XDrawDiagnostics"])
+    };
+    for (operand, after, key) in [
+        ("(true ? true : nope)", "", "cant.resolve"),
+        ("(null == null || nope)", "", "cant.resolve"),
+        ("(true ? true : 5)", "", "operator.cant.be.applied.1"),
+        ("(null == null ? true : y > 0)", "", "var.might.not.have.been.initialized"),
+        ("(null == null ? true : th())", "", "unreported.exception"),
+        ("(null == null ? true : (w = 1) > 0)", "w = 2;", "var.might.already.be.assigned"),
+        (
+            "(null == null ? true : (z = 1) > 0)",
+            "Runnable r = () -> System.out.println(z);",
+            "cant.ref.non.effectively.final.var",
+        ),
+    ] {
+        let output = error("dropped-operand-errors", operand, after);
+        assert!(output.contains(key), "{operand}: {output}");
+    }
+}
+
+#[test]
+fn a_dropped_operand_may_declare_classes_and_lambdas() {
+    let source = r#"package demo;
+import java.util.function.BooleanSupplier;
+class Main {
+    static final String K = "k";
+    static int c;
+    static boolean get(BooleanSupplier s) { return s.getAsBoolean(); }
+    static void f(boolean b) {
+        boolean q = (true ? true : new Object() { boolean f() { return b; } }.f()) && b;
+        q |= (true ? K == "k" : get(() -> b)) && null == null;
+        q ^= (null == null ? false : get(() -> !b)) || b;
+        c++;
+        System.out.println(q + " " + c);
+    }
+    public static void main(String[] args) { f(true); f(false); }
+}"#;
+    assert_eq!(compare_program("dropped-operand-classes", source), b"false 1\ntrue 2\n");
+    compare_instructions("dropped-operand-code", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_conditional_keeps_an_arm_that_declares_a_class_like_lower() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        if (true ? null == null : new Object() { boolean f() { return b; } }.f()) c++; else c--;
+    }
+    public static void main(String[] args) { f(true); System.out.println(c); }
+}"#;
+    compare_instructions("conditional-class-arm", source, &["demo.Main"]);
+}

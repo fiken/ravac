@@ -158,11 +158,28 @@ impl<'a, 'p> Context<'a, 'p> {
             // javac's Lower keeps only the right operand after a constant that does not decide.
             Expr::And(a, b, _) | Expr::Or(a, b, _)
                 if self.lowered_condition(a)? == Some(matches!(expr, Expr::And(..)))
+                    && self.condition_operand(a).is_none_or(|t| operators::boolean(&t))
                     && self
                         .probe_value_type(b)
                         .is_some_and(|t| operators::boolean(&t)) =>
             {
-                let (ty, no) = self.value_outcomes(b, |s| s.target_expr(b, &Type::Boolean))?;
+                let short_value = matches!(expr, Expr::Or(..));
+                let scope = self.locals.len();
+                if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
+                    self.omit_dead_operand(a);
+                }
+                let skipped = self.pruned_branch(true, |s| {
+                    s.operand_condition = true;
+                    s.condition_jumps(a, short_value)
+                })?;
+                let (ty, mut no) =
+                    self.scoped(scope, |s| s.value_outcomes(b, |s| s.target_expr(b, &Type::Boolean)))?;
+                if short_value {
+                    self.finals.merge(skipped.taken);
+                } else {
+                    no.merge(skipped.taken);
+                }
+                self.truncate_locals(scope);
                 match self.false_outcome(expr) {
                     Some(outcome) => *outcome = Some(no),
                     None => self.finals.merge(no),
