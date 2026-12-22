@@ -523,7 +523,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.hoist_expressions(statement);
             return None;
         }
-        let preserved = self.preserved_bindings(statement, &labels);
         let mut scan = self.scan();
         scan.statement(statement);
         let mut decls = scan.decls;
@@ -539,6 +538,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if decls.is_empty() {
             return None;
         }
+        let preserved = self.preserved_bindings(statement, &labels);
         // javac's `tryPrepend` declares bindings that stay in scope after a nested statement
         // in the enclosing block, before the statement's own.
         let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();

@@ -3,107 +3,275 @@
 
 use super::*;
 
-/// Whether the condition is constant and true.
-pub(super) struct Liveness<'a>(pub &'a dyn Fn(&Expr) -> bool);
-
-/// Whether a `break`, or else a `continue`, in `body` leaves the statement around it: one without
-/// a label if `innermost`, or one that names one of `labels`.
-#[derive(Clone, Copy)]
-struct Target<'a> {
-    labels: &'a [&'a str],
-    innermost: bool,
-    breaks: bool,
-    /// Also counts jumps that a `finally` overrides, like javac's `breaksToTree`.
-    overridden: bool,
+/// What the analysis asks about expressions.
+pub(super) struct Liveness<'a> {
+    pub constant: &'a dyn Fn(&Expr) -> Option<bool>,
+    /// Whether the selector is no `enum`, string or integer, given the locals declared before the
+    /// `switch` in the analyzed code. Only asked if the labels do not show it.
+    pub type_switch: &'a dyn Fn(&Expr, &[(&LocalDecl, Option<&Expr>)]) -> bool,
 }
 
-impl Liveness<'_> {
-    pub fn completes(&self, body: &[Statement]) -> bool {
-        body.last().is_none_or(|last| self.statement(last))
+#[derive(Clone, Copy, PartialEq)]
+enum Alive {
+    Yes,
+    No,
+    /// In unreachable code.
+    Recovery,
+}
+
+impl Alive {
+    fn from(alive: bool) -> Self {
+        if alive { Self::Yes } else { Self::No }
     }
 
-    fn statement(&self, statement: &Statement) -> bool {
-        match &statement.kind {
-            Stmt::Return { .. }
-            | Stmt::Throw(_)
-            | Stmt::Break(_)
-            | Stmt::Continue(_)
-            | Stmt::Yield { .. } => false,
-            Stmt::Block(body, _)
-            | Stmt::StaticBlock(.., body)
-            | Stmt::Synchronized(_, body, _)
-            | Stmt::Resource(_, _, body, _)
-            | Stmt::For(body) => self.completes(body),
-            Stmt::Labeled(name, _, body) => self.completes(body) || self.breaks(body, &[name], false),
-            Stmt::If(_, yes, no, _) => self.completes(yes) || self.completes(no),
-            Stmt::Try(body, catches, _) => {
-                self.completes(body) || catches.iter().any(|c| self.completes(&c.body))
+    fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Yes, _) | (_, Self::Yes) => Self::Yes,
+            (Self::No, other) => other,
+            _ => self,
+        }
+    }
+}
+
+/// javac's `SnippetAliveAnalyzer`, or with a target its `SnippetBreakToAnalyzer`.
+struct Flow<'a, 's> {
+    with: &'a Liveness<'a>,
+    alive: Alive,
+    /// Pending jumps: whether it is a `break`, and its label.
+    exits: Vec<(bool, Option<&'s str>)>,
+    /// Labels directly on the next statement.
+    labels: Vec<&'s str>,
+    locals: Vec<(&'s LocalDecl, Option<&'s Expr>)>,
+    target: Option<Target<'a>>,
+    /// Loops and `switch` statements around the code.
+    depth: usize,
+    found: bool,
+}
+
+/// The statement around the code, or statements with labels there.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Innermost,
+    Labels(&'a [&'a str]),
+}
+
+impl<'s> Flow<'_, 's> {
+    fn sequence(&mut self, body: &'s [Statement]) {
+        for statement in body {
+            if self.alive == Alive::No && !matches!(statement.kind, Stmt::Empty) {
+                self.alive = Alive::Recovery;
             }
-            Stmt::Finally(body, cleanup, _) => self.completes(cleanup) && self.completes(body),
-            Stmt::Loop(test, body, ..) => {
-                test.as_ref().is_some_and(|test| !self.0(test)) || self.breaks(body, &[], true)
-            }
-            Stmt::DoWhile(body, test, _) => {
-                let continues = Target { labels: &[], innermost: true, breaks: false, overridden: false };
-                !self.0(test) && (self.completes(body) || self.leaves(body, continues))
-                    || self.breaks(body, &[], true)
-            }
-            Stmt::Switch(switch) => {
-                let exhaustive = |label: &CaseLabel| match label {
-                    CaseLabel::Default(_) | CaseLabel::Pattern(..) => true,
-                    CaseLabel::Value { expr, .. } => matches!(expr, Expr::Null),
-                };
-                let groups = &switch.groups;
-                !groups.iter().flat_map(|g| &g.labels).any(exhaustive)
-                    || groups.last().is_none_or(|g| self.completes(&g.body))
-                    || groups
-                        .iter()
-                        .any(|g| g.arrow && self.completes(&g.body) || self.breaks(&g.body, &[], true))
-            }
-            _ => true,
+            self.statement(statement);
         }
     }
 
-    fn breaks(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
-        self.leaves(body, Target { labels, innermost, breaks: true, overridden: false })
+    /// A `yield` revives unreachable code after its `switch` expression.
+    fn operand(&mut self, expr: &Expr) {
+        if self.alive == Alive::Recovery && expr.any_operand(&|e| matches!(e, Expr::Switch(_))) {
+            self.alive = Alive::Yes;
+        }
     }
 
-    fn has_break(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
-        self.leaves(body, Target { labels, innermost, breaks: true, overridden: true })
+    fn condition(&mut self, test: &'s Expr) {
+        self.operand(test);
+        let bindings = [true, false].into_iter().flat_map(|outcome| test.bindings(outcome));
+        self.locals.extend(bindings.map(|local| (local, None)));
     }
 
-    fn leaves(&self, body: &[Statement], to: Target<'_>) -> bool {
-        let nested = Target { innermost: false, ..to };
-        body.iter().any(|statement| match &statement.kind {
+    /// Takes the exits since `start` that are `own`.
+    fn resolve(&mut self, start: usize, own: impl Fn(bool, Option<&str>) -> bool) -> Alive {
+        let mut end = start;
+        for at in start..self.exits.len() {
+            let (breaks, label) = self.exits[at];
+            if !own(breaks, label) {
+                self.exits.swap(end, at);
+                end += 1;
+            }
+        }
+        let resolved = end < self.exits.len();
+        self.exits.truncate(end);
+        Alive::from(resolved)
+    }
+
+    /// The body of a loop, and whether it breaks. Leaves whether the body gets to its end.
+    fn looping(&mut self, labels: &[&str], body: &'s [Statement]) -> Alive {
+        let start = self.exits.len();
+        self.depth += 1;
+        self.sequence(body);
+        self.depth -= 1;
+        let continues = self.resolve(start, |breaks, label| {
+            !breaks && label.is_none_or(|label| labels.contains(&label))
+        });
+        self.alive = self.alive.or(continues);
+        self.resolve(start, |breaks, label| breaks && label.is_none())
+    }
+
+    fn statement(&mut self, statement: &'s Statement) {
+        let mut labels = std::mem::take(&mut self.labels);
+        match &statement.kind {
+            Stmt::Break(label) if let Some(target) = self.target => {
+                self.found |= self.alive == Alive::Yes
+                    && match (target, label) {
+                        (Target::Innermost, None) => self.depth == 0,
+                        (Target::Labels(labels), Some(label)) => labels.contains(&label.as_str()),
+                        _ => false,
+                    };
+            }
             Stmt::Break(label) | Stmt::Continue(label) => {
-                to.breaks == matches!(statement.kind, Stmt::Break(_))
-                    && label
-                        .as_ref()
-                        .map_or(to.innermost, |label| to.labels.contains(&label.as_str()))
+                self.exits.push((matches!(statement.kind, Stmt::Break(_)), label.as_deref()));
+                self.alive = Alive::No;
             }
-            Stmt::Block(body, _)
-            | Stmt::Labeled(_, _, body)
-            | Stmt::Synchronized(_, body, _)
-            | Stmt::Resource(_, _, body, _) => self.leaves(body, to),
-            // The initializers hold no jumps.
-            Stmt::For(body) => self.leaves(body, to),
-            Stmt::ForEach(_, _, body, _) | Stmt::Loop(_, body, ..) | Stmt::DoWhile(body, ..) => {
-                self.leaves(body, nested)
+            Stmt::Return { .. } | Stmt::Throw(_) | Stmt::Yield { .. } => self.alive = Alive::No,
+            Stmt::Local(local, value) => {
+                if let Some(value) = value {
+                    self.operand(&value.expr);
+                }
+                self.locals.push((local, value.as_ref().map(|value| &value.expr)));
             }
-            Stmt::If(_, yes, no, _) => self.leaves(yes, to) || self.leaves(no, to),
-            Stmt::Finally(body, cleanup, _) => {
-                self.leaves(cleanup, to)
-                    || (to.overridden || self.completes(cleanup)) && self.leaves(body, to)
+            Stmt::Eval(value) => self.operand(value),
+            Stmt::Assign(place, value) => {
+                self.operand(place);
+                self.operand(&value.expr);
+            }
+            Stmt::Block(body, _) | Stmt::StaticBlock(.., body) | Stmt::Locals(body) => {
+                self.sequence(body);
+            }
+            Stmt::Synchronized(value, body, _) | Stmt::Resource(_, value, body, _) => {
+                self.operand(value);
+                self.sequence(body);
+            }
+            Stmt::For(body) => {
+                for statement in body {
+                    if matches!(statement.kind, Stmt::Loop(..)) {
+                        self.labels.append(&mut labels);
+                    }
+                    self.statement(statement);
+                }
+            }
+            Stmt::Labeled(name, _, body) => {
+                let start = self.exits.len();
+                labels.push(name);
+                self.labels = labels;
+                self.sequence(body);
+                self.labels.clear();
+                let breaks = self.resolve(start, |breaks, label| breaks && label == Some(name));
+                self.alive = self.alive.or(breaks);
+            }
+            Stmt::If(test, yes, no, _) => {
+                self.condition(test);
+                self.sequence(yes);
+                let after = std::mem::replace(&mut self.alive, Alive::Yes);
+                self.sequence(no);
+                self.alive = self.alive.or(after);
             }
             Stmt::Try(body, catches, _) => {
-                self.leaves(body, to) || catches.iter().any(|c| self.leaves(&c.body, to))
+                self.sequence(body);
+                for catch in catches {
+                    let after = std::mem::replace(&mut self.alive, Alive::Yes);
+                    self.sequence(&catch.body);
+                    self.alive = self.alive.or(after);
+                }
+            }
+            Stmt::Finally(body, cleanup, _) => {
+                let start = self.exits.len();
+                self.sequence(body);
+                let exits = self.exits.split_off(start);
+                let after = std::mem::replace(&mut self.alive, Alive::Yes);
+                self.sequence(cleanup);
+                if self.alive != Alive::No {
+                    self.exits.extend(exits);
+                    self.alive = after;
+                }
+            }
+            Stmt::Loop(test, body, ..) => {
+                let constant = test.as_ref().map_or(Some(true), |test| {
+                    self.condition(test);
+                    (self.with.constant)(test)
+                });
+                self.alive = Alive::from(constant != Some(false));
+                self.alive = self.looping(&labels, body).or(Alive::from(constant != Some(true)));
+            }
+            Stmt::DoWhile(body, test, _) => {
+                let breaks = self.looping(&labels, body);
+                self.condition(test);
+                if (self.with.constant)(test) == Some(true) {
+                    self.alive = Alive::No;
+                }
+                self.alive = self.alive.or(breaks);
+            }
+            Stmt::ForEach(local, _, body, _) => {
+                self.locals.push((local, None));
+                self.looping(&labels, body);
+                self.alive = Alive::Yes;
             }
             Stmt::Switch(switch) => {
-                let to = if to.breaks { nested } else { to };
-                switch.groups.iter().any(|g| self.leaves(&g.body, to))
+                let start = self.exits.len();
+                self.depth += 1;
+                for group in &switch.groups {
+                    self.alive = Alive::Yes;
+                    self.sequence(&group.body);
+                    if group.arrow && self.alive != Alive::No {
+                        if self.target.is_none() {
+                            self.exits.push((true, None));
+                        }
+                        self.alive = Alive::No;
+                    }
+                }
+                self.depth -= 1;
+                let breaks = self.resolve(start, |breaks, label| breaks && label.is_none());
+                self.alive = self.alive.or(breaks);
+                if self.alive != Alive::Yes && !self.exhaustive(switch) {
+                    self.alive = Alive::Yes;
+                }
             }
-            _ => false,
-        })
+            _ => {}
+        }
+    }
+
+    /// javac's `hasUnconditionalPattern` or `TreeInfo.expectedExhaustive`.
+    fn exhaustive(&self, switch: &Switch) -> bool {
+        let mut typed = false;
+        for label in switch.groups.iter().flat_map(|group| &group.labels) {
+            match label {
+                CaseLabel::Value { expr, .. } if !matches!(expr, Expr::Null) => {
+                    typed |= !matches!(expr, Expr::Int(_) | Expr::Char(_) | Expr::String(_));
+                }
+                _ => return true,
+            }
+        }
+        (typed || switch.groups.is_empty())
+            && (self.with.type_switch)(&switch.selector, &self.locals)
+    }
+}
+
+impl Liveness<'_> {
+    fn flow<'s>(&self, body: &'s [Statement], target: Option<Target<'_>>) -> (bool, bool) {
+        let mut flow = Flow {
+            with: self,
+            alive: Alive::Yes,
+            exits: vec![],
+            labels: vec![],
+            locals: vec![],
+            target,
+            depth: 0,
+            found: false,
+        };
+        flow.sequence(body);
+        (flow.alive != Alive::No, flow.found)
+    }
+
+    pub fn completes(&self, body: &[Statement]) -> bool {
+        self.flow(body, None).0
+    }
+
+    /// Whether `body` breaks to the loop it is the body of.
+    pub fn leaves_loop(&self, body: &[Statement]) -> bool {
+        self.flow(body, Some(Target::Innermost)).1
+    }
+
+    /// Whether `body` breaks to one of `labels` around it.
+    pub fn leaves_label(&self, body: &[Statement], labels: &[&str]) -> bool {
+        !labels.is_empty() && self.flow(body, Some(Target::Labels(labels))).1
     }
 
     /// Name offsets of the bindings that `statement`, or one nested in it outside blocks, leaves
@@ -114,9 +282,9 @@ impl Liveness<'_> {
         labels: &mut Vec<&'s str>,
         out: &mut Vec<usize>,
     ) {
-        let mut keep = |body: &[Statement], bindings: Vec<&LocalDecl>| {
+        let mut keep = |bindings: Vec<&LocalDecl>| {
             // Attr's `addBindings2Scope` drops them if a `break` leaves the statement's label.
-            if !bindings.is_empty() && !self.has_break(body, labels, false) {
+            if !bindings.is_empty() && !self.leaves_label(std::slice::from_ref(statement), labels) {
                 out.extend(bindings.iter().map(|local| local.name_offset));
             }
         };
@@ -127,19 +295,21 @@ impl Liveness<'_> {
         };
         match &statement.kind {
             Stmt::If(condition, yes, no, _) => {
-                let outcome = match (self.completes(yes), self.completes(no)) {
-                    (false, true) => Some(false),
-                    (true, false) => Some(true),
-                    _ => None,
-                };
-                if let Some(outcome) = outcome {
-                    keep(std::slice::from_ref(statement), condition.bindings(outcome));
+                let bindings = [false, true].map(|outcome| condition.bindings(outcome));
+                if bindings.iter().any(|bindings| !bindings.is_empty()) {
+                    let [when_false, when_true] = bindings;
+                    match (self.completes(yes), self.completes(no)) {
+                        (false, true) => keep(when_false),
+                        (true, false) => keep(when_true),
+                        _ => {}
+                    }
                 }
                 all(&[yes, no], out);
             }
             Stmt::Loop(Some(test), body, ..) | Stmt::DoWhile(body, test, _) => {
-                if !self.has_break(body, &[], true) {
-                    keep(body, test.bindings(false));
+                let bindings = test.bindings(false);
+                if !bindings.is_empty() && !self.leaves_loop(body) {
+                    keep(bindings);
                 }
                 all(&[body], out);
             }
@@ -166,13 +336,19 @@ impl Liveness<'_> {
 }
 
 impl Context<'_, '_> {
-    pub(super) fn constantly_true(&self, test: &Expr) -> bool {
-        matches!(self.constant(test), Ok(Some(crate::constant::Constant::Bool(true))))
+    fn with_liveness<T>(&self, analyze: impl FnOnce(&Liveness<'_>) -> T) -> T {
+        analyze(&Liveness {
+            constant: &|test| match self.constant(test) {
+                Ok(Some(crate::constant::Constant::Bool(value))) => Some(value),
+                _ => None,
+            },
+            type_switch: &|selector, locals| self.type_switch(selector, locals),
+        })
     }
 
     /// Whether statements complete normally.
     pub(super) fn completes_normally(&self, body: &[Statement]) -> bool {
-        Liveness(&|test| self.constantly_true(test)).completes(body)
+        self.with_liveness(|liveness| liveness.completes(body))
     }
 
     pub(super) fn preserved_bindings(
@@ -182,7 +358,27 @@ impl Context<'_, '_> {
     ) -> Vec<usize> {
         let mut out = vec![];
         let mut labels = labels.iter().map(String::as_str).collect();
-        Liveness(&|test| self.constantly_true(test)).preserved(statement, &mut labels, &mut out);
+        self.with_liveness(|liveness| liveness.preserved(statement, &mut labels, &mut out));
         out
+    }
+
+    fn type_switch(&self, selector: &Expr, locals: &[(&LocalDecl, Option<&Expr>)]) -> bool {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        for (local, value) in locals {
+            let ty = local.ty.clone().or_else(|| probe.expr((*value)?).ok());
+            probe.locals.push((local.name.clone(), ty.unwrap_or(Type::None)));
+        }
+        let Ok(ty) = probe.expr(selector) else {
+            return false;
+        };
+        match types::unboxed(&ty).unwrap_or(ty) {
+            Type::Int | Type::Short | Type::Char | Type::Byte => false,
+            Type::Object(name) => {
+                name != "java/lang/String"
+                    && self.classes.get(&name).is_ok_and(|class| class.flags & ENUM == 0)
+            }
+            _ => true,
+        }
     }
 }

@@ -3609,3 +3609,28 @@ fn pattern_bindings_after_many_jumps_compile_fast() {
     };
     assert!(status.success());
 }
+
+#[test]
+fn bindings_outlive_statements_as_the_flow_analysis_has_it() {
+    compare_lines(
+        "line-numbers-binding-flow",
+        r#"package demo;
+class Main {
+ static boolean c(int i){return i>0;} static void f(int i){}
+ sealed interface I permits E, G {} enum E implements I {A,B} enum G implements I {C}
+ static void a(Object o,int k){ while (!(o instanceof String w)) { while (true) { if (c(1)) break; } break; } int z = k; }
+ static void b(Object o,int k){ while (!(o instanceof String w)) { while (true) { if (c(1)) break; } break; } int z = k; }
+ static void d(Object o,int k){ if (!(o instanceof String w)) { L: do { if (c(1)) continue L; return; } while (c(2)); } int z = k; }
+ static void d2(Object o,int k){ if (!(o instanceof String w)) { L: do { if (c(1)) continue L; return; } while (true); } int z = w.length(); }
+ static void e(Object o,I i,int k){ if (!(o instanceof String w)) { switch (i) { case E.A: case E.B: case G.C: return; } } int z = w.length(); }
+ static void e2(Object o,I i,int k){ if (!(o instanceof String w)) { I j = i; var h = j; switch (h) { case E.A -> { return; } case E.B, G.C -> throw new RuntimeException(); } } int z = w.length(); }
+ static void e3(Object o,E i,int k){ if (!(o instanceof String w)) { switch (i) { case E.A: case E.B: return; } } int z = k; }
+ static void e4(Object o,E i,int k){ if (!(o instanceof String w)) { switch (i) { case A: case B: return; } } int z = k; }
+ static void g(Object o,int k){ L: if (!(o instanceof String w)) { for (;;) { if (c(1)) break; } break L; } int z = k; }
+ static void g2(Object o,int k){ L: if (!(o instanceof String w)) { for (;;) { if (c(1)) break L; } } int z = k; }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
