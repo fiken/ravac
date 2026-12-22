@@ -1027,3 +1027,14 @@ fn an_initializer_with_unreachable_code_completes() {
         compare_diagnostics("unreachable-in-initializer", &[("T.java", &source)], &[]);
     }
 }
+
+#[test]
+fn a_class_that_extends_and_implements_an_enum_is_reported_at_its_name() {
+    for source in [
+        "class T { void m() { enum Y { A() } class X extends Y implements Y { } } }",
+        "enum Y { } class T { void m() { class X extends Y implements Runnable, Y { } } { class X extends Y implements Y { } int i = \"\"; } }",
+        "class T { enum Y { } class X extends Y implements Y { } Object o = new Y() { }; Runnable r = () -> { class X extends Y implements Y { } }; }",
+    ] {
+        compare_diagnostics("extends-enum", &[("T.java", source)], &[]);
+    }
+}

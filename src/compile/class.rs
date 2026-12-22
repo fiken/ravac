@@ -566,6 +566,9 @@ pub fn compile_shared<'a>(
                     .find(name)?
                     .is_some_and(|c| c.flags & INTERFACE == 0)
                 {
+                    if let Some((offset, key)) = hierarchy::enum_superclass(class, classes)? {
+                        report_key(offset, key, classes, &mut diagnostics)?;
+                    }
                     return Ok(None);
                 }
             }
