@@ -205,6 +205,7 @@ impl<'a> Context<'a, '_> {
         operand: Option<&Expr>,
     ) -> Result<Option<(UpdateTarget<'a>, Type)>> {
         let start = self.code.position();
+        let line = self.code.pending_line();
         let (receiver, name) = match place {
             Expr::Erroneous(..) => return Ok(None),
             Expr::ClassLiteral(_, Some(offset)) => {
@@ -306,6 +307,11 @@ impl<'a> Context<'a, '_> {
                 };
                 match part {
                     Some(part) => {
+                        if matches!(part, LvalPart::Temp(..)) {
+                            let at = receiver.and_then(|r| self.tree_start(r));
+                            self.code.begin_line_at(start, line, self.line_at(at));
+                        }
+                        self.parts_start = (self.code.position(), None);
                         part.load(self)?;
                         Some(vec![part])
                     }
@@ -340,7 +346,20 @@ impl<'a> Context<'a, '_> {
         start: usize,
         ty: &Type,
     ) -> Result<Option<LvalPart>> {
-        let keep = match expr {
+        if self.kept_rval(expr) && let Some(bytes) = self.code.cut_pure(start) {
+            return Ok(Some(LvalPart::Pure(bytes)));
+        }
+        if self.code.empty_stack() {
+            return Ok(None);
+        }
+        let slot = self.declare(&format!("<let:{}>", self.locals.len()), ty)?;
+        self.code.store(slot, ty)?;
+        Ok(Some(LvalPart::Temp(slot, ty.clone())))
+    }
+
+    /// Whether `abstractRval` evaluates `expr` again instead of storing it.
+    pub(super) fn kept_rval(&self, expr: &Expr) -> bool {
+        match expr {
             Expr::Int(_)
             | Expr::Long(_)
             | Expr::Float(_)
@@ -359,16 +378,7 @@ impl<'a> Context<'a, '_> {
                         || self.final_parameter(name))
             }
             _ => false,
-        };
-        if keep && let Some(bytes) = self.code.cut_pure(start) {
-            return Ok(Some(LvalPart::Pure(bytes)));
         }
-        if self.code.empty_stack() {
-            return Ok(None);
-        }
-        let slot = self.declare(&format!("<let:{}>", self.locals.len()), ty)?;
-        self.code.store(slot, ty)?;
-        Ok(Some(LvalPart::Temp(slot, ty.clone())))
     }
 
     /// javac's `LocalItem.incr` uses `iinc` for constant updates to an `int` local when the value
@@ -596,7 +606,12 @@ impl<'a> Context<'a, '_> {
             self.code
                 .hold_below(held.iter().cloned().map(Held::Value).collect())?;
         }
-        let result = self.compound_value(&target, &ty, op, rhs, site, saved.is_empty());
+        let start = if types::unboxed(&ty).is_some() {
+            self.tree_start(place)
+        } else {
+            None
+        };
+        let result = self.compound_value(&target, &ty, op, rhs, (site, start), saved.is_empty());
         self.code.release(held.len());
         result?;
         if !saved.is_empty() {
@@ -697,7 +712,7 @@ impl<'a> Context<'a, '_> {
         ty: &Type,
         op: BinaryOp,
         rhs: &Expr,
-        site: OperatorSite,
+        (site, start): (OperatorSite, Option<usize>),
         duplicate: bool,
     ) -> Result<()> {
         let left = ty.clone().read_type();
@@ -725,7 +740,7 @@ impl<'a> Context<'a, '_> {
             self.compound_concat(read.erased(), rhs, site)
         } else {
             target.read(self, ty, duplicate)?;
-            self.value_start = types::unboxed(&left).map(|_| site.left);
+            self.value_start = types::unboxed(&left).and(start);
             self.binary_value(left, op, rhs, site, true)
         };
         self.concat_result = None;
@@ -760,7 +775,7 @@ impl<'a> Context<'a, '_> {
             }
             Ok(())
         } else {
-            self.value_start = Some(site.left);
+            self.value_start = start;
             self.convert_at(&result, ty, Some(site.right), None)
         }
     }
@@ -772,12 +787,13 @@ impl<'a> Context<'a, '_> {
         target: &UpdateTarget<'_>,
         (ty, number): (&Type, &Type),
         up: bool,
-        start: Option<usize>,
+        (site, start): (Option<usize>, Option<usize>),
     ) -> Result<()> {
         target.read(self, ty, false)?;
         let old = ty.erased();
         let value = self.declare(&format!("<let:{}>", self.locals.len()), &old)?;
         self.code.store(value, &old)?;
+        self.source_line(site);
         for part in target.parts().unwrap_or_default() {
             part.load(self)?;
         }
@@ -952,6 +968,7 @@ impl<'a> Context<'a, '_> {
         operator: usize,
         discard: bool,
     ) -> Result<Type> {
+        let (pc, line) = (self.code.position(), self.code.pending_line());
         let Some((target, ty)) = self.update_target(place, true, None)? else {
             if discard {
                 return Ok(Type::Void);
@@ -960,13 +977,23 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Error(None));
         };
-        let start = if prefix { Some(operator) } else { place.start(Some(operator)) };
+        let start = self.tree_start(place).or(Some(operator));
         if !prefix
             && let Some(number) = types::unboxed(&ty)
             && number.numeric()
             && (target.address_width() == 0 || target.parts().is_some())
         {
-            self.boxed_postfix(&target, (&ty, &number), up, start)?;
+            // Each of the `LetExpr`'s statements starts at the operand.
+            let (pc, line, site) = match self.parts_start {
+                (at, converted) if target.let_expr() => (at, None, converted.or(start)),
+                _ => (pc, line, start),
+            };
+            if self.code.position() == pc {
+                self.source_line(site);
+            } else {
+                self.code.begin_line_at(pc, line, self.line_at(site));
+            }
+            self.boxed_postfix(&target, (&ty, &number), up, (site, start))?;
             if discard {
                 self.code.op(0x57, -1);
                 return Ok(Type::Void);

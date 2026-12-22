@@ -755,6 +755,17 @@ impl<'a> Parser<'a> {
         Ok(kind.at(offset))
     }
 
+    /// Records parentheses from `start` that are on another line than `offset`, the position of
+    /// what they belong to.
+    pub(super) fn note_group(&mut self, start: usize, offset: usize) {
+        let between = start.min(offset)..start.max(offset);
+        if let Some(text) = self.source.text.as_bytes().get(between)
+            && text.iter().any(|b| matches!(b, b'\n' | b'\r'))
+        {
+            self.checks.grouped_reads.insert(offset, start);
+        }
+    }
+
     fn cover_statement(&mut self, start: usize, kind: &Stmt, flags: u16) {
         if self.checks.coverage_sites.is_none() {
             return;
@@ -1084,9 +1095,13 @@ impl<'a> Parser<'a> {
         }
         if matches!(self.peek(), "if" | "while") {
             let is_loop = self.peek() == "while";
+            let keyword = self.words[self.pos].0;
             self.pos += 1;
             let condition_offset = self.words[self.pos].0;
             self.need("(")?;
+            if !is_loop {
+                self.note_group(condition_offset, keyword);
+            }
             let condition = self.condition()?;
             let closed = self.take(")");
             if !closed {

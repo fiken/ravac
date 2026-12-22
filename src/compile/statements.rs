@@ -924,7 +924,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let falls = self.block(body)?;
         // Only the end of a block drops the line.
-        if !matches!(body, [Statement { kind: Stmt::Empty, .. }]) {
+        if !matches!(body, [Statement { kind: Stmt::Empty | Stmt::If(..), .. }]) {
             self.code.set_pending_line(None);
         }
         Ok(falls)
@@ -965,8 +965,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if line.is_some() {
             self.code.set_pending_line(None);
         }
-        // The parentheses are taken to start on the line of `if`.
-        self.condition_start = offset;
+        let group = |at| self.class.source.as_ref()?.grouped_read(at);
+        self.condition_start = offset.and_then(group).or(offset);
         let otherwise = self.condition_jumps(condition, reverse)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;

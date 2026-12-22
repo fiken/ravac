@@ -645,7 +645,66 @@ impl Context<'_, '_> {
 
     fn converted_start(&mut self, value: &Expr, at: Option<usize>) -> Option<usize> {
         self.converted_read = self.erased_read_start(value);
-        self.converted_read.or_else(|| value.start(at))
+        self.converted_read
+            .or_else(|| self.operand_start(value, at, true))
+            .or_else(|| value.start(at))
+    }
+
+    /// The `pos` of a compiled expression, which for parentheses is where they open.
+    pub(super) fn tree_site(&self, value: &Expr) -> Option<usize> {
+        let site = value_site(value)?;
+        let source = self.class.source.as_ref();
+        Some(source.and_then(|s| s.grouped_read(site)).unwrap_or(site))
+    }
+
+    /// javac's `getStartPos` of a compiled expression after TransTypes.
+    pub(super) fn tree_start(&self, value: &Expr) -> Option<usize> {
+        let cast = |site: &usize| self.cast_reads.contains(site);
+        if value.read_site().as_ref().is_some_and(cast) {
+            return self.read_start(value);
+        }
+        self.operand_start(value, None, true).or_else(|| value.start(value_site(value)))
+    }
+
+    /// Where `value` starts if its first operand is, or starts with, a read that erasure cast or
+    /// that has parentheses. `lowered` tells whether Lower has moved the qualifiers of `new`.
+    pub(super) fn operand_start(
+        &self,
+        value: &Expr,
+        at: Option<usize>,
+        lowered: bool,
+    ) -> Option<usize> {
+        let source = self.class.source.as_ref()?;
+        let group = |e: &Expr| source.grouped_read(value_site(e)?);
+        let kept = |e| self.kept_arm(e).filter(|_| lowered);
+        // Lower drops the parentheses around an expression it replaces.
+        if let Some(arm) = kept(value) {
+            return self.tree_start(arm);
+        }
+        if let Some(group) = group(value) {
+            return Some(group);
+        }
+        let mut first = value.first_operand()?;
+        let start = loop {
+            if let Some(arm) = kept(first) {
+                break self.tree_start(arm)?;
+            }
+            if let Some(group) = group(first) {
+                break group;
+            }
+            if let Some(site) = first.read_site().filter(|site| self.cast_reads.contains(site)) {
+                break site;
+            }
+            if let Expr::MemberNew(_, new) = first
+                && lowered
+            {
+                break new.args.offset;
+            }
+            first = first.first_operand()?;
+        };
+        // Parentheses around the whole value come first.
+        let whole = at.is_some_and(|at| value.start(None).is_some_and(|start| at < start));
+        (!whole).then_some(start)
     }
 
     /// Converts the value of `value`, which javac positions at `at`.

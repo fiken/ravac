@@ -885,6 +885,11 @@ struct Context<'a, 'p> {
     value_start: Option<usize>,
     /// The read behind the last conversion, if erasure cast it.
     converted_read: Option<usize>,
+    /// The reads erasure has cast in this method.
+    cast_reads: HashSet<usize>,
+    /// Where the code that loads an `abstractLval` address begins, and the operand that Lower
+    /// left its position at by converting it.
+    parts_start: (usize, Option<usize>),
     /// Where the parentheses of the condition compiled next start.
     condition_start: Option<usize>,
     /// A parameterized class path value can expose an unresolved type argument
@@ -1035,14 +1040,14 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// Position and indices in `locals` of bindings that hold after a statement whose last code
+    /// left them undefined. javac opens their ranges again with the next instruction.
+    closed_bindings: (usize, std::ops::Range<usize>),
     /// The slots of the synthetic locals of the records matched in the current statement.
     wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
     /// Erased static type of the last type test's operand after TransTypes, where a read has its
-    /// Position and indices in `locals` of bindings that hold after a statement whose last code
-    /// left them undefined. javac opens their ranges again with the next instruction.
-    closed_bindings: (usize, std::ops::Range<usize>),
     /// declared type.
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
@@ -1127,6 +1132,8 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             value_start: None,
             converted_read: None,
+            cast_reads: HashSet::default(),
+            parts_start: (0, None),
             condition_start: None,
             class_path_value: None,
             inaccessible_write: None,
@@ -1222,6 +1229,7 @@ impl<'a, 'p> Context<'a, 'p> {
             match_bindings: HashSet::default(),
             wide_records: vec![],
             declared_bindings: HashMap::default(),
+            closed_bindings: (0, 0..0),
             type_test_source: None,
             slot_aliases: HashMap::default(),
             binding_conditionals: vec![],
@@ -1229,7 +1237,6 @@ impl<'a, 'p> Context<'a, 'p> {
             switch_site: None,
             hoist_roots: HashMap::default(),
             pending_alias: None,
-            closed_bindings: (0, 0..0),
             hoist_aliases: HashMap::default(),
             merged_prefix: None,
             hoist_disabled: false,
@@ -1766,7 +1773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 this.coerce_erased_read(base, &required)?;
                                 let actual = types::capture_conversion(this.classes, actual, base);
                                 this.convert_assignment_at(&actual, &required, base, Some(at))?;
-                                this.check_not_null(value_site(base));
+                                this.check_not_null(this.tree_site(base));
                                 return Ok(());
                             }
                             let context = CallContext::standalone(base);
@@ -1782,7 +1789,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 base,
                                 Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
                             ) {
-                                this.check_not_null(value_site(base));
+                                this.check_not_null(this.tree_site(base));
                             }
                             Ok(())
                         };
@@ -2671,12 +2678,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.coerce_erased_read(expr, ty)?;
         self.convert_value(&actual, ty, expr, None)
     }
-    fn checked_index(&mut self, index: &Expr) -> Result<()> {
+    fn checked_index(&mut self, index: &Expr) -> Result<Type> {
         self.checking_operand(|s| {
             let actual = s.deferring_read(index, |s| s.target_expr(index, &Type::Int))?;
             s.coerce_erased_read(index, &Type::Int)?;
             s.start_value(&actual, Some(&Type::Int), index, None);
-            s.convert_at(&actual, &Type::Int, value_site(index), Some(index))
+            s.convert_at(&actual, &Type::Int, value_site(index), Some(index))?;
+            Ok(actual)
         })
     }
     /// Checks an operand against its own type, not the one an enclosing lambda or conditional
@@ -3200,15 +3208,27 @@ impl<'a, 'p> Context<'a, 'p> {
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let reverse = false;
-        self.source_line(offsets.map(|o| o.condition));
+        // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
+        let kept = self
+            .lowered_condition(condition)?
+            .filter(|&value| self.droppable_arm(if value { no } else { yes }));
+        let line = self.code.pending_line();
+        if kept.is_some() {
+            self.code.set_pending_line(None);
+        } else {
+            let lowered = self.kept_arm(condition).and_then(|arm| self.tree_site(arm));
+            self.source_line(lowered.or(offsets.map(|o| o.condition)));
+        }
         self.lower_conditional = true;
         let alive = self.code.alive();
         let otherwise = self.checking_operand(|s| {
             s.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))
         })?;
+        if kept.is_some() {
+            self.code.set_pending_line(line);
+        }
         let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
-        // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
         if self.classes.compiler_level <= 21
             && !self.probing_types
             && self.pool.emitting
@@ -3245,7 +3265,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let (mut yes_false, mut no_false) = (None, None);
         let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(attach_yes, dropped == Some(true), 0, |s| {
-            s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
+            if kept.is_none() {
+                s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
+            }
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
                 s.deferring_read(yes, |s| {
@@ -3279,7 +3301,9 @@ impl<'a, 'p> Context<'a, 'p> {
             if landed {
                 s.code.set_alive(alive);
             }
-            s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].position()));
+            if kept.is_none() {
+                s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].position()));
+            }
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
                 s.deferring_read(no, |s| {
@@ -3379,11 +3403,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         if left == Type::Void || right == Type::Void {
-            self.code.append_expression(left_code)?;
+            self.append_arm(left_code, kept == Some(false))?;
             self.discard(&left);
             let end = self.code.jump(0xa7, 0);
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-            self.code.append_expression(right_code)?;
+            self.append_arm(right_code, kept == Some(true))?;
             self.discard(&right);
             self.land(end)?;
             self.finals.merge(yes_state);
@@ -3505,10 +3529,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 s.coerce_arm(yes, &left, pt)
             })?;
-            self.code.append_expression(left_code)?;
+            self.append_arm(left_code, kept == Some(false))?;
             let end = self.code.jump(0xa7, -pt.width());
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-            self.code.append_expression(right_code)?;
+            self.append_arm(right_code, kept == Some(true))?;
             self.code.land_value(end, pt, self.frame_locals())?;
             wrap_errors(self);
             if argument {
@@ -3568,10 +3592,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 s.convert_arm(left_erased, &left, &ty, yes, joins, arm_site(reverse))
             })?;
         }
-        self.code.append_expression(left_code)?;
+        self.append_arm(left_code, kept == Some(false))?;
         let end = self.code.jump(0xa7, -ty.width());
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-        self.code.append_expression(right_code)?;
+        self.append_arm(right_code, kept == Some(true))?;
         self.code
             .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         wrap_errors(self);
@@ -3579,6 +3603,13 @@ impl<'a, 'p> Context<'a, 'p> {
             self.failed_value_site = offsets.map(|o| o.question);
         }
         Ok(ty)
+    }
+    /// Appends a conditional's arm. Lower leaves nothing of a `dropped` one, not even a position.
+    fn append_arm(&mut self, mut arm: Code, dropped: bool) -> Result<()> {
+        if dropped {
+            arm.drop_lines();
+        }
+        self.code.append_expression(arm)
     }
     /// Converts a conditional arm already on the stack to the conditional's type.
     fn convert_arm(
@@ -4972,7 +5003,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.pool.lambda_constant(pos, &field.ty, value);
             }
             // javac's `Gen.visitSelect` null-checks a constant field's selector, even `this`.
-            if field.flags & STATIC == 0 && receiver.is_some() {
+            if field.flags & STATIC == 0
+                && let Some(receiver) = receiver
+            {
+                self.source_line(self.tree_site(receiver));
                 let check = self.pool.method(
                     "java/util/Objects",
                     "requireNonNull",
@@ -7670,7 +7704,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(code) => code,
             None => {
                 // A switch qualifier runs first, like other operands that need an empty stack.
-                self.check_not_null(value_site(base).or(Some(*base_site)));
+                self.check_not_null(self.tree_site(base).or(Some(*base_site)));
                 let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
                 self.code.store(slot, &receiver)?;
                 let (loaded, code) = self.nested_code(|s| s.code.load(slot, &receiver));
@@ -7701,7 +7735,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 })?;
             }
             self.within_code(&mut base_code, |s| {
-                s.check_not_null(value_site(base).or(Some(*base_site)))
+                s.check_not_null(s.tree_site(base).or(Some(*base_site)))
             });
             if anonymous.is_some()
                 && matches!(receiver, Type::Capture(_))
@@ -9281,6 +9315,7 @@ impl<'a, 'p> Context<'a, 'p> {
         parts: Option<&mut Vec<updates::LvalPart>>,
     ) -> Result<Option<(Type, Type)>> {
         let start = self.code.position();
+        let line = self.code.pending_line();
         let array = self.expr(base)?;
         let stack = self.code.stack_type(&array);
         let element = match &array {
@@ -9310,9 +9345,22 @@ impl<'a, 'p> Context<'a, 'p> {
             && types::unboxed(element).is_some()
             && let Some(array_part) = self.abstract_rval(base, start, &array)?
         {
+            let whole = self.tree_start(base);
+            if matches!(array_part, updates::LvalPart::Temp(..)) {
+                self.code.begin_line_at(start, line, self.line_at(whole));
+            }
             let start = self.code.position();
-            self.checked_index(index)?;
+            if !self.kept_rval(index) {
+                self.source_line(whole);
+            }
+            let line = self.code.pending_line();
+            let actual = self.checked_index(index)?;
+            let converted = (actual != Type::Int && !self.kept_rval(index))
+                .then(|| self.tree_start(index))
+                .flatten();
+            self.code.begin_line_at(start, line, self.line_at(converted));
             if let Some(index_part) = self.abstract_rval(index, start, &Type::Int)? {
+                self.parts_start = (self.code.position(), converted);
                 array_part.load(self)?;
                 index_part.load(self)?;
                 parts.extend([array_part, index_part]);
@@ -10869,13 +10917,13 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Type::Boolean)
     }
     /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
-    fn lowered_condition(&mut self, condition: &Expr) -> Result<Option<bool>> {
+    fn lowered_condition(&self, condition: &Expr) -> Result<Option<bool>> {
         self.folded_boolean(condition, true)
     }
 
     /// Lower.visitAssert checks the translated expression's constant type. Unlike
     /// an if, it does not apply Lower.expValue to null comparisons.
-    fn folded_boolean(&mut self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
+    fn folded_boolean(&self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
         Self::fold_boolean_with(
             condition,
             fold_null,
@@ -10883,6 +10931,16 @@ impl<'a, 'p> Context<'a, 'p> {
             &|e| self.lowered_literal(e),
             &|e| self.droppable_arm(e),
         )
+    }
+
+    /// The arm that Lower leaves of a conditional with a constant condition.
+    fn kept_arm<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let Expr::Conditional(condition, yes, no, _) = expr else {
+            return None;
+        };
+        let value = self.lowered_condition(condition).ok()??;
+        let (arm, other) = if value { (yes, no) } else { (no, yes) };
+        self.droppable_arm(other).then_some(arm)
     }
 
     /// javac 22+'s `Lower.noClassDefIn` keeps an arm that declares a class.
@@ -11199,38 +11257,57 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
-                // Gen folds a constant condition even if Lower keeps the conditional.
-                let lowered = self.folded_boolean(condition, false)?.is_some() || self
+                let kept = self
                     .lowered_condition(condition)?
-                    .is_some_and(|value| self.droppable_arm(if value { no } else { yes }));
-                self.lower_conditional = lowered;
+                    .filter(|&value| self.droppable_arm(if value { no } else { yes }));
+                // Gen folds a constant condition even if Lower keeps the conditional.
+                let lowered = kept.is_some() || self.folded_boolean(condition, false)?.is_some();
+                self.lower_condition = kept.is_some();
+                self.lower_conditional = lowered && kept.is_none();
+                let line = self.code.pending_line();
                 let otherwise =
                     self.checking_operand(|s| s.condition_jumps(condition, reverse))?;
+                if kept.is_some() {
+                    self.code.set_pending_line(line);
+                }
                 // javac's genCond leaves the first arm on false and jumps on to the outcome,
                 // unless the condition always holds or always fails.
                 let crossed = when_true && !lowered && self.code.alive() && !otherwise.jumps.is_empty()
                     && !matches!(self.constant(yes)?, Some(crate::constant::Constant::Bool(false)));
-                let mut yes_branch = self.scoped(scope, |s| {
-                    let offset = offsets.arms[usize::from(reverse)].value;
-                    s.operand_condition = standalone;
-                    s.condition_jumps_at(yes, when_true && !crossed, Some(offset))
+                let mut yes_branch = self.pruned_branch(kept == Some(false), |s| {
+                    s.scoped(scope, |s| {
+                        let offset = offsets.arms[usize::from(reverse)].value;
+                        s.operand_condition = standalone;
+                        s.condition_jumps_at(yes, when_true && !crossed, Some(offset))
+                    })
                 })?;
+                if kept == Some(false) {
+                    yes_branch.jumps.clear();
+                }
                 self.truncate_locals(scope);
                 let mut yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
                 if crossed {
                     std::mem::swap(&mut yes_falls, &mut yes_branch.taken);
                 }
-                let mut end = vec![self.code.jump(0xa7, 0)];
+                let mut end = vec![];
+                if kept.is_none() {
+                    end.push(self.code.jump(0xa7, 0));
+                }
                 if crossed {
                     std::mem::swap(&mut end, &mut yes_branch.jumps);
                 }
                 self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
-                let mut result = self.scoped(scope, |s| {
-                    let offset = offsets.arms[usize::from(!reverse)].value;
-                    s.operand_condition = standalone;
-                    s.condition_jumps_at(no, when_true, Some(offset))
+                let mut result = self.pruned_branch(kept == Some(true), |s| {
+                    s.scoped(scope, |s| {
+                        let offset = offsets.arms[usize::from(!reverse)].value;
+                        s.operand_condition = standalone;
+                        s.condition_jumps_at(no, when_true, Some(offset))
+                    })
                 })?;
+                if kept == Some(true) {
+                    result.jumps.clear();
+                }
                 self.truncate_locals(scope);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
                 for (expr, arm) in [yes, no].into_iter().zip(offsets.arms) {

@@ -948,12 +948,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.last_group = Some((start, self.pos));
-                if matches!(inside, Expr::Call(..) | Expr::Field(..))
-                    && let Some(text) = self.source.text.as_bytes().get(start..*offset)
-                    && text.iter().any(|b| matches!(b, b'\n' | b'\r'))
-                {
-                    self.checks.grouped_reads.insert(*offset, start);
-                }
+                self.note_group(start, *offset);
                 if matches!(
                     inside,
                     Expr::Name(..) | Expr::ScopedName(..) | Expr::Field(..)

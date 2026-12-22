@@ -1910,9 +1910,30 @@ impl Expr {
             Self::Unary(_, _, site) => Some(site.operator),
             Self::ReferenceCast(_, _, site, _) => Some(site.cast),
             Self::This(at) => Some(*at),
+            Self::New(_, args, ..) | Self::Anonymous(_, args) => Some(args.offset),
             _ => self.member_offset(),
         };
         first.into_iter().chain(at).min()
+    }
+
+    /// The operand that `TreeInfo.getStartPos` descends to.
+    pub fn first_operand(&self) -> Option<&Expr> {
+        match self {
+            Self::Binary(first, ..)
+            | Self::Compound(first, ..)
+            | Self::Compare(first, ..)
+            | Self::And(first, ..)
+            | Self::Or(first, ..)
+            | Self::InstanceOf(first, ..)
+            | Self::Matches(first, ..)
+            | Self::Conditional(first, ..)
+            | Self::Assign(first, ..)
+            | Self::Index(first, ..)
+            | Self::Increment(first, _, false, _)
+            | Self::Field(first, ..)
+            | Self::Call(Some(first), ..) => Some(first),
+            _ => None,
+        }
     }
 
     pub fn leftmost_name(&self) -> Option<usize> {

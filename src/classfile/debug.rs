@@ -185,6 +185,35 @@ impl Code {
         self.debug.pending = line;
     }
 
+    /// Gives the code since `pc`, which started with `pending`, another line to start with.
+    pub fn begin_line_at(&mut self, pc: usize, pending: Option<u16>, line: Option<u16>) {
+        let Some(line) = line.filter(|_| !self.dead) else {
+            return;
+        };
+        let lines = &mut self.debug.lines;
+        let mut i = lines.partition_point(|&(at, _)| at < pc);
+        if let Some(&(at, own)) = lines.get(i)
+            && at == pc
+        {
+            if pending != Some(own) {
+                return;
+            }
+            lines.remove(i);
+        }
+        if i == 0 || lines[i - 1].1 != line {
+            lines.insert(i, (pc, line));
+            i += 1;
+        }
+        if lines.get(i).is_some_and(|next| next.1 == line) {
+            lines.remove(i);
+        }
+    }
+
+    pub fn drop_lines(&mut self) {
+        self.debug.lines.clear();
+        self.debug.pending = None;
+    }
+
     pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
         if !source_name(name) {
             return;

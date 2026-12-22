@@ -2322,6 +2322,10 @@ impl<'a> Context<'a, '_> {
                             _ => {}
                         }
                     }
+                    if let Some(start) = inner.operand_start(expr, start, false) {
+                        line = inner.line_at(Some(start));
+                        inner.code.set_first_line(line);
+                    }
                 } else {
                     let first = inner.diagnostic_count();
                     inner.converted_read = None;
@@ -2329,7 +2333,11 @@ impl<'a> Context<'a, '_> {
                     inner.wrap_lambda_returns(first, expr);
                     let read = inner.read_start(expr);
                     let converted = read.filter(|_| inner.converted_read == read);
-                    if let Some(read) = inner.erased_read_start(expr).or(converted) {
+                    if let Some(read) = inner
+                        .erased_read_start(expr)
+                        .or(converted)
+                        .or_else(|| inner.operand_start(expr, start, false))
+                    {
                         line = inner.line_at(Some(read));
                         inner.code.set_first_line(line);
                     }
@@ -5538,7 +5546,7 @@ impl<'a> Context<'a, '_> {
                 ))
                 && self.constant(base)?.is_none()
             {
-                self.check_not_null(Some(offset));
+                self.check_not_null(self.tree_site(base).or(Some(offset)));
             }
             captures.push(capture);
         } else if outer_from_this {

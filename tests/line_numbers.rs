@@ -829,18 +829,6 @@ fn compare_lines(name: &str, source: &str, classes: &[&str]) {
 }
 
 fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
-    compare_lines_at(name, "21", source, classes);
-}
-
-fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
-    compare_lines_at(name, "21", source, classes);
-}
-
-fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
-    compare_lines_at(name, "21", source, classes);
-}
-
-fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
@@ -1487,5 +1475,135 @@ public class Main {
 }
 "#,
         &["demo.Main", "demo.Main$In"],
+    );
+}
+
+#[test]
+fn values_start_where_javac_starts_their_tree() {
+    compare_lines(
+        "line-numbers-value-starts",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    class In { int v() { return 1; } }
+    List<Integer> list = new ArrayList<>();
+    Integer[] boxes;
+    int[] ints;
+    Integer box;
+    List<Set<String>> sets;
+    Main next;
+    Main(Object o) {}
+    Main() {}
+    Integer get(int i) { return i; }
+    Boolean ok() { return true; }
+    static void take(Object... o) {}
+    int created() {
+        return new Main(
+            null)
+            .get(1);
+    }
+    Integer inner(Main e) {
+        return e
+            .new In()
+            .v();
+    }
+    int erased() {
+        return list
+            .get(1)
+            + 1;
+    }
+    Integer literal() {
+        return
+            1;
+    }
+    void grouped() {
+        if
+            (ok())
+            box = 2;
+        take(1,
+            (box),
+            3);
+    }
+    void updates() {
+        ints[1] += boxes[2]
+            ++;
+        take(1,
+            box
+                ++,
+            --
+                next
+                    .box);
+        next
+            .next
+            .box
+            +=
+            3;
+        boxes
+            [get(1)]
+            ++;
+    }
+    Supplier<Integer> chain() {
+        return () -> list
+            .stream()
+            .map(x -> x)
+            .findFirst()
+            .get();
+    }
+    Predicate<String> reference() {
+        return sets
+            .get(
+                1)
+            ::contains;
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main", "demo.Main$In"],
+    );
+}
+
+#[test]
+fn a_folded_conditional_keeps_the_line_before_it() {
+    compare_lines(
+        "line-numbers-folded-conditional",
+        r#"package demo;
+public class Main {
+    static final boolean DEBUG = false;
+    static int n;
+    static boolean c(int i) { return i > 0; }
+    static Boolean x(int i) { return i > 0; }
+    static void u(Object... o) {}
+    static Object nulls() {
+        return (true
+            ? null
+            : null);
+    }
+    static void conditions(Boolean b) {
+        boolean q = ((true
+            ? x(22) : b)
+            || c(19));
+        u((null == null
+            ? !(c(30)) : (true ? c(78) : true)) ? 5 : 6);
+        if (false
+            ? c(1)
+            : c(2)) n = 1;
+    }
+    static void dropped(int i) {
+        if (i > 2) {
+            n = 3;
+            if (DEBUG)
+                n = 4;
+        } else
+            n = 5;
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main"],
     );
 }
