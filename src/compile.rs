@@ -10415,14 +10415,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_for_each()
     }
     fn finish_for_each(&mut self) -> Result<()> {
-        // javac's `endScopes` for the loop's synthetic locals reads the position.
-        if !self.code.wide() {
-            self.code.resolve_pending();
-        }
         self.finish_break_target(true)?;
-        if self.code.wide() {
-            self.code.resolve_pending();
-        }
+        // javac's `endScopes` for the loop's synthetic locals reads the position.
+        self.code.resolve_pending();
         Ok(())
     }
     fn for_each_iterable(

@@ -3147,3 +3147,25 @@ class Main { public static void main(String[] a) { N3.m4(); N3.m5(); N3.n1(); L3
         &["demo.N1", "demo.N3", "demo.Jg", "demo.M1", "demo.L3"],
     );
 }
+
+#[test]
+fn breaks_from_an_enhanced_for_resolve_before_the_code_after_it() {
+    let source = r#"package demo;
+import java.util.*;
+class Q1 { static boolean a,b,c; static void u(){} static List<String> l; static String[] arr;
+static String a6(){ String r=null; if (a) { for (String s:l) { if (s.equals("")) { r=s; break; } } } else { r="x"; } return r; }
+static String a7(){ String r=null; if (a) { for (String s:arr) { if (s.equals("")) { r=s; break; } } } else { r="x"; } return r; }
+static String a8(){ String r=null; if (a) { while (b) { if (c) { r=""; break; } } } else { r="x"; } return r; }
+static String a9(){ String r=null; if (a) { while (b) { String s=arr[0]; if (c) { r=s; break; } } } else { r="x"; } return r; }
+static String b1(){ String r=null; if (a) { for(;;) { String s=arr[0]; if (c) { r=s; break; } } } else { r="x"; } return r; }
+static String b2(){ String r=null; if (a) { for (String s:l) { if (s.equals("")) { r=s; break; } u(); } } else { r="x"; } return r; }
+static void b3(){ while (b) { for (String s:l) { if (s.equals("")) { u(); break; } } } }
+static void b4(){ for (String s:l) { if (s.equals("")) { u(); break; } } }
+static void b5(){ while (b) { for (String s:l) { if (s.equals("")) { u(); continue; } u(); } } }
+static void b6(){ while (b) { for (String s:l) { for (String t:l) { if (s.equals("")) { u(); break; } } } } }
+static void b7(){ L: while (b) { for (String s:l) { if (s.equals("")) { u(); break L; } if (s==null) continue L; } u(); } }
+static void b8(){ switch(arr.length) { case 1: for (String s:l) { if (s.equals("")) { u(); break; } } break; default: u(); } u(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("for-each-breaks", source, &["demo.Q1"]);
+}
