@@ -1038,6 +1038,8 @@ struct Context<'a, 'p> {
     shared_addresses: Vec<(usize, String)>,
     /// `next_loop` when a declaration last made the variables of a group unassigned.
     cleared_addresses: HashMap<usize, usize>,
+    /// Groups whose address a declaration has taken in a block that has not ended.
+    taken_addresses: Vec<usize>,
     /// `reused_addresses` around the class, and the groups in it whose address a local here has.
     outer_addresses: addresses::OuterAddresses,
     outer_shared: Vec<(usize, String)>,
@@ -1238,6 +1240,7 @@ impl<'a, 'p> Context<'a, 'p> {
             empty_finallies: vec![],
             shared_addresses: vec![],
             cleared_addresses: HashMap::default(),
+            taken_addresses: vec![],
             finals: FinalAssignments::default(),
             serial_access: None,
             capture_context: CaptureKind::InnerClass,
@@ -3182,6 +3185,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .filter(|f| self.tracks_final(f))
                 .map(|f| f.name.clone())
                 .collect::<Vec<_>>();
+            let kept = self.beyond_next_address();
             let unreachable = if value == reverse {
                 &mut self.finals
             } else {
@@ -3190,9 +3194,9 @@ impl<'a, 'p> Context<'a, 'p> {
             // Only loops entered after this impossible edge can repeat a subsequent assignment.
             unreachable.dead = true;
             unreachable.first_repeating_loop = self.next_loop;
-            unreachable.unassigned.clear();
+            unreachable.unassigned.retain(|name| kept.contains(name));
             unreachable.possible.clear();
-            unreachable.local_writes.clear();
+            unreachable.local_writes.retain(|name| kept.contains(name));
             unreachable.definite.extend(blank_fields);
         }
         other

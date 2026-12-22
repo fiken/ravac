@@ -3471,3 +3471,37 @@ fn a_local_class_in_a_guard_throws_unreported_exceptions() {
         &[],
     );
 }
+
+#[test]
+fn dead_code_keeps_the_state_of_pattern_variables_beyond_the_next_address() {
+    common::compare_diagnostics(
+        "dead-binding-address",
+        &[
+            (
+                "C.java",
+                r#"class C { static boolean c() { return true; } static void run(Runnable r) { }
+ void a(Object o) { for (; !(o instanceof Long v);) { } if (false) while (c()) { v = 4L; { int y; } } new Object() { long f = v; }; }
+ void b(Object o) { for (; !(o instanceof Long v);) { } if (false) while (c()) { v = 4L; { int y; } } run(() -> v.intValue()); }
+ void d(Object o) { for (; !(o instanceof Long v);) { } if (false) { v = 4L; } run(() -> v.intValue()); }
+}"#,
+            ),
+            (
+                "U.java",
+                r#"class U { static void p(long x) { }
+ void a(Object o) { for (; !(o instanceof Long v);) { } { int z; } if (false) { p(v); } }
+ void b(Object o) { for (; !(o instanceof Long v);) { } { int z; } Runnable r = () -> { if (false) { p(v); } }; }
+}"#,
+            ),
+        ],
+        &[],
+    );
+    common::compare_program(
+        "dead-binding-address-taken",
+        r#"package demo; class Main { static boolean c() { return true; } static void run(Runnable r) { r.run(); }
+static void a(Object o) { for (; !(o instanceof Long v);) { } int z; if (false) { System.out.println(v); } z = 1; System.out.println(z); }
+static void b(Object o) { for (; !(o instanceof Long v);) { } int z; if (false) { v = 4L; } z = 1; System.out.println(z); }
+static void d(Object o) { for (; !(o instanceof Long v);) { } { int z; } v = 2L; if (false) { System.out.println(v); } run(() -> System.out.println(v)); }
+static void e(Object o) { for (; !(o instanceof Long v);) { } for (int i : new int[1]) { } if (false) { System.out.println(v); } }
+public static void main(String[] args) { a(1L); b(1L); d(1L); e(1L); } }"#,
+    );
+}

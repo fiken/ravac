@@ -153,11 +153,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 let Some(end) = *end else {
                     return self.scoped(self.locals.len(), |s| s.block(body));
                 };
-                return self.scoped(self.locals.len(), |s| s.block_to(body, Some(end)));
+                let taken = self.taken_addresses.len();
+                let falls = self.scoped(self.locals.len(), |s| s.block_to(body, Some(end)));
+                self.taken_addresses.truncate(taken);
+                return falls;
             }
             Stmt::For(body) => {
                 let first = self.final_write_sites.len();
+                let taken = self.taken_addresses.len();
                 let falls = self.scoped(self.locals.len(), |s| s.for_with_init(body))?;
+                self.taken_addresses.truncate(taken);
                 self.end_loop_writes(first);
                 return Ok(falls);
             }

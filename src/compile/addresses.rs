@@ -14,6 +14,8 @@ pub(super) struct ReusedAddresses {
     declared: HashMap<usize, Vec<usize>>,
     /// The pattern variables of one block at one address.
     groups: Vec<HashSet<String>>,
+    /// The groups whose address only local variables and for-each variables reuse.
+    plain: Vec<bool>,
     /// The declarations in the initializers of each class, before javac 24.
     initializers: HashMap<String, Vec<usize>>,
 }
@@ -38,6 +40,7 @@ pub(super) struct NumberedBlock {
     declared: HashMap<usize, (usize, usize)>,
     at: HashMap<usize, Vec<usize>>,
     groups: HashMap<usize, usize>,
+    plain: HashSet<usize>,
 }
 
 /// A `try` with an empty `finally`: the number of yield, break, loop and label targets around it
@@ -77,6 +80,8 @@ struct Addresses<'c> {
     level: u8,
     /// Name offset and address of each variable, in the order javac numbers them.
     declared: Vec<(usize, usize)>,
+    /// The name offsets of local variables and for-each variables.
+    plain: HashSet<usize>,
     initializers: HashMap<String, Vec<usize>>,
 }
 
@@ -105,6 +110,7 @@ impl Addresses<'_> {
     fn statement(&mut self, statement: &Stmt) {
         match statement {
             Stmt::Local(local, init) => {
+                self.plain.insert(local.name_offset);
                 self.declare(local.name_offset);
                 if let Some(init) = init {
                     self.expr(&init.expr);
@@ -133,6 +139,7 @@ impl Addresses<'_> {
                 self.expr(condition);
             }
             Stmt::ForEach(local, iterable, body, _) => {
+                self.plain.insert(local.name_offset);
                 self.declare(local.name_offset);
                 self.scoped(|s| {
                     s.expr(&iterable.expr);
@@ -378,6 +385,7 @@ impl Context<'_, '_> {
                 next: 0,
                 level: self.classes.compiler_level,
                 declared: vec![],
+                plain: HashSet::default(),
                 initializers: HashMap::default(),
             };
             addresses.statements(parts);
@@ -387,6 +395,7 @@ impl Context<'_, '_> {
                 declared: HashMap::default(),
                 at: HashMap::default(),
                 groups: HashMap::default(),
+                plain: addresses.plain,
             };
             let reused = Rc::make_mut(&mut self.reused_addresses);
             reused.initializers.extend(addresses.initializers);
@@ -406,7 +415,9 @@ impl Context<'_, '_> {
             let group = *numbered.groups.entry(address).or_insert_with(|| {
                 let group = reused.groups.len();
                 reused.groups.push(HashSet::default());
-                for &offset in &numbered.at[&address][index + 1..] {
+                let later = &numbered.at[&address][index + 1..];
+                reused.plain.push(later.iter().all(|offset| numbered.plain.contains(offset)));
+                for &offset in later {
                     reused.declared.entry(offset).or_default().push(group);
                 }
                 group
@@ -427,6 +438,19 @@ impl Context<'_, '_> {
         for &group in self.reused_addresses.groups_at(offset) {
             self.cleared_addresses.insert(group, self.next_loop);
         }
+        self.taken_addresses.extend(self.reused_addresses.groups_at(offset));
+    }
+
+    /// The pattern variables at addresses from `nextadr` on, where javac's `inclRange` for dead
+    /// code leaves the state as it is.
+    pub(super) fn beyond_next_address(&self) -> Vec<String> {
+        let reused = &self.reused_addresses;
+        let groups = reused.groups.iter().enumerate();
+        groups
+            .filter(|(group, _)| reused.plain[*group] && !self.taken_addresses.contains(group))
+            .flat_map(|(_, names)| names)
+            .cloned()
+            .collect()
     }
 
     /// The variable of a for-each loop is not definitely assigned after it, but `letInit` has
@@ -495,6 +519,7 @@ impl Context<'_, '_> {
         {
             let reused = Rc::make_mut(&mut self.reused_addresses);
             reused.groups.truncate(first);
+            reused.plain.truncate(first);
             for offset in numbered.declared.keys() {
                 if let Some(groups) = reused.declared.get_mut(offset) {
                     groups.retain(|&group| group < first);
@@ -505,6 +530,7 @@ impl Context<'_, '_> {
             }
             self.shared_addresses.retain(|&(group, _)| group < first);
             self.cleared_addresses.retain(|&group, _| group < first);
+            self.taken_addresses.retain(|&group| group < first);
             // A block that failed to compile can be left.
             self.numbered_blocks.retain(|_, b| b.groups.values().all(|&group| group < first));
         }
