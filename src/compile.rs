@@ -3614,10 +3614,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
             && !offsets.is_some_and(|s| {
-                s.grouped && unreached.is_none() || self.binding_conditionals.contains(&s.question)
+                s.grouped && lowered.is_none() || self.binding_conditionals.contains(&s.question)
             })
         {
-            let cast = unreached.map(|_| &ty);
+            let cast = lowered.map(|_| &ty);
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
                 s.coerce_arm(no, &right, pt, cast)
@@ -3711,16 +3711,26 @@ impl<'a, 'p> Context<'a, 'p> {
         if narrows(&left) && self.constant(yes)?.is_none() {
             self.within_code(&mut left_code, |s| s.narrow_integer(&ty));
         }
+        // Lower leaves a constant arm as a literal, which the consumer converts at once.
+        let literal = kept == Some(true) && ty.numeric() && left_code.ends_with_constant();
         self.append_arm(left_code, kept == Some(false), left_range)?;
-        let end = self.code.jump(0xa7, -ty.width());
-        if kept == Some(true) && end != NO_JUMP {
-            // Lower leaves only the arm.
-            self.code.blank_jump(end);
+        if literal {
+            self.code.keep_class_references(&right_code);
+        } else {
+            let end = self.code.jump(0xa7, -ty.width());
+            if kept == Some(true) && end != NO_JUMP {
+                // Lower leaves only the arm.
+                self.code.blank_jump(end);
+            }
+            self.land_with_bindings(otherwise.jumps, &false_bindings)?;
+            self.append_arm(right_code, kept == Some(true), right_range)?;
+            self.code
+                .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         }
-        self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-        self.append_arm(right_code, kept == Some(true), right_range)?;
-        self.code
-            .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
+        if kept.is_none() {
+            // Gen loads the arm it takes before it converts the conditional.
+            self.code.forget_constant_push();
+        }
         wrap_errors(self);
         if left_failed && untargeted {
             self.failed_value_site = offsets.map(|o| o.question);
@@ -8941,7 +8951,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// the position if the last code of the value, where `test` is false, has them assigned.
     fn end_bindings(&mut self, test: &Expr, scope: usize) {
         // Gen loads the value of a `LetExpr`, so it folds no conversion of a constant.
-        self.code.load_constant();
+        self.code.forget_constant_push();
         if !test.bindings(false).is_empty() || test.tests_record(false) {
             self.code.resolve_pending();
         }

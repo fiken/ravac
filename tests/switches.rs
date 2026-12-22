@@ -2041,3 +2041,15 @@ class Main { public static void main(String[] a) { } }"#;
     };
     assert_eq!(listed(ravac(), "ours"), listed(jdk("javac"), "reference"));
 }
+
+#[test]
+fn dropped_enum_switches_without_constants_still_map_the_enum() {
+    let source = r#"package demo;
+class T { static boolean a; static E e;
+static void m() { if (true) throw new RuntimeException("x"); while (switch (e) { default -> !a; }); } }
+class U { static E e = E.B; static G g = G.C; static int i;
+static void m() { try { int k; } catch (IllegalStateException x) { switch (e) { } } switch (e) { case B: switch (g) { case A: i++; } } } }
+enum E { A, B } enum G { A, B, C }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dropped-enum-default", source, &["demo.T", "demo.T$1", "demo.U", "demo.U$1"]);
+}

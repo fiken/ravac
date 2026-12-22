@@ -1470,10 +1470,12 @@ impl Context<'_, '_> {
                     .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
                 if direct == Some(DirectSwitch::EnumMap) {
                     self.code.op(0x2e, -1);
-                    if !ordinary.is_empty() {
+                    let dropped =
+                        self.code.drops_lowered() && !self.classes.omitted(self.class);
+                    if dropped || !ordinary.is_empty() {
                         let site = crate::classfile::synthetic::Site::new(switch);
-                        if self.code.drops_lowered() && !self.classes.omitted(self.class) {
-                            // Lower mapped the constants of code that Gen drops.
+                        if dropped {
+                            // Lower mapped the enum of code that Gen drops, also without labels.
                             let site = site.within(self.class, self.lambda_site, self.classes)?;
                             let host = &self.classes.nest_host(self.class)?.name;
                             let mut helpers = self.classes.synthetic_helpers.borrow_mut();

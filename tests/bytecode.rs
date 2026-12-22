@@ -3478,3 +3478,29 @@ static void d() { x: { if (K || b) break x; i++; int k = i; } int k = i; while (
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("dead-locals", source, &["demo.T"]);
 }
+
+#[test]
+fn kept_constant_arms_convert_with_their_consumer() {
+    let source = r#"package demo;
+class T { static final long CL = -9L; static long l; static double d; static float f; static int i;
+static void a() { d = (true ? 1 : CL >>> 3L) + d; }
+static void b() { d = d * (true ? 1L : l); f = (true ? 5 : l) * f; }
+static void c() { d = (false ? l : 2) + d; l = (true ? 1 : l) + 2; }
+static void d() { d = (true ? i : l) + d; d = (true ? 1 : l); d = -(true ? 3 : l) + d; }
+static void e() { d = (long) (true ? 1L : l); d = (float) (true ? CL : f) + d; } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("kept-constant-arm", source, &["demo.T"]);
+}
+
+#[test]
+fn conditionals_that_only_gen_folds_convert_after_the_arm() {
+    let source = r#"package demo;
+class T { static final boolean K = true; static final long CL = -9L; static boolean b; static long l; static double d; static float f;
+static int id(int x) { return x; }
+static void a() { d = true ? ((!(K || b)) ? CL << 2 : (CL | 1L)) : l; }
+static void b() { d = false ? l : ((!(K || b)) ? id(5) : -1); }
+static void c() { d = (l % ((!(K || b)) ? id(5) : -1)) + f; }
+static void d() { d = K || b ? l : f; d = !(K || b) ? l : id(5); } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("gen-folded-conditional", source, &["demo.T"]);
+}

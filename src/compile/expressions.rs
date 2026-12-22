@@ -31,7 +31,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::ClassLiteral(ty, _) => self.class_literal(ty),
             Expr::ReferenceCast(ty, value, site, annotations) => {
-                self.reference_cast_expr(ty, value, site, annotations)
+                let ty = self.reference_cast_expr(ty, value, site, annotations)?;
+                // The cast of a constant arm that Lower keeps is no constant itself.
+                self.code.forget_constant_push();
+                Ok(ty)
             }
             Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None, None),
             Expr::Boolean(v) => {
