@@ -3302,3 +3302,28 @@ fn a_case_local_clears_the_pattern_variable_at_its_address_in_later_cases() {
         &[],
     );
 }
+
+#[test]
+fn operands_with_bindings_stay_after_a_null_comparison_that_decides() {
+    common::compare_program(
+        "dropped-operand-bindings",
+        r#"package demo; class Main { static void u(int i) { System.out.println(i); } record R(String a) { }
+ static void a(Object o) { u(!(null != null && o instanceof String s && s.length() > 2) ? 3 : 4); }
+ static void b(Object o) { u((null == null || !(o instanceof String s) || s.length() > 2) ? 3 : 4); }
+ static void c(Object o) { boolean q = !(null != null && o instanceof R(var s) && s.length() > 2); u(q ? 3 : 4); }
+ static boolean g(java.util.function.BooleanSupplier s) { return s.getAsBoolean(); }
+ static void d(Object o, int n) { u(g(() -> null == null || !(o instanceof String s)) ? 3 : 4); u(g(() -> !(null != null && o instanceof String s) || new Object() { int q = n; }.q > 2) ? 3 : 4); }
+ public static void main(String[] x) { a("abc"); b("abc"); c("abc"); d("abc", 1); } }"#,
+    );
+    common::compare_diagnostics(
+        "dropped-operand-binding",
+        &[(
+            "U.java",
+            r#"class U { static void u(boolean b) { }
+ void a(Object o) { u(!(null != null && o instanceof final String s && (s = "") == "")); }
+ void b(Object o) { u(!(null != null && o instanceof String s || s == "")); }
+}"#,
+        )],
+        &[],
+    );
+}

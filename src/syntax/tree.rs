@@ -2012,6 +2012,15 @@ impl Expr {
         bindings
     }
 
+    /// Whether the condition has pattern variables for one of its outcomes.
+    pub fn declares_bindings(&self) -> bool {
+        [true, false].into_iter().any(|outcome| {
+            let mut bindings = vec![];
+            self.collect_bindings(outcome, true, &mut bindings);
+            !bindings.is_empty() || self.tests_record(outcome)
+        })
+    }
+
     /// Whether a record pattern matches for `outcome`, which TransPatterns binds to synthetic
     /// variables.
     pub fn tests_record(&self, outcome: bool) -> bool {

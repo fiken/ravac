@@ -1235,11 +1235,18 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             }
             Expr::And(a, b, site) | Expr::Or(a, b, site) => {
                 // Lower keeps just the operand that determines the result.
+                let decides = matches!(e, Expr::Or(..));
+                // Operands with bindings are still generated after a null comparison.
                 if let Some(left) = self
                     .condition(a, Some(site.left))
+                    .filter(|left| {
+                        left.constant().is_some()
+                            || left.value() != decides
+                            || !(a.declares_bindings() || b.declares_bindings())
+                    })
                     .map(LoweredCondition::value)
                 {
-                    return self.expr(if left == matches!(e, Expr::Or(..)) {
+                    return self.expr(if left == decides {
                         a
                     } else {
                         b

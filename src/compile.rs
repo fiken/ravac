@@ -11158,8 +11158,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     let lowered = self.lowered_condition(a)?;
                     self.lower_conditional = lowered == Some(!short_value);
                     // A null comparison that decides is still generated.
-                    let decides =
-                        lowered == Some(short_value) && self.folded_boolean(a, false)?.is_none();
+                    // Its frames would lack the bindings, so they keep their operands.
+                    let decides = lowered == Some(short_value)
+                        && !a.declares_bindings()
+                        && !b.declares_bindings()
+                        && self.folded_boolean(a, false)?.is_none();
                     self.operand_condition = true;
                     let mut first =
                         self.condition_jumps(a, if decides { when_true } else { short_value })?;
