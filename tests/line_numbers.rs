@@ -2769,3 +2769,25 @@ class Main { static boolean c(int i){return i>4;} static int f(int i){return i;}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn bindings_of_an_if_and_its_loop_keep_their_order() {
+    compare_lines(
+        "line-numbers-if-loop-order",
+        r#"package demo;
+class Main { static boolean c(int i){return i>4;} static int f(int i){return i;}
+ static int b0(Object o,int k){ if (o instanceof String v) L: while (!(o instanceof String w)) f(1); else throw new RuntimeException(); f(2); return k; }
+ static int b1(Object o,int k){ if (o instanceof String v) while (!(o instanceof String w)) f(1); else throw new RuntimeException(); f(2); return k; }
+ static int b2(Object o,int k){ if (o instanceof String v) L: while (!(o instanceof String w)) f(1); f(2); return k; }
+ static int b3(Object o,int k){ while (o instanceof String v) L: while (!(o instanceof String w)) f(1); f(2); return k; }
+ static int b4(Object o,int k){ while (o instanceof String v) while (!(o instanceof String w)) f(1); f(2); return k; }
+ static int b5(Object o,int k){ if (o instanceof String v) L: if (!(o instanceof String w)) return 3; f(2); return k; }
+ static int b6(Object o,int k){ L: if (o instanceof String v) M: while (!(o instanceof String w)) f(1); f(2); return k; }
+ static int b7(Object o,int k){ if (c(1) && o instanceof String v) L: while (!(o instanceof String w)) f(1); else { return 1; } f(2); return k; }
+ static int b8(Object o,int k){ if (o instanceof String v) for (;!(o instanceof String w);) f(1); else { return 1; } f(2); return k; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
