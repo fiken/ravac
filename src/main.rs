@@ -1504,7 +1504,7 @@ fn compile_and_exit() -> ExitCode {
         if payload.is::<NestingLimit>() {
             // A deferred body pass or module batch may still be holding output.
             // Discard its incomplete diagnostics and always print the fatal error.
-            console::release(false);
+            console::discard();
             console::skip(0);
             drop(console::deferred());
             Err("source code nested too deeply".into())

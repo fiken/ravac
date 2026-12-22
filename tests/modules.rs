@@ -3507,3 +3507,32 @@ fn native_headers_of_several_modules_share_the_warning_count() {
         fs::remove_dir_all(w.0.join("out")).unwrap();
     }
 }
+
+#[test]
+fn body_errors_with_several_modules_are_printed_once() {
+    let w = Workspace::new("module-batch-errors");
+    let files = two_modules(&w.0, ["int g() { return \"\"; }", ""]);
+    for options in [&[][..], &["-Xlint:rawtypes"], &["-Xlint:classfile"], &["-Xlint:all"]] {
+        for (mut command, jobs) in [(jdk("javac"), "1"), (ravac(), "1"), (ravac(), "3")] {
+            let out = command.current_dir(&w.0).env("RAVAC_JOBS", jobs).args(options)
+                .args(["-d", "out", "--module-source-path", "src"]).args(&files).output().unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{command:?}\n{stderr}");
+            assert_eq!(stderr.matches("incompatible types").count(), 1, "{command:?}\n{stderr}");
+            assert!(stderr.contains("\n1 error\n"), "{command:?}\n{stderr}");
+        }
+    }
+}
+
+/// The fatal error must get past the output both the module batch and the deferring round hold.
+#[test]
+fn deep_nesting_in_a_module_batch_is_reported() {
+    let w = Workspace::new("module-batch-nesting");
+    let body = format!("int g() {{ return {}1{}; }}", "(".repeat(200_000), ")".repeat(200_000));
+    let files = two_modules(&w.0, [&body, ""]);
+    let out = ravac().current_dir(&w.0).env("RAVAC_JOBS", "3")
+        .args(["-d", "out", "--module-source-path", "src"]).args(&files).output().unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("nested too deeply"), "{stderr}");
+}
