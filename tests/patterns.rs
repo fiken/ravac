@@ -3344,3 +3344,29 @@ fn a_final_pattern_variable_after_a_for_loop_is_never_assigned_again() {
         &[],
     );
 }
+
+#[test]
+fn a_switch_without_default_keeps_the_assignments_before_its_cases() {
+    common::compare_program(
+        "switch-binding-address",
+        r#"package demo; class Main { static void p(long x) { System.out.println(x); }
+ static void a(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: { long q; } } p(l); }
+ static void b(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: if (n > 0) { long q; } } p(l); }
+ static void c(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: try { long q; } catch (RuntimeException e) { } } p(l); }
+ static void d(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: switch (n) { case 2: long q; } } p(l); }
+ static void e(Object o, int n) { for (; !(o instanceof Long l);) { } switch ("" + n) { case "1": { long q; } } p(l); }
+ public static void main(String[] x) { for (int i = 0; i < 2; i++) { a(4L, i); b(5L, i); c(6L, i); d(7L, i); e(8L, i); } } }"#,
+    );
+    common::compare_diagnostics(
+        "switch-binding-addresses",
+        &[(
+            "U.java",
+            r#"class U { static void p(long x) { }
+ void a(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: { long q; } break; case 2: } p(l); }
+ void b(Object o, int n) { for (; !(o instanceof Long l);) { } switch (n) { case 1: default: { long q; } } p(l); }
+ void c(int n) { long l; switch (n) { case 1: l = 1; } p(l); }
+}"#,
+        )],
+        &[],
+    );
+}

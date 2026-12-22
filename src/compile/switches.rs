@@ -3717,6 +3717,12 @@ impl Context<'_, '_> {
                 self.code.op(0xbf, -1);
                 falls = false;
             }
+            if dispatch.direct_unmatched
+                || dispatch.unmatched.is_some() && !expression && !dispatch.enhanced
+            {
+                // `handleSwitch` replaces `inits` with those before the cases.
+                self.finals.unassigned.clear();
+            }
             merge_state(&mut joined, &self.finals);
         }
         // Like javac's Attr, check structure and dominance after the bodies.
