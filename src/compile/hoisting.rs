@@ -919,7 +919,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .decls
             .iter()
             .map(|d| d.key)
-            .find(|&key| self.hoist_roots.contains_key(&self.hoist_key(key)));
+            .find(|&key| {
+                let Some(decls) = self.hoist_roots.get(&self.hoist_key(key)) else {
+                    return false;
+                };
+                // A root in the selector declares its own when it starts.
+                !self.binding_roots.iter().any(|r| decls.iter().any(|d| d.key == r.2))
+            });
         if let Some(key) = key {
             self.hoisted_slot(key);
         }

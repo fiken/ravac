@@ -1894,3 +1894,32 @@ class Main {
     let classes = ["demo.Main", "demo.Main$1", "demo.Main$2", "demo.Main$N", "demo.Main$M", "demo.Main$M$E", "demo.Main$M$E$1"];
     common::compare_instructions("enum-map-key-order", source, &classes);
 }
+
+#[test]
+fn selectors_with_bindings_or_branches_use_javacs_slots() {
+    let source = r#"package demo;
+class I11 { static int W,i; static Object O;
+static int s1(){ return switch(O instanceof String t ? W : 1){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s2(){ return switch((O instanceof String t && t.length()>W) ? "a" : "b"){ case "a" -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s3(){ return i+switch(O instanceof String t ? W : 1){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s4(){ switch(O instanceof String t ? W : 1){ case 2: int x=W; return x; default: int y=3; return y; } }
+static int s5(){ switch(O instanceof String t ? "a" : "b"){ case "a": int x=W; return x; default: int y=3; return y; } }
+static int s6(){ return switch(W){ case 2 -> { int x=O instanceof String t ? W : 1; yield x; } default->{ int y=O instanceof String t?t.length():2; int z=y; yield z; } }; }
+static int s7(){ return switch(O instanceof String t ? O : "b"){ case Integer q when q>1 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s8(){ return (O instanceof String t ? W : 1)+switch(W){ case 2 -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+static int s9(){ return switch(O instanceof String t ? Thread.State.NEW : Thread.State.BLOCKED){ case NEW -> { int x=W; yield x; } default->{ int y=3; yield y; } }; }
+}
+class I12 { static int W,i; static boolean c; static Object O; static Thread.State E;static void u(){}
+static int e1(){ switch(c?Thread.State.NEW:E){ case NEW: return 1; default: return 2; } }
+static int e2(){ return W+switch(c?Thread.State.NEW:E){ case NEW -> 1; default -> 2; }; }
+static int e3(){ return W+switch(switch(i){case 1->E; default->{ try { u(); yield E; } catch(RuntimeException x){ yield Thread.State.NEW; } }}){ case NEW -> 1; default -> 2; }; }
+static int e4(){ return W+switch(switch(i){case 1->E; default->{ Thread.State q=E; yield q; }}){ case NEW -> 1; default -> { try { u(); yield 2; } finally { u(); } } }; }
+static boolean e5(){ if (switch(c?E:Thread.State.NEW){ case NEW->c; default->{ int k=1; yield k>W; } }) return true; return false; }
+static int f1(){ return switch(switch(i){case 1->"a"; default->{ String q="b"; yield q; }}){ case "a" -> 1; default -> {int y=W; yield y;} }; }
+static int f2(){ return switch(O instanceof String s && s.length()>1 ? s : "z"){ case "a" -> 1; case String q when q.length()>2 -> 4; default -> {int y=W; yield y;} }; }
+static int f3(Object o){ switch(o instanceof String s ? s : "z"){ case "a": int z=1; return z; case "b": u(); default : {int y=W; return y;} } }
+static int f4(Object o){ switch(o instanceof Integer s ? s : W){ case 1: int z=1; return z; case 2: u(); default : {int y=W; return y;} } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("selector-slots", source, &["demo.I11", "demo.I12"]);
+}
