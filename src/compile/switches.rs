@@ -1467,6 +1467,7 @@ impl Context<'_, '_> {
                         let site = crate::classfile::synthetic::Site::new(switch);
                         if self.code.drops_lowered() {
                             // Lower mapped the constants of code that Gen drops.
+                            let site = site.within(self.class, self.lambda_site, self.classes)?;
                             let host = &self.classes.nest_host(self.class)?.name;
                             let mut helpers = self.classes.synthetic_helpers.borrow_mut();
                             helpers.get_mut(host).unwrap().note_switch(owner, site, &ordinary);

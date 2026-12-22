@@ -2,14 +2,15 @@ use super::{ClassGen, Code, attribute, count, u2};
 use crate::classpath::Classes;
 use crate::syntax::{Class, FINAL, Result, STATIC, SYNTHETIC};
 use indexmap::{IndexMap, IndexSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// When javac's `Lower` reaches a switch: by its end, as it translates the operands first. Before
 /// JDK 24, `LambdaToMethod` had moved lambda bodies to the end of the class.
-#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct Site {
-    class_end: usize,
-    lambda: usize,
+    /// The lambdas around the switch, outermost first, with the ends of their classes.
+    lambdas: Vec<(usize, usize)>,
     end: usize,
     start: usize,
 }
@@ -17,11 +18,39 @@ pub(crate) struct Site {
 impl Site {
     pub(crate) fn new(switch: &crate::syntax::Switch) -> Self {
         Self {
-            class_end: switch.end,
-            lambda: 0,
+            lambdas: vec![],
             end: switch.end,
             start: switch.offset,
         }
+    }
+
+    /// The site in `lambda` of `class`, which itself can be declared in a lambda.
+    pub(crate) fn within(
+        mut self,
+        class: &Class,
+        lambda: Option<usize>,
+        classes: &Classes<'_>,
+    ) -> Result<Self> {
+        if classes.compiler_level >= 24 {
+            return Ok(self);
+        }
+        let (mut class, mut lambda) = (class, lambda);
+        loop {
+            if let (Some(lambda), Some(sites)) = (lambda, &class.hierarchy_sites) {
+                self.lambdas.insert(0, (sites.end, lambda));
+            }
+            lambda = class.declaring_lambda();
+            match &class.enclosing {
+                Some(outer) => class = classes.get(outer)?,
+                None => return Ok(self),
+            }
+        }
+    }
+
+    fn key(&self, ranks: &HashMap<(usize, usize), usize>) -> Vec<(usize, usize)> {
+        let rank = |lambda| ranks.get(lambda).copied().unwrap_or(0);
+        let lambdas = self.lambdas.iter().map(|lambda| (lambda.0, rank(lambda)));
+        lambdas.chain([(self.end, self.start)]).collect()
     }
 }
 
@@ -32,13 +61,15 @@ pub(crate) struct Helper {
     /// javac's `Lower.assertionsDisabledClass`: holds `$assertionsDisabled` for interfaces, set
     /// up at the first `assert`.
     assertions: Option<usize>,
+    /// The order of the lambda bodies in each class, by its end.
+    lambda_ranks: HashMap<(usize, usize), usize>,
     settled: bool,
 }
 
 struct MappedEnum {
     field: String,
     constants: IndexSet<String>,
-    first_use: Option<Site>,
+    uses: Vec<Site>,
     switches: Vec<(Site, Vec<String>)>,
     /// The final key by provisional key, if they differ.
     keys: Option<Vec<i32>>,
@@ -91,12 +122,29 @@ impl Code {
 }
 
 impl ClassGen {
+    /// Notes the order of the lambda bodies for the switches in them and in their classes.
+    fn rank_lambdas(&self, class: &Class, classes: &Classes<'_>) -> Result<()> {
+        let codes = self.synthetic_methods.iter().filter_map(|(_, code)| code.as_ref());
+        let lambdas = codes.filter_map(|code| code.lambda_site);
+        if classes.compiler_level < 24
+            && lambdas.clone().nth(1).is_some()
+            && let Some(sites) = &class.hierarchy_sites
+            && let host = classes.nest_host(class)?
+            && let Some(helper) = classes.synthetic_helpers.borrow_mut().get_mut(&host.name)
+        {
+            let ranks = lambdas.enumerate().map(|(i, lambda)| ((sites.end, lambda), i));
+            helper.lambda_ranks.extend(ranks);
+        }
+        Ok(())
+    }
+
     pub(crate) fn retain_helper_uses(
         &mut self,
         methods: &mut [Option<Code>],
         class: &Class,
         classes: &Classes<'_>,
     ) -> Result<()> {
+        self.rank_lambdas(class, classes)?;
         if self.enum_map.is_none() && classes.target_level >= 11 {
             return Ok(());
         }
@@ -106,27 +154,21 @@ impl ClassGen {
             .iter_mut()
             .chain(&mut self.access_methods)
             .map(|(_, code)| code);
-        let class_end = class.hierarchy_sites.as_ref().map(|s| s.end);
-        let class_end = class_end.filter(|_| classes.compiler_level < 24);
-        for (i, code) in methods.iter_mut().chain(synthetic).enumerate() {
-            let Some(code) = code else { continue };
+        for code in methods.iter_mut().chain(synthetic).flatten() {
             if code.helper_uses.is_empty() {
                 continue;
             }
             code.compact()?;
             let host = classes.nest_host(class)?;
             let mut helpers = classes.synthetic_helpers.borrow_mut();
-            let lambda = code.lambda_site.and(class_end);
-            let reached = |site: Site| match lambda {
-                Some(class_end) => Site { class_end, lambda: i + 1, ..site },
-                None => site,
-            };
+            let lambda = code.lambda_site;
+            let reached = |site: Site| site.within(class, lambda, classes);
             for (pc, usage) in code.helper_uses.drain(..) {
                 match usage {
                     Use::EnumSwitch(switch) => {
                         let enums = &mut helpers.get_mut(&host.name).unwrap().enums;
                         let mapped = enums.get_mut(&switch.owner).unwrap();
-                        mapped.switches.push((reached(switch.site), switch.labels.clone()));
+                        mapped.switches.push((reached(switch.site.clone())?, switch.labels.clone()));
                         code.enum_switches.push((pc, switch));
                     }
                     Use::EnumMap { owner, site } => {
@@ -136,8 +178,7 @@ impl ClassGen {
                             .enums
                             .get_mut(&owner)
                             .unwrap();
-                        let site = reached(site);
-                        mapped.first_use = Some(mapped.first_use.map_or(site, |old| old.min(site)));
+                        mapped.uses.push(reached(site)?);
                         has_map = true;
                     }
                     Use::Constructor { owner, index } => {
@@ -206,7 +247,7 @@ impl Helper {
             return;
         }
         for mapped in self.enums.values_mut() {
-            mapped.switches.sort_by_key(|(site, _)| *site);
+            mapped.switches.sort_by_cached_key(|(site, _)| site.key(&self.lambda_ranks));
             let mut constants: IndexSet<String> = IndexSet::default();
             constants.extend(std::mem::take(&mut mapped.switches).into_iter().flat_map(|(_, l)| l));
             constants.extend(mapped.constants.iter().cloned());
@@ -228,6 +269,7 @@ impl Helper {
             enums: Default::default(),
             constructor_tag: false,
             assertions: None,
+            lambda_ranks: Default::default(),
             settled: false,
         }
     }
@@ -241,7 +283,7 @@ impl Helper {
     }
 
     pub(super) fn has_enum_map(&self) -> bool {
-        self.enums.values().any(|e| e.first_use.is_some())
+        self.enums.values().any(|e| !e.uses.is_empty())
     }
 
     pub fn field(&mut self, owner: &str) -> &str {
@@ -255,7 +297,7 @@ impl Helper {
                 MappedEnum {
                     field,
                     constants: Default::default(),
-                    first_use: None,
+                    uses: vec![],
                     switches: vec![],
                     keys: None,
                 },
@@ -263,9 +305,12 @@ impl Helper {
         }
         &self.enums[owner].field
     }
+    /// Notes a switch that Lower maps although Gen drops it.
     pub fn note_switch(&mut self, owner: &str, site: Site, labels: &[(usize, String)]) {
         let labels = labels.iter().map(|(_, label)| label.clone()).collect();
-        self.enums.get_mut(owner).unwrap().switches.push((site, labels));
+        let mapped = self.enums.get_mut(owner).unwrap();
+        mapped.uses.push(site.clone());
+        mapped.switches.push((site, labels));
     }
     /// Provisional keys. `Lower` maps no constants for a `pruned` switch.
     pub fn keys(&mut self, owner: &str, labels: &[(usize, String)], pruned: bool) -> Vec<(i32, usize)> {
@@ -293,9 +338,13 @@ impl Helper {
         let mut active: Vec<_> = self
             .enums
             .iter()
-            .filter_map(|(owner, e)| Some((e.first_use?, owner, e)))
+            .filter_map(|(owner, e)| {
+                let keys = e.uses.iter().map(|site| (site.key(&self.lambda_ranks), site.start));
+                let (key, start) = keys.min()?;
+                Some((key, start, owner, e))
+            })
             .collect();
-        active.sort_unstable_by_key(|&(offset, _, _)| std::cmp::Reverse(offset));
+        active.sort_by(|a, b| b.0.cmp(&a.0));
         count(&mut body, active.len() + usize::from(self.assertions.is_some()))?;
         let mut code = Code::default();
         if classes.debug.lines {
@@ -324,9 +373,9 @@ impl Helper {
         // Lower prepends each map's field and initializer, so the initializers run from the last
         // map, while the fields keep the order javac entered them.
         let mut fields = vec![];
-        for &(site, owner, mapped) in &active {
+        for &(_, start, owner, mapped) in &active {
             if classes.debug.lines {
-                code.mark_line(host.source.as_ref().and_then(|s| s.line(site.start)));
+                code.mark_line(host.source.as_ref().and_then(|s| s.line(start)));
             }
             let field = &mapped.field;
             fields.push((pool.utf(field), pool.utf("[I")));
@@ -404,7 +453,7 @@ impl Helper {
         }
         let mut seen = crate::hash::HashSet::default();
         let mut nested = vec![];
-        for (_, name, _) in active {
+        for (_, _, name, _) in active {
             super::enter_inner(name, classes, &mut seen, &mut nested);
         }
         let mut inner = Vec::new();

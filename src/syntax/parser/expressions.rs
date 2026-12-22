@@ -570,7 +570,7 @@ impl<'a> Parser<'a> {
         self.anchor_issues(parameter_issues, self.annotation_anchor);
         self.annotation_anchor = outer_anchor;
         self.accept("->");
-        self.lambda_names.push(Default::default());
+        self.lambda_names.push(LambdaNames { offset, ..Default::default() });
         let body_offset = self.words[self.pos].0;
         let mut statement_error = None;
         let mut grouped_body = false;
@@ -593,7 +593,7 @@ impl<'a> Parser<'a> {
         if !erroneous_parameters.is_empty() {
             explicit_types.clear();
         }
-        let LambdaNames { names, calls } = self.lambda_names.pop().unwrap();
+        let LambdaNames { names, calls, .. } = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Box::new(Lambda {
             offset,
             statement_error,
