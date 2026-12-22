@@ -6,7 +6,7 @@
 
 use super::*;
 
-const PLACEHOLDER: &str = "<hoist:";
+pub(super) const PLACEHOLDER: &str = "<hoist:";
 /// Keys of the synthetic binding javac declares for a record pattern.
 const RECORD_KEY: usize = 1 << 40;
 /// Keys of the synthetic binding of an erased operand of a primitive type test.

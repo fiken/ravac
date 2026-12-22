@@ -10046,10 +10046,11 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.ends_open_range(scope, inner) {
             self.code.resolve_pending();
         }
+        self.close_scoped_locals(scope)?;
         self.code.close_local_range(scope, inner);
         for (name, _) in &mut self.locals[scope..inner] {
             self.finals.unassigned.remove(name);
-            *name = "<for>".into();
+            *name = format!("{}for>", hoisting::PLACEHOLDER);
         }
         Ok(falls_through)
     }
