@@ -1981,3 +1981,68 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn lambda_bodies_start_at_the_first_line_their_value_marks() {
+    compare_lines(
+        "line-numbers-lambda-starts",
+        r#"package demo;
+import java.util.function.*;
+class Main {
+    int fld; static Main nx; static Integer bx = 3; static boolean q;
+    static void x() {
+        IntUnaryOperator g = i -> (
+            i > nx.fld ? 1 : 2);
+        IntUnaryOperator h = i ->
+            (q ? bx : 2)
+            + bx;
+        IntSupplier k = () -> (
+            q ? bx : 2) + bx;
+        IntSupplier k2 = () -> (
+            (q ? bx : 2)) * bx;
+        IntSupplier k3 = () -> (
+            nx.fld + 2);
+        IntSupplier k4 = () -> (
+            nx.fld + 2) * 3;
+        Runnable r = () -> (
+            q ? nx : nx).foo();
+        IntSupplier k5 = () -> (
+            nx).fld;
+        IntSupplier k6 = () -> (
+            q ? nx : nx).fld;
+        IntSupplier k7 = () -> (
+            q ? nx.fld > 1 ? 1 : 2 : 2) + 1;
+        IntSupplier k8 = () -> -(
+            q ? 1 : 2);
+        BooleanSupplier k9 = () -> (
+            q ? nx.fld > 1 : q);
+        BooleanSupplier l1 = () -> (
+            q ? nx.fld > 1 : q) && q;
+        IntSupplier l2 = () -> (
+            switch (nx.fld) { case 1 -> 2; default -> 3; });
+        IntSupplier l3 = () -> (
+            true ? nx.fld : 2);
+        IntSupplier l4 = () -> (
+            q) ? 1 : 2;
+        IntSupplier l5 = () -> (
+            q = true) ? 1 : 2;
+    }
+    Object foo() {
+        Supplier<Object> s = () -> (
+            q ? this : nx);
+        Supplier<Object> s2 = () -> (
+            (q ? this : nx));
+        Supplier<Object> s3 = () -> (
+            this);
+        Supplier<Integer> s4 = () -> (
+            q ? 1 : 2);
+        Supplier<Integer> s5 = () -> (Integer) (
+            q ? 1 : 2);
+        return s;
+    }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

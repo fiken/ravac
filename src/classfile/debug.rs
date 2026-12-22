@@ -67,6 +67,8 @@ pub(super) struct DebugTables {
     repeated: Option<usize>,
     /// javac's `pendingStatPos`: the line that the next instruction starts.
     pub(super) pending: Option<u16>,
+    /// How many lines began before the first instruction, up to two.
+    starts: u8,
 }
 
 #[derive(Clone)]
@@ -157,6 +159,9 @@ impl Code {
     /// javac's `Code.statBegin`. Statements it skips as dead leave no line.
     pub fn mark_line(&mut self, line: Option<u16>) {
         if line.is_some() && self.skipped == 0 {
+            if self.bytes.is_empty() {
+                self.debug.starts = (self.debug.starts + 1).min(2);
+            }
             self.debug.pending = line;
         }
     }
@@ -185,8 +190,9 @@ impl Code {
         self.adopting = None;
     }
 
+    /// Moves the start of the first statement, unless its first expression began a line itself.
     pub fn set_first_line(&mut self, line: Option<u16>) {
-        if let Some(line) = line {
+        if let Some(line) = line.filter(|_| self.debug.starts < 2) {
             self.debug.set_first_line(line);
         }
     }
@@ -358,6 +364,9 @@ impl DebugTables {
     }
 
     pub(super) fn append(&mut self, other: Self, base: usize) {
+        if base == 0 && other.lines.first().is_some_and(|line| line.0 == 0) {
+            self.starts = 2;
+        }
         self.coverage.extend(
             other
                 .coverage

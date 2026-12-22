@@ -2323,7 +2323,7 @@ impl<'a> Context<'a, '_> {
                             _ => {}
                         }
                     }
-                    if let Some(start) = inner.operand_start(expr, start, false) {
+                    if let Some(start) = inner.lambda_value_start(expr, start) {
                         line = inner.line_at(Some(start));
                         inner.code.set_first_line(line);
                     }
@@ -2337,7 +2337,7 @@ impl<'a> Context<'a, '_> {
                     if let Some(read) = inner
                         .erased_read_start(expr)
                         .or(converted)
-                        .or_else(|| inner.operand_start(expr, start, false))
+                        .or_else(|| inner.lambda_value_start(expr, start))
                     {
                         line = inner.line_at(Some(read));
                         inner.code.set_first_line(line);

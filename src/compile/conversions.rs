@@ -666,6 +666,12 @@ impl Context<'_, '_> {
         self.operand_start(value, None, true).or_else(|| value.start(value_site(value)))
     }
 
+    /// Where the statement that LambdaToMethod makes of `value` starts.
+    pub(super) fn lambda_value_start(&self, value: &Expr, at: Option<usize>) -> Option<usize> {
+        // From JDK 25, Lower runs first.
+        self.operand_start(value, at, self.classes.compiler_level >= 25)
+    }
+
     /// Where `value` starts if its first operand is, or starts with, a read that erasure cast or
     /// that has parentheses. `lowered` tells whether Lower has moved the qualifiers of `new`.
     pub(super) fn operand_start(
