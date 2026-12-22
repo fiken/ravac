@@ -9924,10 +9924,13 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn initializer(&mut self, body: &[Statement], offset: usize, end: usize) -> Result<bool> {
         self.in_initializer_block = true;
+        self.recovering = false;
         let lower = protected::enter_lower_member(self.classes, self.class, offset);
         let normal = self.handler_block(body, Some(end))?;
         drop(lower);
         self.in_initializer_block = false;
+        // Code after an unreachable statement counts as reachable.
+        let normal = normal || self.recovering;
         if !normal {
             self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {
                 msg!("compiler.err.initializer.must.be.able.to.complete.normally")

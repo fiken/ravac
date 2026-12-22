@@ -1010,3 +1010,20 @@ fn code_after_an_endless_do_while_is_unreachable() {
         compare_diagnostics("endless-do-while", &[("T.java", &source)], &[]);
     }
 }
+
+#[test]
+fn an_initializer_with_unreachable_code_completes() {
+    for body in [
+        "throw new Error(); u();",
+        "do { throw new Error(); u(); } while (true); u();",
+        "do { throw new Error(); u(); } while (true);",
+        "while (true) { throw new Error(); u(); }",
+        "if (n > 0) { throw new Error(); u(); } else throw new Error();",
+        "Runnable r = () -> { return; u(); }; throw new Error();",
+    ] {
+        let source = format!(
+            "class T {{ static int n; static void u() {{ }} static {{ {body} }} static {{ u(); }} {{ {body} }} int q = n; }}"
+        );
+        compare_diagnostics("unreachable-in-initializer", &[("T.java", &source)], &[]);
+    }
+}
