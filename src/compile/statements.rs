@@ -699,12 +699,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn do_while(&mut self, body: &[Statement], condition: &Expr, site: usize) -> Result<bool> {
         let scope = self.locals.len();
+        let reached = self.code.alive();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
         let start = self.code.position();
         let reaches_test = self.loop_body_in(body, None)?;
         let branch = self.branch_keys(start, None, true);
+        let tested = reaches_test && self.code.alive();
         let mut falls = reaches_test;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
@@ -777,9 +779,8 @@ impl<'a, 'p> Context<'a, 'p> {
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
-        let tested = reaches_test && constant.is_none();
-        let (test, branch) = if tested { (Some(condition), None) } else { (None, branch) };
-        self.note_open_bindings(test, branch, &[], scope)?;
+        let (test, branch) = if tested && constant.is_none() { (Some(condition), None) } else { (None, branch) };
+        self.note_open_bindings(reached, test, branch, &[], scope)?;
         Ok(falls)
     }
 
@@ -858,6 +859,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: LoopSite,
     ) -> Result<bool> {
         let scope = self.locals.len();
+        let reached = self.code.alive();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
@@ -935,7 +937,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
-        self.note_open_bindings(condition.as_ref(), branch, &introduced, scope)?;
+        self.note_open_bindings(reached, condition.as_ref(), branch, &introduced, scope)?;
         Ok(falls)
     }
 
@@ -961,6 +963,7 @@ impl<'a, 'p> Context<'a, 'p> {
         has_else: bool,
     ) -> Result<bool> {
         let scope = self.locals.len();
+        let reached = self.code.alive();
         let false_bindings = condition.recovered_bindings(false);
         // javac's Lower keeps only the branch a constant condition takes, unless the other
         // declares a class.
@@ -1069,7 +1072,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(end) = end {
             self.land(end)?;
         }
-        self.note_open_bindings(Some(condition), branch, &introduced, scope)?;
+        self.note_open_bindings(reached, Some(condition), branch, &introduced, scope)?;
         Ok(yes_continues || no_continues)
     }
 }

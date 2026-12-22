@@ -1043,14 +1043,19 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Notes the bindings defined in the last code of a statement: `branch`, or else its `test`.
-    /// Those that the statement introduces are in `locals` from `scope` on.
+    /// Those that the statement introduces are in `locals` from `scope` on. Gen does not visit a
+    /// statement that is not `reached`.
     pub(super) fn note_open_bindings(
         &mut self,
+        reached: bool,
         test: Option<&Expr>,
         branch: Option<Vec<usize>>,
         introduced: &[&LocalDecl],
         scope: usize,
     ) -> Result<()> {
+        if !reached {
+            return Ok(());
+        }
         let keys = match (branch, test) {
             (Some(keys), _) => keys,
             (None, Some(test)) => self.last_keys(test)?,

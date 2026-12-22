@@ -2603,3 +2603,30 @@ class Alone {
         assert_eq!(ranges(ravac(), "ravac", class), expected, "{class}");
     }
 }
+
+#[test]
+fn unreached_statements_leave_no_binding_open() {
+    compare_lines(
+        "line-numbers-unreached-bindings",
+        r#"package demo;
+class Main { static boolean c(int i){return i>4;} static int n;
+ static void a(Object o, boolean a){ do { n++; if (true||a) break; if (c(1) && o instanceof String s) ; } while (c(3)); c(2); }
+ static void b(Object o, boolean a){ do { n++; if (true||a) break; while (!(o instanceof String s)) ; } while (c(3)); c(2); }
+ static void b1(Object o, boolean a){ do { n++; if (true||a) break; do n++; while (!(o instanceof String s)) ; } while (c(3)); c(2); }
+ static void d(Object o, boolean a){ do { n++; if (true||a) break; if (!(o instanceof String s)) return; c(s.length()); } while (c(3)); c(2); }
+ static void d1(Object o, boolean a){ while (c(4)) { n++; if (true||a) continue; if (!(o instanceof String s)) return; c(s.length()); } c(2); }
+ static void d2(Object o, boolean a){ for (;;) { n++; if (true||a) break; if (!(o instanceof String s)) return; c(s.length()); } c(2); }
+ static void e(Object o, boolean a, int k){ switch (k) { case 1 -> { n++; if (true||a) break; if (!(o instanceof String s)) break; } case 2 -> n++; default -> { } } c(2); }
+ static void x(Object o, boolean a){ for (;;) { n++; if (true||a) break; if (!(o instanceof String s)) return; } c(2); }
+ static void y(Object o, boolean a){ for (;;) { n++; if (true||a) break; int s = 1; } c(2); }
+ static void z(Object o, boolean a){ do { n++; if (true||a) break; } while (c(1) && o instanceof String s); c(2); }
+ static void z1(Object o, boolean a){ do { n++; if (true||a) break; } while (!(o instanceof String s)); c(2); }
+ static void z2(Object o, boolean a){ do { n++; break; } while (c(1) && o instanceof String s); c(2); }
+ static void z3(Object o, boolean a){ do { n++; if (true) break; } while (c(1)); c(2); }
+ static void z4(Object o, boolean a){ do { n++; if (c(1)) break; } while (o instanceof String s && c(1)); c(2); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

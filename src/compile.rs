@@ -9874,7 +9874,15 @@ impl<'a, 'p> Context<'a, 'p> {
             let result = if self.code.alive() {
                 self.statement(statement)
             } else {
-                self.ungenerated(|s| s.statement(statement))
+                let scope = self.locals.len();
+                let result = self.ungenerated(|s| s.statement(statement));
+                // Without code, the variables have no open range.
+                let position = self.code.position();
+                if self.closed_bindings.0 != position {
+                    self.closed_bindings = (position, vec![]);
+                }
+                self.closed_bindings.1.extend(scope..self.locals.len());
+                result
             };
             if let Stmt::For(parts) = &statement.kind
                 && self.first_writes.len() == writes
@@ -9958,7 +9966,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Whether javac's `endScopes` reads the position for a local from `scope` on whose live range
     /// a store opened, which keeps a preceding `goto`.
     fn ends_open_range(&self, scope: usize) -> bool {
-        let closed = (self.closed_bindings.0 == self.code.position() && self.code.jumps_pending())
+        let closed = (self.closed_bindings.0 == self.code.position())
             .then(|| self.closed_bindings.1.clone());
         (scope.min(self.locals.len())..self.locals.len()).any(|i| {
             if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
