@@ -2023,3 +2023,21 @@ class Main { public static void main(String[] a) { } }"#;
         &["demo.T$A"],
     );
 }
+
+#[test]
+fn enum_map_class_is_listed_where_the_code_names_it() {
+    let source = r#"package demo;
+class T { static E e; static int i; static class A { } static class B { }
+static class C { static void a() { new A(); switch (e) { case B: i++; } new B(); } } }
+enum E { A, B }
+class Main { public static void main(String[] a) { } }"#;
+    let workspace = Workspace::new("enum-map-inner-order");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let listed = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        let text = common::javap(&workspace.0.join(out), "demo.T$C");
+        let entries = text.split("InnerClasses:").nth(1).unwrap().lines();
+        entries.map(|l| l.split("//").last().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(ravac(), "ours"), listed(jdk("javac"), "reference"));
+}

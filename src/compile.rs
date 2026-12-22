@@ -742,6 +742,7 @@ struct Ungenerated {
     scoped_locals: usize,
     /// The open and closed bindings.
     bindings: [(usize, Vec<usize>); 2],
+    locals: usize,
 }
 
 struct Label {
@@ -1100,6 +1101,8 @@ struct Context<'a, 'p> {
     /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
     /// record pattern).
     binding_scope: usize,
+    /// The first local declared in code that Gen drops, up to the end of its block.
+    dead_locals: usize,
     /// Errors of javac's AssignAnalyzer so far.
     flow_errors: usize,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
@@ -1281,6 +1284,7 @@ impl<'a, 'p> Context<'a, 'p> {
             merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,
+            dead_locals: usize::MAX,
             flow_errors: 0,
             clashed_bindings: HashSet::default(),
             dead_code: false,
@@ -2377,7 +2381,13 @@ impl<'a, 'p> Context<'a, 'p> {
     fn truncate_locals(&mut self, scope: usize) {
         self.code.close_locals(scope);
         self.locals.truncate(scope);
+        self.revive_locals(scope);
         self.forget_aliases_from(scope);
+    }
+    fn revive_locals(&mut self, scope: usize) {
+        if self.dead_locals >= scope {
+            self.dead_locals = usize::MAX;
+        }
     }
     fn local_slots(&self) -> usize {
         self.positional_slots()
@@ -9878,10 +9888,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let result = if self.code.alive() {
                 self.statement(statement)
             } else {
-                let scope = self.locals.len();
-                let result = self.ungenerated(|s| s.statement(statement));
-                self.close_bindings(self.locals.len() - scope, scope);
-                result
+                self.ungenerated(|s| s.statement(statement))
             };
             if let Stmt::For(parts) = &statement.kind
                 && self.first_writes.len() == writes
@@ -9981,7 +9988,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn ends_open_range(&self, scope: usize) -> bool {
         let closed = (self.closed_bindings.0 == self.code.position())
             .then(|| self.closed_bindings.1.clone());
-        (scope.min(self.locals.len())..self.locals.len()).any(|i| {
+        let opened = self.dead_locals.min(self.locals.len());
+        (scope.min(opened)..opened).any(|i| {
             if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
                 return false;
             }
@@ -10020,6 +10028,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
+        self.revive_locals(scope);
         Ok(())
     }
     /// Loop bindings remain visible after the loop, so hide the initializer variables instead.
@@ -11271,14 +11280,18 @@ impl<'a, 'p> Context<'a, 'p> {
             yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
             scoped_locals: self.scoped_locals.len(),
             bindings: [self.open_bindings.clone(), self.closed_bindings.clone()],
+            locals: self.locals.len(),
         });
     }
     fn end_ungenerated(&mut self) {
-        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, bindings } =
+        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, bindings, locals } =
             self.ungenerated.pop().unwrap();
         self.code = outer;
         [self.open_bindings, self.closed_bindings] = bindings;
         self.scoped_locals.truncate(scoped_locals);
+        if locals < self.locals.len() {
+            self.dead_locals = self.dead_locals.min(locals);
+        }
         let labels = self.labels.iter_mut().map(|l| &mut l.exit);
         let targets = self.loops.iter_mut().chain(&mut self.breaks).chain(labels);
         for (target, count) in targets.zip(exits) {
