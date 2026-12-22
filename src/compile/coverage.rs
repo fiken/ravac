@@ -99,7 +99,14 @@ impl Context<'_, '_> {
         }
         // LambdaToMethod runs before Lower there, with its TreeMaker at the start of the file.
         let first = self.classes.compiler_level < 25;
-        let at = if first { Some(0) } else { class.generated_start() };
+        let at = if first {
+            // TransPatterns moves it, mostly past what comes before the last pattern in the class.
+            let span = class.hierarchy_sites.as_ref().map(|s| s.start..s.end);
+            let moved = |at: &usize| span.as_ref().is_some_and(|span| span.contains(at));
+            self.coverage().filter(|c| !c.sites.patterns.iter().any(moved)).map(|_| 0)
+        } else {
+            class.generated_start()
+        };
         let class = at.and_then(|at| self.coverage()?.range(at, at));
         CoverageRange {
             start: class.map_or(start, |class| start.min(class.0)),

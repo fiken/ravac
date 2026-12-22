@@ -3297,3 +3297,24 @@ fn coverage_of_assertions_follows_what_lower_leaves() {
         &["Main"],
     );
 }
+
+#[test]
+fn coverage_of_captures_before_patterns_starts_at_the_statement() {
+    compare_coverage(
+        "coverage-captures-patterns",
+        r#"class Main {
+    static boolean c(int i) { return i > 3; }
+    static void f(int i) { }
+    static void a(int k, Object o) {
+        Runnable r = () -> { if (c(k)) f(3); };
+        Runnable r2 = () -> f(k);
+        int q = 2;
+    }
+    static void b(int k, Object o) {
+        if (o instanceof String w) f(3);
+    }
+}
+"#,
+        &["Main"],
+    );
+}

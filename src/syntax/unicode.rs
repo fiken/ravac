@@ -97,6 +97,8 @@ pub(crate) struct CoverageSites {
     pub qualified_types: crate::hash::HashMap<usize, (usize, usize)>,
     /// The outermost parentheses around those expressions.
     pub groups: crate::hash::HashMap<usize, (usize, usize)>,
+    /// Where the patterns are.
+    pub patterns: Vec<usize>,
 }
 
 pub(crate) fn source_id(path: &std::path::Path) -> i128 {
