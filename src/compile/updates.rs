@@ -222,6 +222,13 @@ impl<'a> Context<'a, '_> {
                             name,
                             place.member_offset(),
                         )?;
+                        let first = self.finals.local_writes.insert(name.to_owned());
+                        if self.final_locals.contains_key(name) {
+                        } else if self.lambda_inputs.contains_key(name) {
+                            self.reassigned.insert(name.to_owned());
+                        } else if !first {
+                            self.mark_reassigned(name)?;
+                        }
                     } else {
                         self.check_local_write(name, place.member_offset())?;
                     }

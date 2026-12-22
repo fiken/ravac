@@ -37,16 +37,19 @@ impl<'a, 'p> Context<'a, 'p> {
                         ..
                     }] if !inner.is_empty()) =>
             {
-                let first_site = self.final_write_sites.len();
                 self.protected_writes.push(Default::default());
                 let falls = self.block_to(body, Some(site.body_end));
                 let writes = self.protected_writes.pop().unwrap();
                 let falls = falls?;
-                if !falls {
-                    self.keep_abrupt_field_writes(first_site..self.final_write_sites.len());
+                if falls {
+                    self.finals.possible.extend(writes.possible);
+                    self.finals.local_writes.extend(writes.local_writes);
+                } else {
+                    self.dead_writes.extend(dead_writes::DeadWrites {
+                        locals: writes.local_writes,
+                        fields: writes.possible,
+                    });
                 }
-                self.finals.possible.extend(writes.possible);
-                self.finals.local_writes.extend(writes.local_writes);
                 self.unchecked_try_escape(&[])?;
                 return Ok(falls);
             }
@@ -736,31 +739,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         } else {
-            if self.ends_in_abrupt_cleanup(body, &writes)
-                && !matches!(
-                    self.loop_constant(condition)?,
-                    Some(crate::constant::Constant::Bool(false))
-                )
-            {
-                self.check_loop_backedge(&writes_before, &writes)?;
+            let edges = self.unreached(|s| s.condition_jumps(condition, true))?;
+            let constant = self.loop_constant(condition)?;
+            let exit = std::mem::replace(&mut self.finals, edges.taken);
+            if !matches!(constant, Some(crate::constant::Constant::Bool(false))) {
+                self.leave_dead_code();
+                self.check_dead_backedge(&writes_before, &writes)?;
+                self.take_dead_writes();
             }
-            let mut diagnostics = Vec::new();
-            let mut pool = Pool::default();
-            let mut probe = self.type_probe(&mut pool);
-            probe.diagnostics = Some(&mut diagnostics);
-            let result = probe.checked_expr(condition, &Type::Boolean);
-            for diagnostic in diagnostics {
-                self.attribution_error(diagnostic.offset, diagnostic.kind);
+            self.finals = exit;
+            if !matches!(constant, Some(crate::constant::Constant::Bool(true))) {
+                self.leave_dead_code();
             }
-            result?;
-            self.keep_dead_field_writes(&writes, &[], Some(condition));
             // A `yield` in the condition makes AliveAnalyzer's state alive again.
             if condition.any_operand(&|e| matches!(e, Expr::Switch(_))) {
                 self.finals = self.enter_condition_arm(Some(true), false);
-                falls = !matches!(
-                    self.loop_constant(condition)?,
-                    Some(crate::constant::Constant::Bool(true))
-                );
+                falls = !matches!(constant, Some(crate::constant::Constant::Bool(true)));
             }
             if !self.loop_breaks() {
                 self.recover_bindings(condition, false, scope, false);
@@ -775,76 +769,8 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.match_bindings.retain(|&i| i < scope);
         }
-        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         self.finish_break_target(falls)
-    }
-
-    /// AssignAnalyzer still visits the `for` updates and the `do` condition after an abrupt loop
-    /// body: a field assigned there is possibly assigned when the body repeats.
-    pub(super) fn keep_dead_field_writes(
-        &mut self,
-        writes: &LoopWrites,
-        updates: &[Statement],
-        condition: Option<&Expr>,
-    ) {
-        let fields = std::cell::RefCell::new(Vec::new());
-        let target = |target: &Expr| match target {
-            Expr::Name(name, _) if self.slot(name).is_none() => {
-                fields.borrow_mut().push(name.clone())
-            }
-            Expr::Field(base, name, _) if matches!(**base, Expr::This(_)) => {
-                fields.borrow_mut().push(name.clone())
-            }
-            _ => {}
-        };
-        let visit = |expr: &Expr| {
-            expr.any_operand(&|e| {
-                if let Expr::Assign(to, ..) | Expr::Increment(to, ..) | Expr::Compound(to, ..) = e
-                {
-                    target(to);
-                }
-                false
-            });
-        };
-        for update in updates {
-            match &update.kind {
-                Stmt::Assign(to, value) => {
-                    target(to);
-                    visit(&value.expr);
-                }
-                Stmt::Eval(expr) => visit(expr),
-                _ => {}
-            }
-        }
-        condition.map(visit);
-        let fields = fields.into_inner();
-        for site in &mut self.final_write_sites[writes.first_site..] {
-            site.in_abrupt_cleanup |= site.field && fields.contains(&site.name);
-        }
-        self.repeat_field_exits(&fields, writes);
-    }
-
-    /// The loop body ends in a `try` whose body is abrupt and whose finalizer writes a blank
-    /// final: AssignAnalyzer carries those writes to the back edge.
-    fn ends_in_abrupt_cleanup(&self, body: &[Statement], writes: &LoopWrites) -> bool {
-        fn ends_in_finally(body: &[Statement]) -> bool {
-            match body.last().map(|stmt| &stmt.kind) {
-                Some(Stmt::Finally(..)) => true,
-                Some(
-                    Stmt::Block(b, _)
-                    | Stmt::Locals(b)
-                    | Stmt::Labeled(_, _, b)
-                    | Stmt::Synchronized(_, b, _),
-                ) => ends_in_finally(b),
-                Some(Stmt::If(_, yes, no, _)) => ends_in_finally(yes) || ends_in_finally(no),
-                _ => false,
-            }
-        }
-        ends_in_finally(body)
-            && self.final_write_sites[writes.first_site..]
-                .iter()
-                .any(|site| site.in_abrupt_cleanup)
     }
 
     fn loop_statement(
@@ -878,34 +804,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
         } else {
-            if self.ends_in_abrupt_cleanup(body, &writes) {
-                self.check_loop_backedge(&writes_before, &writes)?;
-            }
-            if !updates.is_empty() && self.flow_errors == writes.flow_errors {
-                // Resolve nested assignments in the update scope without emitting dead code.
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                probe.final_locals.clone_from(&self.final_locals);
-                probe.finals.local_writes.clear();
-                let _ = probe.block(updates);
-                let mut assigned = probe.finals.local_writes;
-                assigned.extend(updates.iter().filter_map(assigned_name).map(String::from));
-                assigned.retain(|name| self.slot(name).is_some());
-                for i in writes.first_site..self.final_write_sites.len() {
-                    let site = &self.final_write_sites[i];
-                    if !site.field
-                        && writes.id >= site.first_repeating_loop
-                        && assigned.contains(&site.name)
-                    {
-                        self.repeated_write_error(i)?;
-                    }
-                }
-                // The second pass leaves through the jumps with the updates' writes; the
-                // condition's exit keeps the state of the first.
-                let written: Vec<_> = assigned.into_iter().collect();
-                self.repeat_loop_exits(&written, &writes);
-            }
-            self.keep_dead_field_writes(&writes, updates, None);
+            self.check_dead_backedge(&writes_before, &writes)?;
+            self.take_dead_writes();
         }
         self.truncate_locals(scope);
         let falls = end.is_some();
@@ -915,7 +815,6 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.impossible_loop_exit();
         }
-        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
         // TransPatterns declares the bindings in a block around the loop, whose
@@ -995,6 +894,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.close_locals(scope);
         let bindings = self.hide_bindings(scope);
         let mut yes_finals = std::mem::replace(&mut self.finals, before);
+        let yes_writes = self.take_dead_writes();
         let end = wide_end.or_else(|| {
             (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
         });
@@ -1005,6 +905,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land_all(otherwise.jumps)?;
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
+        self.dead_writes.extend(yes_writes);
         // Lower leaves an empty statement of an `if` it drops.
         if !has_else && lowered == Some(false) {
             self.code.set_pending_line(line);
@@ -1046,19 +947,5 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.set_pending_line(None);
         }
         Ok(yes_continues || no_continues)
-    }
-}
-
-/// The variable an update statement assigns.
-fn assigned_name(update: &Statement) -> Option<&str> {
-    let target = match &update.kind {
-        Stmt::Assign(target, _) => target,
-        Stmt::Eval(Expr::Increment(target, ..) | Expr::Compound(target, ..)) => &**target,
-        Stmt::Eval(Expr::Assign(target, ..)) => &**target,
-        _ => return None,
-    };
-    match target {
-        Expr::Name(name, _) => Some(name),
-        _ => None,
     }
 }

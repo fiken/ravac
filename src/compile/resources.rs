@@ -314,7 +314,7 @@ impl Context<'_, '_> {
             let protected = self.protected_writes.clone();
             let missing = self.missing_return_fields.len();
             let write_sites = self.final_write_sites.len();
-            let dead = (self.dead_code, self.recovering);
+            let dead = (self.dead_code, self.recovering, self.take_dead_writes());
             let diagnostics = self.diagnostic_count();
             let uncaught = self.uncaught.as_ref().map_or(0, |u| u.len());
             let classes = self.classes;
@@ -341,7 +341,7 @@ impl Context<'_, '_> {
             if let Some(errors) = &mut self.diagnostics {
                 errors.truncate(diagnostics);
             }
-            (self.dead_code, self.recovering) = dead;
+            (self.dead_code, self.recovering, self.dead_writes) = dead;
             self.final_write_sites.truncate(write_sites);
             self.missing_return_fields.truncate(missing);
             self.protected_writes = protected;
@@ -687,7 +687,6 @@ impl Context<'_, '_> {
         let before = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
-        let body_writes = self.final_write_sites.len();
         let outer = self.thrown.replace(vec![]);
         let mut dropped = false;
         let (normal, exits) = match body {
@@ -709,10 +708,12 @@ impl Context<'_, '_> {
         let empty = self.code.empty_since(start);
         let normal_state = self.finals.clone();
         self.finals.unassigned.clear();
+        self.finals.possible.clear();
+        self.finals.local_writes.clear();
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
-        let finalizer_writes = self.final_write_sites.len();
+        self.take_dead_writes();
         let recovering = std::mem::take(&mut self.recovering);
         let falls = if empty {
             // Like javac, a `try` without code leaves only its finalizer.
@@ -727,13 +728,11 @@ impl Context<'_, '_> {
             self.end_catch_all(catch_all, gap, falls, end)?;
             falls
         };
-        self.recovering |= recovering && falls;
+        self.recovering =
+            falls && recovering || self.recovering && !falls && (recovering || normal);
         let cleanup = self.resources.pop().unwrap();
         if !normal && falls {
-            self.keep_abrupt_field_writes(body_writes..finalizer_writes);
-            for site in &mut self.final_write_sites[finalizer_writes..] {
-                site.in_abrupt_cleanup = true;
-            }
+            self.leave_dead_code();
         }
         if falls {
             for event in body_exceptions {
@@ -762,6 +761,9 @@ impl Context<'_, '_> {
         }
         if normal && falls {
             self.finals.resume_after_cleanup(&normal_state);
+        }
+        if falls {
+            self.protect_writes();
         }
         Ok(normal && falls)
     }

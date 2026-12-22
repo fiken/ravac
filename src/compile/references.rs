@@ -2371,6 +2371,7 @@ impl<'a> Context<'a, '_> {
             errors.append(uncaught);
         }
         self.unchecked_argument |= inner.unchecked_argument;
+        self.flow_errors += inner.flow_errors;
         let code = inner.code;
         let writes = inner.reassigned;
         let write_sites = inner.lambda_input_writes;

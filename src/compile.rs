@@ -12,6 +12,7 @@ pub use class::{ClassOutput, compile, compile_shared};
 mod clashes;
 pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
+mod dead_writes;
 mod enums;
 mod erasure;
 mod exceptions;
@@ -529,7 +530,6 @@ struct LoopWrites {
 }
 
 struct FinalWriteSite {
-    in_abrupt_cleanup: bool,
     /// The write is inside a loop that has ended: AssignAnalyzer reports it there as an
     /// ordinary write when an enclosing loop repeats.
     in_ended_loop: bool,
@@ -1076,6 +1076,7 @@ struct Context<'a, 'p> {
     /// AliveAnalyzer's `RECOVERY`: the end of the last statement is only reachable from one
     /// reported as unreachable.
     recovering: bool,
+    dead_writes: dead_writes::DeadWrites,
     /// The next condition is an `if` condition that javac's `Lower` drops.
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
@@ -1244,6 +1245,7 @@ impl<'a, 'p> Context<'a, 'p> {
             clashed_bindings: HashSet::default(),
             dead_code: false,
             recovering: false,
+            dead_writes: Default::default(),
             lower_condition: false,
             lower_conditional: false,
             operand_condition: false,
@@ -9117,7 +9119,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let name = &*self.local_key(name);
         if let Some(sites) = self.lambda_inputs.get_mut(name) {
             if let Some(&(_, error)) = self.final_locals.get(name) {
-                return self.assignment_error(error, name, offset);
+                // A dead arm of the lambda starts with every variable unassigned.
+                if !self.finals.dead
+                    || !matches!(error, AssignmentError::AlreadyAssigned)
+                    || !self.finals.local_writes.insert(name.into())
+                {
+                    return self.assignment_error(error, name, offset);
+                }
             }
             sites.extend(offset.map(|p| (p, CaptureKind::Lambda)));
             self.lambda_input_writes.extend(offset);
@@ -9152,7 +9160,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
         } else {
             self.final_write_sites.push(FinalWriteSite {
-                in_abrupt_cleanup: false,
                 in_ended_loop: false,
                 field: true,
                 name: name.into(),
@@ -9188,7 +9195,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if blank_final && first {
             self.final_write_sites.push(FinalWriteSite {
-                in_abrupt_cleanup: false,
                 in_ended_loop: false,
                 field: false,
                 name: name.into(),
@@ -9661,6 +9667,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.finals.possible.clear();
                     self.finals.local_writes.clear();
                     self.finals.definite.extend(blank_fields);
+                    self.join_dead_writes();
                 }
                 unreachable = true;
                 if self.recovering {
@@ -9693,10 +9700,16 @@ impl<'a, 'p> Context<'a, 'p> {
             self.reuse_addresses(statement, &statements[index + 1..], scope);
             self.code.skipped -= u32::from(dead);
             falls_through = result? && !skipped;
+            if falls_through {
+                self.join_dead_writes();
+            }
             reachability?;
         }
         self.dead_code = dead_code;
         self.recovering |= recovering || unreachable && falls_through;
+        if unreachable && falls_through {
+            self.leave_dead_code();
+        }
         Ok(falls_through
             && (!unreachable
                 || self.lambda_site.is_some()
@@ -9959,7 +9972,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 continue;
             }
             let repeats = if site.field {
-                site.in_abrupt_cleanup || self.finals.possible.contains(name)
+                self.finals.possible.contains(name)
             } else {
                 !before.contains(name)
                     && self.finals.local_writes.contains(name)
@@ -10023,27 +10036,6 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-    /// AssignAnalyzer keeps a field written in a `try` possibly assigned after a finalizer that
-    /// follows an abrupt body.
-    fn keep_abrupt_field_writes(&mut self, sites: std::ops::Range<usize>) {
-        for site in &mut self.final_write_sites[sites] {
-            site.in_abrupt_cleanup |= site.field;
-        }
-    }
-    /// A field write kept so, or assigned again after an abrupt loop body, reaches the back edge
-    /// even where the body cannot complete normally.
-    fn repeat_abrupt_field_writes(&mut self, writes: &LoopWrites) -> Result<()> {
-        if self.flow_errors != writes.flow_errors {
-            return Ok(());
-        }
-        for i in writes.first_site..self.final_write_sites.len() {
-            let site = &self.final_write_sites[i];
-            if site.field && site.in_abrupt_cleanup && writes.id >= site.first_repeating_loop {
-                self.repeated_write_error(i)?;
-            }
-        }
-        Ok(())
-    }
     /// Loop whose condition introduces bindings when false. They remain visible after the loop if
     /// no `break` exits it.
     fn exit_binding_loop(
@@ -10069,7 +10061,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
         } else {
-            self.keep_dead_field_writes(&writes, updates, None);
+            self.check_dead_backedge(&writes_before, &writes)?;
+            self.take_dead_writes();
         }
         self.truncate_locals(scope);
         self.finals = exit_finals;
@@ -10077,7 +10070,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.restore_bindings(scope, bindings);
         }
         self.land(exit)?;
-        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         self.finish_break_target(true)
     }
@@ -10187,11 +10179,14 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.branch_body(body)?,
         };
         let target = self.loops.pop().unwrap();
-        if !self.finish_jumps(target, falls)? {
-            return Ok(false);
-        }
+        let falls = self.finish_jumps(target, falls)?;
         let middle = self.diagnostics.as_ref().map_or(0, |d| d.len());
-        self.block(updates)?;
+        if falls {
+            self.block(updates)?;
+        } else if !updates.is_empty() {
+            self.unreached(|s| s.block(updates))?;
+            self.leave_dead_code();
+        }
         if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
             let (flow, attribution): (Vec<_>, Vec<_>) = diagnostics
                 .drain(middle..)
@@ -10199,7 +10194,7 @@ impl<'a, 'p> Context<'a, 'p> {
             diagnostics.splice(start..start, attribution);
             diagnostics.extend(flow);
         }
-        Ok(true)
+        Ok(falls)
     }
     /// With `variable`, the body shares javac's block with the enhanced `for` variable, whose end
     /// resolves pending jumps. That block can have an end position.
@@ -10381,8 +10376,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.back_edge(head)?;
             // AssignAnalyzer leaves the loop with the body's assignments, unlike a `while`.
             initial.local_writes.extend(self.finals.local_writes.drain());
+        } else {
+            self.check_dead_backedge(&initial.local_writes, &writes)?;
+            initial.keep_dead_writes(&self.take_dead_writes());
         }
-        self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
@@ -10481,8 +10478,10 @@ impl<'a, 'p> Context<'a, 'p> {
             initial.possible.extend(self.finals.possible.drain());
             self.back_edge(head)?;
             initial.local_writes.extend(self.finals.local_writes.drain());
+        } else {
+            self.check_dead_backedge(&initial.local_writes, &writes)?;
+            initial.keep_dead_writes(&self.take_dead_writes());
         }
-        self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
@@ -10975,6 +10974,12 @@ impl<'a, 'p> Context<'a, 'p> {
             return f(self);
         }
         let lambdas = self.pool.lambda_mark();
+        let result = self.unemitted(f);
+        self.drop_pruned_lambdas(lambdas);
+        result
+    }
+    /// Compiles code that javac attributes and lowers but Gen skips, then removes it.
+    fn unemitted<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let alive = self.code.alive();
         let start = self.code.position();
         let before = self.code.before_discard();
@@ -10994,7 +10999,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.set_alive(alive);
         (self.code.max_stack, self.code.max_locals) = (max_stack, max_locals);
-        self.drop_pruned_lambdas(lambdas);
         result
     }
     /// javac 24+ runs `LambdaToMethod` after `Lower`, so code `Lower` prunes has no lambdas.

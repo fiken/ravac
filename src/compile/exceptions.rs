@@ -365,6 +365,17 @@ impl Context<'_, '_> {
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
         let mut handled = vec![false; thrown.len()];
         let mut writes = self.protected_writes.pop().unwrap();
+        let mut dead_writes = self.take_dead_writes();
+        writes.keep_dead_writes(&dead_writes);
+        if finally.is_some()
+            && let Some(outer) = self.protected_writes.last_mut()
+        {
+            outer.keep_dead_writes(&dead_writes);
+            if normal {
+                outer.possible.extend(self.finals.possible.iter().cloned());
+                outer.local_writes.extend(self.finals.local_writes.iter().cloned());
+            }
+        }
         if normal {
             writes
                 .local_writes
@@ -502,6 +513,7 @@ impl Context<'_, '_> {
             self.code.store(slot, &caught)?;
             let start = self.code.position();
             let falls = self.block_to(&catch.body, Some(catch.body_end))?;
+            dead_writes.extend(self.take_dead_writes());
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
             if falls {
@@ -536,6 +548,10 @@ impl Context<'_, '_> {
         }
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);
+        self.dead_writes = dead_writes;
+        if finally.is_none() && continues {
+            self.protect_writes();
+        }
         if finally.is_none() {
             self.land_all(std::mem::take(&mut exits))?;
         }

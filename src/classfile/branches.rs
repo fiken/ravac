@@ -71,6 +71,7 @@ pub(super) fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) 
 
 /// The frame and line entries at the start of code that may be discarded.
 pub struct BeforeDiscard {
+    unreachable: bool,
     frame: Option<super::Frame>,
     lines: super::debug::LineMark,
     pending: Option<u16>,
@@ -380,6 +381,7 @@ impl Code {
 
     pub fn before_discard(&self) -> BeforeDiscard {
         BeforeDiscard {
+            unreachable: self.unreachable,
             frame: self.frames.get(&self.position()).cloned(),
             lines: self.debug.line_mark(),
             pending: self.debug.pending,
@@ -393,6 +395,9 @@ impl Code {
         self.frames.extend(before.frame.map(|frame| (start, frame)));
         self.debug.restore_lines(before.lines);
         self.debug.pending = before.pending;
+        if self.position() == start {
+            self.unreachable = before.unreachable;
+        }
     }
 
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {

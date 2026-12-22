@@ -1767,3 +1767,70 @@ fn statements_after_a_reported_unreachable_one_recover() {
         &[],
     );
 }
+
+#[test]
+fn updates_and_conditions_after_an_abrupt_loop_body_are_attributed() {
+    common::compare_program(
+        "unreached-loop-parts",
+        r#"package demo; class Main { static boolean f(java.util.function.BooleanSupplier s) { return s.getAsBoolean(); }
+ static void a() { do { return; } while (f(() -> true)); }
+ static void b() { for (;; f(() -> false)) { break; } }
+ static void c() { int i = 0; for (;; i++) { System.out.println("c"); break; } }
+ static void d() { do { break; } while (new Object() { boolean g() { return true; } }.g()); }
+ static void e() { for (;; new Object() { void g() { } }.g()) { break; } }
+ static void h(String s) { do { break; } while (s.equals("abc" + s)); for (;; s.equals("def")) { break; } }
+ public static void main(String[] a) { a(); b(); c(); d(); e(); h(""); } }"#,
+    );
+    common::compare_diagnostics(
+        "unreached-loop-errors",
+        &[(
+            "V.java",
+            r#"class V { static void a() { for (;; g()) { break; } }
+ static void b() { for (;; "".foo()) { break; } }
+ static void c() { do { break; } while (x); } }"#,
+        )],
+        &[],
+    );
+    common::compare_diagnostics(
+        "unreached-loop-flow-errors",
+        &[(
+            "V.java",
+            r#"class V { static void t() throws Exception { } static boolean u() throws Exception { return true; }
+ static void a() { for (;; t()) { break; } }
+ static void c() { do { break; } while (u()); }
+ static void d() { int y; do { break; } while (y > 0); }
+ static void h() { int y = 0; y++; for (;; ((Runnable) () -> System.out.println(y)).run()) { break; } } }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn writes_in_an_abrupt_try_survive_its_finalizer() {
+    common::compare_diagnostics(
+        "abrupt-try-writes",
+        &[(
+            "V.java",
+            r#"class V { static void u() { } static boolean c() { return true; }
+ static int a(int i, int b) { int c = 0; final int x; try { if (false) { try { x = i; } finally { c++; } } return b; } finally { x = 4; } }
+ static void d(int i) { final int x; if (i > 0) { try { x = 1; return; } finally { u(); } } x = 2; }
+ static void e(int i) { final int x; switch (i) { case 1: try { x = 1; return; } finally { u(); } case 2: x = 2; } }
+ static int f(int i) { final int x; return switch (i) { case 1 -> { try { x = 1; yield 1; } finally { u(); } } default -> { x = 2; yield 2; } }; }
+ static void g(int i) { final int x; L: { if (i > 0) break L; try { x = 1; return; } finally { } } x = 2; }
+ static void h(int[] a) { final int x; for (int i : a) { try { x = 1; return; } finally { u(); } } x = 2; }
+ static void k() { final int x; while (c()) { try { x = 1; return; } finally { u(); } } }
+ static void l() { final int x; do { if (c()) break; return; } while ((x = 1) > 0); x = 2; }
+ static void m(int i) { int x; if (i > 0) { try { x = 1; return; } finally { u(); } } x = 2; Runnable r = () -> System.out.println(x); } }"#,
+        )],
+        &[],
+    );
+    common::compare_program(
+        "abrupt-try-writes-valid",
+        r#"package demo; class Main { static void u() { } static final boolean K = true;
+ static int a(int i) { final int x; if (i > 0) { try { x = 1; return x; } finally { u(); } } else { x = 2; } return x; }
+ static int b(int i) { final int x; while (i > 5) { try { return 1; } finally { u(); } } x = 2; return x; }
+ static int c(int i) { final int x; if (!K) { try { } catch (RuntimeException e) { x = 1; } finally { x = 9; } } return 3; }
+ static int d(int i) { final int x; try { if (i > 0) { try { return 4; } finally { u(); } } x = 5; } finally { u(); } return x; }
+ public static void main(String[] a) { System.out.println(a(1) + a(0) + b(0) + b(9) + c(1) + d(0) + d(1)); } }"#,
+    );
+}

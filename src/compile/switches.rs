@@ -2051,7 +2051,10 @@ impl Context<'_, '_> {
     fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
         match self.positioned_switch(switch, Some(context))? {
-            SwitchOutcome::Value(ty) => Ok(ty),
+            SwitchOutcome::Value(ty) => {
+                self.join_dead_writes();
+                Ok(ty)
+            }
             _ => unreachable!(),
         }
     }
@@ -2063,12 +2066,19 @@ impl Context<'_, '_> {
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
         match self.positioned_switch(switch, Some(YieldContext::Condition(when_true, operand)))? {
-            SwitchOutcome::Condition(branch) => Ok(branch),
-            SwitchOutcome::Value(_) => Ok(ConditionBranch {
-                jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
-                taken: self.finals.clone(),
-                primitive_boolean: true,
-            }),
+            SwitchOutcome::Condition(mut branch) => {
+                branch.taken.keep_dead_writes(&self.dead_writes);
+                self.join_dead_writes();
+                Ok(branch)
+            }
+            SwitchOutcome::Value(_) => {
+                self.join_dead_writes();
+                Ok(ConditionBranch {
+                    jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
+                    taken: self.finals.clone(),
+                    primitive_boolean: true,
+                })
+            }
             SwitchOutcome::Statement(_) => unreachable!(),
         }
     }
@@ -3442,6 +3452,7 @@ impl Context<'_, '_> {
                 self.finals.merge(direct.clone());
             } else {
                 self.finals = direct.clone();
+                self.join_dead_writes();
             }
             for name in &arm.label_inits {
                 self.finals.unassigned.remove(name);
@@ -3547,6 +3558,10 @@ impl Context<'_, '_> {
                     previous
                 };
                 falls = self.scoped(start, |s| s.block(&group.body))?;
+                if self.recovering {
+                    // AssignAnalyzer appends a `break`.
+                    self.take_dead_writes();
+                }
                 if indy {
                     // Like javac, bindings keep their slots until the switch ends.
                     self.truncate_locals(bound);
