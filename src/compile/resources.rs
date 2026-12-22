@@ -293,6 +293,7 @@ impl Context<'_, '_> {
         let labels = self.labels.split_off(scope.labels);
         let yields = self.yields.split_off(scope.yields);
         let catches = self.catches.split_off(scope.catches);
+        let empty_finallies = std::mem::take(&mut self.empty_finallies);
         let depth = self.locals.len();
         // Reserved slots keep their names: frames record unassigned bindings as `top`.
         let mut hidden = vec![];
@@ -371,6 +372,7 @@ impl Context<'_, '_> {
             self.rename_local(i, name);
         }
         self.catches.extend(catches);
+        self.empty_finallies = empty_finallies;
         self.yields.extend(yields);
         self.labels.extend(labels);
         self.breaks.extend(breaks);
@@ -382,8 +384,9 @@ impl Context<'_, '_> {
     pub(super) fn branch_to(
         &mut self,
         destination: BranchTarget,
-        state: FinalAssignments,
+        mut state: FinalAssignments,
     ) -> Result<()> {
+        self.exit_empty_finallies(destination, &mut state);
         let depth = match destination {
             BranchTarget::Yield(i, _) => self.yields[i].resources,
             BranchTarget::Break(i) => self.breaks[i].resources,

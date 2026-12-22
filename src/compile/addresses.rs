@@ -10,6 +10,13 @@ use std::rc::Rc;
 /// The pattern variables whose address a later declaration reuses, by its name offset.
 pub(super) type ReusedAddresses = Rc<HashMap<usize, Vec<String>>>;
 
+/// A `try` with an empty `finally`: the number of yield, break, loop and label targets around it
+/// and the variables not definitely assigned before it.
+pub(super) struct EmptyFinally {
+    targets: [usize; 4],
+    unassigned: HashSet<String>,
+}
+
 struct Addresses {
     next: usize,
     level: u8,
@@ -332,6 +339,38 @@ impl Context<'_, '_> {
                     state.remove(other);
                 }
             }
+        }
+    }
+
+    pub(super) fn enter_empty_finally(&mut self) {
+        self.empty_finallies.push(EmptyFinally {
+            targets: [self.yields.len(), self.breaks.len(), self.loops.len(), self.labels.len()],
+            unassigned: self.finals.unassigned.clone(),
+        });
+    }
+
+    /// `visitTry` takes what was assigned before the `try` as assigned after it, although the
+    /// block can have made a variable unassigned by reusing its address.
+    pub(super) fn leave_empty_finally(&mut self) {
+        let before = self.empty_finallies.pop().unwrap().unassigned;
+        if !self.reused_addresses.is_empty() {
+            self.finals.unassigned.retain(|name| before.contains(name));
+        }
+    }
+
+    /// The same for a jump out of the block, except a condition yielded from it.
+    pub(super) fn exit_empty_finallies(&self, to: BranchTarget, state: &mut FinalAssignments) {
+        if self.reused_addresses.is_empty() {
+            return;
+        }
+        let (kind, index) = match to {
+            BranchTarget::Yield(i, _) => (0, i),
+            BranchTarget::Break(i) => (1, i),
+            BranchTarget::Continue(i) => (2, i),
+            BranchTarget::Label(i) => (3, i),
+        };
+        for outer in self.empty_finallies.iter().filter(|f| index < f.targets[kind]) {
+            state.unassigned.retain(|name| outer.unassigned.contains(name));
         }
     }
 

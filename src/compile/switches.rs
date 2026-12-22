@@ -1806,6 +1806,9 @@ impl Context<'_, '_> {
             self.convert(&ty, &target)?;
         }
         let index = self.yields.len() - 1;
+        let mut state = std::mem::take(&mut self.finals);
+        self.exit_empty_finallies(BranchTarget::Yield(index, 0), &mut state);
+        self.finals = state;
         let entry = self.yields.last_mut().unwrap();
         let site = (matches!(entry.context, YieldContext::Standalone) && !types::uncaptured(expr))
             .then(|| CaptureSite::of(expr));

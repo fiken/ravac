@@ -38,7 +38,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     }] if !inner.is_empty()) =>
             {
                 self.protected_writes.push(Default::default());
+                self.enter_empty_finally();
                 let falls = self.block_to(body, Some(site.body_end));
+                self.leave_empty_finally();
                 let writes = self.protected_writes.pop().unwrap();
                 let falls = falls?;
                 if falls {

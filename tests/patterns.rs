@@ -3370,3 +3370,28 @@ fn a_switch_without_default_keeps_the_assignments_before_its_cases() {
         &[],
     );
 }
+
+#[test]
+fn an_empty_finally_restores_the_assignments_before_the_try() {
+    common::compare_program(
+        "empty-finally-binding-address",
+        r#"package demo; class Main { static void p(long x) { System.out.println(x); }
+ static void a(Object o) { for (; !(o instanceof Long l);) { } try { long q; } finally { } p(l); }
+ static void b(Object o, int n) { for (; !(o instanceof Long l);) { } x: { try { long q; if (n > 0) break x; } finally { } } p(l); }
+ static void c(Object o, int n) { for (; !(o instanceof Long l);) { } int k = switch (n) { case 1 -> { try { long q; yield 2; } finally { } } default -> 1; }; p(l + k); }
+ public static void main(String[] x) { a(4L); b(5L, 0); b(5L, 1); c(6L, 1); c(7L, 2); } }"#,
+    );
+    common::compare_diagnostics(
+        "empty-finally-binding-addresses",
+        &[(
+            "U.java",
+            r#"class U { static void p(long x) { } static boolean c() { return true; }
+ void a(Object o) { for (; !(o instanceof Long l);) { } try { long q; p(l); } finally { } }
+ void b(Object o) { long z; try { for (; !(o instanceof Long l);) { } { long k = 1; } } finally { } p(z); }
+ void c(Object o) { for (; !(o instanceof Long l);) { } x: { long z; try { if (c()) break x; } finally { } } p(l); }
+ void d(Object o, int n) { for (; !(o instanceof Long l);) { } if (switch (n) { case 1 -> { try { long z; yield c(); } finally { } } default -> c(); }) { } p(l); }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -1036,6 +1036,8 @@ struct Context<'a, 'p> {
     shared_addresses: Vec<(String, String)>,
     /// `next_loop` when a declaration last made such a pattern variable unassigned.
     cleared_addresses: HashMap<String, usize>,
+    /// The `try` statements around the code with an empty `finally`.
+    empty_finallies: Vec<addresses::EmptyFinally>,
     finals: FinalAssignments,
     serial_access: Option<crate::lint::serial::AccessScope>,
     capture_context: CaptureKind,
@@ -1224,6 +1226,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_write_sites: vec![],
             first_writes: vec![],
             reused_addresses: Default::default(),
+            empty_finallies: vec![],
             shared_addresses: vec![],
             cleared_addresses: HashMap::default(),
             finals: FinalAssignments::default(),
