@@ -330,6 +330,15 @@ impl DebugTables {
         self.lines.iter().any(|&(at, _)| at > pc)
     }
 
+    /// Leaves the line that starts at `pc`, where the code ends, to the next instruction.
+    pub(super) fn reopen_line(&mut self, pc: usize) {
+        if self.pending.is_none()
+            && let Some((_, line)) = self.lines.pop_if(|&mut (at, _)| at == pc)
+        {
+            self.pending = Some(line);
+        }
+    }
+
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
     pub(super) fn retract(&mut self, start: usize, end: usize) {
         self.lines.retain(|(pc, _)| *pc <= start);

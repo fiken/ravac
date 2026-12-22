@@ -2812,3 +2812,48 @@ class Main { static final boolean T = true, F = false; static int c; static shor
         &["demo.Main"],
     );
 }
+
+#[test]
+fn dropped_constant_operands_leave_the_line() {
+    compare_lines(
+        "line-numbers-dropped-operand",
+        r#"package demo;
+class Main { static final boolean F=false,T=true,K=true; static Object O; static int c,x; static boolean tick(){return c++>4;} static int W;
+ static boolean a(boolean b,int i){ boolean z=((switch(W){
+  case 1->F; default->(x=i)>1;
+  } )||(true||b)); c++; return z; }
+ static boolean a1(boolean b,int i){ boolean z=((tick(
+  ) )||(
+  true||b)); c++; return z; }
+ static boolean a2(boolean b,int i){ boolean z=((switch(W){
+  case 1->F; default->(x=i)>1;
+  } )||true); c++; return z; }
+ static boolean a3(boolean b,int i){ boolean z=(switch(W){
+  case 1->F; default->(x=i)>1;
+  } )||b; c++; return z; }
+ static boolean a4(boolean b,int i){ boolean z=(switch(W){
+  case 1->F; default->(x=i)>1;
+  } )||(
+  true||b); c++; return z; }
+ static boolean a5(boolean b,int i){ boolean z=(switch(W){
+  case 1->F; default->(x=i)>1;
+  } )&&(
+  false&&b); c++; return z; }
+ static boolean a6(boolean b,int i){ boolean z=(switch(W){
+  case 1->F; default->(x=i)>1;
+  } )||
+  T; c++; return z; }
+ static void d(boolean a,boolean b){ do { c++; if ((((false&&a)?c>1:null!=null)||(O instanceof String q&&(true?true:b)))) break; } while(tick()&&!((a?a:!K))); }
+ static void d1(boolean a,boolean b){ do { c++; if (((O instanceof String q&&(true?true:b)))) break; } while(tick()); }
+ static void d2(boolean a,boolean b){ do { c++; if (((O instanceof String q&&true))) break; } while(tick()); }
+ static void d3(boolean a,boolean b){ do { c++; if (O instanceof String q&&(true||b)) break; } while(tick()); }
+ static void d4(boolean a,boolean b){ while(tick()) { c++; if (O instanceof String q&&(true?true:b)) break; } }
+ static void d5(boolean a,boolean b){ do { c++; if ((false?c>1:null!=null)||(O instanceof String q&&b)) break; } while(tick()); }
+ static void d6(boolean a,boolean b){ do { c++; if (O instanceof String q&&b) break; } while(tick()); }
+ static void d7(boolean a,boolean b){ do { c++; if (O instanceof String q) break; } while(tick()); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

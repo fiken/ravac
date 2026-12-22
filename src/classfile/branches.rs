@@ -460,6 +460,8 @@ impl Code {
         if !discarded {
             return None;
         }
+        // The next instruction gets the line that the code took.
+        self.debug.reopen_line(start);
         Some(if taken {
             vec![self.constant_goto()]
         } else {
