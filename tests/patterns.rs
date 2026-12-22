@@ -3217,3 +3217,28 @@ class U { int n;
         &[],
     );
 }
+
+#[test]
+fn exceptions_thrown_by_guards_are_not_checked() {
+    common::compare_program(
+        "guard-exceptions",
+        r#"package demo; import java.util.function.*; class Main { record R(Object a) { } enum E { A, B }
+ static boolean t(Object o) throws java.io.IOException { return true; }
+ static int a(Object o) { return switch (o) { case R(String s) when t(s) -> 1; case String s when t(s) -> 2;
+  case Integer i when ((BooleanSupplier) () -> t(i)).getAsBoolean() -> 3;
+  case Long l when new Object() { boolean x() { return t(l); } }.x() -> 4;
+  case Character c when switch (1) { default -> { try { yield true; } catch (java.io.IOException e) { yield false; } } } -> 5; default -> 0; }; }
+ static int b(E x) { switch (x) { case E y when y == E.A && t(y) -> { return 6; } case A, B -> { return 7; } } }
+ public static void main(String[] x) { System.out.println("" + a(new R("")) + a("") + a(1) + a(1L) + a('c') + b(E.A)); } }"#,
+    );
+    common::compare_diagnostics(
+        "guard-exceptions-uncaught",
+        &[(
+            "V.java",
+            r#"class V { static boolean t(Object o) throws java.io.IOException { return true; }
+ static int f(Object o) { try { return switch (o) { case String s when t(s) -> 1; default -> 0; }; } catch (java.io.IOException e) { return 5; } }
+ static int g(Object o) { return switch (o) { case String s when t(s) -> t(s) ? 1 : 2; default -> 0; }; } }"#,
+        )],
+        &[],
+    );
+}

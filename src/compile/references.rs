@@ -2240,6 +2240,7 @@ impl<'a> Context<'a, '_> {
         }
         inner.reused_addresses = self.reused_addresses.clone();
         inner.shared_addresses.clone_from(&self.shared_addresses);
+        inner.ignore_thrown = self.ignore_thrown;
         for offset in &lambda.parameter_offsets {
             for name in inner.reused_addresses.get(offset).into_iter().flatten() {
                 inner.finals.unassigned.remove(name);

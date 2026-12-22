@@ -81,6 +81,8 @@ pub struct Anonymous {
     /// they were reported. javac's `Flow` checks them again for each constructor.
     pub outer_reads: std::cell::RefCell<Vec<(String, usize, bool)>>,
     pub enclosing_handlers: std::cell::OnceCell<Vec<Type>>,
+    /// Created in a guard, which javac's `FlowAnalyzer` does not scan.
+    pub in_guard: std::cell::Cell<bool>,
     pub(crate) initializer_thrown: std::cell::RefCell<Vec<crate::compile::Thrown>>,
     /// Constructor `throws` as set by javac's `Flow`. Prepend initializer exceptions, then
     /// superclass constructor exceptions.

@@ -1192,7 +1192,8 @@ impl Context<'_, '_> {
                                 misses.push(self.rejected_condition_jump(false));
                             } else {
                                 let outer = self.guard_locals.replace(self.locals.len());
-                                misses.extend(self.condition_jumps(guard, false)?.jumps);
+                                let branch = self.unscanned(|s| s.condition_jumps(guard, false))?;
+                                misses.extend(branch.jumps);
                                 self.guard_locals = outer;
                             }
                         }
@@ -2672,7 +2673,7 @@ impl Context<'_, '_> {
         let body = if let Some(guard) = guard {
             self.land_all(std::mem::take(&mut tests))?;
             let outer = self.guard_locals.replace(scope);
-            let jumps = self.guard_jumps(guard);
+            let jumps = self.unscanned(|s| s.guard_jumps(guard));
             self.guard_locals = outer;
             let (jumps, missed, state) = jumps?;
             // Attr's `caseGuard` joins the label's and the guard's bindings.

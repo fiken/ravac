@@ -71,6 +71,16 @@ impl Context<'_, '_> {
             ),
         })
     }
+    /// Runs `f` for a guard, which javac's `FlowAnalyzer` does not scan.
+    pub(super) fn unscanned<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let thrown = self.thrown.take();
+        let outer = std::mem::replace(&mut self.ignore_thrown, true);
+        let result = f(self);
+        self.ignore_thrown = outer;
+        self.thrown = thrown;
+        result
+    }
+
     pub(super) fn escape(&mut self, event: Thrown) -> Result<()> {
         // javac's Flow asks first whether the exception is checked.
         if let Some(name) = event.ty.class_name()
@@ -89,6 +99,9 @@ impl Context<'_, '_> {
             if !events.contains(&event) {
                 events.push(event)
             }
+            return Ok(());
+        }
+        if self.ignore_thrown {
             return Ok(());
         }
         let name = event.ty.class_name().ok_or("invalid exception type")?;
@@ -450,7 +463,7 @@ impl Context<'_, '_> {
                         matched.push(event.ty.clone());
                     }
                 }
-                if !invalid && caught.len() == start && !self.unchecked_catch(name)? {
+                if !invalid && caught.len() == start && !self.ignore_thrown && !self.unchecked_catch(name)? {
                     let offset = catch.site(alternative);
                     if matched.is_empty() {
                         let msg = format!(

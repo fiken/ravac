@@ -927,6 +927,7 @@ impl<'a> Context<'a, '_> {
                 handlers.extend(init.exceptions.iter().cloned());
             }
             let _ = anon.enclosing_handlers.set(handlers);
+            anon.in_guard.set(self.ignore_thrown);
             let scope = if self.serial_access.is_some() {
                 self.serial_access
             } else {

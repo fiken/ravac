@@ -964,6 +964,8 @@ struct Context<'a, 'p> {
     generic_overload: bool,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
+    /// Exceptions that leave a guard, also from its lambdas, are neither reported nor caught.
+    ignore_thrown: bool,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
     inferred_returns: Option<probes::LambdaReturns>,
     /// Records the scope of each lambda result expression for the JLS 18.5.2.2 driver.
@@ -1174,6 +1176,7 @@ impl<'a, 'p> Context<'a, 'p> {
             generic_overload: false,
             loose_applicability: false,
             thrown: None,
+            ignore_thrown: class.anonymous.as_ref().is_some_and(|a| a.in_guard.get()),
             uncaught: None,
             inferred_returns: None,
             return_scopes: None,
