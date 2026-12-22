@@ -105,13 +105,30 @@ impl<'u> Entered<'u> {
         } = checks;
         libraries.free_headers = session.in_batch() || parallel::jobs(inputs.len().min(emit_count)) <= 1;
         let mut classes = libraries.bind(&units)?;
+        classes
+            .hidden_imports
+            .extend(source_checks.iter().flat_map(|c| c.hidden_imports.iter().cloned()));
+        classes
+            .hidden_packages
+            .extend(source_checks.iter().flat_map(|c| c.hidden_packages.iter().cloned()));
+        macro_rules! located {
+            ($file:expr, $offset:expr, $message:expr $(,)?) => {
+                locate.explained(&classes, $file, $offset, $message)
+            };
+        }
+        classes.diagnostic_sources.extend(
+            units
+                .iter()
+                .zip(origins)
+                .map(|(c, &file)| (c.name.as_str(), &texts[file])),
+        );
         if !lint.quiet || lint.expected.active() {
             classes.resolution_notes = binary.verbose_resolution.notes(draw_diagnostics);
         }
         let mut name_errors = vec![];
         let mut member_errors = HashMap::<_, Vec<_>>::default();
         for duplicate in duplicates {
-            let error = located(
+            let error = located!(
                 duplicate.file,
                 duplicate.offset,
                 class_names::message(&duplicate.issue, &classes, draw_diagnostics)?,
@@ -134,7 +151,7 @@ impl<'u> Entered<'u> {
                 && let Some(site) = &class.hierarchy_sites
             {
                 reported_positions.insert((file, site.declaration));
-                let entry = located(
+                let entry = located!(
                     file,
                     site.declaration,
                     class_names::defined(other, &classes, draw_diagnostics)?,
@@ -157,7 +174,7 @@ impl<'u> Entered<'u> {
                 if !reported_positions.insert((file, offset)) {
                     continue;
                 }
-                let entry = located(file, offset, issue.message(draw_diagnostics));
+                let entry = located!(file, offset, issue.message(draw_diagnostics));
                 if let Some(owner) = local_owner {
                     let host = classes.nest_host(classes.get(&owner)?)?;
                     member_errors
@@ -212,14 +229,21 @@ impl<'u> Entered<'u> {
             })
             .transpose()?;
         let module_report = module.as_ref().map(|m| &m.report);
-        classes.diagnostic_sources.extend(
-            units
-                .iter()
-                .zip(origins)
-                .map(|(c, &file)| (c.name.as_str(), &texts[file])),
-        );
         for checks in &mut source_checks {
             syntax::missing::resolve_access(&mut checks.enter_issues, &classes)?;
+        }
+        let mut hidden = syntax::missing::HiddenClasses::default();
+        for phase in 0..3 {
+            for issue in source_checks.iter_mut().flat_map(|c| &mut c.enter_issues) {
+                let order = match issue.phase {
+                    _ if issue.from_import => 0,
+                    syntax::missing::Phase::Body => 2,
+                    _ => 1,
+                };
+                if order == phase {
+                    hidden.resolve(issue, &classes)?;
+                }
+            }
         }
         let enter_issues = enter_issues && source_checks.iter().any(|c| !c.enter_issues.is_empty());
         lint.preview.completion_errors = (entered_classes, usize::MAX);
@@ -241,7 +265,7 @@ impl<'u> Entered<'u> {
                         // Attr enters the members of a local class with its body.
                         let local = owner.local.is_some() || owner.anonymous.is_some();
                         if !local && !reported_positions.contains(&(file, offset)) {
-                            let error = located(file, offset, message);
+                            let error = located!(file, offset, message);
                             if merged {
                                 member_duplicates.push(error);
                             } else {
@@ -265,7 +289,7 @@ impl<'u> Entered<'u> {
         let mut report = |file, offset, msg| {
             invalid_header = true;
             if !reported_positions.contains(&(file, offset)) {
-                diagnostics.push(located(file, offset, msg));
+                diagnostics.push(located!(file, offset, msg));
             }
         };
         let mut missing_supers = vec![];
@@ -286,9 +310,16 @@ impl<'u> Entered<'u> {
         if !final_supers.is_empty() && diagnostics.is_empty() && errors.is_empty() {
             recoverable = true;
         }
+        let merges_supers = missing_types && enter_issues && (diagnostics.is_empty() || recoverable);
         for (file, offset, msg) in final_supers {
             if reported_positions.insert((file, offset)) {
-                diagnostics.push(located(file, offset, msg));
+                let error = located!(file, offset, msg);
+                // javac completes each class before the next, so missing types mix with these.
+                if merges_supers {
+                    member_duplicates.push(error);
+                } else {
+                    diagnostics.push(error);
+                }
             }
         }
         // javac completes the imports of a file before the supertypes of its classes.
@@ -312,7 +343,7 @@ impl<'u> Entered<'u> {
                 } else {
                     kind.plain_message(&classes)
                 };
-                let mut entry = located(file, offset, msg);
+                let mut entry = located!(file, offset, msg);
                 if track_keys {
                     entry.2 = entry.2.with_raw(&raw);
                 }
@@ -339,7 +370,7 @@ impl<'u> Entered<'u> {
             &classes,
             draw_diagnostics,
             &mut bad_classes,
-            |f, p, m| import_errors.push(located(f, p, m)),
+            |f, p, m| import_errors.push(located!(f, p, m)),
         )?;
         for name in &imported {
             bad_classes.remove(name);
@@ -354,7 +385,7 @@ impl<'u> Entered<'u> {
             for (file, checks) in source_checks.iter().enumerate() {
                 for (offset, bound) in &checks.invalid_bounds {
                     let msg = bound.diagnostic(classes, draw_diagnostics);
-                    bound_errors.push(located(file, *offset, msg));
+                    bound_errors.push(locate.explained(classes, file, *offset, msg));
                 }
             }
             bound_errors
@@ -367,7 +398,7 @@ impl<'u> Entered<'u> {
             } else {
                 diagnostics::missing_class_message(&classes, "java/lang/Object", draw_diagnostics)
             };
-            diagnostics.push(located(file, offset, message));
+            diagnostics.push(located!(file, offset, message));
         }
         if enter_issues {
             if entered {
@@ -410,7 +441,7 @@ impl<'u> Entered<'u> {
                             if let Some(message) =
                                 issue.keyed_diagnostic(&classes, draw_diagnostics, track_keys)?
                             {
-                                let mut entry = located(file, issue.offset, message.text);
+                                let mut entry = located!(file, issue.offset, message.text);
                                 if let Some(anchor) = issue.anchor.filter(|_| phase == Phase::Body)
                                 {
                                     entry.1 = anchor;
@@ -528,8 +559,8 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     false,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
+                    |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 let mut annotation_errors = diagnostics.len() - before;
                 let start = diagnostics.len();
@@ -551,7 +582,7 @@ impl<'u> Entered<'u> {
                     }) {
                         events.remove(i);
                         lint.enter_warning(
-                            located(
+                            located!(
                                 *file,
                                 *offset,
                                 lint::ParseWarning::YieldReference
@@ -572,8 +603,8 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     true,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
+                    |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 annotation_errors += diagnostics.len() - before;
                 // javac attributes annotations in bodies with their statements.
@@ -590,7 +621,7 @@ impl<'u> Entered<'u> {
                     &classes,
                     draw_diagnostics,
                     &mut annotated,
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                    |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 annotation_errors += diagnostics.len() - before;
                 annotations_checked = true;
@@ -641,7 +672,7 @@ impl<'u> Entered<'u> {
             }
         }
         // javac's error types for members declared with an invalid or inaccessible type.
-        if hidden_classes || source_checks.iter().any(|c| c.erroneous_declarations) {
+        if hidden_classes || classes.hides_imports() || source_checks.iter().any(|c| c.erroneous_declarations) {
             classes.recover_missing = true;
         }
         if diagnostics.is_empty() && errors.is_empty() && !import_errors.is_empty() {
@@ -665,8 +696,8 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     body,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
+                    |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 if body && body_issues.is_empty() && diagnostics.len() > start {
                     anchor_body_annotations(&mut diagnostics[start..], local_anchors);
@@ -682,7 +713,7 @@ impl<'u> Entered<'u> {
                     &classes,
                     draw_diagnostics,
                     &mut annotated,
-                    |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+                    |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
             }
             classes.annotation_errors |= diagnostics.len() != before;
@@ -711,8 +742,9 @@ impl<'u> Entered<'u> {
         )?;
         let target_warnings = lint.warning_count != before_target_warnings;
         let entered_issues = diagnostics.len();
+        classes.entered_class_files = classes.noted_class_files();
         classes.entered_with_errors = entered_issues > body_issues.len();
-        let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
+        let mut report = |file, offset, msg| diagnostics.push(located!(file, offset, msg));
         let mut bound_errors = invalid_bounds(&classes);
         let mut bad_bounds = HashSet::default();
         for (file, checks) in source_checks.iter().enumerate() {
@@ -722,7 +754,7 @@ impl<'u> Entered<'u> {
                     && bad_bounds.insert(bad.clone())
                 {
                     let msg = classes.bad_class_message(&bad, draw_diagnostics);
-                    let mut entry = located(file, *offset, msg);
+                    let mut entry = located!(file, *offset, msg);
                     entry.2.bad_class = Some(bad.into());
                     bound_errors.push(entry);
                 }
@@ -735,13 +767,13 @@ impl<'u> Entered<'u> {
                     package,
                     draw_diagnostics,
                 )? {
-                    bound_errors.push(located(file, span.start, msg));
+                    bound_errors.push(located!(file, span.start, msg));
                 }
                 warnings[file]
                     .events
                     .append(&mut classes.warnings.borrow_mut());
                 compile::check_interface_bounds(&classes, bounds, draw_diagnostics, |msg| {
-                    let (_, _, message) = located(file, span.start, msg);
+                    let (_, _, message) = located!(file, span.start, msg);
                     bound_errors.push((file, span.end, message));
                 })?;
             }
@@ -758,7 +790,7 @@ impl<'u> Entered<'u> {
                 &units,
                 &classes,
                 draw_diagnostics,
-                |unit, offset, msg| clashes.push(located(origins[unit], offset, msg)),
+                |unit, offset, msg| clashes.push(located!(origins[unit], offset, msg)),
             )?;
             let mut cycles = vec![];
             annotation::check_cycles(&units, &classes, |unit, offset, name| {
@@ -767,7 +799,7 @@ impl<'u> Entered<'u> {
                 } else {
                     format!("cyclic annotation element type {name}")
                 };
-                cycles.push(located(origins[unit], offset, message));
+                cycles.push(located!(origins[unit], offset, message));
             })?;
             // javac's Attr checks an element's clashes with its other declaration checks.
             for clash in clashes {
@@ -788,7 +820,7 @@ impl<'u> Entered<'u> {
             // Without attribution, still report the supertypes of local and anonymous classes.
             for (file, offset, msg) in local_supers {
                 if !reported_positions.contains(&(file, offset)) {
-                    diagnostics.push(located(file, offset, msg));
+                    diagnostics.push(located!(file, offset, msg));
                 }
             }
             lint.import_warnings(
@@ -824,7 +856,7 @@ impl<'u> Entered<'u> {
                     &classes,
                     draw_diagnostics,
                     |group, offset, msg| {
-                        header_errors.push((group, located(file, offset, msg)));
+                        header_errors.push((group, located!(file, offset, msg)));
                     },
                 );
             }
@@ -963,7 +995,7 @@ impl<'u> Entered<'u> {
             &classes,
             draw_diagnostics,
             |file, pos, msg, host| {
-                let error = located(file, pos, msg);
+                let error = located!(file, pos, msg);
                 if let Some(host) = host {
                     member_errors.entry(host).or_default().push(error);
                 } else {

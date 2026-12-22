@@ -53,6 +53,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        starts.push(self.words[self.pos - 1].0);
         if matches!(ty, Type::Array(..)) && self.imports.generic_array(&ty) {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
@@ -1311,7 +1312,13 @@ impl<'a> Parser<'a> {
             Expr::ConstructorInvocation(target, args.into())
         } else if self.take("super") {
             self.variable_use("this");
-            Expr::Super(None, self.words[self.pos - 1].0)
+            let site = self.words[self.pos - 1].0;
+            if matches!(self.peek(), "." | "::") {
+                Expr::Super(None, site)
+            } else {
+                self.missing(&["."]);
+                Expr::erroneous(site)
+            }
         } else if self.take("this") {
             self.variable_use("this");
             Expr::This(self.words[self.pos - 1].0)

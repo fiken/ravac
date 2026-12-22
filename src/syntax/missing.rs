@@ -15,8 +15,9 @@ pub(super) enum Location {
     Class(String),
     Package(String),
     /// Package of a class that its module hides from the sources, and where javac would report
-    /// the class if it were missing.
-    InvisiblePackage(String, usize),
+    /// the class if it were missing. The last value is the class within the package, `Outer/Inner`,
+    /// or empty for an import on demand.
+    InvisiblePackage(String, usize, String),
     BinaryName {
         binary: String,
         from: String,
@@ -61,7 +62,7 @@ pub struct EnterIssue {
     /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
     pub(super) header_stage: HeaderStage,
-    pub(super) from_import: bool,
+    pub from_import: bool,
     recoverable: bool,
     invalid_qualifier: bool,
     problem: Problem,
@@ -164,6 +165,44 @@ pub(crate) fn package_message(
         }
         (false, _) => diag!(raw, "compiler.err.doesnt.exist", name),
     })
+}
+
+/// What javac has loaded from packages that their modules hide: the first class it looks up in each.
+/// That lists the package. A nested class then keeps its flat name unless a loaded class refers to
+/// it, and javac does not find it by its real name.
+#[derive(Default)]
+pub struct HiddenClasses {
+    packages: HashSet<String>,
+    loaded: Vec<String>,
+}
+
+impl HiddenClasses {
+    pub fn resolve(&mut self, issue: &mut EnterIssue, classes: &Classes) -> Result<()> {
+        let Problem::Missing { location, .. } = &mut issue.problem else { return Ok(()) };
+        let Location::InvisiblePackage(package, last, class) = location else { return Ok(()) };
+        let listed = !self.packages.insert(package.clone());
+        if class.is_empty() {
+            return Ok(());
+        }
+        let binary = format!("{package}/{}", class.replace('/', "$"));
+        // javac also loads the classes around a nested class that it finds.
+        let nested = binary.match_indices('$').take(class.matches('/').count());
+        let owners: Vec<_> = nested.map(|(i, _)| binary[..i].to_owned()).collect();
+        if !listed {
+            self.loaded.extend(owners);
+            self.loaded.push(binary);
+        } else if let Some((outer, _)) = class.rsplit_once('/') {
+            for loaded in &self.loaded {
+                if *loaded == binary || classes.refers_to(loaded, &binary)? {
+                    self.loaded.extend(owners);
+                    return Ok(());
+                }
+            }
+            issue.offset = *last;
+            *location = Location::Package(format!("{package}/{outer}"));
+        }
+        Ok(())
+    }
 }
 
 /// Resolves qualified type access now that all classes are known, like javac's
@@ -603,6 +642,52 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
     order
 }
 
+/// When javac completes the first class of each file. An import completes its class in the same
+/// batch, after the importing class but before the file's other classes.
+pub struct ImportOrder {
+    position: Vec<usize>,
+    batch: Vec<usize>,
+}
+
+impl ImportOrder {
+    pub fn new(checks: &[super::SourceChecks], units: &[super::Class], origins: &[usize]) -> Self {
+        let file_of: HashMap<&str, usize> =
+            units.iter().zip(origins).map(|(unit, &file)| (unit.name.as_str(), file)).collect();
+        let mut imports = vec![vec![]; checks.len()];
+        for (unit, &file) in units.iter().zip(origins) {
+            if imports[file].is_empty() {
+                let named = unit.imports.completed_classes(&checks[file].imports);
+                imports[file] =
+                    named.into_iter().filter_map(|name| file_of.get(name).copied()).collect();
+            }
+        }
+        let mut order = Self {
+            position: vec![usize::MAX; checks.len()],
+            batch: vec![usize::MAX; checks.len()],
+        };
+        let mut next = 0;
+        for (batch, first) in file_completion_order(checks).into_iter().enumerate() {
+            let mut stack = vec![first];
+            while let Some(file) = stack.pop() {
+                if order.batch[file] == usize::MAX {
+                    order.batch[file] = batch;
+                    order.position[file] = next;
+                    next += 1;
+                    stack.extend(imports[file].iter().rev());
+                }
+            }
+        }
+        order
+    }
+
+    /// Whether the annotations in `declaration` precede those of a class in `usage`, which is
+    /// the file's first class or not.
+    pub fn precedes(&self, declaration: usize, usage: usize, first: bool) -> bool {
+        self.position[declaration] < self.position[usage]
+            || !first && self.batch[declaration] <= self.batch[usage]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Discovery {
     Header,
@@ -816,7 +901,7 @@ impl EnterIssue {
     pub(super) fn recover_missing_supertype(&mut self, offset: usize) -> bool {
         let site = match &self.problem {
             Problem::Missing {
-                location: Location::InvisiblePackage(_, site),
+                location: Location::InvisiblePackage(_, site, _),
                 ..
             } => *site,
             _ => self.offset,
@@ -915,6 +1000,10 @@ impl EnterIssue {
     pub(super) fn erroneous_resolved_type(&self) -> bool {
         !self.annotation
             && (self.invalid_type_tree() || matches!(self.problem, Problem::Inaccessible { .. }))
+    }
+
+    pub(super) fn is_primitive_argument(&self, offset: usize) -> bool {
+        self.offset == offset && matches!(self.problem, Problem::NonReferenceArgument(_))
     }
 
     /// A type in the declaration itself is missing, beyond any missing annotation.
@@ -1176,7 +1265,7 @@ impl EnterIssue {
                 return package_message(classes, package_of(binary), absent, raw);
             }
             Location::Package(package) => return package_message(classes, package, absent, raw),
-            Location::InvisiblePackage(package, _) => {
+            Location::InvisiblePackage(package, ..) => {
                 return match classes.invisible_import(package, raw)? {
                     Some(message) => Ok(message),
                     None => package_message(classes, package, absent, raw),
@@ -1187,7 +1276,10 @@ impl EnterIssue {
             }
             Location::Record(name) => {
                 let owner = if let Some(class) = classes.find(name)? {
-                    print(&class.declaration_type())
+                    match classes.plain_from_raw() {
+                        true => crate::diagnostics::declared_type(classes, class),
+                        false => print(&class.declaration_type()),
+                    }
                 } else {
                     classes.display_name(name, raw)
                 };
@@ -1222,7 +1314,13 @@ impl EnterIssue {
                                 let printer = TypePrinter::new(classes);
                                 if rich { printer.simple() } else { printer }.class_name(&binary)
                             },
-                            print,
+                            |ty| match class.filter(|_| classes.plain_from_raw()) {
+                                Some(class) => crate::diagnostics::notes::within(
+                                    crate::diagnostics::where_clauses::Declaration(class, None),
+                                    || print(ty),
+                                ),
+                                None => print(ty),
+                            },
                         ))
                     };
                 (kind, owner)
@@ -1637,7 +1735,8 @@ impl Parser<'_> {
                     _ => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
                 };
                 let package = name.match_indices('/').nth(i).map_or(name, |(at, _)| &name[..at]);
-                let location = Location::InvisiblePackage(package.into(), offset);
+                let class = name.get(package.len() + 1..).unwrap_or_default().to_owned();
+                let location = Location::InvisiblePackage(package.into(), offset, class);
                 self.record_missing_type(self.words[site].0, simple, location, vec![]);
                 return Ok(());
             }

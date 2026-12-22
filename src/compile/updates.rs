@@ -796,6 +796,7 @@ impl<'a> Context<'a, '_> {
                             result.clone(),
                             ty.clone(),
                             site.right,
+                            crate::lint::WarningScopes::body(self.class, self.lexical_method),
                         ),
                     });
             }

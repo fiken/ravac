@@ -1218,6 +1218,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
         }
         self.mark_binary(first, owner);
+        self.declare(first, owner, ctor);
         Some(MethodType {
             params,
             result,

@@ -81,6 +81,10 @@ pub(crate) struct Message {
     pub attribution_order: Option<(usize, usize)>,
     /// The class that cannot be loaded. javac reports it once.
     pub bad_class: Option<Box<str>>,
+    /// The `Mandatory` category of a warning.
+    pub mandatory: Option<(usize, Box<std::path::Path>)>,
+    /// The text names the fresh variables of an inference, which raw text does not tell apart.
+    pub inferred: bool,
 }
 
 impl Message {
@@ -121,6 +125,8 @@ impl From<String> for Message {
             source_feature: None,
             attribution_order: None,
             bad_class: None,
+            mandatory: None,
+            inferred: false,
         }
     }
 }

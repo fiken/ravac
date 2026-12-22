@@ -439,6 +439,62 @@ pub fn compile(
     compile_shared(class, classes, diagnostics, &SharedLookups::default())
 }
 
+/// javac's `AliveAnalyzer` visits the static initializers and then those of instances. One that
+/// cannot complete makes the next one unreachable, also a field.
+pub fn unreachable_initializers(class: &Class, classes: &Classes<'_>, errors: &mut Vec<BodyDiagnostic>) {
+    if !errors.iter().any(|e| matches!(e.kind, BodyError::InitializerCompletion)) {
+        return;
+    }
+    let is_static = |flags: u16| flags & STATIC != 0;
+    let mut visits: Vec<(bool, usize)> = class
+        .fields
+        .iter()
+        .filter_map(|f| Some((!is_static(f.flags), f.offset?)))
+        .chain(class.initializer_blocks.iter().map(|b| (true, b.offset)))
+        .chain(class.methods.iter().filter(|m| m.name == "<clinit>").flat_map(|m| {
+            m.body.iter().filter_map(|s| match s.kind {
+                Stmt::StaticBlock(offset, ..) => Some((false, offset)),
+                _ => None,
+            })
+        }))
+        .collect();
+    if classes.compiler_level < 22 {
+        // Also a static member class counts as a static initializer.
+        let members = class.nested.iter().filter_map(|name| classes.find(name).ok().flatten());
+        let sites = members.filter(|c| c.member_name.is_some()).filter_map(|c| c.hierarchy_sites.as_ref());
+        visits.extend(sites.filter(|s| s.declared_static).map(|s| (false, s.declaration)));
+    }
+    visits.sort_unstable();
+    let at = errors
+        .iter()
+        .position(|e| matches!(e.kind, BodyError::InitializerCompletion))
+        .unwrap();
+    let mut dead = HashSet::default();
+    errors.retain(|e| {
+        let visited = visits.iter().any(|(_, offset)| *offset == e.offset);
+        let completion = visited && matches!(e.kind, BodyError::InitializerCompletion);
+        if completion {
+            dead.insert(e.offset);
+        }
+        !completion && !(visited && matches!(e.kind, BodyError::UnreachableStatement))
+    });
+    let mut found = vec![];
+    let mut alive = true;
+    for (_, offset) in visits {
+        let kind = if !alive {
+            BodyError::UnreachableStatement
+        } else if dead.contains(&offset) {
+            BodyError::InitializerCompletion
+        } else {
+            continue;
+        };
+        found.push(BodyDiagnostic { offset, kind });
+        alive = !dead.contains(&offset);
+    }
+    let at = at.min(errors.len());
+    errors.splice(at..at, found);
+}
+
 /// Like `compile`, with lookups shared across classes from the same `classes`.
 pub fn compile_shared<'a>(
     class: &'a Class,
@@ -470,15 +526,6 @@ pub fn compile_shared<'a>(
                 classes.recover_supertype(parent, true);
             }
         }
-    }
-    for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {
-        let Some(errors) = diagnostics.as_deref_mut() else {
-            return Err(classes.plain_error(offset, plain, || raw));
-        };
-        errors.push(BodyDiagnostic {
-            offset,
-            kind: BodyError::MethodDeclaration(raw),
-        });
     }
     // javac completes a local or anonymous class during Attr and reports its supertypes there.
     let mut local_header = false;
@@ -515,6 +562,18 @@ pub fn compile_shared<'a>(
                 }
             }
         }
+    }
+    if let Some((offset, key)) = hierarchy::enum_superclass(class, classes)? {
+        report_key(offset, key, classes, &mut diagnostics)?;
+    }
+    for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(classes.plain_error(offset, plain, || raw));
+        };
+        errors.push(BodyDiagnostic {
+            offset,
+            kind: BodyError::MethodDeclaration(raw),
+        });
     }
     if class.local.is_some() || class.anonymous.is_some() {
         let mut found = vec![];
@@ -600,6 +659,9 @@ pub fn compile_shared<'a>(
         errors.push(BodyDiagnostic { offset, kind: BodyError::BadClass(name) });
     }
     let header_start = diagnostics.as_deref().map_or(0, |errors| errors.len());
+    if let Some((offset, key)) = hierarchy::generic_throwable(class, classes)? {
+        report_key(offset, key, classes, &mut diagnostics)?;
+    }
     let clashes::ClashDiagnostics {
         mut issues,
         mut recoverable,
@@ -810,7 +872,8 @@ pub fn compile_shared<'a>(
                 errors.push(BodyDiagnostic {
                     offset,
                     kind: BodyError::MethodDeclaration(format!(
-                        "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {found}, java.lang.Throwable)"
+                        "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {found}, {})",
+                        classes.qualified_name("java/lang/Throwable")
                     )),
                 });
             }
@@ -1204,4 +1267,17 @@ fn encode(
         }
         _ => Err(limit.message(false)),
     }
+}
+
+fn report_key(
+    offset: usize,
+    key: &'static str,
+    classes: &Classes<'_>,
+    diagnostics: &mut Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<()> {
+    let Some(errors) = diagnostics.as_deref_mut() else {
+        return Err(classes.plain_error(offset, crate::messages::msg!(key), || key.into()));
+    };
+    errors.push(BodyDiagnostic { offset, kind: BodyError::MethodDeclaration(key.into()) });
+    Ok(())
 }

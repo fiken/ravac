@@ -3,7 +3,7 @@ mod expressions;
 pub(crate) use expressions::quoted;
 mod lambdas;
 mod simple;
-pub(crate) use simple::{simple_text, token_length};
+pub(crate) use simple::{simple_argument, simple_text, token_length};
 mod statements;
 use crate::classpath::Classes;
 use crate::hash::HashMap;
@@ -486,7 +486,7 @@ impl Printer<'_, '_> {
     }
 
     fn object_name(&mut self, name: &str) -> Option<String> {
-        let full = self.classes.qualified_name(name);
+        let full = self.classes.display_name(name, true);
         let own = self.class.name.rsplit_once('/').map_or("", |p| p.0);
         let leaf = full.rsplit('.').next()?;
         let words = &self.source.words;
@@ -528,7 +528,7 @@ impl Printer<'_, '_> {
                     .as_deref()
                     == Some(import.as_str())
             {
-                self.imports.push(self.classes.qualified_name(&import));
+                self.imports.push(self.classes.display_name(&import, true));
             }
             return Some(candidate);
         }
@@ -539,7 +539,7 @@ impl Printer<'_, '_> {
         match ty {
             Type::Array(element, _) => Some(format!("{}[]", self.generated_type(element)?)),
             Type::Object(name) => {
-                let full = self.classes.qualified_name(name);
+                let full = self.classes.display_name(name, true);
                 let leaf = full.rsplit('.').next()?;
                 let file = super::Imports {
                     file: self.class.imports.file.clone(),

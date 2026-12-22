@@ -213,6 +213,23 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
     ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
 }
 
+/// javac warns about a raw call after attributing the standalone arguments, before the others.
+pub(super) fn raw_call_order(args: &[Expr], offset: usize, end: usize) -> usize {
+    let warns = |arg: &Expr| {
+        !deferred_argument(arg)
+            && !matches!(
+                arg,
+                Expr::Name(..) | Expr::Field(..) | Expr::This(_) | Expr::ClassLiteral(..)
+                    | Expr::Null | Expr::String(_) | Expr::Int(_)
+            )
+            && !matches!(arg, Expr::New(Type::Parameterized(..), new, ..) if new.values.is_empty())
+    };
+    let Some(last) = args.iter().rposition(warns) else {
+        return offset;
+    };
+    args.get(last + 1).map_or(end, |next| first_value_site(next).unwrap_or(end))
+}
+
 fn call_argument_at(expr: &Expr, pos: usize) -> bool {
     matches!(expr, Expr::Call(_, _, args, None, Some(site)) if site.arguments == pos
         || args.iter().any(|arg| call_argument_at(arg, pos)))
@@ -530,6 +547,7 @@ impl SelectedCall<'_, '_> {
         ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
+        args: &[Expr],
         positions: &[usize],
         lifted: bool,
     ) {
@@ -540,7 +558,7 @@ impl SelectedCall<'_, '_> {
             if classes.compiler_level >= 25 && self.errors.invalid_value() {
                 end
             } else {
-                offset
+                raw_call_order(args, offset, end)
             },
             None,
         );
@@ -552,16 +570,16 @@ impl SelectedCall<'_, '_> {
         } else {
             self.report_unchecked(ctx, offset, end, positions);
         }
-        self.warn_varargs_creation(classes, offset, end);
+        self.warn_varargs_creation(ctx, offset, end);
     }
 
-    pub(super) fn warn_varargs_creation(&self, classes: &Classes<'_>, offset: usize, end: usize) {
+    pub(super) fn warn_varargs_creation(&self, ctx: &Context<'_, '_>, offset: usize, end: usize) {
         let method = self.method;
         if self.expand
             && method.target_error.is_none()
             && let Some(Type::Array(element, _)) = method.params.last()
         {
-            method.warn_varargs_array(classes, offset, end, element);
+            method.warn_varargs_array(ctx, offset, end, element);
         }
     }
 
@@ -608,7 +626,7 @@ impl SelectedCall<'_, '_> {
                     .collect()
             });
         ctx.warn_unsafe_varargs_arguments(
-            method.flags & VARARGS != 0,
+            method.method,
             &declared,
             params,
             self.expand,
@@ -669,7 +687,11 @@ impl SelectedCall<'_, '_> {
         let Type::Object(name) = leaf else {
             return Ok(true);
         };
-        if ctx.type_accessible(ctx.classes.get(name)?)? {
+        // javac gives a missing type or one from a hidden package an erroneous type.
+        if ctx.classes.missing_type(leaf)
+            || ctx.type_accessible(ctx.classes.get(name)?)?
+            || ctx.classes.hidden_import(name)
+        {
             return Ok(true);
         }
         let ty = crate::diagnostics::TypePrinter::new(ctx.classes).print(element);
@@ -728,17 +750,11 @@ impl SelectedCall<'_, '_> {
         } else if method.generic() && !method.fixed_parameters {
             format!("compiler.err.prob.found.req: {reason}")
         } else {
-            let owner = crate::diagnostics::TypePrinter::new(classes)
-                .print(&method.owner.declaration_type());
+            let owner = crate::diagnostics::declared_type(classes, method.owner);
             let (kind, name) = if method.name == "<init>" {
                 (
                     "constructor",
-                    classes
-                        .symbol_name(&method.owner.name)
-                        .rsplit('.')
-                        .next()
-                        .unwrap()
-                        .to_owned(),
+                    crate::diagnostics::names::simple(&classes.symbol_name(&method.owner.name)).to_owned(),
                 )
             } else {
                 ("method", method.name.clone())
@@ -758,9 +774,10 @@ impl SelectedCall<'_, '_> {
 
     pub(super) fn warn_inexact(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         VarargsSite { offset, order }: VarargsSite,
     ) -> Result<()> {
+        let classes = ctx.classes;
         if self.expand || self.errors.last_failed || self.method.flags & VARARGS == 0 {
             return Ok(());
         }
@@ -773,7 +790,9 @@ impl SelectedCall<'_, '_> {
         {
             classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::InexactVarargs((**element).clone(), order),
+                kind: crate::lint::WarningKind::InexactVarargs(
+                    (**element).clone(), order, crate::lint::WarningScopes::body(ctx.class, ctx.lexical_method),
+                ),
             });
         }
         Ok(())
@@ -788,7 +807,7 @@ impl SelectedCall<'_, '_> {
         if ctx.pool.emitting
             && let Some(last) = last
         {
-            self.warn_inexact(ctx.classes, last)?;
+            self.warn_inexact(ctx, last)?;
         }
         let inferred = match &self.unchecked {
             Some((_, thrown)) => thrown.as_deref(),
@@ -957,7 +976,9 @@ impl<'a> Candidate<'a> {
                     "interface"
                 } else if method.owner.flags & ENUM != 0 {
                     "enum"
-                } else if method.owner.parent.as_deref() == Some("java/lang/Record") {
+                } else if method.owner.parent.as_deref() == Some("java/lang/Record")
+                    && (method.owner.components.is_some() || method.owner.hierarchy_sites.is_none())
+                {
                     "record"
                 } else {
                     "class"
@@ -984,15 +1005,15 @@ impl<'a> Candidate<'a> {
 
     pub(super) fn warn_varargs_array(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         element: &Type,
     ) {
-        if !element.reifiable() && !safe_varargs::trusted(classes, self.method) {
-            classes.warnings.borrow_mut().push(crate::lint::Warning {
+        if !element.reifiable() && !safe_varargs::trusted(ctx.classes, self.method) {
+            ctx.classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::Array(element.clone().array_of(1), end),
+                kind: crate::lint::WarningKind::Array(element.clone().array_of(1), end, crate::lint::WarningScopes::body(ctx.class, ctx.lexical_method)),
             });
         }
     }
@@ -1015,7 +1036,7 @@ impl<'a> Candidate<'a> {
             && let Some((mut formals, params)) = crate::signature::warning_parameters(sig)
             && params.iter().any(|t| t.signature() != t.descriptor())
         {
-            if let Some(class) = class_parameters {
+            if let Some(class) = &class_parameters {
                 let own = formals.trim_matches(['<', '>']).split(',').filter(|n| !n.is_empty());
                 let names: Vec<_> = class.iter().map(|(name, _)| *name).chain(own).collect();
                 formals = format!("<{}>", names.join(","));
@@ -1029,6 +1050,8 @@ impl<'a> Candidate<'a> {
                     formals,
                     params,
                     varargs: self.flags & VARARGS != 0,
+                    declaration: crate::lint::MethodIndex::new(self.owner, self.method),
+                    class_parameters: class_parameters.is_some(),
                 },
             });
         }
@@ -2860,7 +2883,7 @@ impl<'a> Context<'a, '_> {
         match arg {
             Expr::Name(name, _) => self.local_index(name).is_some_and(|i| {
                 let ty = &self.locals[i].1;
-                ty.is_error() || self.classes.missing_type(ty)
+                ty.is_error() || self.classes.erroneous_type(ty).unwrap_or(false)
             }),
             Expr::Erroneous(..) => true,
             // A field of a missing type.
@@ -2868,7 +2891,23 @@ impl<'a> Context<'a, '_> {
                 self.erroneous_argument(base)
                     || matches!(self.evidence(arg), Some(Type::Null | Type::Error(_)))
             }
-            Expr::Call(Some(base), ..) | Expr::Index(base, ..) => self.erroneous_argument(base),
+            Expr::Call(base, ..) => {
+                base.as_ref().is_some_and(|base| self.erroneous_argument(base))
+                    || self.evidence(arg).is_some_and(|ty| {
+                        erroneous_value(arg, &ty) || self.classes.erroneous_type(&ty).unwrap_or(false)
+                    })
+            }
+            Expr::Index(base, ..) => self.erroneous_argument(base),
+            Expr::Binary(left, _, right, _)
+            | Expr::Compare(left, _, right, _)
+            | Expr::And(left, right, _)
+            | Expr::Or(left, right, _) => {
+                self.erroneous_argument(left) || self.erroneous_argument(right)
+            }
+            Expr::Unary(_, value, _)
+            | Expr::Increment(value, ..)
+            | Expr::Assign(value, ..)
+            | Expr::Compound(value, ..) => self.erroneous_argument(value),
             // A diamond after a raw qualifier that fits no constructor.
             Expr::MemberNew(..) => arg.uses_diamond() && matches!(self.evidence(arg), Some(Type::Error(_))),
             _ => false,
@@ -2955,11 +2994,11 @@ impl<'a> Context<'a, '_> {
             first.collect_diagnostic_names(self.classes, names);
             second.collect_diagnostic_names(self.classes, names);
         });
-        let symbol = |m: &Candidate<'_>| {
+        let symbol = |m: &Candidate<'_>| -> (String, String) {
             let owner = crate::diagnostics::TypePrinter::new(self.classes)
                 .class_name(&m.symbol_owner().name);
             let (kind, name) = if m.name == "<init>" {
-                ("constructor", owner.rsplit('.').next().unwrap())
+                ("constructor", crate::diagnostics::names::simple(&owner))
             } else {
                 ("method", m.name.as_str())
             };
@@ -2982,12 +3021,18 @@ impl<'a> Context<'a, '_> {
                 && let Type::Parameterized(_, formals) = m.owner.declaration_type()
             {
                 let mut names = crate::diagnostics::print_types(self.classes, &formals);
+                let vars = match self.classes.plain_from_raw() && !vars.is_empty() {
+                    true => format!("<{}>", crate::diagnostics::names::type_parameters(self.classes, &vars[1..vars.len() - 1])),
+                    false => vars,
+                };
                 if let Some(method_vars) = vars.strip_prefix('<').and_then(|v| v.strip_suffix('>'))
                 {
                     names.push(',');
                     names.push_str(method_vars);
                 }
                 format!("<{names}>")
+            } else if self.classes.plain_from_raw() && !vars.is_empty() {
+                format!("<{}>", crate::diagnostics::names::type_parameters(self.classes, &vars[1..vars.len() - 1]))
             } else {
                 vars
             };
@@ -3005,6 +3050,10 @@ impl<'a> Context<'a, '_> {
                 name.to_owned(),
                 format!("kindname.{kind}, {vars}{symbol}({params}), {owner}"),
             )
+        };
+        let symbol = |m: &Candidate<'_>| match self.classes.plain_from_raw() {
+            true => crate::diagnostics::notes::within_symbol(m.method, || symbol(m)),
+            false => symbol(m),
         };
         let (name, a) = symbol(first);
         let (_, b) = symbol(second);
@@ -4777,7 +4826,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(plain) = plain {
-                self.classes.plain_attr_error(paren, plain, raw);
+                self.classes.plain_inferred_error(paren, plain);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -5280,7 +5329,7 @@ impl<'a> Context<'a, '_> {
                     self.case_error(paren, BodyError::Inference(conflict.raw(self.classes, target), String::new()))?;
                 } else if !reported {
                     let message = conflict.plain(self.classes, target, method.owner, self.lambda_site.is_some());
-                    self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+                    self.classes.plain_inferred_error(paren, message);
                 }
                 return Ok(None);
             }
@@ -5537,7 +5586,7 @@ impl<'a> Context<'a, '_> {
                     let raw = || format!("compiler.err.prob.found.req: {reason}");
                     if let Some(plain) = plain {
                         let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
-                        self.classes.plain_attr_error(paren, message, raw);
+                        self.classes.plain_inferred_error(paren, message);
                     } else {
                         self.case_error(paren, BodyError::Invocation(raw()))?;
                     }
@@ -5603,7 +5652,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(message) = plain {
-                self.classes.plain_attr_error(paren, message, raw);
+                self.classes.plain_inferred_error(paren, message);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -5769,7 +5818,7 @@ impl<'a> Context<'a, '_> {
         {
             let raw = || format!("compiler.err.prob.found.req: {reason}");
             if let Some(message) = plain {
-                self.classes.plain_attr_error(paren, message, raw);
+                self.classes.plain_inferred_error(paren, message);
             } else {
                 self.case_error(paren, BodyError::Invocation(raw()))?;
             }
@@ -6116,9 +6165,7 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 paren
                             };
-                            self.classes.plain_attr_error(position, message, || {
-                                format!("compiler.err.prob.found.req: {reason}")
-                            });
+                            self.classes.plain_inferred_error(position, message);
                             return Ok(ControlFlow::Break(None));
                         }
                         if self.report_inferred_argument_error(
@@ -7077,7 +7124,7 @@ impl<'a> Context<'a, '_> {
                 let raw = || format!("compiler.err.prob.found.req: {reason}");
                 if let Some(plain) = plain {
                     let message = crate::messages::text("compiler.err.prob.found.req", &[&plain]);
-                    self.classes.plain_attr_error(paren, message, raw);
+                    self.classes.plain_inferred_error(paren, message);
                 } else {
                     self.case_error(paren, BodyError::Invocation(raw()))?;
                 }

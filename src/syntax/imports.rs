@@ -11,6 +11,30 @@ pub(super) struct Single {
     is_static: bool,
 }
 
+impl super::Imports {
+    /// The top-level classes that the file's imports name, in order, those on demand last.
+    pub(crate) fn completed_classes<'a>(&'a self, checks: &'a [(usize, Check)]) -> Vec<&'a str> {
+        fn top_level(binary: &str) -> &str {
+            let package = binary.rfind('/').map_or(0, |i| i + 1);
+            binary[package..].find('$').map_or(binary, |i| &binary[..package + i])
+        }
+        let statics = checks.iter().filter_map(|(offset, check)| match check {
+            Check::Static { owner, .. } => Some((*offset, owner.as_str())),
+            _ => None,
+        });
+        let singles = self.file.singles.iter().map(|s| (s.offset, &*s.binary));
+        let mut named: Vec<_> = singles.chain(statics).collect();
+        named.sort_unstable();
+        let on_demand = self.file.on_demand.iter().filter_map(|import| match import {
+            super::resolve::OnDemand::Type(name) | super::resolve::OnDemand::Static(name) => {
+                Some(name.as_str())
+            }
+            super::resolve::OnDemand::Package(_) => None,
+        });
+        named.into_iter().map(|(_, name)| name).chain(on_demand).map(top_level).collect()
+    }
+}
+
 impl Single {
     /// The class of an imported member type, with the import's offset.
     pub(super) fn member_owner(&self) -> Option<(usize, &str)> {
@@ -261,6 +285,13 @@ impl FileImports {
 }
 
 impl Imports {
+    pub(crate) fn on_demand_packages(&self) -> impl Iterator<Item = &str> {
+        self.file.on_demand.iter().filter_map(|import| match import {
+            OnDemand::Package(name) => Some(&**name),
+            _ => None,
+        })
+    }
+
     fn single_imports<'a>(
         &'a self,
         checks: Option<&'a SourceChecks>,
@@ -510,8 +541,9 @@ impl Parser<'_> {
                     if (self.lookup.check_import)(path).is_err() {
                         // javac reports the hidden package and still imports its classes.
                         let location =
-                            missing::Location::InvisiblePackage(path.into(), qualifier_offset);
+                            missing::Location::InvisiblePackage(path.into(), qualifier_offset, String::new());
                         self.record_missing_type(qualifier_offset, "*", location, vec![]);
+                        self.checks.hidden_packages.push(path.into());
                     } else {
                         self.checks
                             .imports
@@ -533,6 +565,7 @@ impl Parser<'_> {
                     {
                         // javac reports no use of the imported class of a hidden package.
                         file.add_single(simple, [path.to_owned()], offset, false);
+                        self.checks.hidden_imports.push(path.to_owned());
                     }
                 }
                 continue;

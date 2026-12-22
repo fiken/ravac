@@ -25,8 +25,12 @@ impl BadSource {
         let name = binary.replace('/', ".");
         let simple = binary.rsplit('/').next().unwrap();
         if raw {
+            use crate::diagnostics::plain;
+            let file = format!("{simple}.java");
+            let file = plain::file(&file, &self.path);
+            let symbol = plain::class_name(name.clone(), simple);
             format!(
-                "compiler.err.cant.access: {name}, (compiler.misc.bad.source.file.header: {simple}.java, (compiler.misc.file.doesnt.contain.class: {name}))"
+                "compiler.err.cant.access: {symbol}, (compiler.misc.bad.source.file.header: {file}, (compiler.misc.file.doesnt.contain.class: {name}))"
             )
         } else {
             let cause = msg!("compiler.misc.file.doesnt.contain.class", name);

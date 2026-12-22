@@ -121,6 +121,8 @@ impl<'s> Parsed<'s> {
             deferred_bodies.resize_with(sources.len(), Vec::new);
             file_units.resize(sources.len(), 0..0);
             restart::defer();
+        } else {
+            deferred_bodies.resize_with(sources.len(), Vec::new);
         }
         console::phase("hierarchy");
         let parse_start = std::time::Instant::now();
@@ -199,7 +201,7 @@ impl<'s> Parsed<'s> {
                         &index_local,
                         qualified_parents,
                         &mut source_checks[i],
-                        draw_diagnostics || crate::diagnostics::plain::collected_count() > 0,
+                        draw_diagnostics,
                         &mut warnings[i],
                         preludes[i].take(),
                         |offset, anchor, issue, member_enter| {
@@ -217,7 +219,7 @@ impl<'s> Parsed<'s> {
                                 void_parameters.insert((i, anchor), declaration);
                             }
                             // javac's `Check.Validator` runs while attributing the declaration.
-                            if issue.validator() {
+                            if issue.validator() || issue.annotation_member_check() {
                                 validator_errors.insert((i, anchor));
                             }
                             if issue.semantic() {
@@ -732,7 +734,7 @@ impl ParseState {
                 lint,
             ))));
         }
-        if let Some(report) = &binary.module_failure
+        if let Some(report) = binary.module_failure.as_ref().filter(|_| !session.parse_only)
             && !binary.discovering()
         {
             // Only syntax errors precede the errors of the modules.
@@ -772,14 +774,14 @@ impl ParseState {
             && binary.stop.attributes_after_error();
         let enter_issues = (diagnostics.is_empty() || *recoverable)
             && source_checks.iter().any(|c| !c.enter_issues.is_empty());
-        let missing_types = enter_issues
+        let missing_types = enter_issues && !session.parse_only
             && source_checks
                 .iter()
                 .any(|c| c.enter_issues.iter().any(|i| i.unresolved()));
         // Like javac, stop before Enter after syntax errors unless the stop policy overrides this.
         if (!errors.is_empty() || syntax_failed || syntax_errors && !*recoverable) && !missing_types
         {
-            if !diagnostics.is_empty() && !binary.discovering() {
+            if !diagnostics.is_empty() && (!binary.discovering() || session.parse_only) {
                 return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
                     &diagnostics,
                     &errors,
@@ -802,6 +804,9 @@ impl ParseState {
                 return Err(errors.last().cloned().unwrap_or_default());
             }
             return Err(errors.join("\n"));
+        }
+        if session.parse_only {
+            return Ok(ControlFlow::Break(Outcome::Done(std::process::ExitCode::SUCCESS)));
         }
         let siblings = module
             .map(|m| m.sibling_annotations(lookup, release, names, draw_diagnostics))

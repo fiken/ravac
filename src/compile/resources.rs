@@ -958,7 +958,8 @@ impl Context<'_, '_> {
         )? {
             let actual = crate::diagnostics::TypePrinter::new(self.classes).print(&ty);
             self.case_error(offset, BodyError::MethodDeclaration(format!(
-                "compiler.err.prob.found.req: (compiler.misc.try.not.applicable.to.type: (compiler.misc.inconvertible.types: {actual}, java.lang.AutoCloseable))"
+                "compiler.err.prob.found.req: (compiler.misc.try.not.applicable.to.type: (compiler.misc.inconvertible.types: {actual}, {}))",
+                self.classes.qualified_name("java/lang/AutoCloseable")
             )))?;
             if local.is_some() {
                 self.final_locals

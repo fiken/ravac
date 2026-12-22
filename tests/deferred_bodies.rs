@@ -305,7 +305,7 @@ fn missing_type_in_deferred_body_reports_like_eager_parsing() {
         build.stderr
     );
     assert!(deferred_count(&stats) > 10, "{stats}");
-    assert!(stats.contains("restarted"), "{stats}");
+    assert_eq!(stats.matches("ravac-jobs: returned").count(), 2, "{stats}");
 }
 
 #[test]
@@ -934,6 +934,133 @@ fn annotations_loaded_for_classfile_warnings_create_no_packages() {
             let stderr = String::from_utf8(out.stderr).unwrap();
             assert_eq!(out.status.code(), Some(1), "{compiler:?}\n{stderr}");
             assert!(stderr.starts_with("Z.java:1: error: package x does not exist\n"), "{compiler:?}\n{stderr}");
+        }
+    }
+}
+
+#[test]
+fn imported_classes_with_missing_annotations_need_no_restart() {
+    let workspace = Workspace::new("deferred_prefetched_annotations");
+    write_all(&workspace, &[
+        ("lib/x/Gone.java", "package x; public @interface Gone { int value(); }"),
+        ("lib/k/K.java", "package k; @x.Gone(1) public class K { }"),
+        ("lib/k/N.java", "package k; @x.Gone(1) public @interface N { }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["-d", "bin", "lib/x/Gone.java", "lib/k/K.java", "lib/k/N.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    std::fs::remove_file(workspace.0.join("bin/x/Gone.class")).unwrap();
+    for first in ["import k.K; class C0 { K k; }", "@k.N class C0 { }"] {
+        let files: Vec<String> = (0..17).map(|i| format!("C{i}.java")).collect();
+        for (i, file) in files.iter().enumerate() {
+            let source = format!("class C{i} {{ int f() {{ return 1; }} }}");
+            std::fs::write(workspace.0.join(file), if i == 0 { first } else { &source }).unwrap();
+        }
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let options = ["-Xlint:classfile", "-cp", "bin"];
+        let (build, stats) = compare_options(&workspace, &options, &files);
+        assert_eq!(build.stderr.matches("Cannot find annotation method").count(), 1, "{}", build.stderr);
+        assert!(!stats.contains("restarted"), "{stats}");
+    }
+}
+
+#[test]
+fn class_file_warnings_of_failed_builds_match_javac() {
+    let workspace = Workspace::new("deferred_classfile_failure");
+    write_all(&workspace, &[
+        ("lib/Gone.java", "public @interface Gone { int value(); }"),
+        ("lib/Moved.java", "public @interface Moved { int value(); }"),
+        ("source/Moved.java", "public @interface Moved { int value(); }"),
+        ("lib/L1.java", "@Gone(1) public class L1 { }"),
+        ("lib/L2.java", "@Moved(1) public class L2 { }"),
+        ("A.java", "class A { L1 field; }"),
+        ("B.java", "class B { java.util.List raw; }"),
+        ("C.java", "class C { L2 field; java.util.List raw; }"),
+        ("D.java", "class D { int f() { return 1; } int g() { return f(); } }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["-d", "bin", "lib/Gone.java", "lib/Moved.java", "lib/L1.java", "lib/L2.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    for name in ["Gone", "Moved"] {
+        fs::remove_file(workspace.0.join(format!("bin/{name}.class"))).unwrap();
+    }
+    for (files, options) in [
+        (["A.java", "B.java", "D.java"], &["-cp", "bin"][..]),
+        (["A.java", "B.java", "D.java"], &["-cp", "bin", "-h", "headers"]),
+        (["C.java", "B.java", "D.java"], &["-cp", "bin", "-sourcepath", "source", "-h", "headers"]),
+    ] {
+        for raw in [&[][..], &["-XDrawDiagnostics"]] {
+            let run = |(mut compiler, jobs): (std::process::Command, &str)| {
+                let out = compiler.current_dir(&workspace.0).env("RAVAC_JOBS", jobs)
+                    .args(["-Xlint:classfile,rawtypes", "-Werror", "-d", "out"])
+                    .args(options).args(raw).args(files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let expected = run((jdk("javac"), "1"));
+            for jobs in ["1", "3"] {
+                assert_eq!(run((ravac(), jobs)), expected, "{options:?} {raw:?} {jobs}");
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_forked_builds_print_javac_text_in_javac_order() {
+    let clean = |i: usize| match i % 4 {
+        0 => format!("class C{i} {{ java.util.List raw; void f(int i) {{ switch (i) {{ case 1: i++; case 2: i++; }} }} }}"),
+        1 => format!("class C{i} extends C{} {{ void g(java.util.List l) {{ l.add(1); }} sun.misc.Unsafe u; }}", i + 2),
+        2 => format!("class C{i} {{ int f() {{ return 1; }} static class In {{ int g() {{ return 2; }} }} }}"),
+        _ => format!("class C{i} {{ void f() {{ new Thread().stop(); }} <T> void g(java.util.List<T> a) {{ g((java.util.List) a); }} }}"),
+    };
+    let flow = "class Bad { void f() { int u; u++; } int g() { } void h() { throw new Exception(); } }";
+    for (first, bad, replays) in [
+        (None, "class Bad { int f() { return \"\"; } }", true),
+        (None, flow, false),
+        (None, "class Bad { static class E extends Exception {} void f() { throw new E(); } }", true),
+        (None, "class Bad { <X extends Exception> void f(X x) { throw x; } }", true),
+        (None, "class Bad { int f() { return 1 } }", true),
+        (None, "class Bad { void f() { Missing m; } }", true),
+        (None, "import nope.Missing; class Bad { Missing m; int f() { return \"\"; } }", true),
+        (Some("class C0 { int f() { return \"\"; } }"), flow, true),
+        (Some("class C0 { int f() { } }"), flow, false),
+        (None, "class Bad { void f(Object o, int k) { k++; switch (o) { case String s when k > 1 -> {} default -> {} } } }", true),
+        (Some("class C0 extends Bad { void a() { int u; u++; } void b() { throw new Exception(); } }"),
+            "class Bad { void f() { final int k = 1; k = 2; } }", true),
+        (None, "class Bad extends C1 { void x() { int u; u++; } }", false),
+    ] {
+        let workspace = Workspace::new("deferred_failure");
+        let mut files = vec!["Bad.java".to_owned()];
+        fs::write(workspace.0.join("Bad.java"), bad).unwrap();
+        for i in 0..12 {
+            let source = first.filter(|_| i == 0).map_or_else(|| clean(i), str::to_owned);
+            fs::write(workspace.0.join(format!("C{i}.java")), source).unwrap();
+            files.insert(files.len() - i % 3 % files.len(), format!("C{i}.java"));
+        }
+        for options in [&["-nowarn"][..], &[], &["-Xlint:all"], &["-Xlint:all", "-Werror"]] {
+            let run = |mut compiler: Command| {
+                let out = compiler.current_dir(&workspace.0).args(options)
+                    .args(["-d", "out"]).args(&files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let expected = run(jdk("javac"));
+            for (jobs, defer) in [("1", "0"), ("3", "0"), ("3", "1")] {
+                let mut compiler = ravac();
+                compiler.env("RAVAC_JOBS", jobs).env("RAVAC_DEFER", defer);
+                assert_eq!(run(compiler), expected, "{bad} {options:?} {jobs} {defer}");
+            }
+            // A guard restarts the replay itself.
+            if bad.contains("when") {
+                continue;
+            }
+            let mut compiler = ravac();
+            compiler.envs([("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "1"), ("RAVAC_JOBS_STATS", "1")]);
+            let rounds = run(compiler).1.matches("ravac-jobs: returned").count();
+            assert!(rounds <= 2, "{bad} {options:?}: {rounds} rounds");
+            if !options.contains(&"-Xlint:all") {
+                assert_eq!(rounds, 1 + usize::from(replays), "{bad} {options:?}");
+            }
         }
     }
 }

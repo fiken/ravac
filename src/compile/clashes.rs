@@ -118,7 +118,7 @@ pub(super) fn descriptor_conflict(
     let symbol = if raw {
         &symbol
     } else {
-        symbol.rsplit('.').next().unwrap()
+        crate::diagnostics::names::simple(&symbol)
     };
     let mut descriptors = Vec::new();
     for &(owner, method) in methods {
@@ -196,6 +196,7 @@ pub(super) fn synthetic_implementation_warnings(
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset: site,
             kind: crate::lint::WarningKind::Override {
+                order: (site, site, 0),
                 scope: site,
                 varargs: false,
                 diagnostic: warning.labeled_message(
@@ -337,7 +338,7 @@ fn clash(
         let name = classes.symbol_name(&site.name);
         format!(
             "compiler.err.name.clash.same.erasure.no.override.1: {kind}, {}, {pair}",
-            name.rsplit('.').next().unwrap()
+            crate::diagnostics::names::simple(&name)
         )
     } else {
         format!("compiler.err.name.clash.same.erasure.no.override: {pair}")

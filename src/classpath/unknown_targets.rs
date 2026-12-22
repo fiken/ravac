@@ -209,6 +209,7 @@ impl Classes<'_> {
         raw: bool,
         lint: &mut crate::lint::Lint,
     ) -> Result<usize> {
+        let raw = raw && !crate::console::rich();
         let count = self.unknown_target_classes.borrow().len();
         if start == count || lint.quiet && !lint.expected.active() {
             return Ok(count);

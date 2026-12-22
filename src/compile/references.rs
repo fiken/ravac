@@ -1111,11 +1111,12 @@ impl<'a> Context<'a, '_> {
         } else {
             format!("<{names}>")
         };
-        let function = format!(
-            "{prefix}({}){}",
-            printer.print_types(params),
-            printer.print(result)
-        );
+        let mut print =
+            || format!("{prefix}({}){}", printer.print_types(params), printer.print(result));
+        let function = match self.classes.plain_from_raw() {
+            true => crate::diagnostics::notes::symbol(sam, print),
+            false => print(),
+        };
         let symbol = if let Type::Intersection(_) = target {
             printer.print(target)
         } else {
@@ -3167,7 +3168,7 @@ impl<'a> Context<'a, '_> {
         let Some(message) = infer::plain_descriptor_failure(
             self, method, &found.receiver, false, &args, &args, Some((caller, &variables)),
         ) else { return false };
-        self.classes.plain_attr_error(paren, message, || "compiler.err.prob.found.req".into());
+        self.classes.plain_inferred_error(paren, message);
         true
     }
 
@@ -3343,7 +3344,7 @@ impl<'a> Context<'a, '_> {
             return Some("compiler.err.non-static.cant.be.ref: kindname.variable, this".into());
         }
         let qualified = self.classes.symbol_name(&owner.name);
-        let name = qualified.rsplit('.').next().unwrap_or(&qualified);
+        let name = crate::diagnostics::names::simple(&qualified);
         let args = crate::diagnostics::print_types(self.classes, params);
         let outer = crate::diagnostics::print_types(self.classes, &[Type::Object(outer.into())]);
         Some(format!(
@@ -5022,9 +5023,6 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         error: BodyError,
     ) -> Result<()> {
-        if let BodyError::Invocation(message) | BodyError::FunctionalTarget(message) = &error {
-            self.note_compressed_reference(message);
-        }
         self.case_error(offset, error)?;
         if !qualified {
             self.code.op(0x57, -1);
@@ -5216,9 +5214,7 @@ impl<'a> Context<'a, '_> {
                         return Ok(());
                     }
                     ReferenceError::Plain(message) => {
-                        self.classes.plain_attr_error(offset, message, || {
-                            "compiler.err.prob.found.req".into()
-                        });
+                        self.classes.plain_inferred_error(offset, message);
                         if !qualified {
                             self.code.op(0x57, -1);
                         }
@@ -5420,7 +5416,7 @@ impl<'a> Context<'a, '_> {
             && expand
             && let Some(Type::Array(element, _)) = method.params.last()
         {
-            method.warn_varargs_array(self.classes, offset, offset, element);
+            method.warn_varargs_array(self, offset, offset, element);
         }
         if method.owner.binary_on_class_path
             && let Some(missing) = self.classes.missing_binary_result(&method.ret)?

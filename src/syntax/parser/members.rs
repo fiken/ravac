@@ -508,6 +508,7 @@ impl<'a> Parser<'a> {
                     let owner = self.in_local_class.then(|| class.name.clone());
                     self.checks.member_type_errors.push((offset, error, owner));
                 }
+                let declared_static = flags & STATIC != 0;
                 if self.peek() != "class" {
                     flags |= STATIC;
                 }
@@ -516,13 +517,16 @@ impl<'a> Parser<'a> {
                     self.enter_static_header(self.in_local_class);
                 }
                 self.header_boundary = Some(self.member_header_boundary(enclosing_boundary, flags));
-                let member = self.type_declaration(
+                let mut member = self.type_declaration(
                     declaration_start,
                     Some(&class.name),
                     flags,
                     annotations,
                     sealing,
                 )?;
+                if let Some(sites) = member.hierarchy_sites.as_deref_mut() {
+                    sites.declared_static = declared_static;
+                }
                 self.generated.push(member);
                 self.imports = imports;
                 continue;
@@ -1552,19 +1556,8 @@ impl<'a> Parser<'a> {
             }
             let mut body = if parameter_semicolon.is_some() {
                 vec![]
-            } else if flags & NATIVE != 0 {
-                if self.peek() == "{" {
-                    self.block()?;
-                } else {
-                    self.need(";")?;
-                }
-                vec![]
-            } else if flags & ABSTRACT != 0 {
-                if self.peek() == "{" {
-                    self.block()?;
-                } else {
-                    self.need(";")?;
-                }
+            } else if flags & (NATIVE | ABSTRACT) != 0 && self.peek() != "{" {
+                self.need(";")?;
                 vec![]
             } else if missing_body || self.take(";") {
                 vec![]
@@ -1661,7 +1654,10 @@ impl<'a> Parser<'a> {
             {
                 self.warnings.events.push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Varargs((**element).clone(), name_offset),
+                    kind: crate::lint::WarningKind::Varargs(
+                        (**element).clone(), name_offset,
+                        crate::lint::WarningScopes::declaration(&class.name, name_offset),
+                    ),
                 });
             }
             params.shrink_to_fit();
@@ -1715,7 +1711,10 @@ impl<'a> Parser<'a> {
                 // javac's Check.checkVarargsMethodDecl for the implicit canonical constructor.
                 self.warnings.events.push(crate::lint::Warning {
                     offset: sites.declaration,
-                    kind: crate::lint::WarningKind::Varargs((**element).clone(), sites.declaration),
+                    kind: crate::lint::WarningKind::Varargs(
+                        (**element).clone(), sites.declaration,
+                        crate::lint::WarningScopes::declaration(&class.name, sites.declaration),
+                    ),
                 });
             }
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {

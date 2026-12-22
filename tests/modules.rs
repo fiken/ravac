@@ -3524,6 +3524,52 @@ fn body_errors_with_several_modules_are_printed_once() {
     }
 }
 
+/// javac reports the diagnostics of all modules in one order, with one total and one -Werror.
+#[test]
+fn several_modules_share_totals_limits_and_notes() {
+    let w = Workspace::new("module-batch-totals");
+    let stop = "void s() { Thread.currentThread().stop(); }";
+    let fall = "void c(int i) { switch (i) { case 1: i++; case 2: i++; } }";
+    let two = "void s(int i) { Thread.currentThread().stop(); switch (i) { case 1: i++; case 2: i++; } }";
+    let cases: [[&str; 2]; 5] = [
+        [stop, two],
+        [two, "int r() { return \"\"; }"],
+        [fall, "void u() { int x; x++; }"],
+        ["int r() { return \"\"; }", "Missing z;"],
+        ["void u() { int x; x++; }", "int r( { }"],
+    ];
+    let options: [&[&str]; 9] = [
+        &[],
+        &["-Xlint:all"],
+        &["-Xlint:all", "-Werror"],
+        &["-Xlint:all", "-Werror", "-h", "headers"],
+        &["-Xlint:all", "-h", "headers"],
+        &["-Xlint:fallthrough", "-Xmaxerrs", "1"],
+        &["-Xlint:all", "-Xmaxwarns", "2"],
+        &["-Xlint:none"],
+        &["-Werror", "-Xmaxwarns", "1"],
+    ];
+    for (case, bodies) in cases.into_iter().enumerate() {
+        let root = w.0.join(case.to_string());
+        let files = two_modules(&root, bodies);
+        for options in options {
+            let mut expected = None;
+            for (mut command, jobs) in [(jdk("javac"), "1"), (ravac(), "1"), (ravac(), "3")] {
+                let out = command.current_dir(&root).env("RAVAC_JOBS", jobs).args(options)
+                    .args(["-d", "out", "--module-source-path", "src"]).args(&files).output().unwrap();
+                let mut written = walk(&root.join("out"));
+                written.sort();
+                let _ = fs::remove_dir_all(root.join("out"));
+                let result = (out.status.code(), String::from_utf8(out.stderr).unwrap(), written);
+                match &expected {
+                    None => expected = Some(result),
+                    Some(expected) => assert_eq!(*expected, result, "{command:?}"),
+                }
+            }
+        }
+    }
+}
+
 /// The fatal error must get past the output both the module batch and the deferring round hold.
 #[test]
 fn deep_nesting_in_a_module_batch_is_reported() {

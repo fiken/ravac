@@ -1118,3 +1118,18 @@ fn declarations_as_arms_and_unfinished_selections_are_rejected() {
         compare_diagnostics("class-arm", &[source], &[]);
     }
 }
+
+#[test]
+fn conditions_without_a_parenthesis_continue_like_javac() {
+    let statements = [
+        "int class = 1; int if = 2;", "if = 2; x();", "while = 2;", "if ;", "if x;", "if }", "while",
+        "if { x(); } else y();", "if a == 2) y();", "if () x();", "if x y z", "if case 2:",
+        "do x(); while = 3;",
+    ];
+    let sources: Vec<_> = statements
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("P{i}.java"), format!("class P{i} {{ void m() {{ {s} }} int q = z; }}\n")))
+        .collect();
+    compare_each("missing-condition-parenthesis", &sources, &[], &[]);
+}

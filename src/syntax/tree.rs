@@ -293,7 +293,8 @@ impl FieldUpdate {
 #[derive(Default)]
 pub struct SupertypeSite {
     pub declared_type: Option<Box<Type>>,
-    pub(super) application: Option<usize>,
+    /// The position of `<`.
+    pub application: Option<usize>,
     pub offset: usize,
     pub qualifiers: Vec<(String, usize)>,
 }
@@ -316,6 +317,8 @@ pub struct HierarchySites {
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     pub(super) strict_context: bool,
+    /// Whether the declaration has the modifier `static` or is a member of an interface.
+    pub declared_static: bool,
     pub declaration: usize,
     /// Type parameters with their bounds.
     pub formals: Range<usize>,
@@ -1630,6 +1633,13 @@ pub struct OperatorSite {
 }
 
 #[derive(Clone)]
+pub struct InvalidWrite {
+    /// The operator of a compound assignment, `++` or `--`.
+    pub op: Option<&'static str>,
+    pub site: OperatorSite,
+}
+
+#[derive(Clone)]
 pub enum Pattern {
     /// Binding and type position (name for `_`).
     Bind(Box<LocalDecl>, usize),
@@ -1703,6 +1713,11 @@ pub struct TypeApplication {
     pub arguments: Vec<usize>,
 }
 
+impl TypeApplication {
+    /// The position of an argument with javac's error type, which is within all bounds.
+    pub const ERRONEOUS: usize = usize::MAX;
+}
+
 #[derive(Clone, Copy)]
 pub struct TypeTestSite {
     pub value: usize,
@@ -1742,7 +1757,7 @@ pub enum Expr {
     Char(u16),
     Lambda(Box<Lambda>),
     /// The last field is true for `new T[] {...}` and false for a plain `{...}` initializer.
-    /// javac's preferred positions of the elements follow.
+    /// javac's preferred positions of the elements and that of the closing brace follow.
     ArrayInit(
         Type,
         Box<[Expr]>,
@@ -1796,7 +1811,7 @@ pub enum Expr {
     Erroneous(usize, Box<[Expr]>, bool),
     /// A value at this position whose type the context can never accept, as in `if (1)`.
     Misplaced(Box<Expr>, usize),
-    InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
+    InvalidWrite(Box<Expr>, Option<Box<Expr>>, InvalidWrite),
     New(Type, Box<InvocationArgs>, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
     Call(
@@ -2002,16 +2017,20 @@ impl Expr {
             left: at,
             right,
         };
-        let (target, rhs, site) = match self {
+        let (target, rhs, op, site) = match self {
             Self::Assign(target, rhs, op) if value(&target) => {
                 let site = site(op, rhs.offset.unwrap_or(op));
-                (target, Some(Box::new(rhs.expr)), site)
+                (target, Some(Box::new(rhs.expr)), None, site)
             }
-            Self::Compound(target, _, rhs, site) if value(&target) => (target, Some(rhs), site),
-            Self::Increment(target, _, _, op) if value(&target) => (target, None, site(op, at)),
+            Self::Compound(target, op, rhs, site) if value(&target) => {
+                (target, Some(rhs), Some(op.symbol()), site)
+            }
+            Self::Increment(target, up, _, op) if value(&target) => {
+                (target, None, Some(if up { "++" } else { "--" }), site(op, at))
+            }
             write => return write,
         };
-        Self::InvalidWrite(target, rhs, site)
+        Self::InvalidWrite(target, rhs, InvalidWrite { op, site })
     }
 
     fn variable(&self) -> bool {

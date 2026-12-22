@@ -370,7 +370,7 @@ impl Printer<'_, '_> {
     fn synthetic_type(&mut self, ty: &Type) -> Option<String> {
         match ty {
             Type::Object(name) | Type::Parameterized(name, _) => {
-                let full = self.classes.qualified_name(name);
+                let full = self.classes.display_name(name, true);
                 Some(if name.contains('/') {
                     full
                 } else {

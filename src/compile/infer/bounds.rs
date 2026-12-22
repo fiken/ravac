@@ -14,6 +14,8 @@ pub(super) struct Var {
     /// Declared in a class file.
     pub(super) binary: bool,
     pub(super) name: String,
+    /// Where the type parameter is declared, for the where clauses of plain text.
+    pub(super) declared: Option<u32>,
     pub(super) eq: Bounds,
     pub(super) upper: Bounds,
     pub(super) declared_upper_count: usize,
@@ -525,6 +527,23 @@ impl std::ops::IndexMut<usize> for Vars {
 }
 
 impl Var {
+    /// The name in a raw diagnostic.
+    pub(super) fn shown(&self) -> std::borrow::Cow<'_, str> {
+        match self.declared {
+            Some(scope) => crate::diagnostics::notes::variable(scope, &self.name).into(),
+            None => self.name.as_str().into(),
+        }
+    }
+
+    /// The type variable that stands for this one in a raw diagnostic.
+    pub(super) fn shown_type(&self) -> Type {
+        let name = match self.declared {
+            Some(scope) => crate::diagnostics::notes::scoped_name(scope, &self.name).into(),
+            None => self.name.as_str().into(),
+        };
+        Type::Variable(name, object().into())
+    }
+
     /// The declared upper bound refers to this variable and no argument
     /// or target has added constraints to it.
     pub(super) fn only_recursive_bounds(&self, index: usize) -> bool {

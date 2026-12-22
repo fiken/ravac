@@ -98,6 +98,18 @@ fn auxiliary_classes_are_reported_outside_their_file() {
             flags,
         );
     }
+    let w = Workspace::new("auxiliary-plain");
+    std::fs::write(w.0.join("User.java"), USER).unwrap();
+    std::fs::write(w.0.join("Other.java"), OTHER).unwrap();
+    let plain = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&w.0)
+            .args(["-Xlint:auxiliaryclass", "-d", "out", "User.java", "Other.java"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert_eq!(plain(ravac()), plain(jdk("javac")));
 }
 
 #[test]
@@ -1630,4 +1642,183 @@ class W2b { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; 
         };
         assert_eq!(plain(ravac()), plain(jdk("javac")));
     }
+}
+
+#[test]
+fn plain_unchecked_warnings_explain_type_variables() {
+    for (lint, source) in [
+        ("-Xlint:rawtypes", r#"import java.util.*;
+class R<T extends Comparable<T>> {
+    class In<U> {}
+    R r; List l; Map.Entry e; R.In i;
+    <T> void f(R x) { class T<T> {} T t; }
+}"#),
+        ("-Xlint:unchecked", r#"import java.util.*;
+class R<T> {
+    <Q> Q m(R<Q> r) { return null; }
+    <T extends Number> void own(T t) {}
+    <Z extends List<T>> R(Z z, T... t) {}
+    static class In<X> { <Z extends List<X>> In(Z z, X x) {} }
+    static void s(R r, List l, Map m) {
+        r.m(r); r.own(1); l.add(1); m.put(1, 2); l.toArray(l.toArray());
+        new R(null, 2); new In(null, 1);
+    }
+}"#),
+        ("-Xlint:unchecked,cast,overrides,deprecation,overloads", r#"import java.util.*;
+import java.util.function.*;
+class R<T> {
+    List<T> lt;
+    <Q> void casts(Object o, T... t) { T x = (T) o; List<Q> l = (List<Q>) o; T y = (T) x; lt = (List) l; }
+    static <W> List<W> va(W... w) { return null; }
+    void calls(T t, List<T> u) { va(t); va(u, u); va((Object) u); R.class.newInstance(); }
+    <Z extends T> void captures(List<? extends T> l, Object o) { List<? super T> s = (List<? super T>) o; List<T> z = (List<T>) l; }
+    void arity(List<T>... v) {}
+}
+class M<T> extends R<T> { void arity(List<T>[] v) {} void calls(T t, List u) {} }
+abstract class N<T> implements Iterable<T> {
+    public Iterator iterator() { return null; }
+    void over(Function<T,T> f) {} void over(Predicate<T> f) {}
+}
+interface I { List<String> a(); <S> List<S> c(Class<S> s); }
+class G<M> implements I { public List<String> a() { return null; } public <S> List<S> c(Class<S> s) { return null; } }
+class H extends G {}"#),
+    ] {
+        let w = Workspace::new("plain-rawtypes");
+        std::fs::write(w.0.join("R.java"), source).unwrap();
+        let run = |mut compiler: std::process::Command| {
+            let out = compiler.current_dir(&w.0).args([lint, "R.java"]).output().unwrap();
+            String::from_utf8(out.stderr).unwrap()
+        };
+        assert_eq!(run(jdk("javac")), run(ravac()));
+    }
+}
+
+#[test]
+fn classes_without_a_constructor_are_reported_in_exported_packages() {
+    let shown = compare_plain("missing-ctor", &[
+        ("module-info.java", "module m { exports p; exports r to java.xml; }"),
+        ("p/A.java", r#"package p;
+public class A {
+    public static class Nested {}
+    protected class Inner {}
+    static class Hidden { public static class Deep {} }
+    public static class Explicit { public Explicit() {} }
+    @SuppressWarnings("missing-explicit-ctor") public static class Quiet {}
+    public interface I { class InInterface {} }
+    public enum E { X }
+    public record R() {}
+    Object o = new Object() {};
+}
+class B {}"#),
+        ("q/C.java", "package q; public class C {}"),
+        ("r/D.java", "package r; public class D {}"),
+    ], &["-Xlint:missing-explicit-ctor"]);
+    assert_eq!(shown.matches("[missing-explicit-ctor]").count(), 4, "{shown}");
+}
+
+#[test]
+fn unchecked_warnings_follow_the_expression_that_causes_them() {
+    compare_diagnostics("unchecked-order", &[("R.java", r#"import java.util.*;
+class R {
+    List<String>[] a = new List[]{ new ArrayList() };
+    void m(List r) {
+        List<String>[] b = new List[]{ r }, c = new List[3];
+        foo(new List[]{ r });
+        r.add(new ArrayList(r));
+        for (List<String> z : new List[]{ r }) {}
+    }
+    void foo(List<String>[] l) {}
+    List<String>[] ret(List r) { return new List[]{ r }; }
+}"#)], &["-Xlint:all"]);
+}
+
+#[test]
+fn overriding_a_deprecated_method_is_reported_once_per_inheriting_class() {
+    let source = ("F.java", r#"
+interface F<T> {
+    @Deprecated(forRemoval=true) F<T> cos();
+    @Deprecated(forRemoval=true) default F<T> sin() { return null; }
+    @Deprecated void old();
+}
+abstract class AF<T> implements F<T> {
+    @Override @Deprecated public final F<T> cos() { return null; }
+    public F<T> sin() { return null; }
+    public void old() {}
+}
+interface Q<T> extends F<T> {}
+class A1 extends AF<String> implements Q<String> {}
+class A2 extends AF<String> implements F<String> {}
+abstract class A3<T> extends AF<T> implements F<T> {}
+interface N { @Deprecated(forRemoval=true) void cos(); @Deprecated void old(); }
+class NX { public void cos() {} public void old() {} }
+class NY extends NX implements N {}
+class NZ extends NX implements N { public void old() {} }
+"#);
+    for flags in [&[][..], &["-Xlint:all"]] {
+        compare_diagnostics("deprecated-override", &[source], flags);
+    }
+}
+
+#[test]
+fn deprecated_constants_in_annotations_are_reported_once_known() {
+    let e = ("p/E.java", "package p; public enum E { @Deprecated(forRemoval=true) OLD, @Deprecated DEP, NEW }");
+    let s = ("p/S.java", "package p; public @interface S { E[] value() default {}; }");
+    let a = ("A.java", r#"import static p.E.OLD; import p.*;
+class A { @S(OLD) void m() {} @S({E.NEW, E.DEP}) int f; }
+class B { @S(OLD) void m() {} @S(E.DEP) int f; }
+@S(OLD) class C { @S(OLD) void m() {} }"#);
+    let g = ("G.java", "import p.*; class G { @S(E.OLD) void m() {} class I { @S(E.OLD) int g; } }");
+    for sources in [[a, e, s], [e, s, a], [g, e, s], [e, g, s]] {
+        compare_diagnostics("deprecated-annotation-constant", &sources, &["-Xlint:all"]);
+    }
+}
+
+#[test]
+fn override_warnings_precede_those_of_the_declaration() {
+    compare_diagnostics("override-order", &[("C.java", r#"import java.util.*;
+interface C0 { List<String> m(); @Deprecated List<String> n(); }
+class C1 implements C0 { public List m() { return null; } @Override public List n() { return null; } }
+class C2 { List<String> m(Date d) { d.getYear(); return new ArrayList(); } }
+class C3 extends C2 { List m(Date d) { return null; } }
+class G<M> implements C0 { public List<String> m() { return null; } public List<String> n() { return null; } }
+class H extends G {}"#)], &["-Xlint:all"]);
+}
+
+#[test]
+fn switch_expressions_do_not_warn_about_falling_through() {
+    compare_diagnostics("switch-expression-fallthrough", &[("S.java", r#"class S {
+    int f(int i) {
+        return switch (i) {
+            case 1: if (i > 2) yield 3;
+            default: i++; switch (i) { case 2: i++; case 3: } yield 1;
+        };
+    }
+}"#)], &["-Xlint:fallthrough"]);
+}
+
+#[test]
+fn deprecated_constants_in_labels_and_concatenations_are_reported() {
+    compare_diagnostics("deprecated-constant-use", &[("CC.java", r#"class CD { static final @Deprecated String K = "k"; static final @Deprecated int I = 1; }
+class CC { void f(String s, int i) { String t = CD.K + "a"; if (CD.I == 1) {} int q = CD.I + 2;
+  switch (s) { case CD.K: case CD.K + "u": }
+  switch (i) { case CD.I: case CD.I + 1: }
+  int r = switch (s) { case CD.K -> 1; default -> 2; };
+} }"#)], &["-Xlint:deprecation"]);
+}
+
+#[test]
+fn unsafe_varargs_uses_against_type_variables_are_reported() {
+    compare_diagnostics("unsafe-varargs-variables", &[("VA.java", r#"import java.util.*;
+class VA<E> {
+    void inst(E... e) {}
+    static <A> void st(A... a) {}
+    static <Q> void arr(Q[] a) {}
+    static <Q> void one(Q a) {}
+    @SafeVarargs final void a(E... v) {
+        Arrays.asList(v); st(v); inst(v); one(v); arr(v); Objects.requireNonNull(v);
+        Arrays.asList(1, v); List.of(v); a(v);
+    }
+    @SafeVarargs static <T extends List<String>> T[] b(T... v) { b(v); return v; }
+}
+class VB<E> extends VA<List<E>> { @SafeVarargs final void q(List<E>... v) { inst(v); a(v); } }"#)], &["-Xlint:varargs"]);
 }

@@ -2,7 +2,7 @@ use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, TypeTarget, Value};
 use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
-use crate::syntax::{Class, Field, Method};
+use crate::syntax::{Class, ENUM, Field, INTERFACE, Method, PROTECTED, PUBLIC};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -195,8 +195,21 @@ impl Deprecation {
                 ("deprecation", "")
             };
             let key = format!("compiler.warn.has.been.deprecated{suffix}");
-            crate::lint::warn(false, Some(category), &key, &[&symbol, &owner])
+            crate::lint::warn(false, Some(category), &key, &[&symbol, &owner]) + &self.where_clauses(classes)
         })
+    }
+
+    fn where_clauses(&self, classes: &Classes<'_>) -> String {
+        use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+        let Symbol::Method(owner, index, false) = &self.symbol else { return String::new() };
+        let Some(owner) = classes.find(owner).ok().flatten() else { return String::new() };
+        let Some(method) = owner.methods.get(*index) else { return String::new() };
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = crate::diagnostics::names::simplified(classes, false);
+        let scope = Declaration(owner, Some(method));
+        clauses.formals(classes, scope);
+        clauses.signature(classes, method, scope);
+        clauses.render_plain(classes)
     }
 }
 
@@ -554,9 +567,10 @@ impl SourceWarnings {
                     .is_some_and(|(n, _)| same_package(n, &class.name))
             {
                 for &offset in &offsets {
+                    let enter = self.deferred_type_uses.iter().any(|d| !d.in_body && d.contains(offset));
                     self.events.push(Warning {
                         offset,
-                        kind: WarningKind::AuxiliaryClass(class.name.clone(), file.clone()),
+                        kind: WarningKind::AuxiliaryClass(class.name.clone(), file.clone(), enter),
                     });
                 }
             }
@@ -688,20 +702,30 @@ pub fn field(
     super::preview::historical_api(classes, &field.annotations, &owner.name, offset, || {
         field.name.clone()
     });
-    if field.deprecated
-        && let Some(offset) = offset
-        && !same_nest(classes, caller, owner)
+    if let Some(offset) = offset
+        && let Some(usage) = field_use(classes, caller, owner, field)
     {
         classes.warnings.borrow_mut().push(Warning {
             offset,
-            kind: WarningKind::Deprecated(Deprecation::new(
-                Symbol::Field(owner.name.clone(), field.name.clone()),
-                &field.annotations,
-                owner,
-                classes,
-            )),
+            kind: WarningKind::Deprecated(usage),
         });
     }
+}
+
+pub(crate) fn field_use(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    field: &Field,
+) -> Option<Deprecation> {
+    (field.deprecated && !same_nest(classes, caller, owner)).then(|| {
+        Deprecation::new(
+            Symbol::Field(owner.name.clone(), field.name.clone()),
+            &field.annotations,
+            owner,
+            classes,
+        )
+    })
 }
 
 fn same_nest(classes: &Classes<'_>, caller: &Class, owner: &Class) -> bool {
@@ -755,6 +779,46 @@ pub(super) fn restricted_message(
         });
     }
     message
+}
+
+/// javac's `Check.checkDefaultConstructor`.
+pub(crate) fn missing_constructors(
+    units: &[Class],
+    origins: &[usize],
+    module: &crate::syntax::module::ModuleDeclaration,
+    classes: &Classes<'_>,
+    sources: &mut [super::SourceWarnings],
+) {
+    let visible = |class: &Class| class.flags & (PUBLIC | PROTECTED) != 0;
+    for (class, &file) in units.iter().zip(origins) {
+        let Some(sites) = class.hierarchy_sites.as_deref() else { continue };
+        let default = |m: &Method| m.name == "<init>" && m.source_span.is_none();
+        if !visible(class)
+            || class.flags & (INTERFACE | ENUM) != 0
+            || class.components.is_some()
+            || class.local.is_some()
+            || class.anonymous.is_some()
+            || !class.methods.iter().any(default)
+        {
+            continue;
+        }
+        let mut owners = std::iter::successors(class.enclosing.as_deref(), |name| {
+            classes.source_class(name)?.enclosing.as_deref()
+        });
+        if !owners.all(|name| classes.source_class(name).is_some_and(visible)) {
+            continue;
+        }
+        let package = class.name.rsplit_once('/').map_or("", |(p, _)| p).replace('/', ".");
+        if module.exports.iter().any(|e| e.package.name == package && e.targets.is_empty()) {
+            sources[file].events.push(super::Warning {
+                offset: sites.declaration,
+                kind: super::WarningKind::MissingConstructor {
+                    class: class.name.clone(),
+                    module: module.name.clone(),
+                },
+            });
+        }
+    }
 }
 
 pub fn method(

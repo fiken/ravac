@@ -1870,3 +1870,46 @@ fn initializers_in_a_compact_constructor_cannot_assign_finals() {
         &[],
     );
 }
+
+#[test]
+fn a_call_with_a_missing_result_type_is_never_ambiguous() {
+    compare_diagnostics("missing-result-argument", &[("F.java", r#"class F {
+    static Zork one(int i) { return null; } Zork inst() { return null; }
+    static List<String> list() { return null; } static <T> T id(T t) { return t; }
+    void g(String s) {} void g(char[] s) {}
+    void f() {
+        System.out.println(one(1)); g(inst()); g(F.one(1)); System.out.println(list());
+        g(id(null)); g(null);
+    }
+}"#)], &[]);
+}
+
+#[test]
+fn a_record_superclass_does_not_hide_other_errors() {
+    for source in [
+        ("A.java", r#"class G<X> extends Exception {} class M extends Record { int f() { return ""; } }
+class B { int f() { return ""; } }"#),
+        ("B.java", r#"class M extends Record {} class E1 extends Enum<E1> {} enum Q {} class E2 extends Q {}
+class R implements Runnable {} class B { int f() { return ""; } void g() { int x; x++; } }"#),
+        ("C.java", r#"class M extends Record { M() {} } class N extends M { @Override void q() {} }
+class P extends Record { void x() { new Record() {}; } class I extends Record {} }"#),
+        ("D.java", r#"class M extends Record { int f() { return ""; } } class S { Missing m; }"#),
+        ("U.java", r#"class M extends Record { <T> void f(java.util.List<T> a) { f((java.util.List) null); } }
+record N() { <T> void f(java.util.List<T> a) { f((java.util.List) null); } }"#),
+        ("E.java", r#"class A { Missing m; Nope n() { return null; } } class B extends Record { }
+class C { Missing k = zork(); } class D extends Record { Nope q; void f() { Nope n; } }"#),
+        ("F.java", r#"class A extends Gone { } class B extends Record { } class C extends B implements Lost { }
+class F extends Fin { Nope q; } final class Fin { }"#),
+    ] {
+        compare_diagnostics("record-superclass", &[source], &["-Xlint:unchecked"]);
+    }
+}
+
+#[test]
+fn varargs_of_a_hidden_or_missing_class_are_applicable() {
+    compare_diagnostics("missing-varargs", &[("M.java", r#"class M {
+    static void f(int i, Zork... s) {} <T> void h(T t, Zork[]... s) {} M(Zork... z) {}
+    void g(Zork s) { f(1); f(1, s, s); h("", null, null); new M(s, s); f(""); } }"#)], &[]);
+    compare_diagnostics("hidden-varargs", &[("V.java", r#"import com.sun.tools.javac.code.Symbol;
+class V { void f(int i, Symbol... s) {} void g(Symbol s) { f(1); f(1, s, s); } }"#)], &[]);
+}

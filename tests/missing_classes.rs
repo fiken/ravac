@@ -228,3 +228,42 @@ fn annotations_of_printed_types() {
         false,
     );
 }
+
+#[test]
+fn erroneous_arguments_and_parents_give_no_further_errors() {
+    common::compare_diagnostics("erroneous-values", &[("H2.java", r#"import nope.Missing;
+class H2 {
+    static final Tc[] C = null;
+    boolean b;
+    void take(int i) {}
+    void m(Missing res, String s) {
+        take("x" + res.info());
+        take(b ? res : 1);
+        test(java.util.List.of(C));
+    }
+    void test(java.util.List<String> l) {}
+    static class S extends Missing { void m() { super.foo(); super.run(); } }
+}"#)], &[]);
+}
+
+#[test]
+fn imports_from_hidden_packages_are_reported_like_javac() {
+    for (name, source) in [
+        ("K1.java", r#"import com.sun.tools.javac.util.Log;
+import com.sun.tools.javac.util.JCDiagnostic.Error;
+class K1 {}"#),
+        ("W.java", r#"import static com.sun.tools.javac.util.Context.foo;
+import com.sun.tools.javac.util.JCDiagnostic.Factory;
+import static com.sun.tools.javac.code.Type.ClassType.foo;
+import com.sun.tools.javac.code.Symbol.ClassSymbol;
+import static com.sun.tools.javac.tree.JCTree.JCFieldAccess.*;
+import com.sun.tools.javac.tree.JCTree.JCIf;
+import static com.sun.tools.javac.tree.JCTree.*;
+class W { }"#),
+        ("T.java", r#"import com.sun.tools.javac.util.*;
+import com.sun.tools.javac.util.JCDiagnostic.Factory;
+class T {}"#),
+    ] {
+        common::compare_diagnostics("hidden-imports", &[(name, source)], &[]);
+    }
+}

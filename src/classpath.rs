@@ -1376,19 +1376,22 @@ impl Libraries {
 
     /// Opens archives and reads class files for imported names in parallel. This caches
     /// `Entry::read` results. `SearchPath::read_class` still determines search order.
-    pub fn prefetch(&self, imports: &[String]) {
+    /// Returns the annotation types without a class file that the read classes mention, with
+    /// `-Xlint:classfile`.
+    pub fn prefetch(&self, imports: &[String]) -> Vec<String> {
         if !self.open_archives() {
-            return;
+            return Vec::new();
         }
         let mut path = self.path.borrow_mut();
         let SearchPath {
             entries,
             binary_count,
             index,
+            signatures,
             ..
         } = &mut *path;
         let entries = &mut entries[..*binary_count];
-        let Some(index) = index else { return };
+        let Some(index) = index else { return Vec::new() };
         enum Place<'a> {
             Archive(&'a Archive, &'static str),
             /// Directory and its position among the directories.
@@ -1419,16 +1422,28 @@ impl Libraries {
             .collect();
         let places = &places;
         // Without `-Xlint:classfile` and `-Xlint:restricted`, decoding depends only on the bytes.
-        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
+        let bytes_only = Decoding {
             historical_signature: false,
             restricted_visible: false,
             lint_restricted: false,
             source_level: self.source_level,
             compiler_level: self.compiler_level,
             platform_level: self.platform_level,
-        });
+        };
+        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(bytes_only);
         // Decode on the worker and release the bytes immediately, or retain the bytes for later.
+        let lint_classfile = self.lint_classfile;
+        let annotations = std::sync::Mutex::new(HashSet::default());
         let load = |bytes: Vec<u8>, name: &str| {
+            if lint_classfile {
+                let mut references = annotation_members::References::default();
+                if decode(&bytes, name, bytes_only, Some(&mut references)).is_ok()
+                    && !references.members.is_empty()
+                {
+                    let types = references.members.into_iter().map(|(ty, _)| ty);
+                    annotations.lock().unwrap().extend(types);
+                }
+            }
             let class = decoding.and_then(|decoding| decode(&bytes, name, decoding, None).ok());
             match class.zip(bytes.first_chunk()) {
                 Some((class, &header)) => {
@@ -1578,6 +1593,17 @@ impl Libraries {
                 }
             }
         }
+        let mut annotations = annotations.into_inner().unwrap();
+        annotations.retain(|name| {
+            let file = format!("classes/{name}.class");
+            let class_file = &file["classes/".len()..];
+            let package = ArchiveIndex::package(name);
+            !signatures.as_ref().is_some_and(|s| s.has_package(package, |_| true))
+                && index
+                    .candidates(name)
+                    .all(|i| matches!(entries[i].contains_class(class_file, &file), Ok(false)))
+        });
+        annotations.into_iter().collect()
     }
 
     pub fn historical_signatures(&self) -> bool {
@@ -1675,12 +1701,18 @@ impl Libraries {
         Ok(errors)
     }
 
+    /// The number of class files loaded with annotations and with a newer version.
+    pub fn noted_class_files(&self) -> (usize, usize) {
+        (self.annotation_members.borrow().len(), self.newer_classes.borrow().len())
+    }
+
     pub fn report_class_versions(
         &self,
         raw: bool,
         lint: &mut crate::lint::Lint,
         mut error: impl FnMut(String),
     ) {
+        let raw = raw && !crate::console::rich();
         let max = u16::from(self.compiler_level) + 44;
         for (name, path) in self.newer_classes.borrow().iter() {
             let key = "compiler.warn.big.major.version";
@@ -1978,11 +2010,17 @@ pub struct Classes<'a> {
     /// Top-level source classes in a package of another module. javac enters them in the unnamed
     /// module, where package lookups never find them.
     pub hidden_sources: crate::hash::HashSet<String>,
+    /// Classes of hidden packages that an import names, which javac makes erroneous types.
+    pub hidden_imports: crate::hash::HashSet<String>,
+    /// Hidden packages that an import on demand names.
+    pub hidden_packages: crate::hash::HashSet<String>,
     recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     /// Keep code for classes scheduled before a later body with an unresolved type.
     pub preserve_output: std::cell::Cell<bool>,
     pub entered_with_errors: bool,
+    /// How many of `annotation_members` and `newer_classes` were loaded before attribution.
+    pub entered_class_files: (usize, usize),
     /// Annotation values had errors; their class files are never written.
     pub annotation_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -2041,6 +2079,7 @@ pub struct Classes<'a> {
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, crate::diagnostics::keys::Message)>>,
+    pub lint_unchecked: bool,
     pub rawtypes: bool,
     pub overrides: bool,
     pub lint_cast: bool,
@@ -2185,9 +2224,12 @@ impl<'a> Classes<'a> {
             rich_names: _,
             diagnostic_sources: _,
             hidden_sources: _,
+            hidden_imports: _,
+            hidden_packages: _,
             recover_missing: _,
             preserve_output: _,
             entered_with_errors: _,
+            entered_class_files: _,
             annotation_errors: _,
             synthetic_helpers: _,
             access_numbers: _,
@@ -2208,6 +2250,7 @@ impl<'a> Classes<'a> {
             attribution_after: _,
             failed_receivers: _,
             resolution_notes: _,
+            lint_unchecked: _,
             rawtypes: _,
             overrides: _,
             lint_cast: _,
@@ -2282,24 +2325,27 @@ impl<'a> Classes<'a> {
         }
     }
 
-    /// Whether raw diagnostics are made to be rendered as plain text, inside `rich_raw`.
+    /// Whether raw diagnostics are made to be rendered as plain text.
     pub fn plain_from_raw(&self) -> bool {
         self.rich.get()
     }
 
-    /// Runs `f` with raw diagnostics formatted like javac's rich formatter, with simple names
-    /// and where clauses, so that they can be rendered as plain text.
-    pub fn rich_raw<T>(&self, f: impl FnOnce() -> T) -> T {
-        let saved = (
-            self.rich.replace(true),
-            self.where_clauses.replace(true),
-            self.disambiguate_tvars.replace(true),
-        );
-        let result = f();
-        self.rich.set(saved.0);
-        self.where_clauses.set(saved.1);
-        self.disambiguate_tvars.set(saved.2);
-        result
+    pub fn set_rich(&self, rich: bool) {
+        self.rich.set(rich);
+    }
+
+    /// Whether a compact diagnostic was made, also in the round before the one that prints raw
+    /// messages as plain text.
+    pub fn compressed(&self) -> bool {
+        crate::diagnostics::plain::compressed(self.compressed_diagnostics.get())
+    }
+
+    /// `plain_attr_error` for a text that names the fresh variables of an inference.
+    pub fn plain_inferred_error(&self, offset: usize, text: String) {
+        self.plain_attr_error(offset, text, || "compiler.err.prob.found.req".into());
+        if let Some((_, _, message)) = self.plain_attr.borrow_mut().last_mut() {
+            message.inferred = true;
+        }
     }
 
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
@@ -2329,10 +2375,13 @@ impl<'a> Classes<'a> {
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
             hidden_sources: Default::default(),
+            hidden_imports: Default::default(),
+            hidden_packages: Default::default(),
             recovered_supers: FrozenMap::default(),
             recover_missing: false,
             preserve_output: Default::default(),
             entered_with_errors: false,
+            entered_class_files: (0, 0),
             annotation_errors: false,
             reported_pattern_features: Default::default(),
             preview_uses: Default::default(),
@@ -2367,6 +2416,7 @@ impl<'a> Classes<'a> {
             nest_children: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),
+            lint_unchecked: false,
             rawtypes: false,
             overrides: false,
             lint_cast: false,
@@ -3260,11 +3310,20 @@ impl<'a> Classes<'a> {
         }
     }
 
+    /// The name of a class for raw diagnostics. For plain text, `plain::render` chooses between
+    /// the qualified and the simple name.
     pub fn qualified_name(&self, binary: &str) -> String {
-        self.display_name(binary, true)
+        let name = self.display_name(binary, true);
+        match self.simple_names().filter(|_| self.rich.get()) {
+            Some(names) => {
+                crate::diagnostics::notes::named(binary);
+                names.borrow().marked(self, binary, &name)
+            }
+            None => name,
+        }
     }
 
-    /// A class symbol in a raw diagnostic, simplified inside `rich_raw`.
+    /// A class symbol in a raw diagnostic, simplified for plain text.
     pub fn symbol_name(&self, binary: &str) -> String {
         if self.simple_names().is_some() {
             crate::diagnostics::TypePrinter::new(self).class_name(binary)
@@ -3825,6 +3884,41 @@ impl<'a> Classes<'a> {
         }
     }
 
+    pub fn hides_imports(&self) -> bool {
+        !self.hidden_imports.is_empty() || !self.hidden_packages.is_empty()
+    }
+
+    /// Whether javac makes the class `name` an erroneous type, as an import of it failed.
+    pub fn hidden_import(&self, name: &str) -> bool {
+        self.hidden_imports.contains(name)
+            || self.hidden_packages.contains(ArchiveIndex::package(name))
+    }
+
+    /// Whether the class file of `name` has the class `other` in its constant pool.
+    pub fn refers_to(&self, name: &str, other: &str) -> Result<bool> {
+        let refers = self.path.borrow_mut().read_class(name, self.platform(), false, |bytes, _, _| {
+            let Ok(bytes) = bytes else { return Ok(false) };
+            let pool = pool(&mut Reader(bytes.get(8..).ok_or("truncated class file")?))?;
+            Ok((0..pool.len()).any(|i| pool_class_bytes(&pool, i as u16) == Some(other.as_bytes())))
+        })?;
+        Ok(refers.unwrap_or(false))
+    }
+
+    /// Whether an import on demand of a hidden package names a class `simple`.
+    pub fn hidden_on_demand(&self, imports: &Imports, simple: &str) -> Result<bool> {
+        for package in imports.on_demand_packages().filter(|p| self.hidden_packages.contains(*p)) {
+            let name = format!("{package}/{simple}");
+            if self.find_hidden(&name)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn source_classes(&self) -> impl Iterator<Item = &Class> {
+        self.source.values().copied()
+    }
+
     pub fn source_class(&self, name: &str) -> Option<&Class> {
         self.source.get(name).copied()
     }
@@ -3839,6 +3933,14 @@ impl<'a> Classes<'a> {
             self.header_reads.record(header.id);
             return Ok(Some(class));
         }
+        if self.hides_imports() && self.hidden_import(name) {
+            return Ok(None);
+        }
+        self.find_hidden(name)
+    }
+
+    /// Finds a class that is not declared in the sources, also when a failed import hides it.
+    fn find_hidden(&self, name: &str) -> Result<Option<&Class>> {
         if let Some(class) = self.loaded(name) {
             return Ok(Some(class));
         }

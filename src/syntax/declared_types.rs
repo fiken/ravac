@@ -83,11 +83,17 @@ impl Parser<'_> {
         }
     }
 
-    fn record_application(&mut self, ty: &Type, open: Option<usize>, arguments: Vec<usize>) {
+    fn record_application(&mut self, ty: &Type, open: Option<usize>, mut arguments: Vec<usize>) {
         if !arguments.is_empty()
             && let Some(open) = open
             && let Some(sites) = &mut self.type_applications
         {
+            for argument in &mut arguments {
+                let issues = self.checks.enter_issues.iter().rev();
+                if issues.take_while(|i| i.offset >= open).any(|i| i.is_primitive_argument(*argument)) {
+                    *argument = TypeApplication::ERRONEOUS;
+                }
+            }
             sites.push(TypeApplication {
                 ty: ty.clone(),
                 open,

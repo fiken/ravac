@@ -409,6 +409,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.vars.push(var.clone());
             } else {
                 self.vars.push(Var {
+                    declared: var.declared,
                     diamond_parameter: var.diamond_parameter,
                     factory_component: var.factory_component,
                     projected_capture: var.projected_capture,

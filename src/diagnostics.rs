@@ -2,6 +2,7 @@ pub(crate) mod bounds;
 pub(crate) mod keys;
 pub(crate) mod layout;
 pub(crate) mod names;
+pub(crate) mod notes;
 pub(crate) mod plain;
 pub(crate) mod where_clauses;
 use crate::classpath::Classes;
@@ -592,7 +593,7 @@ impl DeclarationError {
             (Self::ClassRequired(name) | Self::VariableAsInterface(name), _) => diag!(
                 raw,
                 "compiler.err.type.found.req",
-                frag!(raw, "compiler.misc.type.parameter", name),
+                frag!(raw, "compiler.misc.type.parameter", notes::name(name)),
                 frag!(raw, "compiler.misc.type.req.class")
             ),
             (Self::InvalidSupertype(ty), _) => diag!(
@@ -664,7 +665,7 @@ impl DeclarationError {
                     since
                 )
             }
-            (Self::CyclicBound(name), _) => diag!(raw, "compiler.err.cyclic.inheritance", name),
+            (Self::CyclicBound(name), _) => diag!(raw, "compiler.err.cyclic.inheritance", notes::name(name)),
             (Self::PermitsWithoutSealed(kind), _) => diag!(
                 raw,
                 "compiler.err.invalid.permits.clause",
@@ -937,7 +938,10 @@ impl VoidTargetError {
 
 pub(crate) fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> String {
     let file = binary.replace('/', ".");
-    let mut symbol = classes.display_name(binary, raw);
+    let mut symbol = match raw {
+        true => classes.qualified_name(binary),
+        false => classes.display_name(binary, false),
+    };
     for (split, _) in binary.rmatch_indices('$') {
         let outer = &binary[..split];
         if let Ok(Some(class)) = classes.find(outer)
@@ -1178,6 +1182,8 @@ pub enum BodyError {
     NonGenericDiamond(Type),
     AnonymousDiamondSource(Type),
     BadClass(String),
+    /// A use of an erroneous imported type, which javac does not report.
+    HiddenImport,
     /// A bad class that javac's Flow asks for.
     FlowBadClass(String),
     BadSource(String),
@@ -1480,6 +1486,7 @@ impl BodyError {
             Self::CompletionFailure(name) => {
                 completion_failure(name.rsplit('.').next().unwrap(), false)
             }
+            Self::HiddenImport => String::new(),
             Self::BadClass(name) | Self::FlowBadClass(name) => {
                 classes.bad_class_message(name, false)
             }
@@ -1574,7 +1581,7 @@ impl BodyError {
             ),
             Self::IllegalQualifiedSuper(binary) => msg!(
                 "compiler.err.illegal.qual.not.icls",
-                classes.qualified_name(binary).rsplit('.').next().unwrap()
+                names::simple(&classes.qualified_name(binary))
             ),
             Self::AnonymousInterfaceQualifier => {
                 msg!("compiler.err.anon.class.impl.intf.no.qual.for.new")
@@ -1732,6 +1739,7 @@ impl BodyError {
                 );
             }
             Self::CompletionFailure(name) => return completion_failure(name, true),
+            Self::HiddenImport => return String::new(),
             Self::BadClass(name) | Self::FlowBadClass(name) => {
                 return classes.bad_class_message(name, true);
             }
@@ -2096,17 +2104,24 @@ pub fn instantiated_method_symbol(
         .and_then(crate::signature::warning_parameters)
         .map(|(prefix, _)| prefix)
         .unwrap_or_default();
-    format_method_symbol(
-        classes,
-        method,
-        name,
-        &prefix,
-        params,
-        TypePrinter::new(classes),
-    )
+    notes::members(|| {
+        format_method_symbol(classes, method, name, &prefix, params, TypePrinter::new(classes))
+    })
 }
 
 fn format_method_symbol<'a>(
+    classes: &Classes<'_>,
+    method: &crate::syntax::Method,
+    name: &str,
+    prefix: &str,
+    params: &'a [Type],
+    printer: TypePrinter<'a>,
+) -> String {
+    let print = || print_method_symbol(classes, method, name, prefix, params, printer);
+    if classes.plain_from_raw() { notes::symbol(method, print) } else { print() }
+}
+
+fn print_method_symbol<'a>(
     classes: &Classes<'_>,
     method: &crate::syntax::Method,
     name: &str,
@@ -2237,6 +2252,24 @@ impl<'a> TypePrinter<'a> {
     }
 
     fn print_unannotated(&mut self, ty: &'a Type) -> String {
+        if self.classes.plain_from_raw()
+            && matches!(ty, Type::Variable(..) | Type::Capture(_) | Type::Intersection(_))
+        {
+            if let Type::Variable(name, bound) = ty
+                && let Some((scope, name)) = notes::scoped_variable(name)
+            {
+                return notes::declared_in(scope, || {
+                    let ty = Type::Variable(name.into(), bound.clone());
+                    TypePrinter::new(self.classes).print(&ty)
+                });
+            }
+            let text = self.print_type(ty);
+            return notes::of_type(ty, &text);
+        }
+        self.print_type(ty)
+    }
+
+    fn print_type(&mut self, ty: &'a Type) -> String {
         match ty {
             Type::Object(name) => {
                 if name.contains('$')
@@ -2447,7 +2480,16 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     } else if qualified {
         classes.qualified_name(&owner.name)
     } else {
-        TypePrinter::new(classes).print(&owner.declaration_type())
+        declared_type(classes, owner)
+    }
+}
+
+/// The type of `owner` with its own type parameters.
+pub(crate) fn declared_type(classes: &Classes, owner: &Class) -> String {
+    let print = || TypePrinter::new(classes).print(&owner.declaration_type());
+    match classes.plain_from_raw() {
+        true => notes::within(where_clauses::Declaration(owner, None), print),
+        false => print(),
     }
 }
 

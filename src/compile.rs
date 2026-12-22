@@ -9,7 +9,7 @@ mod calls;
 mod class;
 pub use calls::MethodOwners as SharedLookups;
 use class::*;
-pub use class::{ClassOutput, compile, compile_shared};
+pub use class::{ClassOutput, compile, compile_shared, unreachable_initializers};
 mod clashes;
 pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
@@ -62,7 +62,7 @@ pub(crate) mod wide;
 
 /// Grows when the round has to run again to generate some code differently.
 pub(crate) fn regenerated() -> usize {
-    wide::count() + joint::count() + crate::diagnostics::plain::collected_count()
+    wide::count() + joint::count()
 }
 
 pub(crate) use joint::enter_module;
@@ -246,7 +246,13 @@ fn validate_type(
                 }
             }
         }
-        if !implied && let Some(index) = invalid_type_bound(classes, ty, &formals) {
+        let known = site.filter(|s| s.arguments.contains(&TypeApplication::ERRONEOUS)).map(|site| {
+            let any = Type::Wildcard;
+            let erroneous = |i: usize| site.arguments.get(i) == Some(&TypeApplication::ERRONEOUS);
+            let args = args.iter().enumerate();
+            Type::Parameterized(name.clone(), args.map(|(i, arg)| if erroneous(i) { &any } else { arg }.clone()).collect())
+        });
+        if !implied && let Some(index) = invalid_type_bound(classes, known.as_ref().unwrap_or(ty), &formals) {
             let arg = &args[index];
             let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
             let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
@@ -255,6 +261,9 @@ fn validate_type(
             };
             let before = errors.len();
             for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
+                if site.arguments[i] == TypeApplication::ERRONEOUS {
+                    continue;
+                }
                 if i == index || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
                 {
                     let clauses = if classes.where_clauses.get() {
@@ -375,7 +384,7 @@ pub(crate) fn value_site(expr: &Expr) -> Option<usize> {
         Expr::Increment(.., offset)
         | Expr::Erroneous(offset, _, _)
         | Expr::Misplaced(_, offset) => Some(*offset),
-        Expr::InvalidWrite(.., site) => Some(site.operator),
+        Expr::InvalidWrite(.., write) => Some(write.site.operator),
         Expr::Assign(_, _, offset) => Some(*offset),
         Expr::Lambda(lambda) => Some(lambda.offset),
         Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
@@ -1397,7 +1406,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if declared_slots > 255 {
             return Err("too many method parameters".into());
         }
-        if method.flags & (ABSTRACT | NATIVE) != 0 {
+        if method.flags & (ABSTRACT | NATIVE) != 0
+            && (self.diagnostics.is_none()
+                || method.source_span.as_deref().is_none_or(|span| span.body == span.end))
+        {
             return Ok(None);
         }
         let parameter_scope = self.locals.len();
@@ -1748,12 +1760,14 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 (args, qualifier)
             };
-            // javac attributes the rest of the body after a failed `super(...)`.
+            // javac attributes the rest of the body after a failed constructor call.
+            let mut failed = false;
             macro_rules! abandoned {
                 ($call:lifetime) => {{
-                    if self.diagnostics.is_none() || this_call {
+                    if self.diagnostics.is_none() {
                         return Ok(None);
                     }
+                    failed = true;
                     self.code.op(0x2a, 1);
                     break $call (String::from("()V"), 0);
                 }};
@@ -1999,9 +2013,10 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                         })?
                     else {
-                        if self.diagnostics.is_none() || this_call {
+                        if self.diagnostics.is_none() {
                             return Ok(None);
                         }
+                        failed = true;
                         break 'call (String::from("()V"), below.len() as i32 - 1);
                     };
                     if last_arg.is_some() {
@@ -2020,7 +2035,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         && (!call.errors.invalid_value() && !saved.errors.invalid_value()
                             || call.recovered_names())
                     {
-                        call.report_warnings(self, at, end, positions, false);
+                        call.report_warnings(self, at, end, args, positions, false);
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
@@ -2049,7 +2064,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.truncate_locals(scope);
             self.before_super = false;
-            if owner_name == self.class.name {
+            if owner_name == self.class.name && !failed {
                 delegates.push((
                     self.class.binary_descriptor(method),
                     desc.clone(),
@@ -2080,7 +2095,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.finals.record(&f.name);
                 }
             }
-        } else if self.class.has_instance_initializers() {
+        }
+        // Without another constructor, only the errors of the initializers count.
+        let sole = || {
+            let mut constructors = self.class.methods.iter().filter(|m| m.name == "<init>");
+            self.diagnostics.is_some()
+                && constructors.clone().next().is_some_and(|first| std::ptr::eq(first, method))
+                && constructors.all(|m| m.body.iter().any(|s| matches!(s.kind, Stmt::This(_))))
+        };
+        if self.class.has_instance_initializers() && (!delegating || sole()) {
             self.code.record_accessors = Some(Vec::new());
             let start = self.code.annotation_counts();
             // Reserved slots keep their names: frames record unassigned bindings as `top`.
@@ -3426,6 +3449,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut left = left?;
         captures[1] = self.coverage_captures;
         let missing = self.missing_class_path_argument(yes, &left, false)?;
+        if self.classes.missing_type(&left) {
+            left = Type::Error(None);
+        }
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
         let left_errors = self.diagnostic_count() > errors;
         let mut left_erased = self.take_erased_read(yes);
@@ -3462,6 +3488,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let mut right = right?;
+        if self.classes.missing_type(&right) {
+            right = Type::Error(None);
+        }
         if let Some(yes) = skipped {
             let code = if yes { &mut left_code } else { &mut right_code };
             (code.max_stack, code.max_locals) = (0, 0);
@@ -3634,6 +3663,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => self.conditional_type(&left, yes, &right, no, context)?,
         };
+        if untargeted && left_failed && !reverse && let Some(offsets) = offsets {
+            self.failed_value_site = Some(offsets.question);
+        }
         // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
         // standalone conditional.
         if ty.reference()
@@ -4112,6 +4144,17 @@ impl<'a, 'p> Context<'a, 'p> {
             components.reverse();
             std::borrow::Cow::Owned(components.join("/"))
         };
+        if self.classes.hides_imports() && !matches!(root, Expr::ScopedName(..)) {
+            let imports = &self.class.imports;
+            let (binary, found) =
+                self.classes.resolve_type_with(imports, package, first, &|_| Ok(()))?;
+            if self.classes.hidden_import(&binary)
+                || !found && self.classes.hidden_on_demand(imports, first)?
+            {
+                let offset = base.member_offset().unwrap_or_default();
+                return Ok(Qualifier::Missing(offset, BodyError::HiddenImport));
+            }
+        }
         let class = if let Expr::ScopedName(_, ty, _) = root {
             let mut class = Some(self.object(ty.clone())?);
             for (index, part) in components.iter().enumerate().skip(1) {
@@ -5597,7 +5640,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(last) = last
             && !matches!(args.last(), Some(Expr::Conditional(..) | Expr::Switch(_)))
         {
-            call.warn_inexact(self.classes, last)?;
+            call.warn_inexact(self, last)?;
         }
         let index = (std::ptr::from_ref(call.method).addr() - base.addr())
             / std::mem::size_of::<calls::Candidate>();
@@ -5689,7 +5732,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.diagnose_branch_inputs(&args[0]);
             if self.diagnostics.is_none() {
-                self.classes.plain_attr_error(at, reason, || "compiler.err.prob.found.req".into());
+                self.classes.plain_inferred_error(at, reason);
             } else {
                 self.case_error(at, BodyError::Inference(reason, String::new()))?;
             }
@@ -6045,10 +6088,13 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// Whether `error` comes from a missing class, which is reported.
     fn report_missing_class(&mut self, error: &str, site: Option<usize>) -> bool {
-        if self.probing_types || self.diagnostics.is_none() || self.classes.recover_missing {
+        if self.probing_types || self.diagnostics.is_none() {
             return false;
         }
         let Some((name, at)) = crate::classpath::completion::unknown_class(error) else { return false };
+        if self.classes.recover_missing && !self.classes.hidden_import(name) {
+            return false;
+        }
         let Some(offset) = at.or(site).or(self.attribution_site) else { return false };
         let name = self.classes.missing_class_name(name);
         self.attribution_error(offset, BodyError::BadClass(name.to_owned()));
@@ -6909,7 +6955,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let positions = self.call_positions();
-            call.report_warnings(self, site.arguments, site.end, positions, own_result);
+            call.report_warnings(self, site.arguments, site.end, args, positions, own_result);
             call.warn_identity(self, types, positions);
             call.warn_unsafe_varargs(self, args, positions);
         }
@@ -7485,7 +7531,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 if call.recovered_names() {
                     allocation_args.end
                 } else {
-                    allocation_args.offset
+                    // The class name comes first.
+                    let arguments = &allocation_args.values;
+                    let first = arguments.first().and_then(first_value_site);
+                    let end = allocation_args.end;
+                    calls::raw_call_order(arguments, first.unwrap_or(end), end)
                 },
                 None,
             );
@@ -7500,7 +7550,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 positions,
             );
-            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
+            call.warn_varargs_creation(self, allocation_args.offset, allocation_args.end);
         } else if self.pool.emitting
             && binary != owner.name
             && !raw_outer
@@ -7522,7 +7572,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 &allocation_args.positions,
             );
-            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
+            call.warn_varargs_creation(self, allocation_args.offset, allocation_args.end);
             for warning in &mut self.classes.warnings.borrow_mut()[start..] {
                 if let crate::lint::WarningKind::UncheckedCall { owner, kind, .. } =
                     &mut warning.kind
@@ -8879,7 +8929,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset: site.cast,
-                    kind: crate::lint::WarningKind::RedundantCast(target.clone(), site.end),
+                    kind: crate::lint::WarningKind::RedundantCast(target.clone(), site.end, crate::lint::WarningScopes::body(self.class, self.lexical_method)),
                 });
         }
     }
@@ -10565,7 +10615,10 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             array = c.unfolded().upper.clone();
         }
-        let mut erroneous = self.failed_since(&array, failed);
+        let mut erroneous = self.failed_since(&array, failed)
+            || self.classes.recover_missing
+                && !matches!(array, Type::Array(..))
+                && self.classes.erroneous_type(&array.erased())?;
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
         if !erroneous
             && let Some(site) = iterable.offset
@@ -10579,7 +10632,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.report_body_error(offset, BodyError::VoidNotAllowed)?;
             }
-            self.report_body_error(site, BodyError::ForeachNotApplicable(array.clone()))?;
+            self.report_body_error(site, BodyError::ForeachNotApplicable(array.capture_upper_bound()))?;
             match array.width() {
                 0 => {}
                 2 => self.code.op(0x58, -2),
@@ -10629,7 +10682,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
         if let Some(site) = iterable.offset {
-            self.warn_assignment(element, ty, site, None)?;
+            self.warn_assignment(element, ty, site, Some(&iterable.expr))?;
         }
         self.value_start = Some(site.iterable);
         self.convert_at(element, ty, iterable.offset, None)?;
@@ -10673,7 +10726,6 @@ impl<'a, 'p> Context<'a, 'p> {
         erroneous: bool,
         lines: ForEachSite,
     ) -> Result<()> {
-        let site = iterable.offset;
         if self.classes.compiler_level >= 23
             && self.pool.emitting
             && !self.probing_types
@@ -10719,8 +10771,9 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
         self.code.invoke_interface(next, 0, 0)?;
+        let site = iterable.offset;
         if let Some(site) = site {
-            self.warn_assignment(&element, ty, site, None)?;
+            self.warn_assignment(&element, ty, site, Some(&iterable.expr))?;
         }
         self.value_start = (!ty.reference()).then_some(lines.iterable);
         if !self.convertible(&element, ty, true)? {
@@ -10896,7 +10949,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.type_test_source.is_none() {
             self.type_test_source.clone_from(&source);
         }
-        if self.classes.erroneous_type(ty)? {
+        if self.classes.erroneous_type(ty)?
+            || source.as_ref().is_some_and(|source| self.classes.missing_type(source))
+        {
             return Ok(None);
         }
         let check = binding.map_or(site.operator, |local| local.name_offset);

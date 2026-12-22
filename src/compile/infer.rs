@@ -341,6 +341,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
     }
 
+    fn declare(&mut self, first: usize, owner: &Class, method: Option<&Method>) {
+        if self.classes.plain_from_raw() {
+            let scope = crate::diagnostics::notes::declare(Declaration(owner, method));
+            for i in first..self.vars.len() {
+                self.vars[i].declared = Some(scope);
+            }
+        }
+    }
+
     /// Introduces one inference variable per formal type parameter, together with
     /// the bounds implied by their declarations (JLS 18.1.3).
     fn fresh<'a>(
@@ -473,6 +482,7 @@ impl<'e> Solver<'_, '_, 'e> {
             &types::ScopedBounds::method(self.classes, owner, method, receiver),
         )?;
         self.mark_binary(first, owner);
+        self.declare(first, owner, Some(method));
         let traced = self.trace.is_some()
             && (self.classes.where_clauses.get() || self.classes.disambiguate_tvars.get());
         if (traced || self.origins.is_some())

@@ -235,10 +235,12 @@ fn compile_inputs(
     let single_module = batch.is_some();
     let mut jobs = &[][..];
     let mut signatures_only = false;
+    let mut parse_only = false;
+    let mut ordered_messages = false;
     let mut requested = None;
     let mut staged = None;
     let mut header_names = None;
-    let mut generation_started = None;
+    let mut recorded = None;
     let explicit_dest = explicit_dest || patch_job.is_some();
     let print_source = print_source && patch_job.is_none();
     let mut files = if let Some(job) = &patch_job {
@@ -252,12 +254,15 @@ fn compile_inputs(
         inputs = batch.inputs;
         jobs = batch.jobs;
         signatures_only = batch.signatures_only;
+        parse_only = batch.parse_only;
         if signatures_only {
             lint.werror = false;
         }
         requested = Some(batch.requested);
         staged = Some(batch.output);
-        generation_started = Some(batch.generation_started);
+        recorded = Some(batch.recorded);
+        lint.batch_counts = Some(batch.counts.clone());
+        lint.error_limit.0 = lint.error_limit.0.saturating_sub(batch.errors);
         // A later module may request another type from a module whose
         // explicit classes are ready. Keep signature-only files out of
         // the directories used for publishing, even under -implicit:none.
@@ -720,7 +725,7 @@ fn compile_inputs(
             print_counts(&mut lint);
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
-        let headers = session::BatchHeaders::new(&inputs, header_dir.is_some());
+        let headers = session::BatchHeaders::new(&inputs);
         let mut selected = layout.select(
             std::mem::take(&mut inputs),
             &source_texts,
@@ -755,6 +760,9 @@ fn compile_inputs(
                     emit_implicit,
                     source_texts: &source_texts,
                     draw_diagnostics,
+                    policy: policy.unwrap_or_default(),
+                    stop,
+                    compiler_level: versions.latest,
                 };
                 return batch.run(&mut lint, print_counts, |job| compile_inputs(arguments, vm, Some(job), None));
             }
@@ -1073,7 +1081,7 @@ fn compile_inputs(
                 }
             }
         }
-        if !report.errors.is_empty() {
+        if !report.errors.is_empty() && !parse_only {
             let status = report.print(&mut lint);
             print_counts(&mut lint);
             return Ok(lint.expected.finish(status));
@@ -1117,7 +1125,7 @@ fn compile_inputs(
     // Finish checking the module declaration before its warnings can stop compilation.
     if module
         .as_ref()
-        .is_some_and(|m| !m.unit.declaration.annotated)
+        .is_some_and(|m| !m.unit.declaration.annotated && recorded.is_none())
     {
         graph.report_keys(&lint.expected);
         for message in &graph.warnings {
@@ -1197,11 +1205,22 @@ fn compile_inputs(
     // Without the Unix output-path checks a deferred header build
     // would always restart in generation order.
     let keeps_load_order = lint.keeps_load_order();
-    let mut defer_allowed = !signatures_only && header_names.is_none()
+    let mut defer_allowed = !signatures_only && !parse_only && header_names.is_none()
         && (header_dir.is_none() || cfg!(unix) && !full_headers)
         && (!keeps_load_order || libraries.untouched());
     let mut restarted = false;
     let mut replay = false;
+    let mut first_failure = None;
+    let settled = std::cell::RefCell::<Vec<Option<(Vec<u8>, Vec<u8>)>>>::default();
+    let certain = std::cell::Cell::new(false);
+    let flow_errors = std::cell::Cell::new(0);
+    // The first round stopped at an error before the bodies, so it has no text to fall back to.
+    let mut unconfirmed = false;
+    let mut confirm = false;
+    if !draw_diagnostics {
+        console::set_rich(false);
+        diagnostics::plain::clear_inferred();
+    }
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1219,7 +1238,18 @@ fn compile_inputs(
         lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
         let printed = console::printed();
+        let rich = console::rich();
+        if !rich {
+            settled.borrow_mut().clear();
+        }
+        certain.set(false);
+        flow_errors.set(0);
+        let held = !draw_diagnostics && (!rich || unconfirmed || first_failure.is_some());
+        if held {
+            console::hold();
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let rich = console::rich();
             let session = session::Session {
                 source_requests: &source_requests,
                 previous_inputs,
@@ -1234,25 +1264,102 @@ fn compile_inputs(
                 encoding: &encoding,
                 emit_count,
                 signatures_only,
+                parse_only,
                 ordered_output: !signatures_only
                     && (header_dir.is_some() || current_descriptor || module.is_some()),
-                generation_started,
-                draw_diagnostics,
+                recorded,
+                draw_diagnostics: draw_diagnostics || rich,
                 duplicates: &[],
                 module: module.as_ref(),
                 defer_allowed,
                 replay,
+                settled: &settled,
+                certain: &certain,
+                flow_errors: &flow_errors,
+                ordered_messages,
             };
             session::compile(&session, &mut lint, &mut qualified_parents)
         }))
         .unwrap_or_else(|payload| {
+            if payload.is::<syntax::UnfilledBody>() && console::rich() {
+                return Ok(Outcome::Restart(Reason::Settled));
+            }
             if !payload.is::<syntax::UnfilledBody>() || !restart::deferring() {
                 std::panic::resume_unwind(payload);
             }
             Ok(Outcome::Restart(Reason::Deferred))
         });
         console::phase("returned");
-        let result = restart::finish(result);
+        let mut result = restart::finish(result);
+        if !draw_diagnostics && !rich {
+            // The raw messages are complete and in order. Make them again to print as plain text.
+            let failed = match &result {
+                Ok(Outcome::Done(code)) => *code != ExitCode::SUCCESS && !libraries.discovering(),
+                Ok(Outcome::Restart(reason)) => *reason == Reason::OrderedOutput,
+                Err(_) => true,
+            };
+            // The first round names the fresh variables of its inference failures itself.
+            if !failed || certain.get() || lint.error_count > 0 && lint.error_count == diagnostics::plain::inferred_count() {
+                console::release(true);
+            } else {
+                let mut located = console::held_errors();
+                // Another error can stop the replay before the flow analysis of these classes.
+                if lint.error_count > flow_errors.get() {
+                    located = located.saturating_sub(flow_errors.get());
+                }
+                let held = console::take_held();
+                unconfirmed = !confirm && matches!(result, Ok(Outcome::Restart(_)));
+                if !matches!(result, Ok(Outcome::Restart(_))) {
+                    first_failure = Some((held, result, (lint.error_count, located), lint.warning_count));
+                }
+                console::set_rich(true);
+                if let Some(headers) = header_names {
+                    headers.discard_module(&dest);
+                }
+                // Loaded classes make packages exist.
+                if keeps_load_order || versions.source < 9 {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                }
+                ordered_messages = true;
+                defer_allowed = false;
+                replay = true;
+                continue;
+            }
+        } else if rich {
+            let clean = matches!(result, Ok(Outcome::Done(ExitCode::SUCCESS)));
+            let lost = matches!(result, Ok(Outcome::Done(_)) | Err(_)) && !libraries.discovering()
+                && (clean || first_failure.as_ref().is_some_and(|&(_, _, (_, located), _)| console::held_errors() < located));
+            if matches!(result, Ok(Outcome::Restart(Reason::Settled))) || lost && !settled.borrow().is_empty() {
+                console::release(false);
+                settled.borrow_mut().clear();
+                continue;
+            }
+            if unconfirmed && (lost || diagnostics::plain::lacks_inferred()) {
+                console::release(false);
+                console::set_rich(false);
+                diagnostics::plain::clear_inferred();
+                if keeps_load_order || versions.source < 9 {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                }
+                (unconfirmed, confirm) = (false, true);
+                (ordered_messages, replay) = (false, false);
+                continue;
+            }
+            if lost && let Some((first_held, first, (errors, _), warnings)) = first_failure.take() {
+                // Never lose an error that only the first round found.
+                if options::env().jobs_stats {
+                    eprintln!("ravac-jobs: kept the first round, {} errors became {}", errors, lint.error_count);
+                }
+                console::release(false);
+                console::put_back(first_held);
+                (lint.error_count, lint.warning_count) = (errors, warnings);
+                result = first;
+            } else if held {
+                console::release(true);
+            }
+        }
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
                 defer_allowed = false;
@@ -1268,9 +1375,10 @@ fn compile_inputs(
                 }
                 continue;
             }
-            Ok(Outcome::Restart(Reason::CompleteBodies)) => continue,
+            Ok(Outcome::Restart(Reason::CompleteBodies | Reason::Settled)) => continue,
             Ok(Outcome::Restart(Reason::OrderedOutput)) => {
-                debug_assert!(!replay);
+                debug_assert!(!ordered_messages);
+                ordered_messages = true;
                 defer_allowed = false;
                 replay = true;
                 console::skip(console::printed() - printed);
@@ -1288,6 +1396,9 @@ fn compile_inputs(
         }
         // Any round that found sources restarts with them, whatever it returned.
         let mut pending = libraries.take_sources();
+        if parse_only {
+            pending.clear();
+        }
         if let Some(requests) = requested && !pending.is_empty() {
             let mut more = requests.borrow_mut();
             for (path, _) in &pending {
@@ -1311,15 +1422,12 @@ fn compile_inputs(
                 lint.expected.report(Some(class_names));
                 lint.error_count += 1;
             }
-            lint.preview.print_notes(draw_diagnostics, &lint.expected);
-            if let Some(headers) = header_names
-                && (generation_started.is_some_and(|s| s.get()) || signatures_only && lint.error_count > 0)
-            {
-                let (errors, warnings) = headers.counts.get();
-                headers.counts.set((errors + lint.error_count, warnings + lint.warning_count));
+            if let Some(recorded) = recorded.map(|r| r.borrow_mut()).as_deref_mut().and_then(Option::as_mut) {
+                recorded.preview = std::mem::take(&mut lint.preview);
             } else {
-                lint.print_counts();
+                lint.preview.print_notes(draw_diagnostics, &lint.expected);
             }
+            lint.print_counts();
             // The process exits shortly. Releasing the class table and source text takes measurable
             // time.
             if !single_module && !checking_patch {
@@ -1496,7 +1604,7 @@ fn main() -> ExitCode {
 fn compile_and_exit() -> ExitCode {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() {
+        if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() && !console::rich() {
             report(info);
         }
     }));

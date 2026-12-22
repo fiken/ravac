@@ -496,7 +496,13 @@ impl Context<'_, '_> {
         }
         let constant = match known {
             Some(known) => Some(known),
-            None => self.constant(expr)?,
+            None => {
+                let constant = self.constant(expr)?;
+                if constant.is_some() {
+                    self.warn_constant_fields(expr)?;
+                }
+                constant
+            }
         };
         let primitive = types::wrapper_primitive(selector);
         let target = primitive.as_ref().unwrap_or(selector);
@@ -3540,7 +3546,7 @@ impl Context<'_, '_> {
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             body_marks.push(self.diagnostic_len());
             self.recovering &= group.arrow;
-            if falls && previous_nonempty && self.pool.emitting {
+            if falls && previous_nonempty && !expression && self.pool.emitting {
                 self.classes
                     .warnings
                     .borrow_mut()

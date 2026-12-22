@@ -43,10 +43,23 @@ pub fn raw() -> bool {
     RAW.load(Ordering::Relaxed)
 }
 
+static RICH: AtomicBool = AtomicBool::new(false);
+
+/// Makes raw diagnostics as javac's rich formatter sees them, and prints them as plain text.
+pub fn set_rich(on: bool) {
+    crate::diagnostics::notes::clear();
+    RAW.store(on, Ordering::Relaxed);
+    RICH.store(on, Ordering::Relaxed);
+}
+
+pub fn rich() -> bool {
+    RICH.load(Ordering::Relaxed)
+}
+
 /// Ravac error without a source position. In normal diagnostic mode javac's `error: ` prefix lets
 /// build tools such as Maven recognize it.
 pub fn ravac_error(message: &str) -> String {
-    if raw() {
+    if raw() && !rich() {
         format!("ravac: {message}")
     } else {
         format!("error: ravac: {message}")
@@ -113,6 +126,27 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     (result, lines)
 }
 
+/// Takes the output held last without printing it.
+pub fn take_held() -> Vec<String> {
+    let held = HELD.lock().unwrap().pop().unwrap_or_default();
+    PRINTED.fetch_sub(held.len(), Ordering::Relaxed);
+    held
+}
+
+/// The number of different errors with a position in the output held last.
+pub fn held_errors() -> usize {
+    let levels = HELD.lock().unwrap();
+    let headlines = levels.last().into_iter().flatten().filter_map(|text| text.lines().next());
+    headlines.filter(|line| line.contains(": error: ")).collect::<std::collections::HashSet<_>>().len()
+}
+
+/// Prints output that `take_held` returned.
+pub fn put_back(held: Vec<String>) {
+    PRINTED.fetch_add(held.len(), Ordering::Relaxed);
+    HELD.lock().unwrap().push(held);
+    release(true);
+}
+
 /// Discards the output held last, or prints it, unless `capture` still holds it.
 pub fn release(print: bool) {
     let mut levels = HELD.lock().unwrap();
@@ -167,6 +201,21 @@ pub fn diagnostic(args: fmt::Arguments<'_>) {
 }
 
 fn print(args: fmt::Arguments<'_>) {
+    if rich() {
+        let text = args.to_string();
+        let text = crate::diagnostics::notes::strip(&text);
+        let text = crate::diagnostics::plain::class_names(&text);
+        debug_assert!(!text.lines().next().is_some_and(|line| line.contains(['\u{2}', '\u{3}'])), "{text:?}");
+        if text.starts_with("- compiler.") {
+            let layout = crate::diagnostics::layout::Layout::javac();
+            return print_line(format_args!("{}", layout.format(None, &crate::diagnostics::plain::render(&text))));
+        }
+        return print_line(format_args!("{text}"));
+    }
+    print_line(args);
+}
+
+fn print_line(args: fmt::Arguments<'_>) {
     PRINTED.fetch_add(1, Ordering::Relaxed);
     if REPEATED.load(Ordering::Relaxed) > 0 {
         REPEATED.fetch_sub(1, Ordering::Relaxed);

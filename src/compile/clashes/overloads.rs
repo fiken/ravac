@@ -1,4 +1,5 @@
 use super::*;
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::lint::{Category, SourceWarnings, Warning, WarningKind};
 use std::collections::BTreeMap;
 
@@ -81,6 +82,19 @@ pub(crate) fn check(
                         names.add(classes, ty);
                     }
                 }
+                let mut clauses = WhereClauses::default();
+                clauses.simple_names = simplify;
+                if !raw {
+                    for m in [a, b] {
+                        let signature = m.signature(classes, &receiver).unwrap();
+                        let method = Declaration(m.owner, Some(m.method));
+                        let scope = signature.scope(method, Some(class));
+                        clauses.formals(classes, method);
+                        for ty in signature.params.iter().chain([&signature.result]) {
+                            clauses.visit_in(classes, &signature.named(ty), &scope);
+                        }
+                    }
+                }
                 let methods = [a, b].map(|m| {
                     let signature = m.signature(classes, &receiver).unwrap();
                     if raw {
@@ -89,10 +103,16 @@ pub(crate) fn check(
                             class_label(classes, m.owner, true),
                         )
                     } else {
+                        let method = Declaration(m.owner, Some(m.method));
+                        let scope = signature.scope(method, Some(class));
+                        let params: Vec<_> = signature
+                            .params
+                            .iter()
+                            .map(|p| clauses.plain_type_in(classes, &signature.named(p), &scope))
+                            .collect();
                         let mut printer =
                             crate::diagnostics::TypePrinter::new(classes).names(&names);
-                        let params = signature
-                            .params
+                        let params = params
                             .iter()
                             .map(|p| printer.print(p))
                             .collect::<Vec<_>>()
@@ -120,6 +140,7 @@ pub(crate) fn check(
                     kind: WarningKind::Overload {
                         class: site.declaration,
                         methods,
+                        clauses: clauses.render_plain(classes),
                     },
                 });
             }

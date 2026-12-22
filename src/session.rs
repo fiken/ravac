@@ -5,7 +5,7 @@ pub mod enter;
 pub mod headers;
 mod native_headers;
 
-pub(crate) use native_headers::BatchHeaders;
+pub(crate) use native_headers::{BatchHeaders, belongs};
 pub mod parse;
 pub mod report;
 pub mod write;
@@ -247,6 +247,7 @@ pub fn compile(
         rawtypes: lint.enabled(crate::lint::Category::Rawtypes, false),
         serial: lint.enabled(crate::lint::Category::Serial, false),
         draw_diagnostics,
+        rejected: Default::default(),
     };
     let bodies = match bodies::Bodies::compile(
         session, &units, &origins, &classes, state, &reparse, &locate, lint, defer,
@@ -365,9 +366,13 @@ pub struct Session<'a> {
     pub encoding: &'a crate::encoding::Encoding<'a>,
     pub emit_count: usize,
     pub ordered_output: bool,
-    /// Batch progress also matters when using a current binary module descriptor.
-    pub generation_started: Option<&'a std::cell::Cell<bool>>,
+    /// Replays a failed round with a phase schedule, only to order its diagnostics.
+    pub ordered_messages: bool,
+    /// Takes the diagnostics of a module in a batch, also with a current binary descriptor.
+    pub recorded: Option<&'a std::cell::RefCell<Option<crate::phases::Recorded>>>,
     pub signatures_only: bool,
+    /// Only look for syntax errors, after another module in the batch failed.
+    pub parse_only: bool,
     pub draw_diagnostics: bool,
     /// Declarations Enter skips because an earlier one has the name.
     pub duplicates: &'a [class_names::Duplicate],
@@ -376,11 +381,18 @@ pub struct Session<'a> {
     /// Compile with a phase schedule from the start: an earlier round found errors that must
     /// leave the class files and headers before them, or implicit sources to follow.
     pub replay: bool,
+    /// The lint events and `this-escape` records of each file a child compiled without errors in the
+    /// first round. The round that prints plain text does not compile these files again.
+    pub settled: &'a std::cell::RefCell<Vec<Option<(Vec<u8>, Vec<u8>)>>>,
+    /// The flow errors of the round. javac omits them after an error in an earlier class.
+    pub flow_errors: &'a Cell<usize>,
+    /// The round printed its diagnostics as a replay would.
+    pub certain: &'a Cell<bool>,
 }
 
 impl<'a> Session<'a> {
     fn in_batch(&self) -> bool {
-        self.generation_started.is_some()
+        self.recorded.is_some()
     }
 
     /// The class table with this round's lint settings.
@@ -400,6 +412,7 @@ impl<'a> Session<'a> {
             lint.enabled(crate::lint::Category::LossyConversions, false);
         libraries.lint_auxiliary_class = lint.enabled(crate::lint::Category::AuxiliaryClass, false);
         libraries.lint_proprietary = !lint.ignore_symbol_file;
+        libraries.lint_unchecked = lint.enabled(crate::lint::Category::Unchecked, false);
         libraries.rawtypes = lint.enabled(crate::lint::Category::Rawtypes, false);
         libraries.overrides = lint.enabled(crate::lint::Category::Overrides, false);
         libraries.lint_try = lint.enabled(crate::lint::Category::Try, false);
@@ -410,7 +423,12 @@ impl<'a> Session<'a> {
         libraries.lint_cast = lint.enabled(crate::lint::Category::Cast, false);
         libraries.analyzers = lint.analyzers;
         // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
-        if draw_diagnostics || lint.formatter.is_some() {
+        let rich = console::rich();
+        libraries.set_rich(rich);
+        if rich && lint.formatter.is_none() {
+            libraries.where_clauses.set(true);
+            libraries.disambiguate_tvars.set(true);
+        } else if draw_diagnostics || lint.formatter.is_some() {
             let default = diagnostics::names::FormatterOptions::new(draw_diagnostics);
             let formatter = lint.formatter.as_ref().unwrap_or(&default);
             libraries.where_clauses.set(formatter.where_clauses && draw_diagnostics);
@@ -420,7 +438,7 @@ impl<'a> Session<'a> {
             ));
         }
         libraries.compact_method_diagnostics =
-            lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
+            lint.compact_diagnostics.unwrap_or(!draw_diagnostics || rich);
         libraries.warn_forward_reference = lint.warn_forward_reference;
         libraries
     }
@@ -463,7 +481,7 @@ impl<'a> Locate<'a> {
         Self {
             inputs: session.inputs,
             texts: session.texts,
-            layout: lint.layout.clone().filter(|_| !session.draw_diagnostics),
+            layout: lint.layout.clone().filter(|_| !session.draw_diagnostics || console::rich()),
             track_keys: lint.expected.active(),
             draw_diagnostics: session.draw_diagnostics,
         }
@@ -490,11 +508,23 @@ impl<'a> Locate<'a> {
             .collect::<Vec<_>>()
     }
 
-    pub fn at(&self, file: usize, offset: usize, msg: String) -> Located {
+    /// `at`, with the where clauses of the types that plain text names.
+    pub fn explained(&self, classes: &Classes, file: usize, offset: usize, mut msg: String) -> Located {
+        if console::rich() {
+            msg = diagnostics::notes::finish(classes, &msg, &self.texts[file], offset);
+        }
+        self.at(file, offset, msg)
+    }
+
+    pub fn at(&self, file: usize, offset: usize, mut msg: String) -> Located {
         let key = (self.track_keys && self.draw_diagnostics)
             .then(|| diagnostics::keys::Message::raw_key(&msg))
             .flatten()
             .map(Into::into);
+        if console::rich() {
+            msg = diagnostics::plain::inferred(&self.inputs[file], offset, &msg)
+                .unwrap_or_else(|| diagnostics::plain::render(&msg));
+        }
         let text = if let Some(layout) = &self.layout {
             layout.format(Some((&self.inputs[file], &self.texts[file], offset)), &msg)
         } else {
@@ -515,6 +545,8 @@ impl<'a> Locate<'a> {
                 key,
                 source_feature: None,
                 attribution_order: None,
+                mandatory: None,
+                inferred: false,
                 bad_class: None,
             },
         )

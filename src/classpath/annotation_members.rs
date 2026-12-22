@@ -32,7 +32,7 @@ impl References {
                 missing = outer;
             }
         }
-        let mut display = classes.qualified_name(owner);
+        let mut display = classes.display_name(owner, true);
         for name in names.iter().rev() {
             display.push('.');
             display.push_str(name);
@@ -227,11 +227,12 @@ impl Classes<'_> {
                     crate::messages::diag!(raw, "compiler.misc.unable.to.access.file", file.cause)
                 }
             };
+            let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
             if raw {
                 let basename = file.rsplit('/').next().unwrap();
-                Ok(format!("compiler.misc.bad.class.file.header: {basename}, ({cause})"))
+                let file = crate::diagnostics::plain::file(basename, &path);
+                Ok(format!("compiler.misc.bad.class.file.header: {file}, ({cause})"))
             } else {
-                let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
                 Ok(crate::messages::msg!("compiler.misc.bad.class.file.header", path, cause))
             }
         });
@@ -289,10 +290,13 @@ impl Classes<'_> {
             > 0
     }
 
-    pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) {
+    /// Returns whether a class file loaded before attribution has a warning.
+    pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) -> bool {
         if !self.lint_classfile {
-            return;
+            return false;
         }
+        let mut entered = false;
+        let raw = raw && !crate::console::rich();
         let mut index = 0;
         let mut missing = HashSet::default();
         loop {
@@ -351,7 +355,9 @@ impl Classes<'_> {
                     lint.preview.warnings.push(message);
                 }
                 lint.warning_count += 1;
+                entered |= index <= self.entered_class_files.0;
             }
         }
+        entered
     }
 }

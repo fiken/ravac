@@ -144,17 +144,13 @@ fn plain_import_errors_stop_flow() {
         "package p; import static p.P.missing; class P { int f() { int x; return x; } }",
     )
     .unwrap();
-    let output = ravac()
-        .current_dir(&workspace.0)
-        .args(["-d", "out", "P.java"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let message = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        message.contains("cannot find static member missing"),
-        "{message}"
-    );
+    let stderr = |mut compiler: std::process::Command| {
+        let output = compiler.current_dir(&workspace.0).args(["-d", "out", "P.java"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let message = stderr(ravac());
+    assert_eq!(message, stderr(common::jdk("javac")));
     assert!(message.ends_with("1 error\n"), "{message}");
 }
 
@@ -890,4 +886,74 @@ fn repeated_member_types_of_local_classes_are_reported_by_name() {
         &[],
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 4, "{errors}");
+}
+
+#[test]
+fn flow_errors_of_nested_classes_come_in_visit_order() {
+    compare_diagnostics("nested-flow-order", &[("O1.java", r#"class O1 {
+    void a() throws Exception { try (AutoCloseable c = null) {} }
+    void b() { throw new Exception(); }
+    int q() {}
+    void c() { int u; u++; }
+    static class N { int r() {} void d() { int v; v++; } void e() { new Object() { void f() { throw new Exception(); } }; throw new Exception(); } }
+}"#)], &[]);
+}
+
+#[test]
+fn a_flow_warning_with_werror_stops_later_flow() {
+    for (name, source) in [
+        ("V7.java", r#"class V7 {
+  void m(int i) { int u; u++; }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } }
+}"#),
+        ("V8.java", r#"class V8 {
+  void m(int i) throws Exception { try (AutoCloseable c = null) { } }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } throw new Exception(); }
+  int q() { }
+}"#),
+    ] {
+        compare_diagnostics("werror-stops-flow", &[(name, source)], &["-Xlint:all", "-Werror"]);
+    }
+}
+
+#[test]
+fn superclass_errors_of_attribution_come_with_their_class() {
+    for source in [
+        r#"class G2<A> extends Exception { int q() { return ""; } class E extends Exception { } void m() { class L<T> extends RuntimeException {} int i = ""; } G2(String s) {} String x = 1; }
+class G3 { G2<int> b; java.util.List<int> d; Zork z; }"#,
+        r#"enum G3 { A; static class S<T> extends G3 {} class Q<T> extends Exception { int i = ""; } }
+sealed interface J permits J2 {} class J2<T> extends Throwable { void m() { new G3() {}; class L extends G3 {} class M<Q> extends Q {} } }
+class J3 extends J2<String> { } class J4<T> extends J2<T> { static class U extends J2<int> {} abstract void m(); }"#,
+        r#"class T<A extends Number> { T<String> a; T<?> b; T<? extends String> c; T<int> d; class E extends Exception {} }"#,
+        "class T<A extends Number, B extends Number> { T<int, String> a; T<String, int> b; T<int, int>[] c; }",
+    ] {
+        compare_diagnostics("attributed-superclass", &[("T.java", source)], &[]);
+    }
+}
+
+#[test]
+fn attribution_goes_on_after_rejected_code() {
+    for source in [
+        r#"abstract class T { abstract int a() { int i = "x"; return zork; }
+  native void n() { String s = 1; Runnable r = () -> { int z = ""; }; } static native int s(int a) { int a = 1; return this.hashCode(); } }"#,
+        r#"class T { int f = ""; T() { this(""); int z = ""; } T(int i) { this(); } { String s = 1; } }"#,
+        r#"class T { void m() { this += 1; this++; --this; this += "x"; this += zork; this = null; } }"#,
+        "class T { void m() { super += 1; } }",
+        r#"class T { void n() { class L { } class S { static void f() { new L() { int y = ""; }; new L(); } } } }"#,
+        "class T { void m(boolean b) { boolean z = (b ? 1 : 2) || (switch (1) { default -> 5; }); if (switch (1) { default -> 5; }) ; } }",
+    ] {
+        compare_diagnostics("rejected-code", &[("T.java", source)], &[]);
+    }
+}
+
+#[test]
+fn an_initializer_after_an_endless_one_is_unreachable() {
+    for source in [
+        "class T { static { while (true); } { throw new RuntimeException(); } }",
+        "class T { static { while (true); } int i = 1; { while (true); } int j = 2; T() { } }",
+        "class T { static { while (true); } static int k; int j; void m() { } }",
+        "class T { static { while (true); } static class N { } static int z; int h = 3; }",
+    ] {
+        compare_diagnostics("unreachable-initializer", &[("T.java", source)], &[]);
+    }
 }

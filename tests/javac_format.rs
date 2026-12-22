@@ -39,6 +39,17 @@ class D { void m() { foo(); } }
     }
 }
 "#,
+        r#"import java.util.*;
+class A<T> {
+    void ok(String s) {} void list(List<String> l) {} <N extends Number> void gen(N n, String s) {}
+    void loop(List<? extends Number> l, T t) { for (int i : l.get(0)) {} for (Object o : t) {} }
+    void m(boolean b, List<?> w, int i) {
+        ok(b ? "" : 1); ok(b ? (b ? 1 : 2) : ""); list(b ? w : null); list(b ? null : w);
+        gen(b ? "a"+/* c */"b" : w.get(0), new HashMap<String,String>(), 1);
+        gen(b ? new HashMap<String,String>() : null, "");
+    }
+}
+"#,
         // javac shows no source line for a position on an empty line.
         "class A { void m() { if (true) return; else\n",
         "class A {\n\n  int x = y +;\n\n void f() { int z = \n\n",
@@ -993,5 +1004,132 @@ fn plain_errors_continue_after_the_first_of_a_class() {
         "class A { static class SAM { void m(); } interface F { void a(); void b(); } F f = () -> {}; Object o = new F(); }\n",
     ] {
         plain_errors_like_javac("javac-format-continue", "A.java", source);
+    }
+}
+
+#[test]
+fn plain_errors_have_the_order_and_where_clauses_of_the_raw_ones() {
+    plain_errors_like_javac("javac-format-from-raw", "O1.java", r#"class O1 {
+    void a() throws Exception { try (AutoCloseable c = null) {} }
+    void b() { throw new Exception(); }
+    int q() {}
+    void c() { int u; u++; }
+    static class N { int r() {} void d() { int v; v++; } void e() { new Object() { void f() { throw new Exception(); } }; throw new Exception(); } }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "S1.java", r#"class S1 {
+    static void m() { new Object() {{ if (true) throw new ClassNotFoundException(); } void f() { throw new java.io.IOException(); } }; throw new java.io.IOException(); }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "I1.java", r#"import java.util.*;
+import java.util.function.*;
+class I1<T> {
+    static class Date {}
+    static <T> void f(List<T> l, T t) {}
+    interface G { <Z> void m(); }
+    void m(List<? extends T> l, java.util.Date d) {
+        String s = l.get(0);
+        Date e = d;
+        G g = () -> {};
+        f(new ArrayList<Integer>(), "s", 1);
+        Consumer<String> c = I1::zork;
+    }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "V4.java", r#"class V4 { void m() { int u; u++; } int g() { } void n() throws Exception { } void k() { n(); } int z() { } }"#);
+    plain_errors_like_javac("javac-format-from-raw", "V8.java", r#"class V8 {
+  void m(int i) throws Exception { try (AutoCloseable c = null) { } }
+  void n(int i) { switch (i) { case 1: i++; case 2: i++; } throw new Exception(); }
+  int q() { }
+}"#);
+    plain_errors_like_javac("javac-format-from-raw", "H2.java", r#"import nope.Missing;
+class H2 {
+    static final Tc[] C = null;
+    boolean b;
+    void take(int i) {}
+    void m(Missing res, String s) {
+        take("x" + res.info());
+        take(b ? res : 1);
+        test(java.util.List.of(C));
+    }
+    void test(java.util.List<String> l) {}
+    static class S extends Missing { void m() { super.foo(); super.run(); } }
+}"#);
+}
+
+#[test]
+fn class_names_in_failed_builds_have_no_marks() {
+    for (file, source) in [
+        ("Marked.java", "import sun.misc.Unsafe; class Marked { Unsafe u; int f() { return \"\"; } }"),
+        ("Quoted.java", "class Quoted { String s = \"\u{1}\u{2}\u{1}\"; int f() { return \"\u{1}x\"; } }"),
+        ("Inner.java", r#"class Inner {
+    static class In { In(int... x) {} class Mem { Mem(int i) {} } }
+    record R(int a) { R(String s) { System.out.println(); } }
+}"#),
+    ] {
+        let errors = plain_errors_like_javac("javac-format-marks", file, source);
+        assert!(file == "Quoted.java" || !errors.contains(['\u{1}', '\u{2}', '\u{3}']), "{errors:?}");
+    }
+}
+
+/// Compares raw and plain output of several files, given in order.
+fn files_like_javac(workspace: &str, sources: &[(&str, &str)], options: &[&str]) {
+    let w = Workspace::new(workspace);
+    for (file, source) in sources {
+        std::fs::write(w.0.join(file), source).unwrap();
+    }
+    let files = || sources.iter().map(|(file, _)| file);
+    for raw in [&[][..], &["-XDrawDiagnostics"]] {
+        let run = |mut command: std::process::Command| {
+            let output = command.current_dir(&w.0).args(["-d", "out"]).args(options).args(raw)
+                .args(files()).output().unwrap();
+            (output.status.code(), String::from_utf8(output.stderr).unwrap())
+        };
+        let expected = run(jdk("javac"));
+        for jobs in ["1", "3"] {
+            let mut command = ravac();
+            command.env("RAVAC_JOBS", jobs);
+            assert_eq!(run(command), expected, "{options:?} {raw:?} {jobs}");
+        }
+    }
+}
+
+#[test]
+fn annotation_member_errors_follow_those_of_earlier_classes() {
+    let c = ("C.java", r#"class C { int f() { return ""; } }"#);
+    let b = ("B.java", "@interface B { void z(); }");
+    let u = ("U.java", "class U { void z() { Thread.currentThread().stop(); } }");
+    let d = ("D.java", "class D { int f() { return true; } } @interface E { Object o(); int i() default 1; }");
+    for sources in [&[c, b, u][..], &[b, c, u], &[c, d, b, u], &[u, d, c]] {
+        files_like_javac("javac-format-annotation-members", sources, &[]);
+    }
+}
+
+#[test]
+fn notes_name_the_file_of_the_warning() {
+    let sources = [
+        ("A.java", "class A extends B { void a(java.util.List l) { l.add(1); } int x() { return 1; } }"),
+        ("B.java", "class B { void b(java.util.List l, int i) { l.add(1); l.add(2); switch (i) { case 1: i++; case 2: i++; } } }"),
+    ];
+    let failing = [("A.java", "class A extends B { void a() { int u; u++; } }"), sources[1]];
+    for warnings in ["1", "2", "3", "100"] {
+        for sources in [&sources, &failing] {
+            for lint in ["-Xlint:unchecked,fallthrough", "-Xlint:rawtypes,unchecked", "-Xlint:rawtypes"] {
+                files_like_javac("javac-format-note-files", sources, &[lint, "-Xmaxwarns", warnings]);
+            }
+        }
+    }
+}
+
+#[test]
+fn captured_variables_that_change_match_javac() {
+    for source in [
+        "class K { void f() { int i = 0; i++; Runnable r = () -> System.out.println(i); } }",
+        "class K { void f() { int i = 0; Runnable r = () -> System.out.println(i + i); i++; int j = 0; j++;\n\
+         new Object() { int g() { return j; } }; int u; u++; } int m() {} }",
+        "class K { void f(java.util.List<Integer> l) { int s = 0; l.forEach(x -> s += x);\n\
+         l.stream().map(x -> l.stream().map(y -> { int q = s; return q + x; }).toList()).toList(); } }",
+        "class K { void f() { int u; Runnable r = () -> System.out.println(u); u = 1; u = 2; } }",
+        "class K { void f(int i) { i = 2; class L { int g() { return i; } } for (int k = 0; k < 3; k++)\n\
+         new Thread(() -> { Runnable r = () -> System.out.println(k + i); }).start(); } }",
+    ] {
+        files_like_javac("javac-format-captures", &[("K.java", source), ("W.java", "class W { sun.misc.Unsafe u; }")], &[]);
     }
 }
