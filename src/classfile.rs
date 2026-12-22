@@ -1572,6 +1572,9 @@ impl Code {
             self.resolved.append(&mut self.landing.1);
         }
     }
+    pub fn jumps_pending(&self) -> bool {
+        self.landing.0 == self.position() && !self.landing.1.is_empty()
+    }
     pub fn fix_position(&mut self) {
         if self.skipped > 0 {
             return;

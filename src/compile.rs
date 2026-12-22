@@ -750,6 +750,8 @@ struct ScopedLocal {
     slot: usize,
     declaration: LocalDecl,
     blank_default: Option<usize>,
+    /// Where the last statement started that found a blank local unassigned.
+    unassigned_at: usize,
 }
 
 /// List shared with probes and snapshots until one of them modifies it, with its hash if known.
@@ -8987,6 +8989,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 slot,
                 declaration: local.clone(),
                 blank_default,
+                unassigned_at: self.code.position(),
             });
         }
         Ok(())
@@ -9664,7 +9667,13 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             match self.scoped_locals.iter().rev().find(|l| l.depth == i + 1) {
                 Some(local) if local.blank_default.is_some() => {
-                    self.code.stores_since(local.start, local.slot)
+                    // Joining a path without the store closes the range.
+                    if self.finals.unassigned.contains(name) {
+                        self.code.jumps_pending()
+                            && self.code.stores_since(local.unassigned_at, local.slot)
+                    } else {
+                        self.code.stores_since(local.start, local.slot)
+                    }
                 }
                 _ => true,
             }
@@ -11624,6 +11633,13 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
+        for local in &mut self.scoped_locals {
+            if local.blank_default.is_some()
+                && self.finals.unassigned.contains(&local.declaration.name)
+            {
+                local.unassigned_at = start;
+            }
+        }
         let operands = self.code.operands();
         let reported = self.diagnostics.as_deref().map_or(0, |errors| errors.len());
         let records = self.wide_records.len();

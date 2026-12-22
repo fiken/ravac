@@ -509,6 +509,74 @@ public class Main {
 }
 
 #[test]
+fn unassigned_locals_do_not_keep_the_line_of_a_branch_end() {
+    compare_lines(
+        "line-numbers-unassigned-locals",
+        r#"package demo;
+public class Main {
+    static int scan(boolean narrow, int[] in, int i, int end) {
+        while (true) {
+            if (narrow) {
+                int b;
+                while (i < end) {
+                    b = in[i++];
+                    if (b == 3)
+                        return i;
+                }
+                if (i == end) {
+                    end = in.length;
+                    if (end <= 5)
+                        return -1;
+                    i = 0;
+                }
+            } else {
+                i++;
+                narrow = i > 2;
+            }
+        }
+    }
+    static String normalize(String s, boolean replace) {
+        StringBuilder sb = new StringBuilder();
+        if (replace) {
+            char ch;
+            for (int i = 0; i < s.length(); i++) {
+                ch = s.charAt(i);
+                if (ch != 'a')
+                    sb.append(ch);
+                else
+                    sb.append('b');
+            }
+        } else {
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+    static int joined(int k) {
+        while (k < 10) {
+            if (k > 2) {
+                int x;
+                if (k > 5) {
+                    x = 1;
+                    k += x;
+                }
+            } else {
+                k++;
+            }
+            k++;
+        }
+        return k;
+    }
+    public static void main(String[] args) {
+        System.out.println(scan(false, new int[] {1, 2, 4, 5, 6, 3}, 0, 5));
+        System.out.println(normalize("abc", true) + joined(0));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");

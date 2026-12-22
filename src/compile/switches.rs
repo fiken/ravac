@@ -2291,6 +2291,7 @@ impl Context<'_, '_> {
                         readonly: false,
                     },
                     blank_default: Some(at),
+                    unassigned_at: at,
                 });
             }
             self.locals.extend(shared);
@@ -2362,6 +2363,7 @@ impl Context<'_, '_> {
                 readonly: false,
             },
             blank_default: Some(at),
+            unassigned_at: at,
         });
         Ok(slot)
     }
