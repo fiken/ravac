@@ -2158,11 +2158,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             // Without one, the position is still where desugaring began, unless Lower or Gen
             // moved it for another class in the same top level class.
-            let alone = || {
-                let inner = format!("{}$", self.class.name);
-                self.class.enclosing.is_none()
-                    && !self.classes.source_names().any(|name| name.starts_with(&inner))
-            };
+            let alone = || self.class.enclosing.is_none() && self.class.nested.is_empty();
             match instance {
                 Some(index) => self.field_start(&fields[index]),
                 None => alone().then_some(0),
