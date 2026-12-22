@@ -509,7 +509,8 @@ impl Context<'_, '_> {
 
     /// Ends the scope of the pattern variables that loops left in the block.
     pub(super) fn close_numbered_block(&mut self, statements: &[Statement]) {
-        if self.numbered_blocks.is_empty() {
+        // An empty block can lie right after another one in memory.
+        if self.numbered_blocks.is_empty() || statements.is_empty() {
             return;
         }
         let block = statements.as_ptr_range().end as usize;
