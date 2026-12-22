@@ -10188,11 +10188,14 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<bool> {
         self.breaks.push(self.jump_target());
         self.loops.push(self.jump_target());
+        let scope = self.locals.len();
         let falls = self.branch_body(body)?;
         if let Some(end) = variable {
             self.source_line(end);
             self.code.resolve_pending();
             self.code.set_pending_line(None);
+            self.close_scoped_locals(scope - 1)?;
+            self.code.close_locals(scope - 1);
         }
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
