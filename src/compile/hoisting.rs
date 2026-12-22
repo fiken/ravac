@@ -620,13 +620,11 @@ impl<'a, 'p> Context<'a, 'p> {
         if !roots.is_empty() {
             self.pool.pattern_site = value_site(expr).or(offset).or_else(|| root_site(expr)).unwrap_or_default();
         }
-        for (root, question, mut decls) in roots {
+        for (root, site, question, mut decls) in roots {
             if decls.iter().any(|d| self.placeholder(d.key).is_some()) {
                 continue;
             }
-            if let Some(site) = question {
-                self.binding_conditionals.push(site);
-            }
+            self.let_sites.extend(site);
             self.binding_roots.push((root, question, decls[0].key));
             decls.reverse();
             self.register(decls);
@@ -672,7 +670,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn expression_roots(
         &self,
         expr: &Expr,
-        roots: &mut Vec<(*const Expr, Option<usize>, Vec<HoistDecl>)>,
+        roots: &mut Vec<(*const Expr, Option<usize>, Option<usize>, Vec<HoistDecl>)>,
     ) {
         if root_kind(expr) {
             let mut scan = self.scan();
@@ -682,7 +680,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Expr::Conditional(_, _, _, site) => Some(site.question),
                     _ => None,
                 };
-                roots.push((expr, question, scan.decls));
+                roots.push((expr, root_site(expr), question, scan.decls));
             }
             return;
         }

@@ -679,8 +679,14 @@ impl Context<'_, '_> {
         self.operand_start(value, at, self.classes.compiler_level >= 25)
     }
 
-    /// Where `value` starts if its first operand is, or starts with, a read that erasure cast or
-    /// that has parentheses. `lowered` tells whether Lower has moved the qualifiers of `new`.
+    /// The position of the `LetExpr` that TransPatterns puts around `expr`, which hides what its
+    /// first operand is.
+    fn let_site(&self, expr: &Expr) -> Option<usize> {
+        value_site(expr).filter(|site| self.let_sites.contains(site))
+    }
+
+    /// Where `value` starts if its first operand is, or starts with, a read that erasure cast, a
+    /// `LetExpr` or a value that has parentheses. `lowered` tells whether Lower has moved the qualifiers of `new`.
     pub(super) fn operand_start(
         &self,
         value: &Expr,
@@ -705,6 +711,9 @@ impl Context<'_, '_> {
         if let Some(group) = group(value) {
             return Some(group);
         }
+        if let Some(site) = self.let_site(value) {
+            return Some(site);
+        }
         let mut first = value.first_operand()?;
         let start = loop {
             if let Some(arm) = kept(first) {
@@ -715,6 +724,9 @@ impl Context<'_, '_> {
             }
             if let Some(group) = group(first) {
                 break group;
+            }
+            if let Some(site) = self.let_site(first) {
+                break site;
             }
             if let Some(site) = first.read_site().filter(|site| self.cast_reads.contains(site)) {
                 break site;

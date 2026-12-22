@@ -1076,8 +1076,8 @@ struct Context<'a, 'p> {
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
-    /// Conditional expressions wrapped in a LetExpr for pattern bindings.
-    binding_conditionals: Vec<usize>,
+    /// The positions of expressions that javac wraps in a `LetExpr` for pattern bindings.
+    let_sites: HashSet<usize>,
     /// Expressions not compiled yet whose bindings javac declares right before them.
     binding_roots: Vec<(*const Expr, Option<usize>, usize)>,
     /// Where `TransPatterns` left the last pattern switch.
@@ -1269,7 +1269,7 @@ impl<'a, 'p> Context<'a, 'p> {
             coverage_cache: Default::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
-            binding_conditionals: vec![],
+            let_sites: Default::default(),
             binding_roots: vec![],
             switch_site: None,
             hoist_roots: HashMap::default(),
@@ -3296,7 +3296,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.pool.emitting
                 && !self.probing_types
                 && offsets.is_none_or(|s| {
-                    !self.binding_conditionals.contains(&s.question)
+                    !self.let_sites.contains(&s.question)
                         && if unreached.is_some() {
                             self.probe_value_type(yes) == self.probe_value_type(no)
                         } else {
@@ -3617,7 +3617,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
             && !offsets.is_some_and(|s| {
-                s.grouped && lowered.is_none() || self.binding_conditionals.contains(&s.question)
+                s.grouped && lowered.is_none() || self.let_sites.contains(&s.question)
             })
         {
             let cast = lowered.map(|_| &ty);

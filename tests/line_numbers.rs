@@ -3035,3 +3035,161 @@ class Main { static int n; static boolean c(int i) { return i > n; } static void
         &["demo.Main"],
     );
 }
+
+#[test]
+fn conversions_start_at_the_let_expression_of_bindings() {
+    compare_lines(
+        "line-numbers-let-start",
+        r#"package demo;
+class Main { int n; void p(Object x){} Integer bx; boolean q; Object o;
+ Integer a() {
+  return (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+ }
+ Integer b() {
+  return (
+   (
+   o instanceof Integer i
+    ? i
+    : 2)) 
+     + bx;
+ }
+ Integer c() {
+  return (
+   o instanceof Integer i
+    ? i
+    : 2);
+ }
+ Integer d() {
+  return (
+   o instanceof Integer i
+    && i > 2) ? 3
+     : 2;
+ }
+ Object e() {
+  return (
+   (
+   o instanceof Integer i)
+    && i > 2);
+ }
+ Object f() {
+  return (
+   (
+   o instanceof Integer i ? i : 1)
+    > 2);
+ }
+ Object g() {
+  return (
+   (
+   o instanceof String s ? s : "1")
+    + "a").length();
+ }
+
+ Integer a2() {
+  return
+   o instanceof Integer i
+    ? i
+    : 2; 
+ }
+ Integer b2() {
+  return
+   o instanceof Integer i
+    ? i + bx
+    : 2; 
+ }
+ Object c2() {
+  return
+   o instanceof Integer i
+    && i > 2;
+ }
+ Object d2() {
+  return
+   o instanceof Integer i
+    && i > 2
+     == q;
+ }
+ void e2() {
+  if (
+   (o instanceof Integer i
+    ? i
+    : 2) 
+     + bx > 3) n++;
+ }
+ void f2() {
+  p(
+   (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx);
+ }
+ void g2() {
+  Integer z =
+   (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+  z = n > 1
+     ? (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx
+     : bx;
+ }
+ void h2() {
+  while (q) {
+  bx = (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+  bx += (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+  }
+ }
+ Integer j2() {
+  if (!(o instanceof String s)) return (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+  return s
+   .length()
+    + (
+   o instanceof Integer i
+    ? i
+    : 2);
+ }
+ java.util.function.Supplier<Integer> k2() {
+  return () -> (
+   o instanceof Integer i
+    ? i
+    : 2) 
+     + bx;
+ }
+ Object l2() {
+  return
+   (o instanceof Integer i && i > 1)
+    ==
+     (o instanceof String s && s.isEmpty());
+ }
+ Object m2() {
+  return
+   ((Object)
+     (o instanceof Integer i ? "a" + i : "b"))
+      .hashCode();
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
