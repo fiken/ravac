@@ -973,7 +973,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
-        if !has_else && yes_continues && lowered.is_none() && self.code.alive() {
+        if no.is_empty() && yes_continues && lowered.is_none() && self.code.alive() {
             self.code.settle_dropped_goto();
         }
         // Without `else`, javac elides the `goto`, unless jumps are wide.

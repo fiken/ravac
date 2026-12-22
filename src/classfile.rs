@@ -757,6 +757,9 @@ impl Code {
         {
             self.last_op = Some((base + at, max_stack.max(depth + max)));
         }
+        if expression.adopting.is_some_and(|at| at > 0 && at == expression.bytes.len()) {
+            self.adopting = Some(base + expression.bytes.len());
+        }
         self.bytes.extend(expression.bytes);
         if expression.cast_end != 0 && expression.cast_end + base == self.bytes.len() {
             self.cast_end = self.bytes.len();

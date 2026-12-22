@@ -825,11 +825,15 @@ public class Main implements AutoCloseable {
 
 /// Compares output, instructions and line tables of `classes`, without the stack map frames.
 fn compare_lines(name: &str, source: &str, classes: &[&str]) {
+    compare_lines_at(name, "21", source, classes);
+}
+
+fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
     let compile = |mut tool: std::process::Command, out: &str| {
-        let args = ["--release", "21", "-d", out, "Main.java"];
+        let args = ["-nowarn", "--release", release, "-d", out, "Main.java"];
         success(tool.current_dir(&workspace.0).args(args));
         let classes = workspace.0.join(out);
         let output = execute(&classes).stdout;
@@ -1248,5 +1252,75 @@ class Main {
         }
     }
 }"#,
+    );
+}
+
+#[test]
+fn jumps_that_leave_a_resource_or_an_empty_branch_keep_their_lines() {
+    compare_lines(
+        "line-numbers-dropped-jumps",
+        r#"package demo;
+public class Main {
+    boolean ready;
+    int count;
+    AutoCloseable open() { return null; }
+    boolean test(int i) { return i > 0; }
+    void await() throws InterruptedException {}
+    void resource() throws Exception {
+        while (true) {
+            try (AutoCloseable a = open()) {
+                if (ready)
+                    continue;
+                count = 3;
+                break;
+            }
+        }
+    }
+    void nested() throws Exception {
+        while (test(1) && !test(2)) {
+            try (AutoCloseable a = open()) {
+                if (!ready && test(3)) {
+                    await();
+                    continue;
+                }
+            } catch (InterruptedException e) {
+                continue;
+            }
+            count = 3;
+        }
+    }
+    void empty_else(int[] v) {
+        for (int i : v) {
+            if (test(1)) {
+                if (test(2)) {
+                    if (test(3)) {
+                        test(4);
+                    } else {
+                    }
+                    continue;
+                } else {
+                    count = 1;
+                }
+            }
+            count = 2;
+        }
+    }
+    void empty_try() {
+        if (test(1)) {
+            try {
+                int unused;
+            } catch (RuntimeException e) {
+                test(2);
+            }
+        } else {
+            test(3);
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main"],
     );
 }

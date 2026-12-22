@@ -227,7 +227,8 @@ impl Context<'_, '_> {
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
-                self.code.settle_line();
+                self.code.resolve_pending();
+                let position = self.code.position();
                 self.resources[index].gaps.push(position);
                 Ok(true)
             }
@@ -526,6 +527,8 @@ impl Context<'_, '_> {
         }
         let exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         if let Some(skip) = skip {
+            // The `goto` that ends the null check's `then` branch.
+            self.code.settle_dropped_goto();
             self.land(skip)?;
         }
         Ok(exceptions)
@@ -974,13 +977,23 @@ impl Context<'_, '_> {
                 init,
                 Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
             ));
+        // Lower's cast to AutoCloseable moves the position it builds the close at.
+        let close_site = if local.is_none() || types::assignable(
+            self.classes,
+            &ty.erased(),
+            &Type::Object("java/lang/AutoCloseable".into()),
+        )? {
+            site.body_end
+        } else {
+            site.statement
+        };
         let close_name = close.map(str::to_owned);
         let index = self.push_cleanup(
             Finalizer::Resource {
                 slot,
                 close: close_name,
                 checked,
-                body_end: site.body_end,
+                body_end: close_site,
             },
             Some(name.into()),
         );
@@ -1008,7 +1021,7 @@ impl Context<'_, '_> {
         if body.is_empty() || normal && self.code.empty_since(start) {
             // javac drops an empty `try`, leaving the close.
             self.resources.pop();
-            self.source_line(Some(site.body_end));
+            self.source_line(Some(close_site));
             for event in self
                 .close_resource(slot, close, checked)?
                 .into_iter()

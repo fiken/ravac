@@ -533,7 +533,9 @@ impl Context<'_, '_> {
             self.pool.discard_unused(checkpoint);
             self.code.set_pending_line(None);
             if !body.is_empty() {
+                // `endFinalizerGap` reads the position.
                 self.source_line(Some(tree_end));
+                self.code.resolve_pending();
             }
         }
         Ok((continues, exits))
