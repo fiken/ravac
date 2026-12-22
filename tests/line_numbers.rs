@@ -3486,3 +3486,51 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn hoisted_bindings_resolve_a_dropped_goto() {
+    compare_lines(
+        "line-numbers-hoisted-after-goto",
+        r#"package demo;
+class Main { static boolean c(int i){return i>3;} static void f(int i){}
+ static void h(int k,Object o){
+  switch (k) { case 1:
+   for (; false && !(o instanceof String w2); k++) ;
+   if (null != null && o instanceof String w3) f(3);
+   break; case 2: f(9); }
+ }
+ static void h2(int k,Object o){
+  switch (k) { case 1:
+   for (; false && c(2); k++) ;
+   if (null != null && c(3)) f(3);
+   break; case 2: f(9); }
+ }
+ static void h3(int k,Object o){
+  switch (k) { case 1:
+   while (false && c(2)) ;
+   break; case 2: f(9); }
+ }
+ static void h4(int k,Object o){
+  switch (k) { case 1:
+   while (false && c(2)) ;
+   if (false && c(3)) f(3);
+   break; case 2: f(9); }
+ }
+ static void h5(int k,Object o){
+  switch (k) { case 1:
+   while (false && c(2)) ;
+   if (false && o instanceof String w) f(3);
+   break; case 2: f(9); }
+ }
+ static void h6(int k,Object o){
+  switch (k) { case 1:
+   while (false && !(o instanceof String w2)) ;
+   if (false && c(3)) f(3);
+   break; case 2: f(9); }
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

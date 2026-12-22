@@ -1687,6 +1687,10 @@ impl Code {
     pub fn drops_lowered(&self) -> bool {
         self.skipped > 0 && self.pruned == 0
     }
+    /// Whether a `goto` emitted here takes the place of the one that was pending.
+    pub fn goto_adopted(&self) -> bool {
+        self.adopting == Some(self.position())
+    }
     pub fn jumps_pending(&self) -> bool {
         self.landing.0 == self.position() && !self.landing.1.is_empty()
     }

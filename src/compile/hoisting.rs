@@ -554,7 +554,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// but starts no line, `site`'s, unless that closes the live range of a binding.
     fn declare_hoisted(&mut self, first: usize, site: Option<usize>) {
         self.hoisted_slot(first);
-        if self.code.jumps_pending() {
+        if self.code.jumps_pending() || self.code.goto_adopted() {
             let open = |s: &Self, i: &usize| {
                 s.hoisted(*i) && s.code.range_open(s.slot_at(*i)) == Some(true)
             };
