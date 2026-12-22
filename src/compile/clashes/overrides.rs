@@ -204,7 +204,8 @@ impl OverrideProblem {
                 let relation = msg!(&relation, name, owner, prior, other);
                 let key = format!("compiler.warn.override.varargs.{key}");
                 let clauses = explained.map(|e| e.clauses.render_plain(classes));
-                crate::lint::warn(false, None, &key, &[&relation]) + &clauses.unwrap_or_default()
+                let category = (classes.compiler_level >= 25).then_some("overrides");
+                crate::lint::warn(false, category, &key, &[&relation]) + &clauses.unwrap_or_default()
             };
         }
         let unchecked = matches!(self, Self::UncheckedReturn);
