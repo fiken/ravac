@@ -3449,3 +3449,15 @@ static void c() { if (b) i++; else { try { ; } catch (RuntimeException e) { i--;
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("empty-try-position", source, &["demo.T"]);
 }
+
+#[test]
+fn locals_of_dead_code_read_no_position() {
+    let source = r#"package demo;
+class T { static final boolean K = true; static boolean b; static int i;
+static void a() { x: { if (K || b) break x; int k = 1; i = k; } }
+static void b() { while (b) { if (K || b) break; int k; } }
+static void c() { x: { int j = i; if (K || b) break x; int k = i; } }
+static void d() { x: { if (K || b) break x; i++; int k = i; } int k = i; while (b) { i = k; int l = i; if (b) break; } } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dead-locals", source, &["demo.T"]);
+}

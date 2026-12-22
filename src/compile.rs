@@ -738,6 +738,7 @@ struct Ungenerated {
     exits: Vec<usize>,
     yields: Vec<[usize; 2]>,
     scoped_locals: usize,
+    locals: usize,
 }
 
 struct Label {
@@ -1074,6 +1075,8 @@ struct Context<'a, 'p> {
     /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
     /// record pattern).
     binding_scope: usize,
+    /// The first local declared in code that Gen drops, up to the end of its block.
+    dead_locals: usize,
     /// Errors of javac's AssignAnalyzer so far.
     flow_errors: usize,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
@@ -1244,6 +1247,7 @@ impl<'a, 'p> Context<'a, 'p> {
             merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,
+            dead_locals: usize::MAX,
             flow_errors: 0,
             clashed_bindings: HashSet::default(),
             dead_code: false,
@@ -2314,7 +2318,13 @@ impl<'a, 'p> Context<'a, 'p> {
     fn truncate_locals(&mut self, scope: usize) {
         self.code.close_locals(scope);
         self.locals.truncate(scope);
+        self.revive_locals(scope);
         self.forget_aliases_from(scope);
+    }
+    fn revive_locals(&mut self, scope: usize) {
+        if self.dead_locals >= scope {
+            self.dead_locals = usize::MAX;
+        }
     }
     fn local_slots(&self) -> usize {
         self.positional_slots()
@@ -9834,7 +9844,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn close_block(&mut self, scope: usize) -> Result<()> {
         // javac's `endScopes` reads the position for a local whose live range a store opened,
         // which keeps a preceding `goto`.
-        let reads_position = (scope.min(self.locals.len())..self.locals.len()).any(|i| {
+        let opened = self.dead_locals.min(self.locals.len());
+        let reads_position = (scope.min(opened)..opened).any(|i| {
             let name = &self.locals[i].0;
             if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
                 return false;
@@ -9870,6 +9881,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
+        self.revive_locals(scope);
         Ok(())
     }
     /// Loop bindings remain visible after the loop, so hide the initializer variables instead.
@@ -11084,13 +11096,17 @@ impl<'a, 'p> Context<'a, 'p> {
             exits: self.exit_counts(),
             yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
             scoped_locals: self.scoped_locals.len(),
+            locals: self.locals.len(),
         });
     }
     fn end_ungenerated(&mut self) {
-        let Ungenerated { outer, cleanups, exits, yields, scoped_locals } =
+        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, locals } =
             self.ungenerated.pop().unwrap();
         self.code = outer;
         self.scoped_locals.truncate(scoped_locals);
+        if locals < self.locals.len() {
+            self.dead_locals = self.dead_locals.min(locals);
+        }
         let labels = self.labels.iter_mut().map(|l| &mut l.exit);
         let targets = self.loops.iter_mut().chain(&mut self.breaks).chain(labels);
         for (target, count) in targets.zip(exits) {
