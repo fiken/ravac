@@ -1631,3 +1631,19 @@ class W2b { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; 
         assert_eq!(plain(ravac()), plain(jdk("javac")));
     }
 }
+
+#[test]
+fn plain_raw_type_warnings_explain_type_variables() {
+    let w = Workspace::new("plain-rawtypes");
+    std::fs::write(w.0.join("R.java"), r#"import java.util.*;
+class R<T extends Comparable<T>> {
+    class In<U> {}
+    R r; List l; Map.Entry e; R.In i;
+    <T> void f(R x) { class T<T> {} T t; }
+}"#).unwrap();
+    let run = |mut compiler: std::process::Command| {
+        let out = compiler.current_dir(&w.0).args(["-Xlint:rawtypes", "R.java"]).output().unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(run(jdk("javac")), run(ravac()));
+}

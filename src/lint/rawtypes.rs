@@ -1,6 +1,7 @@
 use crate::annotation::Annotation;
 use crate::classfile::AnnotationScope;
 use crate::classpath::Classes;
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 
 pub(crate) struct RawAnnotation {
     pub depth: usize,
@@ -46,6 +47,14 @@ pub(super) fn message(
         path.push(class);
     }
 
+    let mut clauses = WhereClauses::default();
+    if !raw {
+        clauses.simple_names = crate::diagnostics::names::simplified(classes, raw);
+        let types = std::iter::successors(Some(path[0]), |c| classes.find(c.outer_instance()?).ok()?);
+        for class in types {
+            clauses.formals(classes, Declaration(class, None));
+        }
+    }
     let mut usage = String::new();
     let mut declaration = String::new();
     let mut generic = false;
@@ -80,12 +89,21 @@ pub(super) fn message(
             declaration.push_str(
                 &params
                     .into_iter()
-                    .map(|(name, _)| name)
+                    .map(|(name, _)| {
+                        clauses.plain_name(name, Declaration(class, None)).unwrap_or_else(|| name.into())
+                    })
                     .collect::<Vec<_>>()
                     .join(","),
             );
             declaration.push('>');
         }
     }
-    generic.then(|| crate::lint::warn(raw, Some("rawtypes"), "compiler.warn.raw.class.use", &[&usage, &declaration]))
+    generic.then(|| {
+        let args: [&dyn std::fmt::Display; 2] = [&usage, &declaration];
+        let mut text = crate::lint::warn(raw, Some("rawtypes"), "compiler.warn.raw.class.use", &args);
+        if !raw {
+            text.push_str(&clauses.render_plain(classes));
+        }
+        text
+    })
 }
