@@ -1631,16 +1631,7 @@ impl Code {
             self.blank_jump(jump);
         } else if self.landing.0 == end
             && self.fixed.last() != Some(&end)
-            && let Some(&jump) = self.landing.1.iter().find(|&&jump| {
-                // javac's `branch(goto_)` after dead code takes over the pending jumps without
-                // emitting a goto, so the goto before it is the last instruction.
-                jump + 6 == end
-                    && self.bytes[jump] == 0xa7
-                    && self.bytes[jump + 3] == 0xa7
-                    && self.previous_landing.0 == jump + 3
-                    && !self.previous_landing.1.is_empty()
-                    && !self.fixed.contains(&(jump + 3))
-            })
+            && let Some(jump) = self.exit_before_adopter()
         {
             self.blank_jump(jump);
             self.blank_adopted(jump);
@@ -1651,6 +1642,21 @@ impl Code {
         if self.landing.0 == self.position() {
             self.resolved.append(&mut self.landing.1);
         }
+    }
+    /// The `goto` to here that ends the code before a `goto` that only takes over the jumps
+    /// pending there. javac's `branch(goto_)` emits nothing for the latter after dead code, so the
+    /// former is the last instruction.
+    pub fn exit_before_adopter(&self) -> Option<usize> {
+        let end = self.position();
+        let jump = end.checked_sub(6)?;
+        (self.landing.0 == end
+            && self.landing.1.contains(&jump)
+            && self.bytes[jump] == 0xa7
+            && self.bytes[jump + 3] == 0xa7
+            && self.previous_landing.0 == jump + 3
+            && !self.previous_landing.1.is_empty()
+            && !self.fixed.contains(&(jump + 3)))
+        .then_some(jump)
     }
     pub fn jumps_pending(&self) -> bool {
         self.landing.0 == self.position() && !self.landing.1.is_empty()

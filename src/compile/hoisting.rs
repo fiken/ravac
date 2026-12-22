@@ -984,6 +984,33 @@ impl<'a, 'p> Context<'a, 'p> {
         self.register(decls);
     }
 
+    /// Whether the last code of a condition runs with a binding of its patterns defined.
+    pub(super) fn ends_with_binding(&self, test: &Expr) -> Result<bool> {
+        let defined =
+            |e: &Expr, outcome| !e.bindings(outcome).is_empty() || e.tests_record(outcome);
+        Ok(match test {
+            Expr::Matches(..) => defined(test, true),
+            Expr::Unary(UnaryOp::Not, value, _) => self.ends_with_binding(value)?,
+            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
+                if self.constant(b)?.is_some() {
+                    self.ends_with_binding(a)?
+                } else {
+                    defined(a, matches!(test, Expr::And(..))) || self.ends_with_binding(b)?
+                }
+            }
+            Expr::Conditional(test, yes, no, _) => {
+                if self.constant(no)?.is_none() {
+                    defined(test, false) || self.ends_with_binding(no)?
+                } else if self.constant(yes)?.is_none() {
+                    defined(test, true) || self.ends_with_binding(yes)?
+                } else {
+                    self.ends_with_binding(test)?
+                }
+            }
+            _ => false,
+        })
+    }
+
     /// Ends a statement's hoisting context. Bindings still in scope keep their slots until the
     /// enclosing block ends.
     pub(super) fn end_hoisted_statement(&mut self, start: usize) {

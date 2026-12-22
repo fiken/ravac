@@ -3238,3 +3238,47 @@ class Main { public static void main(String[] a) { } }"#;
         &["demo.R1", "demo.R2", "demo.R3", "demo.R4", "demo.R1$S1", "demo.R1$S2", "demo.R1$S3", "demo.R1$S4", "demo.R3b"],
     );
 }
+
+#[test]
+fn hoisted_bindings_in_the_last_code_keep_the_end_of_an_if() {
+    let source = r#"package demo;
+class J1 { static Object O; static int i; static boolean a,b,c; static void u(){} static boolean c(int x){return x>1;}
+static int m1(){ if (O instanceof String s && s.length() > 2) { L6: { u(); if (a) return 4; } } else i++; return 1; }
+static int m2(){ while (a) { if (O instanceof String s && s.length() > 2) { L6: { u(); if (b) return 4; } } else break; } return 1; }
+static int m3(){ switch (O) { case String s1 when a -> { if (O instanceof String s && s.length() > 2) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static int m3b(){ switch (i) { case 1 -> { if (O instanceof String s && s.length() > 2) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static int m3c(){ switch (i) { case 1 : { if (a) { u(); if (b) return 4; } else break; } default : {} } return 1; }
+static int m3d(){ switch (i) { case 1 -> { if (a) { u(); if (b) return 4; } else break; } default -> {} } return 1; }
+static void m4(){ if (((b?i>2:true)&&(true&&false))) {} else { assert true; } }
+static void m5(){ if (((b?i>2:true)&&(true&&false))) {} else { u(); } u(); }
+static void m6(){ if (((O instanceof String s&&b?s.length()>2:true)&&(true&&false))) {} else { u(); } u(); }
+static void m7(){ if ((O instanceof String s&&b?s.length()>2:true)&&false) {} else { u(); } u(); }
+static void m8(){ if ((O instanceof String s&&b)&&false) {} else { u(); } u(); }
+static void m9(){ if ((O instanceof String s&&b?s.length()>2:true)&&false) {} else { assert true; } }
+static void n1(){ if ((true ? false : c(3))) u(); }
+static int n2(){ for (; a && (!(switch (i) { case 0 -> { yield c(0); } case 1 -> { u(); yield c(1); } default -> false; }));) {} if ((true ? false : c(3))) u(); return i; }
+static int n3(){ while (a) {} if ((true ? false : c(3))) u(); return i; }
+static int n4(){ while (a && !(switch (i) { case 0 -> c(0); default -> false; })) {} if ((true ? false : c(3))) u(); return i; }
+static int n5(){ while (a && !(switch (i) { case 0 -> c(0); default -> false; })) {} return i; }
+}
+class J3 { static Object O; static int i; static boolean a,b,c; static void u(){} static void w(int i){}
+static int p1(){ try { u(); } finally { if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { assert true; } } return i; }
+static int p2(){ try { u(); } finally { if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { u(); } } return i; }
+static int p3(){ if((((O instanceof String s&&b?s.length()>2:true)&&(true&&false)))) {} else { assert true; } return i; }
+static int p4(){ if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} else { } return i; }
+static int p5(){ if((((c&&b?i>2:true)&&false))) {} else { } return i; }
+static int p6(){ if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} return i; }
+static int p7(){ { if((((O instanceof String s&&b?s.length()>2:true)&&false))) {} } return i; }
+static int p8(){ if(((O instanceof String s?s.length()>2:true)&&false)) {} return i; }
+static int p9(){ if((O instanceof String s?s.length()>2:true)) {} return i; }
+static int q1(){ if(((O instanceof String s && s.length()>2)&&false)) {} return i; }
+static void q2(){ for (int v18; c && (!(switch (i % 3) { case 0 -> { u(); yield a; } case 1 -> { if (c) { if (!(O instanceof String p10)) { } if (false) u(); } else { u(); } yield c; } default -> false; })); v18 = i) {} }
+static void q3(){ if (c) { if (!(O instanceof String p10)) { } } else { u(); } u(); }
+static void q4(){ if (c) { if (!(O instanceof String p10)) { } if (false) u(); } else { u(); } u(); }
+static void q5(){ if (c) { if (!(O instanceof String p10)) { } if (false) u(); } u(); }
+static void q6(){ if (c) { if (!(a)) { } if (false) u(); } else { u(); } u(); }
+static void q7(){ if (c) { if (!(O instanceof String p10)) { } ; } else { u(); } u(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("if-end-bindings", source, &["demo.J1", "demo.J3"]);
+}

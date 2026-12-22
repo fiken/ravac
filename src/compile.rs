@@ -9844,6 +9844,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && i >= self.introduced.1
                 && self.introduced.0 == self.code.position()
                 && self.code.jumps_pending()
+                && self.code.exit_before_adopter().is_none()
             {
                 return false;
             }

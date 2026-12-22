@@ -983,9 +983,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
+        let tested = self.code.position();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
+        let yes_emitted = self.code.position() != tested;
         if !has_else && yes_continues && lowered.is_none() && self.code.alive() {
             self.code.settle_dropped_goto();
         }
@@ -1003,6 +1005,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;
+        let otherwise = self.code.position();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
         // Lower leaves an empty statement of an `if` it drops.
@@ -1036,12 +1039,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals = yes_finals;
             }
         }
+        let no_emitted = self.code.position() != otherwise;
         if let Some(end) = end {
             self.land(end)?;
         }
         // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
-        // reads the position while the last branch emitted still has them defined.
-        if !condition.bindings(no.is_empty()).is_empty() || condition.tests_record(no.is_empty()) {
+        // reads the position while the last code emitted still has them defined.
+        let defined = |outcome| {
+            !condition.bindings(outcome).is_empty() || condition.tests_record(outcome)
+        };
+        let open = if no_emitted {
+            defined(false)
+        } else if yes_emitted {
+            defined(true)
+        } else {
+            self.ends_with_binding(condition)?
+        };
+        if open {
             self.code.resolve_pending();
             self.code.set_pending_line(None);
         }
