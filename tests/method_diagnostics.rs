@@ -1734,3 +1734,36 @@ fn local_classes_in_constructor_arguments_need_an_enclosing_instance() {
         compare_diagnostics("local-class-in-arguments", &[source], &[]);
     }
 }
+
+#[test]
+fn a_yield_in_a_do_condition_revives_an_abrupt_loop() {
+    common::compare_program(
+        "do-condition-yield",
+        r#"package demo; class Main { static int W = 1;
+ static int m(int x) { do return x; while (switch (W) { default -> false; }); return 3; }
+ static int b(int x) { L: do { if (x > 1) break L; return x; } while (switch (W) { default -> false; }); return 3; }
+ static int c(int x) { final int k; do { return x; } while (switch (W) { default -> { yield false; } } && x > 3); k = 3; Runnable r = () -> System.out.println(k); r.run(); return k; }
+ static int e(int x) { try { do { return x; } while (x > switch (W) { default -> { yield 2; } }); x++; } finally { x++; } return x; }
+ public static void main(String[] a) { System.out.println(m(4) + b(4) + b(1) + c(1) + e(3)); } }"#,
+    );
+}
+
+#[test]
+fn statements_after_a_reported_unreachable_one_recover() {
+    common::compare_diagnostics(
+        "unreachable-recovery",
+        &[(
+            "V.java",
+            r#"class V { static int f(int i) { return i; } static boolean c(int x) { return false; } static void u(int x) {}
+ static void m() { do { switch (f(2)) { case 0: { int v3; } default: { throw new RuntimeException(); } } final int v4; u(4); } while (c(7)); u(3); }
+ static void m2() { { return; u(1); } u(3); }
+ static int m5() { do { return 1; u(1); } while (c(7)); }
+ static int m6() { do { return 1; u(1); } while (true); }
+ static int m10() { try { return 1; u(1); } finally { u(2); } u(3); }
+ static void m11() { switch (f(1)) { case 1: return; u(1); default: return; } u(3); }
+ static void m12() { synchronized ("") { return; u(1); } u(3); }
+ static void m14() { try { return; u(1); } finally { while (true) { } } u(3); } }"#,
+        )],
+        &[],
+    );
+}

@@ -754,13 +754,21 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             result?;
             self.keep_dead_field_writes(&writes, &[], Some(condition));
-
+            // A `yield` in the condition makes AliveAnalyzer's state alive again.
+            if condition.any_operand(&|e| matches!(e, Expr::Switch(_))) {
+                self.finals = self.enter_condition_arm(Some(true), false);
+                falls = !matches!(
+                    self.loop_constant(condition)?,
+                    Some(crate::constant::Constant::Bool(true))
+                );
+            }
             if !self.loop_breaks() {
                 self.recover_bindings(condition, false, scope, false);
             }
         }
         if matches!(constant, Some(crate::constant::Constant::Bool(true))) {
             self.impossible_loop_exit();
+            self.recovering = false;
         }
         if self.loop_breaks() {
             self.truncate_locals(scope);

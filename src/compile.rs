@@ -1073,6 +1073,9 @@ struct Context<'a, 'p> {
     clashed_bindings: HashSet<usize>,
     /// Whether the current statement is unreachable.
     dead_code: bool,
+    /// AliveAnalyzer's `RECOVERY`: the end of the last statement is only reachable from one
+    /// reported as unreachable.
+    recovering: bool,
     /// The next condition is an `if` condition that javac's `Lower` drops.
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
@@ -1240,6 +1243,7 @@ impl<'a, 'p> Context<'a, 'p> {
             flow_errors: 0,
             clashed_bindings: HashSet::default(),
             dead_code: false,
+            recovering: false,
             lower_condition: false,
             lower_conditional: false,
             operand_condition: false,
@@ -9616,6 +9620,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut falls_through = true;
         let mut unreachable = false;
         let dead_code = self.dead_code;
+        // Set by an earlier branch of the enclosing statement.
+        let recovering = self.recovering;
         for (index, statement) in statements.iter().enumerate() {
             // javac adds a compact constructor's field assignments after flow analysis.
             if !falls_through
@@ -9657,7 +9663,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.finals.definite.extend(blank_fields);
                 }
                 unreachable = true;
-                self.unreachable_statement(offset)
+                if self.recovering {
+                    Ok(())
+                } else {
+                    self.unreachable_statement(offset)
+                }
             } else {
                 Ok(())
             };
@@ -9666,13 +9676,27 @@ impl<'a, 'p> Context<'a, 'p> {
             let dead = !self.code.alive();
             self.code.skipped += u32::from(dead);
             let scope = self.locals.len();
+            self.recovering = false;
             let result = self.statement(statement);
+            self.recovering &= matches!(
+                statement.kind,
+                Stmt::Block(..)
+                    | Stmt::DoWhile(..)
+                    | Stmt::Finally(..)
+                    | Stmt::If(..)
+                    | Stmt::Labeled(..)
+                    | Stmt::Resource(..)
+                    | Stmt::Switch(..)
+                    | Stmt::Synchronized(..)
+                    | Stmt::Try(..)
+            );
             self.reuse_addresses(statement, &statements[index + 1..], scope);
             self.code.skipped -= u32::from(dead);
             falls_through = result? && !skipped;
             reachability?;
         }
         self.dead_code = dead_code;
+        self.recovering |= recovering || unreachable && falls_through;
         Ok(falls_through
             && (!unreachable
                 || self.lambda_site.is_some()

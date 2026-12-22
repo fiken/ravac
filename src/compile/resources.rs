@@ -314,7 +314,7 @@ impl Context<'_, '_> {
             let protected = self.protected_writes.clone();
             let missing = self.missing_return_fields.len();
             let write_sites = self.final_write_sites.len();
-            let dead = self.dead_code;
+            let dead = (self.dead_code, self.recovering);
             let diagnostics = self.diagnostic_count();
             let uncaught = self.uncaught.as_ref().map_or(0, |u| u.len());
             let classes = self.classes;
@@ -341,7 +341,7 @@ impl Context<'_, '_> {
             if let Some(errors) = &mut self.diagnostics {
                 errors.truncate(diagnostics);
             }
-            self.dead_code = dead;
+            (self.dead_code, self.recovering) = dead;
             self.final_write_sites.truncate(write_sites);
             self.missing_return_fields.truncate(missing);
             self.protected_writes = protected;
@@ -713,6 +713,7 @@ impl Context<'_, '_> {
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
         let finalizer_writes = self.final_write_sites.len();
+        let recovering = std::mem::take(&mut self.recovering);
         let falls = if empty {
             // Like javac, a `try` without code leaves only its finalizer.
             let falls = self.finalize(index, false)?;
@@ -726,6 +727,7 @@ impl Context<'_, '_> {
             self.end_catch_all(catch_all, gap, falls, end)?;
             falls
         };
+        self.recovering |= recovering && falls;
         let cleanup = self.resources.pop().unwrap();
         if !normal && falls {
             self.keep_abrupt_field_writes(body_writes..finalizer_writes);
