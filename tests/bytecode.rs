@@ -2756,3 +2756,13 @@ fn unreached_updates_and_loop_conditions_leave_no_trace() {
  public static void main(String[] x) { a(); try { b(true); } catch (RuntimeException e) { } c(true); d(); } }"#;
     common::compare_instructions("unreached-loop-parts", source, &["demo.Main"]);
 }
+
+#[test]
+fn constant_yields_keep_the_handler_of_their_finally() {
+    let source = r#"package demo; class Main { static void p(int i) { System.out.print(i); }
+ static void a(int c, Boolean f) { for (int i = 0; switch (c) { case 1 -> { yield f; } default -> { try { yield 1 > 2; } finally { p(10); } } }; i++) { c++; } }
+ static void b(int c, Boolean f) { while (switch (c) { case 1 -> f; default -> { try { yield 1 < 2; } finally { p(20); } } }) { c++; if (c > 5) break; } }
+ static final boolean K = true; static void c(int i) { do { p(7); if (i++ > 3) break; } while (switch (i) { case 1 -> i == 2; case 2 -> K; default -> { yield false; } }); }
+ public static void main(String[] x) { a(1, true); a(1, false); b(1, true); b(3, false); c(1); } }"#;
+    common::compare_instructions("constant-yield-finally", source, &["demo.Main"]);
+}

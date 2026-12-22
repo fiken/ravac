@@ -1825,7 +1825,7 @@ impl Context<'_, '_> {
             };
             if self.unwind(depth)? {
                 self.reload_switch_result(&stash, slot, &ty)?;
-                let edge = self.code.jump(0xa7, 0);
+                let edge = self.exit_jump(depth);
                 self.end_gaps(depth);
                 self.route(target, edge, self.finals.clone());
                 self.code.set_depth(0);
@@ -1841,7 +1841,7 @@ impl Context<'_, '_> {
             self.reload_switch_result(stash, slot, &ty)?;
         }
         let reload = reload.is_some();
-        let jump = self.code.jump(0xa7, 0);
+        let jump = self.exit_jump(depth);
         self.end_gaps(depth);
         let entry = self.yields.last_mut().unwrap();
         entry.exits.push(YieldExit {
@@ -1877,7 +1877,7 @@ impl Context<'_, '_> {
                 self.branch_to(target, self.finals.clone())?;
             } else if self.unwind(depth)? {
                 self.load_stash(stash)?;
-                let edge = self.code.jump(0xa7, 0);
+                let edge = self.exit_jump(depth);
                 self.end_gaps(depth);
                 self.route(target, edge, self.finals.clone());
                 self.code.set_depth(0);
@@ -1889,7 +1889,7 @@ impl Context<'_, '_> {
         if self.unwind(depth)? {
             self.load_stash(stash)?;
         }
-        let jump = self.code.jump(0xa7, 0);
+        let jump = self.exit_jump(depth);
         self.end_gaps(depth);
         if !stash.is_empty() {
             self.code.set_depth(0);
