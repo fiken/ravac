@@ -11245,9 +11245,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     let mut first = self.condition_jumps(a, short_value)?;
                     let failed_left = self.failed_value(a);
                     let decided = !self.code.alive();
-                    let pruned = lowered == Some(short_value);
-                    // Lower leaves `null != null` as it is, and Gen compiles it.
-                    let replaced = pruned && !decided && first.jumps.len() == 1;
+                    let decides = lowered == Some(short_value);
+                    // Lower leaves `null != null` as it is, and Gen compiles it. Its frames would
+                    // lack the bindings, so they keep their operands.
+                    let compared = decides && !decided && first.jumps.len() == 1;
+                    let replaced = compared && !a.declares_bindings() && !b.declares_bindings();
+                    let pruned = decides && (replaced || !compared);
                     if pruned && !self.probing_types && self.pool.emitting {
                         self.omit_dead_operand(b);
                     }
