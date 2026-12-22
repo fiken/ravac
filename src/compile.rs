@@ -1055,6 +1055,7 @@ struct Context<'a, 'p> {
     coverage_selector: Option<coverage::CoverageStart>,
     /// The arm that the last jump of a conditional belongs to.
     coverage_arm: Option<(u32, u32)>,
+    coverage_cache: coverage::CoverageCache,
     /// Position and indices in `locals` of bindings that hold after a statement whose last code
     /// left them undefined. javac opens their ranges again with the next instruction.
     closed_bindings: (usize, std::ops::Range<usize>),
@@ -1251,6 +1252,7 @@ impl<'a, 'p> Context<'a, 'p> {
             coverage_moved: false,
             coverage_selector: None,
             coverage_arm: None,
+            coverage_cache: Default::default(),
             closed_bindings: (0, 0..0),
             type_test_source: None,
             slot_aliases: HashMap::default(),

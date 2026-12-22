@@ -2120,3 +2120,50 @@ class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn coverage_of_long_conditions_is_fast() {
+    use common::{Workspace, jdk, ravac, success};
+    let operands = |operator: &str| {
+        let operand = |i: usize| match i % 3 {
+            0 => format!("(c >= {i} && c != {})", 2 * i),
+            1 => format!("c == {i}"),
+            _ => format!("!(c < {i})"),
+        };
+        (0..400).map(operand).collect::<Vec<_>>().join(operator)
+    };
+    let source = format!(
+        "class Main {{ boolean a(int c) {{ return {}; }} int b(int c) {{ if ({}) return 1; return 2; }} }}",
+        operands(" ||\n "),
+        operands(" &&\n "),
+    );
+    let workspace = Workspace::new("coverage-chain");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let args = ["-Xjcov", "-d"];
+    success(jdk("javac").current_dir(&workspace.0).args(args).args(["javac", "Main.java"]));
+    let mut child =
+        ravac().current_dir(&workspace.0).args(args).args(["ravac", "Main.java"]).spawn().unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed().as_secs() > 60 {
+            child.kill().unwrap();
+            panic!("the conditions take too long");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success());
+    let ranges = |out: &str| {
+        let classes = workspace.0.join(out);
+        let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(classes).arg("Main"));
+        let listing = String::from_utf8(listing.stdout).unwrap();
+        listing.split_once("Code:").unwrap().1.replace(' ', "")
+    };
+    let rows = |listing: String| {
+        let rows = listing.lines().filter(|row| row.starts_with(|c: char| c.is_ascii_digit()));
+        rows.filter(|row| !row.contains('#')).map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(ranges("ravac")), rows(ranges("javac")));
+}

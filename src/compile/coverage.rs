@@ -24,6 +24,16 @@ impl CoverageRole {
     pub const RIGHT: Self = Self { flags: TARGET, marks: false, grouped: true, end: None };
 }
 
+type PartialRange = (Option<u32>, Option<u32>);
+
+/// What `cover_condition` found out about the conditions of a statement, by address and position.
+/// Each operand of a long chain is covered as a part of all that follow.
+#[derive(Default)]
+pub(super) struct CoverageCache {
+    ranges: std::cell::RefCell<HashMap<(usize, usize, bool), Option<PartialRange>>>,
+    lowered: std::cell::RefCell<HashMap<(usize, usize), Option<bool>>>,
+}
+
 /// Where covered code starts.
 #[derive(Clone, Copy)]
 pub(super) struct CoverageStart {
@@ -94,6 +104,8 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn cover_statement(&mut self, start: CoverageStart, stmt: &Statement) {
+        self.coverage_cache.ranges.get_mut().clear();
+        self.coverage_cache.lowered.get_mut().clear();
         self.code.resolve_pending();
         // Lower leaves the branch that a constant condition takes.
         if let Stmt::If(condition, yes, no, _) = &stmt.kind
@@ -385,24 +397,58 @@ impl Context<'_, '_> {
             let start = coverage.expression(key, false)?.0;
             return Some((start, self.replaced_range(key, grouped)?.1));
         }
-        if self.probe_value_type(expr).is_some_and(|ty| ty.reference() != reference)
-            && (coverage.sites.groups.contains_key(&key)
-                || !grouped && coverage.sites.controls.contains_key(&key))
-        {
+        let parentheses = coverage.sites.groups.contains_key(&key)
+            || !grouped && coverage.sites.controls.contains_key(&key);
+        let converted = || match expr {
+            Expr::And(..)
+            | Expr::Or(..)
+            | Expr::Compare(..)
+            | Expr::InstanceOf(..)
+            | Expr::Matches(..)
+            | Expr::Unary(UnaryOp::Not, ..) => reference,
+            _ => self.probe_value_type(expr).is_some_and(|ty| ty.reference() != reference),
+        };
+        if parentheses && converted() {
             return self.replaced_range(key, grouped);
         }
         let (start, end) = self.merged_range(expr, at, grouped)?;
         Some((start?, end?))
     }
 
+    fn merged_range(&self, expr: &Expr, at: Option<usize>, grouped: bool) -> Option<PartialRange> {
+        if !matches!(expr, Expr::And(..) | Expr::Or(..) | Expr::Conditional(..)) {
+            return self.merge_parts(expr, at, grouped);
+        }
+        let key = expr.coverage_key(at.unwrap_or(usize::MAX));
+        let key = (std::ptr::from_ref(expr).addr(), key, grouped);
+        if let Some(range) = self.coverage_cache.ranges.borrow().get(&key) {
+            return *range;
+        }
+        let range = self.merge_parts(expr, at, grouped);
+        self.coverage_cache.ranges.borrow_mut().insert(key, range);
+        range
+    }
+
+    /// `lowered_condition` for the left operand of `&&` or `||`.
+    fn lowered_operand(&self, expr: &Expr) -> Option<bool> {
+        let (Expr::And(a, b, site) | Expr::Or(a, b, site)) = expr else {
+            return self.lowered_condition(expr).ok()?;
+        };
+        let key = (std::ptr::from_ref(expr).addr(), site.operator);
+        if let Some(value) = self.coverage_cache.lowered.borrow().get(&key) {
+            return *value;
+        }
+        let value = match self.lowered_operand(a) {
+            Some(value) if value == matches!(expr, Expr::And(..)) => self.lowered_operand(b),
+            decided => decided,
+        };
+        self.coverage_cache.lowered.borrow_mut().insert(key, value);
+        value
+    }
+
     /// Merges the parts of a tree without an end of its own. The translated names of variables in
     /// lambdas and the translated parts of patterns have no end.
-    fn merged_range(
-        &self,
-        expr: &Expr,
-        at: Option<usize>,
-        grouped: bool,
-    ) -> Option<(Option<u32>, Option<u32>)> {
+    fn merge_parts(&self, expr: &Expr, at: Option<usize>, grouped: bool) -> Option<PartialRange> {
         let coverage = self.coverage()?;
         let key = expr.coverage_key(at.unwrap_or(usize::MAX));
         let own = |grouped| coverage.expression(key, grouped).map(|(start, end)| (Some(start), Some(end)));
@@ -413,7 +459,7 @@ impl Context<'_, '_> {
             parts
                 .iter()
                 .map(|&(part, at)| self.merged_range(part, Some(at), true))
-                .try_fold((None, None), |all: (Option<u32>, Option<u32>), part| {
+                .try_fold((None, None), |all: PartialRange, part| {
                     let part = part?;
                     let start = all.0.into_iter().chain(part.0).min();
                     Some((start, all.1.max(part.1)))
@@ -440,8 +486,7 @@ impl Context<'_, '_> {
                 Some((own(false)?.0, end))
             }
             Expr::And(a, b, site) | Expr::Or(a, b, site)
-                if let Ok(Some(value)) = self.lowered_condition(a)
-                    && value == matches!(expr, Expr::And(..)) =>
+                if self.lowered_operand(a) == Some(matches!(expr, Expr::And(..))) =>
             {
                 self.merged_range(b, Some(site.right), true)
             }
