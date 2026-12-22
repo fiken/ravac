@@ -3558,3 +3558,25 @@ fn variables_of_a_for_statement_end_before_the_bindings_it_leaves() {
  public static void main(String[] x) { a(1L); b(2L); d(3L); e(4L); f(5L); n = 1; g(6L); } }"#,
     );
 }
+
+#[test]
+fn declared_bindings_keep_the_goto_before_a_dropped_condition() {
+    let source = r#"package demo;
+class N1 { static final boolean K = true, F = false; static boolean a, b; static Object O; static void u() {} static boolean s(boolean q) { return q; }
+ static void a() { if (s(a)) { u(); } else { if (null != null && O instanceof String p && p.length() > 1) {} } }
+ static void b() { if (s(a)) { u(); } else { if (null != null && O instanceof String p) {} } }
+ static void c() { if (s(a)) { u(); } else { if (F && O instanceof String p) {} } }
+ static void d() { if (s(a)) { u(); } else { if (null != null && a) {} } }
+ static void e() { if (s(a)) { u(); } else { if (null != null && O instanceof String p) { u(); } } }
+ static void f() { if (s(a)) { u(); } else { if (null != null && O instanceof String p) { u(); } else { u(); } } }
+ static void g() { if (s(a)) { if (null != null && O instanceof String p) { u(); } } else { u(); } }
+ static void h() { if (s(a)) { u(); } else { if (null == null || O instanceof String p) { } else u(); } }
+ static void i() { if (s(a)) { u(); } else { if (null == null || !(O instanceof String p)) { } else u(); } }
+ static void k() { l: { if (a) break l; if (O instanceof String p ? b : (null != null && F)) { } } }
+ static void l() { l: { if (a) break l; if (null != null && O instanceof String p) { } } }
+ static void o() { l: { if (a) break l; int k; if (null != null && O instanceof String p) { } } }
+ static void q() { while (s(a)) { if (b) continue; if (null != null && O instanceof String p) { } } }
+}
+class Main { public static void main(String[] x) { N1.a(); N1.h(); N1.l(); } }"#;
+    common::compare_instructions("declared-binding-goto", source, &["demo.N1"]);
+}
