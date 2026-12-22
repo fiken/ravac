@@ -7805,6 +7805,7 @@ fn polymorphic_argument_types_distinguish_reference_and_numeric_conditionals() {
             ConditionalSite {
                 grouped: false,
                 start: 0,
+                condition: 0,
                 question: 1,
                 arms: [ConditionalArmSite {
                     start: 2,

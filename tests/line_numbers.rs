@@ -1228,3 +1228,25 @@ public class Main {
         ],
     );
 }
+
+#[test]
+fn a_compact_constructor_may_always_throw() {
+    common::compare_program(
+        "throwing-compact-constructor",
+        r#"package demo;
+class Main {
+    record R(String s, int i) {
+        R {
+            throw new IllegalStateException();
+        }
+    }
+    public static void main(String[] a) {
+        try {
+            new R("", 1);
+        } catch (IllegalStateException e) {
+            System.out.println(e.getStackTrace()[0].getLineNumber());
+        }
+    }
+}"#,
+    );
+}

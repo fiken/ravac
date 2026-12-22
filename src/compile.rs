@@ -9619,13 +9619,12 @@ impl<'a, 'p> Context<'a, 'p> {
         for (index, statement) in statements.iter().enumerate() {
             // javac adds a compact constructor's field assignments after flow analysis.
             if !falls_through
-                && statement.offset.is_none()
                 && matches!(statement.kind, Stmt::Assign(..))
                 && self
                     .method
                     .source_span
                     .as_ref()
-                    .is_some_and(|s| s.compact_constructor)
+                    .is_some_and(|s| s.compact_constructor && statement.offset == Some(s.name))
             {
                 break;
             }
