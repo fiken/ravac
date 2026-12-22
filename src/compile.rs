@@ -740,6 +740,8 @@ struct Ungenerated {
     exits: Vec<usize>,
     yields: Vec<[usize; 2]>,
     scoped_locals: usize,
+    /// The open and closed bindings.
+    bindings: [(usize, Vec<usize>); 2],
 }
 
 struct Label {
@@ -9876,12 +9878,7 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 let scope = self.locals.len();
                 let result = self.ungenerated(|s| s.statement(statement));
-                // Without code, the variables have no open range.
-                let position = self.code.position();
-                if self.closed_bindings.0 != position {
-                    self.closed_bindings = (position, vec![]);
-                }
-                self.closed_bindings.1.extend(scope..self.locals.len());
+                self.close_bindings(self.locals.len() - scope, scope);
                 result
             };
             if let Stmt::For(parts) = &statement.kind
@@ -10006,6 +10003,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn close_block(&mut self, scope: usize) -> Result<()> {
         if self.ends_open_range(scope) {
+            if self.code.jumps_pending() {
+                self.open_bindings = Default::default();
+            }
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
@@ -11264,12 +11264,14 @@ impl<'a, 'p> Context<'a, 'p> {
             exits: self.exit_counts(),
             yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
             scoped_locals: self.scoped_locals.len(),
+            bindings: [self.open_bindings.clone(), self.closed_bindings.clone()],
         });
     }
     fn end_ungenerated(&mut self) {
-        let Ungenerated { outer, cleanups, exits, yields, scoped_locals } =
+        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, bindings } =
             self.ungenerated.pop().unwrap();
         self.code = outer;
+        [self.open_bindings, self.closed_bindings] = bindings;
         self.scoped_locals.truncate(scoped_locals);
         let labels = self.labels.iter_mut().map(|l| &mut l.exit);
         let targets = self.loops.iter_mut().chain(&mut self.breaks).chain(labels);

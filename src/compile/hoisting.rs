@@ -1029,7 +1029,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// `test` has `outcome`. `None` if the branch does not change the state of javac's `Code`.
     pub(super) fn branch_keys(
         &self,
-        start: usize,
+        start: (usize, bool),
         test: Option<&Expr>,
         outcome: bool,
     ) -> Option<Vec<usize>> {
@@ -1040,6 +1040,15 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             keys
         })
+    }
+
+    /// Notes that `count` locals from `scope` on have no open range, as they have no code.
+    pub(super) fn close_bindings(&mut self, count: usize, scope: usize) {
+        let position = self.code.position();
+        if self.closed_bindings.0 != position {
+            self.closed_bindings = (position, vec![]);
+        }
+        self.closed_bindings.1.extend(scope..scope + count);
     }
 
     /// Notes the bindings defined in the last code of a statement: `branch`, or else its `test`.

@@ -703,7 +703,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
-        let start = self.code.position();
+        let start = self.code.entry();
         let reaches_test = self.loop_body_in(body, None)?;
         let branch = self.branch_keys(start, None, true);
         let tested = reaches_test && self.code.alive();
@@ -882,7 +882,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
-        let start = self.code.position();
+        let start = self.code.entry();
+        // With `-Xjcov`, `genStat` reads the position before the body.
+        if self.classes.debug.coverage && self.code.alive() {
+            self.code.resolve_pending();
+        }
         let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))?;
         let branch = self.branch_keys(start, condition.as_ref(), true);
         if repeats {
@@ -996,7 +1000,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
-        let arm = self.code.position();
+        let arm = self.code.entry();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
@@ -1024,7 +1028,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if coverage && otherwise_part && lowered.is_none() {
             self.code.resolve_pending();
         }
-        let arm = self.code.position();
+        let arm = self.code.entry();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
         let branch = self.branch_keys(arm, Some(condition), false).or(yes_keys);
@@ -1065,7 +1069,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(end) = end {
             self.land(end)?;
         }
-        self.note_open_bindings(reached, Some(condition), branch, &introduced, scope)?;
+        if lowered.is_some() && self.code.position() == start {
+            // Gen gets no code that could change what is defined.
+            self.close_bindings(introduced.len(), scope);
+        } else {
+            self.note_open_bindings(reached, Some(condition), branch, &introduced, scope)?;
+        }
         Ok(yes_continues || no_continues)
     }
 }

@@ -370,10 +370,19 @@ impl Code {
         true
     }
 
+    /// The position, and whether javac fixed it already.
+    pub fn entry(&self) -> (usize, bool) {
+        (self.position(), self.fixed.last() == Some(&self.position()))
+    }
+
     /// Whether code since `start` changes the state that javac's `Code` had there. A lone `goto`
-    /// takes over the pending jumps instead of landing them.
-    pub fn enters_since(&self, start: usize) -> bool {
+    /// takes over the pending jumps instead of landing them, unless they were resolved.
+    pub fn enters_since(&self, (start, was_fixed): (usize, bool)) -> bool {
         let code = &self.bytes[start.min(self.bytes.len())..];
+        let mut fixed = self.fixed.iter().rev().take_while(|&&at| at >= start);
+        if !was_fixed && fixed.any(|&at| at == start) {
+            return true;
+        }
         !(code.is_empty() || code.len() == 3 && code[0] == 0xa7)
     }
 

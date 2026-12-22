@@ -2674,3 +2674,44 @@ class Main { static boolean c(int i){return i>4;} static int n;
         &["demo.Main"],
     );
 }
+
+#[test]
+fn code_that_is_left_out_keeps_bindings_as_they_are() {
+    compare_lines(
+        "line-numbers-left-out",
+        r#"package demo;
+class Main { static final boolean T = true; int fld; boolean bb; Main nx; static boolean c(int i){return i>4;} static int f(int i){return i;}
+ static void a(Object o,int k){ while (true) { while (!(o instanceof String w)) { k++; } if (!T) { if (o instanceof String v && v.length()>0) break; else {;} } } }
+ static void a1(Object o,int k){ while (true) { while (!(o instanceof String w)) { k++; } if (!T) { if (o instanceof String v) break; } } }
+ static void a2(Object o,int k){ while (true) { while (!(o instanceof String w)) { k++; } if (!T) { k++; } } }
+ static void a3(Object o,int k){ while (true) { while (!(o instanceof String w)) { k++; } } }
+ static void a4(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { k++; } if (!T) { if (o instanceof String v) break; } } }
+ static void a5(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { k++; } if (!T) { if (o instanceof String v) k++; else k--; } } }
+ static void a6(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { k++; } if (!T) break; } }
+ static void a7(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { k++; } if (!T) while (c(3)) k++; } }
+ static void a8(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { k++; } if (!T) { while (o instanceof String v) k++; } } }
+ static void b(Object o,int k){ switch (k) { case 1 -> { f(1); while (!(o instanceof String w)) { try { } catch (RuntimeException x) { if (o instanceof String v) k++; else { f(2); } } } } default -> f(3); } f(4); }
+ static void b1(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { } catch (RuntimeException x) { if (o instanceof String v) k++; } } } }
+ static void b2(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { } catch (RuntimeException x) { f(2); } } } }
+ static void b3(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { } } }
+ static void b4(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { {} } } }
+ void d(Object o,int k){ switch (k) { case 1 -> f(1); case 9 -> { if (o instanceof String v) { if (!(o instanceof String w)) assert k > fld; else throw new RuntimeException(); assert nx.bb; } else for (int i = 0; i < 3 && (o instanceof String x && x.length() > 0); i++, k++) { ; k++; break; } } default -> f(2); } f(3); }
+ void d1(Object o,int k){ switch (k) { case 1 -> f(1); case 9 -> { if (o instanceof String v) { f(5); assert nx.bb; } else { f(6); } } default -> f(2); } f(3); }
+ void d2(Object o,int k){ switch (k) { case 1 -> f(1); case 9 -> { if (o instanceof String v) { f(5); assert nx.bb; } else for (int i = 0; i < 3; i++) { k++; break; } } default -> f(2); } f(3); }
+ void d3(Object o,int k){ switch (k) { case 1 -> f(1); case 9 -> { if (o instanceof String v) { f(5); assert nx.bb; } else while (o instanceof String x) { k++; break; } } default -> f(2); } f(3); }
+ void d4(Object o,int k){ switch (k) { case 1 -> f(1); case 9 -> { if (o instanceof String v) { f(5); assert nx.bb; } else while (c(1)) { k++; break; } } default -> f(2); } f(3); }
+ static void t0(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { {} } } }
+ static void t2(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { } catch (RuntimeException x) { f(2); } } } }
+ static void t3(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { } finally { } } } }
+ static void t4(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { if (false) k++; } } }
+ static void t5(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { int y; } } }
+ static void t6(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { ; } } }
+ static void t7(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) ; } }
+ static void t8(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { } catch (RuntimeException x) { } } } }
+ static void t9(Object o,int k){ while (c(1)) { while (!(o instanceof String w)) { try { ; } catch (RuntimeException x) { f(3);} } } }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
