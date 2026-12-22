@@ -2850,3 +2850,21 @@ class Main { public static void main(String[] a) { Pj.c = 1 << 30 | 1; System.ou
     let classes = ["demo.Pc", "demo.Pd", "demo.Pg", "demo.Pi", "demo.Pj"];
     common::compare_instructions("conditional-arm-types", source, &classes);
 }
+
+#[test]
+fn leaving_a_try_without_finally_resolves_pending_jumps() {
+    let source = r#"package demo;
+class Ja { static boolean a,b,c; static int i; static void u(){} static Object o;
+ void a1(){ while(a){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ i=2; } } }
+ void a2(){ while(a){ i++; try { if (a || b) continue; i++; } catch (RuntimeException e){} i=9; } }
+ void a3(){ while(a){ i++; try { if (!(o instanceof String s)) { continue; } i=s.length(); return; } catch (RuntimeException e){} } }
+ void a4(){ while(a){ i++; try { if (!a) { continue; } i=2; return; } catch (RuntimeException e){} } }
+ void a5(){ while(a){ i++; try { if (!(o instanceof String s)) { continue; } i=s.length(); return; } catch (RuntimeException e){ i=3;} } }
+ void a6(){ while(a){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a7(){ for(;;){ i++; try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a8(){ for(;a;i++){ try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
+ void a9(){ for(;a;i++){ try { if (!a || !b) break; i++; } catch (RuntimeException e){ } } }
+}
+class Main { public static void main(String[] a) {} }"#;
+    common::compare_instructions("continue-in-try", source, &["demo.Ja"]);
+}

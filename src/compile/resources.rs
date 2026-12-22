@@ -227,7 +227,8 @@ impl Context<'_, '_> {
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
-                self.code.settle_line();
+                self.code.resolve_pending();
+                let position = self.code.position();
                 self.resources[index].gaps.push(position);
                 Ok(true)
             }
