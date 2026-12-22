@@ -729,7 +729,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     let folded = self.folded_boolean(condition, None, false)?.is_some();
                     self.lower_conditional = folded;
                     self.condition_start = Some(site);
-                    let edges = self.condition_jumps(condition, true)?;
+                    let edges =
+                        self.condition_arm(!alive, |s| s.condition_jumps(condition, true))?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;

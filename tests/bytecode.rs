@@ -3424,7 +3424,8 @@ static void a() { l = CL >>> 2L; }
 static void b() { l = 1 + (l >>> 2L); }
 static void c() { d = 3 + d; } }
 class U { static final boolean K = true; static boolean b;
-static void a() { assert b || (K) : "m"; } }
+static void a() { assert b || (K) : "m"; }
+static void b(Object o) { do { if (K || b) return; } while (o instanceof String p && b); } }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_class_files("max-stack", &[("Main.java", source)], &["demo.T"]);
     let stack = |mut compiler: std::process::Command, out: &str| {
