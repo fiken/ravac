@@ -772,3 +772,18 @@ fn operators_reject_null_operands_and_check_the_other_one() {
         &[],
     );
 }
+
+#[test]
+fn results_of_nested_block_lambdas_are_typed_once_per_comparison() {
+    let mut body = "return 1;".to_owned();
+    for i in 0..16 {
+        body = format!("int k{i} = 1; return q((String s{i}) -> {{ {body} }});");
+    }
+    let source = format!(
+        "import java.util.function.*; class Main {{
+  static <X> int q(Function<String, X> f) {{ return 1; }}
+  static int q(ToIntFunction<String> f) {{ return 2; }}
+  int m() {{ {body} }} }}"
+    );
+    compile_before_deadline("nested-block-lambdas", &source, &[]);
+}

@@ -75,7 +75,9 @@ impl Context<'_, '_> {
             // arguments. A non-diamond allocation has no target type.
             Expr::New(_, args, false, _) => args.offset,
             Expr::Call(_, _, args, _, Some(site)) if self.speculative()
-                && args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))) =>
+                && args.iter().any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                    || matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty()
+                        && matches!(l.body, LambdaBody::Block(_)))) =>
             {
                 site.arguments
             }
@@ -85,10 +87,13 @@ impl Context<'_, '_> {
     }
 
     /// Inference and evidence probes can revisit the same branch for each
-    /// overload. Neither takes a target type, but their results may differ.
+    /// overload, and comparing two overloads types the results of a lambda for each of them.
+    /// None takes a target type, but their results may differ.
     pub(super) fn invocation_key(&self, expr: &Expr, context: CallContext) -> Option<Key> {
-        if !matches!(context, CallContext::Infer | CallContext::Evidence)
-            || !matches!(expr, Expr::Call(..))
+        if !matches!(
+            context,
+            CallContext::Infer | CallContext::Evidence | CallContext::Standalone(_)
+        ) || !matches!(expr, Expr::Call(..))
         {
             return None;
         }
@@ -96,6 +101,9 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         scope.hash(&mut hasher);
         std::mem::discriminant(&context).hash(&mut hasher);
+        if let CallContext::Standalone(site) = context {
+            site.hash(&mut hasher);
+        }
         Some((address, site, hasher.finish()))
     }
 
