@@ -964,3 +964,44 @@ fn imported_classes_with_missing_annotations_need_no_restart() {
         assert!(!stats.contains("restarted"), "{stats}");
     }
 }
+
+#[test]
+fn class_file_warnings_of_failed_builds_match_javac() {
+    let workspace = Workspace::new("deferred_classfile_failure");
+    write_all(&workspace, &[
+        ("lib/Gone.java", "public @interface Gone { int value(); }"),
+        ("lib/Moved.java", "public @interface Moved { int value(); }"),
+        ("source/Moved.java", "public @interface Moved { int value(); }"),
+        ("lib/L1.java", "@Gone(1) public class L1 { }"),
+        ("lib/L2.java", "@Moved(1) public class L2 { }"),
+        ("A.java", "class A { L1 field; }"),
+        ("B.java", "class B { java.util.List raw; }"),
+        ("C.java", "class C { L2 field; java.util.List raw; }"),
+        ("D.java", "class D { int f() { return 1; } int g() { return f(); } }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["-d", "bin", "lib/Gone.java", "lib/Moved.java", "lib/L1.java", "lib/L2.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    for name in ["Gone", "Moved"] {
+        fs::remove_file(workspace.0.join(format!("bin/{name}.class"))).unwrap();
+    }
+    for (files, options) in [
+        (["A.java", "B.java", "D.java"], &["-cp", "bin"][..]),
+        (["A.java", "B.java", "D.java"], &["-cp", "bin", "-h", "headers"]),
+        (["C.java", "B.java", "D.java"], &["-cp", "bin", "-sourcepath", "source", "-h", "headers"]),
+    ] {
+        for raw in [&[][..], &["-XDrawDiagnostics"]] {
+            let run = |(mut compiler, jobs): (std::process::Command, &str)| {
+                let out = compiler.current_dir(&workspace.0).env("RAVAC_JOBS", jobs)
+                    .args(["-Xlint:classfile,rawtypes", "-Werror", "-d", "out"])
+                    .args(options).args(raw).args(files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let expected = run((jdk("javac"), "1"));
+            for jobs in ["1", "3"] {
+                assert_eq!(run((ravac(), jobs)), expected, "{options:?} {raw:?} {jobs}");
+            }
+        }
+    }
+}

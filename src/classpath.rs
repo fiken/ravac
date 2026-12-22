@@ -1701,12 +1701,18 @@ impl Libraries {
         Ok(errors)
     }
 
+    /// The number of class files loaded with annotations and with a newer version.
+    pub fn noted_class_files(&self) -> (usize, usize) {
+        (self.annotation_members.borrow().len(), self.newer_classes.borrow().len())
+    }
+
     pub fn report_class_versions(
         &self,
         raw: bool,
         lint: &mut crate::lint::Lint,
         mut error: impl FnMut(String),
     ) {
+        let raw = raw && !crate::console::rich();
         let max = u16::from(self.compiler_level) + 44;
         for (name, path) in self.newer_classes.borrow().iter() {
             let key = "compiler.warn.big.major.version";
@@ -2013,6 +2019,8 @@ pub struct Classes<'a> {
     /// Keep code for classes scheduled before a later body with an unresolved type.
     pub preserve_output: std::cell::Cell<bool>,
     pub entered_with_errors: bool,
+    /// How many of `annotation_members` and `newer_classes` were loaded before attribution.
+    pub entered_class_files: (usize, usize),
     /// Annotation values had errors; their class files are never written.
     pub annotation_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -2220,6 +2228,7 @@ impl<'a> Classes<'a> {
             recover_missing: _,
             preserve_output: _,
             entered_with_errors: _,
+            entered_class_files: _,
             annotation_errors: _,
             synthetic_helpers: _,
             access_numbers: _,
@@ -2370,6 +2379,7 @@ impl<'a> Classes<'a> {
             recover_missing: false,
             preserve_output: Default::default(),
             entered_with_errors: false,
+            entered_class_files: (0, 0),
             annotation_errors: false,
             reported_pattern_features: Default::default(),
             preview_uses: Default::default(),

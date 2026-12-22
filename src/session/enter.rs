@@ -735,6 +735,7 @@ impl<'u> Entered<'u> {
         )?;
         let target_warnings = lint.warning_count != before_target_warnings;
         let entered_issues = diagnostics.len();
+        classes.entered_class_files = classes.noted_class_files();
         classes.entered_with_errors = entered_issues > body_issues.len();
         let mut report = |file, offset, msg| diagnostics.push(located!(file, offset, msg));
         let mut bound_errors = invalid_bounds(&classes);

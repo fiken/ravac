@@ -290,10 +290,13 @@ impl Classes<'_> {
             > 0
     }
 
-    pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) {
+    /// Returns whether a class file loaded before attribution has a warning.
+    pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) -> bool {
         if !self.lint_classfile {
-            return;
+            return false;
         }
+        let mut entered = false;
+        let raw = raw && !crate::console::rich();
         let mut index = 0;
         let mut missing = HashSet::default();
         loop {
@@ -352,7 +355,9 @@ impl Classes<'_> {
                     lint.preview.warnings.push(message);
                 }
                 lint.warning_count += 1;
+                entered |= index <= self.entered_class_files.0;
             }
         }
+        entered
     }
 }

@@ -413,6 +413,11 @@ impl<'a> Schedule<'a> {
         self.phases.warnings += count;
     }
 
+    /// Reports -Werror for warnings before attribution.
+    pub fn check_werror(&mut self) {
+        self.phases.check_werror();
+    }
+
     pub fn set_mandatory(&mut self, mandatory: Mandatory) {
         self.phases.mandatory = mandatory;
     }

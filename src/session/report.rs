@@ -202,7 +202,13 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         )));
         let module_errors = module_report.map_or(0, module::Report::error_count);
         let before = lint.warning_count;
-        classes.report_annotation_members(draw_diagnostics, lint);
+        let mut entered_warnings = classes.report_annotation_members(draw_diagnostics, lint)
+            || classes.entered_class_files.1 != 0 && !lint.quiet
+            || target_warnings;
+        // An annotation can be on the source path only.
+        if binary.discovering() {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
+        }
         classes.report_unknown_targets(
             checked_targets,
             &[],
@@ -212,6 +218,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             lint,
         )?;
         binary.report_class_versions(draw_diagnostics, lint, |message| {
+            entered_warnings = false;
             diagnostics.push((0, 0, message.into()))
         });
         if lint.werror
@@ -360,6 +367,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 + listener_warnings;
             schedule.count_warnings(lint.warning_count + import_warnings + reserved);
             schedule.entered(report.entered, false);
+            if entered_warnings {
+                schedule.check_werror();
+            }
             schedule.listeners(report.listeners, &warnings);
             schedule.messages(report.warnings, &warnings, Phase::Attr, false);
             schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
