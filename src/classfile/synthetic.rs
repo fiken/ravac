@@ -199,7 +199,7 @@ impl ClassGen {
             }
         }
         if !has_map {
-            self.enum_map = None;
+            self.unused_enum_map = self.enum_map.take().is_some();
         }
         Ok(())
     }
@@ -282,6 +282,10 @@ impl Helper {
 
     pub fn hold_assertion_status(&mut self, site: usize) {
         self.assertions.get_or_insert(site);
+    }
+
+    pub(super) fn only_enum_maps(&self) -> bool {
+        !self.constructor_tag && self.assertions.is_none()
     }
 
     pub(super) fn has_enum_map(&self) -> bool {

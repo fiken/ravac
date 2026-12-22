@@ -2008,3 +2008,18 @@ enum E { A, B, C, D }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("dead-class-enum-map", source, &["demo.T"]);
 }
+
+#[test]
+fn dropped_enum_switches_name_no_map_class() {
+    let source = r#"package demo;
+class T { static int i; static E e;
+static class A { static void a() { if (false) { new Object() { }.hashCode(); switch (e) { case A: i++; } } } }
+static class B { static void a() { switch (e) { case B: i++; } } } }
+enum E { A, B }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_class_files(
+        "dropped-enum-map-class",
+        &[("Main.java", source)],
+        &["demo.T$A"],
+    );
+}

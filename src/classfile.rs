@@ -2857,6 +2857,7 @@ fn class_attributes(
     } else {
         maps.get(&classes.nest_host(class)?.name)
             .filter(|h| h.used())
+            .filter(|h| host_map.is_some() || !(pool.unused_enum_map && h.only_enum_maps()))
     };
     let name = helper.map(|h| h.name.as_str());
     let (nested, mentioned) = inner_class_list(class, pool, classes, header_end, outer_store, name);
