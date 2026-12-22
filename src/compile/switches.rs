@@ -2307,7 +2307,8 @@ impl Context<'_, '_> {
         let shared = self.locals.split_off(base);
         self.forget_aliases_from(base);
         let first_slot = self.local_slots();
-        let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
+        let blanks = widths.iter().any(|&width| width > 0);
+        let fallthrough = (falls && blanks).then(|| self.code.jump(0xa7, 0));
         let entered = !arm.switch_edges.is_empty() || !arm.jumps.is_empty();
         self.locals
             .extend(arm.bindings.iter().map(|b| (b.name.clone(), b.ty.clone())));

@@ -2066,3 +2066,19 @@ static void c() { switch (t) { case HOURS: i++; } } }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("gen-dropped-arm", source, &["demo.T", "demo.T$1"]);
 }
+
+#[test]
+fn falling_past_a_constant_local_emits_no_goto() {
+    let source = r#"package demo;
+class H1 { static boolean c() { return true; } static void f() {} static String str; static final boolean T = true, D = false;
+ static void a(int k) { switch (k) { case 7: final int l = 3; case 1: f(); break; default: break; } }
+ static void b(int k) { switch (str) { case "BB": case "Aa": final int l = 3; case "a": default: final int m = 3; f(); break; } }
+ static void d(int k) { switch (k) { case 7: int l; case 1: f(); break; default: break; } }
+ static void e(int k) { switch (k) { case 7: final int l = 3; default: f(); } }
+ static void g(int k) { if (c()) { final int l = 3; } f(); }
+ static void h(int k) { if (c()) { final int l = 3; } else f(); f(); }
+ static void i(int k) { switch (k) { case 7: { final int l = 3; } case 1: f(); } }
+}
+class Main { public static void main(String[] x) { H1.a(7); H1.str = "a"; H1.b(0); H1.e(7); H1.i(7); } }"#;
+    common::compare_instructions("constant-case-local", source, &["demo.H1"]);
+}
