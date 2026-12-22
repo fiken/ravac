@@ -1058,3 +1058,84 @@ fn a_guard_reads_the_value_before_it_assigns() {
         }
     }
 }
+
+#[test]
+fn flow_errors_come_when_javac_leaves_the_lambda_or_member() {
+    let inner = "new Object() { void z() { t(); } };";
+    let first = "Runnable r = () -> t(); ";
+    for body in [
+        format!("void m() {{ {first}{inner} }}"),
+        format!("void m() {{ t(); {first}{inner} t(); }}"),
+        format!("void m() {{ Runnable r = () -> {{ t(); Runnable q = () -> t(); {inner} }}; {inner} }}"),
+        format!("void m() {{ try {{ }} finally {{ {first}{inner} t(); }} }}"),
+        format!("T() {{ {first}{inner} t(); }}"),
+        format!("{{ {first}{inner} t(); }}"),
+        format!("{{ {first}{inner} }} T() {{ {first} t(); }} T(int i) {{ this(); {first} }}"),
+        format!("static {{ {first}{inner} t(); }}"),
+        format!("{first} Object o = {inner}"),
+        "Object o = of(t(), new Object() { void z() { t(); } }); static Object p = of(t(), new Object() { { t(); } }, t());".into(),
+        "Runnable r = () -> { try { } finally { t(); for (;;) of(new Object() { { t(); } }); } };".into(),
+        "int i; static { while (true); } static class N { } { while (true); } class M { } int j = 1;".into(),
+        "void m() { class L extends Th { void z() { t(); } static { t(); } { t(); } } }".into(),
+        "class L extends Th { L() { Runnable r = () -> t(); t(); } void z() { t(); } }".into(),
+        "class L extends Th { Runnable r = () -> t(); } class M extends Th { { Runnable r = () -> t(); } }".into(),
+        "void m() { class L extends Th { L() { t(); } L(int i) { super(); t(); } int j; { t(); Runnable r = () -> t(); } } }".into(),
+        "void m() { class L extends Th { L() { t(); } void z() { t(); } } class M extends Th { M() { this(1); t(); } M(int i) { } Object o = of(t()); } }".into(),
+        "static class S { S(Object o) { } } class L extends S { L() { super(of(t(), new Object() { void z() { t(); } })); t(); } { t(); } { t(); } }".into(),
+        "void m() { try (AC a = new AC()) { Runnable r = () -> { try (AC b = new AC()) { } }; new Object() { void z() { t(); } }; } }".into(),
+    ] {
+        let source = format!(
+            "class T {{ static int t() throws Exception {{ return 1; }} static Object of(Object... o) {{ return o; }} {body} }}\nclass AC implements AutoCloseable {{ public void close() throws Exception {{ }} }}\nclass Th {{ Th() throws Exception {{ }} }}"
+        );
+        compare_diagnostics("flow-lambda-end", &[("T.java", &source)], &[]);
+    }
+}
+
+#[test]
+fn constructors_run_the_initializers_after_super() {
+    let unset = "int k; k++;";
+    for initializer in [
+        "{ new Object() { final int h; }; }".to_string(),
+        "Object o = new Object() { final int h; };".into(),
+        format!("Runnable r = new Runnable() {{ public void run() {{ {unset} }} }};"),
+        format!("{{ {unset} }} int i = new Object() {{ int z() {{ {unset} return k; }} }}.z();"),
+        format!("{{ {unset} class L {{ void z() {{ {unset} }} }} }} class M {{ {{ {unset} }} }}"),
+    ] {
+        for members in [
+            "",
+            "T() { }",
+            "T() { super(); int j; j++; }",
+            "T() { this(1); int j; j++; } void m() { int j; j++; } T(int i) { int j; j++; } T(long l) { int j; j++; }",
+        ] {
+            for source in [
+                format!("class T {{ final int f; {initializer} {members} }}"),
+                format!("class T {{ final int f; {members} {initializer} }}"),
+            ] {
+                compare_diagnostics("initializers-in-constructor", &[("T.java", &source)], &[]);
+            }
+        }
+    }
+    let assigned = "class T { { f = 1; new Object() { final int h; }; } final int f = 2; final int g; T() { } }";
+    compare_diagnostics("initializers-in-constructor", &[("T.java", assigned)], &[]);
+}
+
+#[test]
+fn guard_assignments_are_ordered_within_their_own_value() {
+    let switch = |guard: &str| format!("switch (o) {{ case Long l when {guard} > 1 -> {{ }} default -> {{ }} }}");
+    for value in ["q++", "(q = q + 1)", "(q = j)", "(s = q)", "(s += q)", "(s = of(() -> q))"] {
+        let (a, b) = (switch(value), switch("q++"));
+        let mut sources = vec![format!("{a} {b} j++;"), format!("Runnable r = () -> {{ {b} }}; {a} j++;")];
+        if value.contains("q + ") {
+            sources.push(format!("class L {{ L() {{ {a} }} {{ {b} }} }}"));
+            sources.push(format!("class L {{ {{ {a} }} L() {{ {b} }} }}"));
+        }
+        for source in sources {
+            let source = format!(
+                "class T {{ static int s; static int of(java.util.function.IntSupplier i) {{ return 1; }} void m(Object o, int q) {{ int j = 1; {source} }} }}"
+            );
+            compare_diagnostics("guard-order", &[("T.java", &source)], &[]);
+        }
+    }
+    let source = format!("class T {{ void m(Object o, int q) {{ class L {{ L() {{ {0} }} {{ {0} }} }} }} }}", switch("q++"));
+    compare_diagnostics("guard-order", &[("T.java", &source)], &[]);
+}

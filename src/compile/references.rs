@@ -2170,6 +2170,7 @@ impl<'a> Context<'a, '_> {
         inner.captured_variables = captured_variables;
         inner.captured_names = captured_names;
         inner.lambda_site = Some(lambda.offset);
+        inner.lambda_end = Some(lambda.body_end);
         inner.fresh_array_site = site;
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.defer_lambda_accesses();

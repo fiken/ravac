@@ -956,6 +956,7 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    lambda_end: Option<usize>,
     /// Argument list of the callback call immediately inside an overloaded identity.
     factory_callback_site: Option<usize>,
     free_callback_site: Option<usize>,
@@ -1222,6 +1223,7 @@ impl<'a, 'p> Context<'a, 'p> {
             catches: vec![],
             lambda_throws: None,
             lambda_site: None,
+            lambda_end: None,
             callback_input_site: None,
             factory_callback_site: None,
             free_callback_site: None,
@@ -2045,8 +2047,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
-                        .or(constructor_site)
-                        .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
+                        .or(constructor_site.filter(|_| explicit_super || this_call))
+                        .or(access_site);
                     if self.pool.emitting {
                         crate::lint::api::method(
                             self.classes,
@@ -9752,7 +9754,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // javac's CaptureAnalyzer scans the value before `letInit` checks a local target.
         let local = matches!(lhs, Expr::Name(name, _) if self.slot(name).is_some());
         if !local {
-            self.guard_assignment(lhs)?;
+            self.guard_assignment(lhs, Some(&rhs.expr))?;
         }
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
@@ -9771,7 +9773,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let writes = self.first_writes.len();
                     if self.erroneous_local(name) {
                         self.check_erroneous_initializer(&rhs.expr)?;
-                        self.guard_assignment(lhs)?;
+                        self.guard_assignment(lhs, Some(&rhs.expr))?;
                         if keep {
                             self.code.default_value(&Type::Null);
                         }
@@ -9779,7 +9781,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(Type::Error(None));
                     }
                     self.located_assignment(rhs, &ty)?;
-                    self.guard_assignment(lhs)?;
+                    self.guard_assignment(lhs, Some(&rhs.expr))?;
                     if blank_final {
                         self.check_local_write(name, lhs.member_offset())?;
                     } else if self.first_writes[writes..].iter().any(|(local, ..)| local == name) {

@@ -133,13 +133,24 @@ impl Context<'_, '_> {
         }
         let display =
             crate::diagnostics::print_types(self.classes, std::slice::from_ref(&event.ty));
+        // javac compares the positions of the exception and the class.
+        let default = event.offset.is_some()
+            && event.offset == self.class.hierarchy_sites.as_ref().map(|sites| sites.declaration);
+        let key = if default {
+            "compiler.err.unreported.exception.default.constructor"
+        } else {
+            "compiler.err.unreported.exception.need.to.catch.or.throw"
+        };
         let message = match &event.resource {
             Some(local) => {
                 format!("compiler.err.unreported.exception.implicit.close: {display}, {local}")
             }
-            None => format!("compiler.err.unreported.exception.need.to.catch.or.throw: {display}"),
+            None => format!("{key}: {display}"),
         };
-        let kind = BodyError::FlowException(message);
+        let kind = match self.lambda_end {
+            Some(end) => BodyError::LambdaException(message, end),
+            None => BodyError::FlowException(message),
+        };
         if self.diagnostics.is_some()
             && !self.probing_types
             && let Some(offset) = event.offset
@@ -153,7 +164,7 @@ impl Context<'_, '_> {
             .print(&event.ty);
         self.flow_issue(event.offset, kind, || match &event.resource {
             Some(local) => msg!("compiler.err.unreported.exception.implicit.close", plain, local),
-            None => msg!("compiler.err.unreported.exception.need.to.catch.or.throw", plain),
+            None => msg!(key, plain),
         })
     }
     fn anonymous_initializer_escape(&self, name: &str, event: &Thrown) -> Result<Option<bool>> {

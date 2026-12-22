@@ -256,7 +256,7 @@ impl<'a> Context<'a, '_> {
             }
             _ => return Err("expected a variable to update".into()),
         };
-        self.guard_assignment(place)?;
+        self.guard_assignment(place, operand)?;
         let member = self.field_access(receiver, name, place.member_offset(), FieldUse::Write)?;
         if matches!(member, Member::Missing) {
             self.inaccessible_write = None;
