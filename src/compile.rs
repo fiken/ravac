@@ -11296,15 +11296,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let labels = self.labels.iter_mut().map(|l| &mut l.exit);
         let targets = self.loops.iter_mut().chain(&mut self.breaks).chain(labels);
+        // After an error, loops and labels that were left early still are on the stacks.
         for (target, count) in targets.zip(exits) {
-            target.exits[count..].fill(NO_JUMP);
+            target.exits.iter_mut().skip(count).for_each(|exit| *exit = NO_JUMP);
         }
         for (target, counts) in self.yields.iter_mut().zip(yields) {
             target.forget_jumps(counts);
         }
         for (cleanup, (gaps, branches)) in self.resources.iter_mut().zip(cleanups) {
             cleanup.gaps.truncate(gaps);
-            for (_, edge, _) in &mut cleanup.branches[branches..] {
+            for (_, edge, _) in cleanup.branches.iter_mut().skip(branches) {
                 *edge = NO_JUMP;
             }
         }
