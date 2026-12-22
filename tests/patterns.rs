@@ -3327,3 +3327,20 @@ fn operands_with_bindings_stay_after_a_null_comparison_that_decides() {
         &[],
     );
 }
+
+#[test]
+fn a_final_pattern_variable_after_a_for_loop_is_never_assigned_again() {
+    common::compare_diagnostics(
+        "final-binding-address",
+        &[(
+            "U.java",
+            r#"class U { static boolean c() { return true; }
+ void a(Object o) { for (; !(o instanceof final Long v);) { } long q; v = 3L; }
+ void b(Object o) { for (; !(o instanceof final Long v);) { } { long q; } v = 3L; }
+ void c(Object o) { for (; !(o instanceof final Long v);) { } long q; for (; c(); v = 2L) { } }
+ int d(Object o, int n) { for (; !(o instanceof final Long v);) { } return switch (n) { default -> { long q; v = 3L; yield 1; } }; }
+}"#,
+        )],
+        &[],
+    );
+}

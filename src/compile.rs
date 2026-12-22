@@ -9207,6 +9207,12 @@ impl<'a, 'p> Context<'a, 'p> {
             self.final_locals.get(name),
             Some((_, AssignmentError::AlreadyAssigned))
         );
+        // Attr rejects a write to any other final local, whatever its state.
+        if let Some(&(_, error)) = self.final_locals.get(name)
+            && !blank_final
+        {
+            return self.assignment_error(error, name, offset);
+        }
         // In dead code a write leaves a local effectively final: it was unassigned until then.
         let dead = self.finals.dead && !self.final_locals.contains_key(name);
         let first = (self.finals.unassigned.contains(name) || blank_final || dead)
