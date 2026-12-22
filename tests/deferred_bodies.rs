@@ -937,3 +937,30 @@ fn annotations_loaded_for_classfile_warnings_create_no_packages() {
         }
     }
 }
+
+#[test]
+fn imported_classes_with_missing_annotations_need_no_restart() {
+    let workspace = Workspace::new("deferred_prefetched_annotations");
+    write_all(&workspace, &[
+        ("lib/x/Gone.java", "package x; public @interface Gone { int value(); }"),
+        ("lib/k/K.java", "package k; @x.Gone(1) public class K { }"),
+        ("lib/k/N.java", "package k; @x.Gone(1) public @interface N { }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["-d", "bin", "lib/x/Gone.java", "lib/k/K.java", "lib/k/N.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    std::fs::remove_file(workspace.0.join("bin/x/Gone.class")).unwrap();
+    for first in ["import k.K; class C0 { K k; }", "@k.N class C0 { }"] {
+        let files: Vec<String> = (0..17).map(|i| format!("C{i}.java")).collect();
+        for (i, file) in files.iter().enumerate() {
+            let source = format!("class C{i} {{ int f() {{ return 1; }} }}");
+            std::fs::write(workspace.0.join(file), if i == 0 { first } else { &source }).unwrap();
+        }
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let options = ["-Xlint:classfile", "-cp", "bin"];
+        let (build, stats) = compare_options(&workspace, &options, &files);
+        assert_eq!(build.stderr.matches("Cannot find annotation method").count(), 1, "{}", build.stderr);
+        assert!(!stats.contains("restarted"), "{stats}");
+    }
+}

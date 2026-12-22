@@ -85,7 +85,7 @@ impl<'s> Headers<'s> {
         // Defer bodies only when a fork is expected. Otherwise restart compilation. The analysis
         // for this-escape fills some of the bodies again, which only a forking parent can do.
         let this_escape = libraries.this_escape.is_some();
-        let defer = splittable(
+        let mut defer = splittable(
             binary,
             duplicates,
             draw_diagnostics,
@@ -150,7 +150,15 @@ impl<'s> Headers<'s> {
         console::phase("tokenize");
         if prefetch {
             let imported: Vec<_> = imported.into_inner().unwrap().into_iter().collect();
-            libraries.prefetch(&imported);
+            let missing = libraries.prefetch(&imported);
+            // `Parsed::parse` would find that the load order matters and restart.
+            if defer && lint.keeps_load_order() && !missing.is_empty() {
+                let declared = |name: &String| declarations.iter().flatten().any(|d| d.name == *name);
+                if !missing.iter().all(declared) {
+                    defer = false;
+                    sources.iter_mut().for_each(|source| source.defer_bodies = false);
+                }
+            }
         }
         console::phase("prefetch");
         for source in &mut sources {

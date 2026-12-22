@@ -1376,19 +1376,22 @@ impl Libraries {
 
     /// Opens archives and reads class files for imported names in parallel. This caches
     /// `Entry::read` results. `SearchPath::read_class` still determines search order.
-    pub fn prefetch(&self, imports: &[String]) {
+    /// Returns the annotation types without a class file that the read classes mention, with
+    /// `-Xlint:classfile`.
+    pub fn prefetch(&self, imports: &[String]) -> Vec<String> {
         if !self.open_archives() {
-            return;
+            return Vec::new();
         }
         let mut path = self.path.borrow_mut();
         let SearchPath {
             entries,
             binary_count,
             index,
+            signatures,
             ..
         } = &mut *path;
         let entries = &mut entries[..*binary_count];
-        let Some(index) = index else { return };
+        let Some(index) = index else { return Vec::new() };
         enum Place<'a> {
             Archive(&'a Archive, &'static str),
             /// Directory and its position among the directories.
@@ -1419,16 +1422,28 @@ impl Libraries {
             .collect();
         let places = &places;
         // Without `-Xlint:classfile` and `-Xlint:restricted`, decoding depends only on the bytes.
-        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
+        let bytes_only = Decoding {
             historical_signature: false,
             restricted_visible: false,
             lint_restricted: false,
             source_level: self.source_level,
             compiler_level: self.compiler_level,
             platform_level: self.platform_level,
-        });
+        };
+        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(bytes_only);
         // Decode on the worker and release the bytes immediately, or retain the bytes for later.
+        let lint_classfile = self.lint_classfile;
+        let annotations = std::sync::Mutex::new(HashSet::default());
         let load = |bytes: Vec<u8>, name: &str| {
+            if lint_classfile {
+                let mut references = annotation_members::References::default();
+                if decode(&bytes, name, bytes_only, Some(&mut references)).is_ok()
+                    && !references.members.is_empty()
+                {
+                    let types = references.members.into_iter().map(|(ty, _)| ty);
+                    annotations.lock().unwrap().extend(types);
+                }
+            }
             let class = decoding.and_then(|decoding| decode(&bytes, name, decoding, None).ok());
             match class.zip(bytes.first_chunk()) {
                 Some((class, &header)) => {
@@ -1578,6 +1593,17 @@ impl Libraries {
                 }
             }
         }
+        let mut annotations = annotations.into_inner().unwrap();
+        annotations.retain(|name| {
+            let file = format!("classes/{name}.class");
+            let class_file = &file["classes/".len()..];
+            let package = ArchiveIndex::package(name);
+            !signatures.as_ref().is_some_and(|s| s.has_package(package, |_| true))
+                && index
+                    .candidates(name)
+                    .all(|i| matches!(entries[i].contains_class(class_file, &file), Ok(false)))
+        });
+        annotations.into_iter().collect()
     }
 
     pub fn historical_signatures(&self) -> bool {

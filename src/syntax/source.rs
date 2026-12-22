@@ -412,7 +412,8 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Names in import declarations, without `*` and with `/` separators.
+    /// Names in import declarations and of qualified annotations before the first type, without
+    /// `*` and with `/` separators.
     pub fn import_names(&self, names: &mut Vec<String>) {
         let mut i = 0;
         while let Some(&(_, word)) = self.words.get(i) {
@@ -430,6 +431,18 @@ impl<'a> Source<'a> {
                         i += 1;
                     }
                     name.truncate(name.trim_end_matches('/').len());
+                    names.push(name);
+                }
+                // An annotation of a type with a qualified name.
+                "@" if self.words.get(i + 1).is_some_and(|&(_, word)| word == ".") => {
+                    let mut name = self.words[i].1.to_owned();
+                    while self.words.get(i + 1).is_some_and(|&(_, word)| word == ".")
+                        && let Some(&(_, word)) = self.words.get(i + 2)
+                    {
+                        name.push('/');
+                        name.push_str(word);
+                        i += 2;
+                    }
                     names.push(name);
                 }
                 "class" | "interface" | "enum" | "record" | "{" => break,
