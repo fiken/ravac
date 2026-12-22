@@ -203,6 +203,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let disabled = self.jump_if(0x9a, -1);
         let covered = self.coverage_start();
         let success = self.condition_jumps(condition, true)?;
+        // Lower leaves only the test of the flag if the condition is false.
+        let covered = covered.filter(|_| self.folded_boolean(condition, None, false) != Ok(Some(false)));
         if let Some(covered) = covered {
             let range = self.assert_range(stmt.offset, condition);
             self.cover_assert(start, covered, range, condition, detail.is_some(), &success.jumps);

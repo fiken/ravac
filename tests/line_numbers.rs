@@ -3237,3 +3237,63 @@ class Main { record R(Object a, int b) {} static boolean c(int i){return i>3;} s
         &["demo.Main"],
     );
 }
+
+#[test]
+fn coverage_of_assertions_follows_what_lower_leaves() {
+    compare_coverage(
+        "coverage-assertions",
+        r#"class Main { static final boolean D=false; static int n; static boolean v(int k){return k>n;}
+ static void a(int k) {
+  assert D ? v(k) : false; n = 2;
+ }
+ static void b(int k) {
+  assert D ? v(k) : false;
+  n = 2;
+ }
+ static void d(int k) {
+  assert false; n = 2;
+ }
+ static void e(int k) {
+  assert !D ? v(k) : false; n = 2;
+ }
+ static void g(int k) {
+  assert D ? v(k) : true; n = 2;
+ }
+ static void h(int k) {
+  assert D && v(k) : "x"; n = 2;
+ }
+ static void i(int k) {
+  assert D : v(k); n = 2;
+ }
+ static void j(int k) {
+  assert (D ? v(k) : false) : "a" + k; n = 2;
+ }
+ static void l(int k) {
+  assert (!D && v(k)) : "a" + k; n = 2;
+ }
+ static void m(int k) {
+  assert D || v(k); n = 2;
+ }
+ static void o(int k) {
+  assert D || v(k) && k > 1; n = 2;
+ }
+ static void p(int k) {
+  assert !(D || v(k)); n = 2;
+ }
+ static void q(int k) {
+  assert !!D; n = 2;
+ }
+ static void r(int k) {
+  assert k > 2 ? v(k) : false : "b"; n = 2;
+ }
+ static void s(int k) {
+  assert (D ? v(k) : (false)); n = 2;
+ }
+ static void t(int k) {
+  assert v(k) && false; n = 2;
+ }
+}
+"#,
+        &["Main"],
+    );
+}

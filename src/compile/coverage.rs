@@ -319,8 +319,41 @@ impl Context<'_, '_> {
     /// The range of an `assert`, which Lower turns into a throw on `condition`.
     pub(super) fn assert_range(&self, at: Option<usize>, condition: &Expr) -> Option<(u32, u32)> {
         let coverage = self.coverage()?;
-        let end = self.expression_range(condition, None, true, false)?.1;
+        let end = self.condition_range(condition)?.1;
         Some((coverage.range(at?, at?)?.0, end))
+    }
+
+    /// What Lower leaves of `expr`.
+    fn kept_operand<'e>(&self, mut expr: &'e Expr) -> &'e Expr {
+        while let Some(arm) = self.kept_arm(expr) {
+            expr = arm;
+        }
+        expr
+    }
+
+    /// The range of what Lower leaves of a condition. It gets the end of the parentheses.
+    fn condition_range(&self, condition: &Expr) -> Option<(u32, u32)> {
+        let kept = self.kept_operand(condition);
+        let (start, end) = self.expression_range(kept, None, true, false)?;
+        if std::ptr::eq(kept, condition) {
+            return Some((start, end));
+        }
+        let key = condition.coverage_key(usize::MAX);
+        let coverage = self.coverage()?;
+        let group = coverage.sites.groups.get(&key).and_then(|&(start, end)| coverage.range(start, end));
+        Some((start, group.map_or(end, |group| group.1)))
+    }
+
+    /// Whether the last operand that Gen tests in `expr` is a constant that makes it `value`.
+    fn ends_in(&self, expr: &Expr, value: bool) -> bool {
+        let expr = self.kept_operand(expr);
+        match expr {
+            Expr::Conditional(_, _, last, _) | Expr::And(_, last, _) | Expr::Or(_, last, _) => {
+                self.ends_in(last, value)
+            }
+            Expr::Unary(UnaryOp::Not, inner, _) => self.ends_in(inner, !value),
+            _ => self.lowered_condition(expr, None).ok().flatten() == Some(value),
+        }
     }
 
     /// The `throw` of an `assert`, which ends with the detail.
@@ -342,12 +375,14 @@ impl Context<'_, '_> {
         jumps: &[usize],
     ) {
         let end = self.code.position();
+        // A condition that ends with a constant false leaves no jump for the `if`.
+        let jumps = if self.ends_in(condition, false) { &[] } else { jumps };
         let jump = jumps.iter().copied().find(|jump| jump + 3 == end).unwrap_or(end);
         let captures = self.coverage_captures - test.captures;
         let range = range.map(|range| self.merge_captures(captures, range));
         // Lower negates the condition at the position of the detail, or else at the `assert`.
         let negated = range.filter(|_| !detail).or_else(|| {
-            let range = self.expression_range(condition, None, true, false)?;
+            let range = self.condition_range(condition)?;
             Some(self.merge_captures(captures, range))
         });
         self.code.cover(test.at, jump, negated, TARGET);
