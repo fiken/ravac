@@ -3649,3 +3649,16 @@ fn variables_of_a_for_statement_end_before_the_bindings_it_leaves() {
  public static void main(String[] x) { a(1L); b(2L); d(3L); e(4L); f(5L); n = 1; g(6L); } }"#,
     );
 }
+
+#[test]
+fn bindings_end_with_an_if_whose_branch_a_do_loop_revives() {
+    let source = r#"package demo;
+class D1 { static int n; static boolean c() { return n++ > 3; } static void f() {}
+ static void a(Object o) { if (!(o instanceof String v)) L: do { if (c()) continue L; return; } while (c()); int u = 1; }
+ static void b(Object o) { if (!(o instanceof String v)) { do return; while (switch (n) { default -> c(); }); } int u = 1; }
+ static void e(Object o) { if (!(o instanceof String v)) L: do { do { continue L; } while (c()); } while (c()); else return; int u = 1; }
+ static void g(Object o) { if (!(o instanceof String v)) L: do { do { continue L; } while (c()); } while (true); int u = v.length(); }
+}
+class Main { public static void main(String[] x) { D1.a("s"); D1.b("s"); D1.e(1); D1.g("s"); } }"#;
+    common::compare_instructions("do-revives-branch", source, &["demo.D1"]);
+}

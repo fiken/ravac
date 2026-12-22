@@ -23,6 +23,10 @@ impl Liveness<'_> {
     }
 
     fn statement(&self, statement: &Statement) -> bool {
+        self.labeled(statement, &mut vec![])
+    }
+
+    fn labeled<'s>(&self, statement: &'s Statement, labels: &mut Vec<&'s str>) -> bool {
         match &statement.kind {
             Stmt::Return { .. }
             | Stmt::Throw(_)
@@ -34,7 +38,11 @@ impl Liveness<'_> {
             | Stmt::Synchronized(_, body, _)
             | Stmt::Resource(_, _, body, _)
             | Stmt::For(body) => self.completes(body),
-            Stmt::Labeled(name, _, body) => self.completes(body) || self.breaks(body, &[name], false),
+            Stmt::Labeled(name, _, body) => {
+                labels.push(name);
+                body.last().is_none_or(|last| self.labeled(last, labels))
+                    || self.breaks(body, &[name], false)
+            }
             Stmt::If(_, yes, no, _) => self.completes(yes) || self.completes(no),
             Stmt::Try(body, catches, _) => {
                 self.completes(body) || catches.iter().any(|c| self.completes(&c.body))
@@ -44,8 +52,10 @@ impl Liveness<'_> {
                 test.as_ref().is_some_and(|test| !self.0(test)) || self.breaks(body, &[], true)
             }
             Stmt::DoWhile(body, test, _) => {
-                let continues = Target { labels: &[], innermost: true, breaks: false, overridden: false };
-                !self.0(test) && (self.completes(body) || self.leaves(body, continues))
+                let continues = Target { labels, innermost: true, breaks: false, overridden: false };
+                // A `yield` in the condition makes the state alive again.
+                let yields = || test.any_operand(&|e| matches!(e, Expr::Switch(_)));
+                !self.0(test) && (self.completes(body) || self.leaves(body, continues) || yields())
                     || self.breaks(body, &[], true)
             }
             Stmt::Switch(switch) => {
@@ -66,6 +76,11 @@ impl Liveness<'_> {
 
     fn breaks(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
         self.leaves(body, Target { labels, innermost, breaks: true, overridden: false })
+    }
+
+    /// Whether `body` breaks to `label`, or without one to the statement it is the body of.
+    pub fn breaks_to(&self, body: &[Statement], label: Option<&str>) -> bool {
+        self.has_break(body, label.as_slice(), label.is_none())
     }
 
     fn has_break(&self, body: &[Statement], labels: &[&str], innermost: bool) -> bool {
