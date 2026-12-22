@@ -990,6 +990,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;
+        let arm = self.code.position();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
         // Lower leaves an empty statement of an `if` it drops.
@@ -1025,6 +1026,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(end) = end {
             self.land(end)?;
+        }
+        if !no_continues || !yes_continues && self.code.position() == arm {
+            self.note_closed_bindings(scope);
         }
         // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
         // reads the position while the last branch emitted still has them defined.

@@ -3409,6 +3409,7 @@ impl Context<'_, '_> {
         let mut exits = vec![];
         let mut joined = None;
         let mut falls = false;
+        let mut last_case = self.locals.len();
         let mut previous_nonempty = false;
         let mut mixed = false;
         let mut structure = vec![];
@@ -3461,6 +3462,7 @@ impl Context<'_, '_> {
                 unnamed_source,
             ));
             let mut previous = self.locals.len();
+            last_case = previous;
             let mut arm = arm;
             let bindings = if indy {
                 std::mem::take(&mut arm.bindings)
@@ -3697,6 +3699,7 @@ impl Context<'_, '_> {
                 BodyError::MethodDeclaration(format!("compiler.err.{key}")),
             )?;
         }
+        let open_range = !indy && dispatch.unmatched.is_none() && self.ends_open_range(last_case);
         self.close_scoped_locals(cases)?;
         self.truncate_locals(cases);
         if let Some(edge) = dispatch.unmatched {
@@ -3900,7 +3903,7 @@ impl Context<'_, '_> {
             // Lower's string switch reads the position.
             let string_temps =
                 ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();
-            if indy || string_temps {
+            if indy || string_temps || open_range {
                 if string_temps && !indy {
                     self.source_line(Some(switch.end));
                 }

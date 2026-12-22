@@ -829,6 +829,10 @@ fn compare_lines(name: &str, source: &str, classes: &[&str]) {
 }
 
 fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
+    compare_lines_at(name, "21", source, classes);
+}
+
+fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
@@ -1315,6 +1319,95 @@ public class Main {
         } else {
             test(3);
         }
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn bindings_that_outlive_their_statement_do_not_read_the_position() {
+    compare_lines(
+        "line-numbers-outliving-bindings",
+        r#"package demo;
+public class Main {
+    Object next(Object o) { return o; }
+    boolean open(Object o) { return o == this; }
+    Object unwrap(Object o) {
+        while (o instanceof Main m) {
+            if (m.open(o))
+                return m;
+            else
+                o = m.next(o);
+        }
+        return o;
+    }
+    Object early(Object o) {
+        if (!(o instanceof Main m)) {
+            if (open(o))
+                return null;
+            throw new IllegalStateException();
+        }
+        return m;
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn a_break_after_an_inner_switch_keeps_its_line() {
+    compare_lines(
+        "line-numbers-switch-locals",
+        r#"package demo;
+public class Main {
+    int x;
+    void p() {}
+    int q() { return 1; }
+    void a(int k, int j) {
+        for (;;) {
+            switch (k) {
+                case 1:
+                    switch (j) {
+                        case 1:
+                            p();
+                            break;
+                        default:
+                            int z = q();
+                            x = z;
+                    }
+                    break;
+                case 2:
+                    switch (j) {
+                        case 1:
+                            p();
+                            break;
+                        default:
+                            int z = q();
+                            x = z;
+                            break;
+                    }
+                    break;
+                default:
+                    p();
+            }
+        }
+    }
+    boolean arm(int k, boolean b) {
+        return b ?
+            switch (k) {
+                case 1 -> q() == 3;
+                default -> false;
+            } :
+            k == 9;
     }
     public static void main(String[] args) {
         System.out.println(1);

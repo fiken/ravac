@@ -1040,6 +1040,9 @@ struct Context<'a, 'p> {
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
     /// Erased static type of the last type test's operand after TransTypes, where a read has its
+    /// Position and indices in `locals` of bindings that hold after a statement whose last code
+    /// left them undefined. javac opens their ranges again with the next instruction.
+    closed_bindings: (usize, std::ops::Range<usize>),
     /// declared type.
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
@@ -1226,6 +1229,7 @@ impl<'a, 'p> Context<'a, 'p> {
             switch_site: None,
             hoist_roots: HashMap::default(),
             pending_alias: None,
+            closed_bindings: (0, 0..0),
             hoist_aliases: HashMap::default(),
             merged_prefix: None,
             hoist_disabled: false,
@@ -9745,10 +9749,15 @@ impl<'a, 'p> Context<'a, 'p> {
         self.binding_scope = outer;
         result
     }
-    fn close_block(&mut self, scope: usize) -> Result<()> {
-        // javac's `endScopes` reads the position for a local whose live range a store opened,
-        // which keeps a preceding `goto`.
-        let reads_position = (scope.min(self.locals.len())..self.locals.len()).any(|i| {
+    /// Whether javac's `endScopes` reads the position for a local from `scope` on whose live range
+    /// a store opened, which keeps a preceding `goto`.
+    fn ends_open_range(&self, scope: usize) -> bool {
+        let closed = (self.closed_bindings.0 == self.code.position() && self.code.jumps_pending())
+            .then(|| self.closed_bindings.1.clone());
+        (scope.min(self.locals.len())..self.locals.len()).any(|i| {
+            if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
+                return false;
+            }
             let name = &self.locals[i].0;
             if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
                 return false;
@@ -9765,8 +9774,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 _ => true,
             }
-        });
-        if reads_position {
+        })
+    }
+    fn close_block(&mut self, scope: usize) -> Result<()> {
+        if self.ends_open_range(scope) {
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
@@ -10057,7 +10068,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land(exit)?;
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
-        self.finish_break_target(true)
+        let falls = self.finish_break_target(true)?;
+        self.note_closed_bindings(scope);
+        Ok(falls)
+    }
+    fn note_closed_bindings(&mut self, scope: usize) {
+        self.closed_bindings = (self.code.position(), scope..self.locals.len());
     }
     /// Whether a labeled or unlabeled `break` targets the loop now ending.
     fn loop_breaks(&self) -> bool {
