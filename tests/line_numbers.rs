@@ -2653,3 +2653,24 @@ fn coverage_of_decided_loop_conditions_keeps_the_jump() {
         &["Main"],
     );
 }
+
+#[test]
+fn blocks_without_code_leave_bindings_before_them_open() {
+    compare_lines(
+        "line-numbers-empty-blocks",
+        r#"package demo;
+class Main { static boolean c(int i){return i>4;} static int n;
+ static void a(Object o, boolean q, int k){ switch (k) { case 2: if (!(o instanceof String v) || q) break; { } break; default: break; } c(1); }
+ static void a2(Object o, boolean q, int k){ while (c(1)) { if (!(o instanceof String v) || q) break; { } break; } c(1); }
+ static void a3(Object o, boolean q, int k){ while (c(1)) { if (!(o instanceof String v) || q) continue; { { } } } c(1); }
+ static void a4(Object o, boolean q, int k){ while (c(1)) { if (!(o instanceof String v) || q) continue; { ; } if (q) ; } c(1); }
+ static int b(Object o){ c(1); if (o instanceof String v) { L: while (!(o instanceof String w)) break L; } c(3); return 1; }
+ static int b1(Object o){ c(1); if (o instanceof String v) { while (!(o instanceof String w)) break; } c(3); return 1; }
+ static int b2(Object o){ c(1); if (o instanceof String v) { while (!(o instanceof String w)) { break; } } ; c(3); return 1; }
+ static int b3(Object o){ c(1); { do { break; } while (c(1) && (!(o instanceof String v) || c(2))); } c(3); return 1; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

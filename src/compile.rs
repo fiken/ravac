@@ -9932,12 +9932,28 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_block(scope)?;
         Ok(falls_through)
     }
+    /// The statements of a block in javac's tree, which declares their hoisted bindings. The
+    /// bindings that code before it left open stay open if it has no code.
+    fn fenced_statements(
+        &mut self,
+        statements: &[Statement],
+        end: Option<Option<usize>>,
+    ) -> Result<bool> {
+        let outer = std::mem::take(&mut self.open_bindings);
+        let falls_through = self.statements(statements)?;
+        if let Some(end) = end {
+            self.source_line(end);
+        }
+        self.end_open_bindings(&[]);
+        if outer.0 == self.code.position() {
+            self.open_bindings = outer;
+        }
+        Ok(falls_through)
+    }
     /// Like `block`, for a block in javac's tree with its closing brace at `end`.
     fn block_to(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
-        let falls_through = self.statements(statements)?;
-        self.source_line(end);
-        self.end_open_bindings(&[]);
+        let falls_through = self.fenced_statements(statements, Some(end))?;
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         Ok(falls_through)
@@ -9947,9 +9963,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn handler_block(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
-        let falls_through = self.statements(statements)?;
-        self.source_line(end);
-        self.end_open_bindings(&[]);
+        let falls_through = self.fenced_statements(statements, Some(end))?;
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         self.finish_record_region(scope, falls_through)?;

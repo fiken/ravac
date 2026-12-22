@@ -3623,10 +3623,11 @@ impl Context<'_, '_> {
                 };
                 falls = self.scoped(start, |s| {
                     let scope = s.locals.len();
-                    let falls = s.statements(&group.body)?;
-                    if group.block {
-                        s.end_open_bindings(&[]);
-                    }
+                    let falls = if group.block {
+                        s.fenced_statements(&group.body, None)?
+                    } else {
+                        s.statements(&group.body)?
+                    };
                     s.close_block(scope)?;
                     Ok(falls)
                 })?;
