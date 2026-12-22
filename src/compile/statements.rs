@@ -195,7 +195,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<bool> {
         let scope = self.locals.len();
         let before = self.finals.clone();
-        let live = self.code.skipped == 0;
+        let live = self.code.pruned == 0;
         self.pool.uses_assertion_status |= live;
         let flag = self.assertion_flag(if live { stmt.offset } else { None })?;
         self.code.indexed(0xb2, flag, 1);

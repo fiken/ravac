@@ -3366,3 +3366,18 @@ static void n1(int x){ do { x--; } while ((b || F) ? c() : ((a || F) && !(K))); 
 class Main { public static void main(String[] z) { T.m1(0); T.m2(0); T.m3(0); T.m4(0); } }"#;
     common::compare_instructions("do-condition-gotos", source, &["demo.T"]);
 }
+
+#[test]
+fn assertions_that_only_gen_drops_keep_the_assertion_flag() {
+    let source = r#"package demo;
+class T { static boolean a;
+static void m(){ try { int k; } catch (RuntimeException e) { assert a; } } }
+class U { static boolean a; static final boolean K = true;
+static void m(){ if (K || a) return; assert a; } }
+interface V { static void m(){ try { ; } catch (RuntimeException e) { assert m == null; } } Object m = null; }
+class W { static boolean a;
+static void m(){ try { int k; } catch (RuntimeException e) { if (false) { assert a; } } } }
+class Main { public static void main(String[] z) { } }"#;
+    let classes = ["demo.T", "demo.U", "demo.V", "demo.V$1", "demo.W"];
+    common::compare_instructions("dropped-assertions", source, &classes);
+}
