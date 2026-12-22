@@ -1586,7 +1586,7 @@ impl Lint {
             })
         });
         let attribution = attribution.unwrap_or_else(|| {
-            if multiple && !events.is_empty() {
+            if (multiple || scheduled) && !events.is_empty() {
                 attribution::Order::new(sources, classes)
             } else {
                 Default::default()
