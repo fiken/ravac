@@ -734,3 +734,41 @@ fn nested_constants_in_probed_initializers_report_forward_references() {
         assert!(errors.contains("illegal.forward.ref"), "{errors}");
     }
 }
+
+#[test]
+fn null_arms_in_condition_operands_are_typed_without_a_target() {
+    let output = common::compare_program(
+        "null-condition-arms",
+        r#"package demo;
+public class Main {
+    static Boolean B = true;
+    static boolean t() { return true; }
+    static void f(int i) {
+        try {
+            if (!(switch (i) { case 1 -> i > 1; default -> null; })) System.out.println("a" + i);
+            if (t() && switch (i) { case 1 -> i == 1; case 2 -> null; default -> B; }) System.out.println("b" + i);
+            if ((switch (i) { case 1 -> null; default -> { yield i > 2; } }) || t()) System.out.println("c" + i);
+        } catch (NullPointerException e) { System.out.println("null" + i); }
+    }
+    public static void main(String[] args) { f(1); f(2); }
+}"#,
+    );
+    assert_eq!(output, b"a1\nb1\nnull1\nnull2\n");
+}
+
+#[test]
+fn operators_reject_null_operands_and_check_the_other_one() {
+    compare_diagnostics(
+        "null-logical-operands",
+        &[(
+            "T.java",
+            r#"class T {
+    static Boolean B = true;
+    void a(int i) { boolean b = null || i > 1; }
+    void b(int i) { boolean b = (i > 1 ? null : null) || B; }
+    void c(int i) { if (null && (i > 0)) { } }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -2225,6 +2225,9 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
+        for (name, ty) in &pruned {
+            inner.declare_virtual_capture(name, ty)?;
+        }
         for (name, key, final_parameter) in &captured_keys {
             let name = *name;
             inner.lambda_inputs.insert(name.clone(), Vec::new());
@@ -2245,9 +2248,6 @@ impl<'a> Context<'a, '_> {
             for name in inner.reused_addresses.get(offset).into_iter().flatten() {
                 inner.finals.unassigned.remove(name);
             }
-        }
-        for (name, ty) in &pruned {
-            inner.declare_virtual_capture(name, ty)?;
         }
         for (name, ty, value, unassigned) in constants {
             inner.declare_virtual_capture(&name, &ty)?;

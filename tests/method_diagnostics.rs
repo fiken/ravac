@@ -1834,3 +1834,19 @@ fn writes_in_an_abrupt_try_survive_its_finalizer() {
  public static void main(String[] a) { System.out.println(a(1) + a(0) + b(0) + b(9) + c(1) + d(0) + d(1)); } }"#,
     );
 }
+
+#[test]
+fn reads_only_in_folded_lambda_operands_are_checked_like_others() {
+    common::compare_diagnostics(
+        "folded-lambda-operands",
+        &[(
+            "T.java",
+            r#"import java.util.function.BooleanSupplier;
+class T {
+    static void m() { int y; BooleanSupplier s = () -> null == null || y > 0; }
+    static void n() { int w; BooleanSupplier s = () -> null == null || (w = 1) > 0; }
+}"#,
+        )],
+        &[],
+    );
+}

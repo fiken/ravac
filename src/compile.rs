@@ -11040,11 +11040,18 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Whether a conditional or switch without a target has type `Boolean`, so that Lower unboxes
     /// its result instead of each arm.
     fn boxed_condition(&self, expr: &Expr) -> bool {
+        let mut null = false;
+        let mut boolean = false;
         specificity::all_results(expr, &mut |e| {
-            !matches!(e, Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..)
-                | Expr::InstanceOf(..) | Expr::Unary(..))
-        }) && self.probe_value_type(expr)
-            .is_some_and(|ty| ty.reference() && types::unboxed(&ty) == Some(Type::Boolean))
+            null |= matches!(e, Expr::Null);
+            boolean |= matches!(e, Expr::Compare(..) | Expr::And(..) | Expr::Or(..)
+                | Expr::Matches(..) | Expr::InstanceOf(..) | Expr::Unary(..));
+            true
+        });
+        (null || !boolean)
+            && self.probe_value_type(expr).map_or(null, |ty| {
+                ty.reference() && types::unboxed(&ty) == Some(Type::Boolean)
+            })
     }
     fn condition_jumps_lowered(
         &mut self,
@@ -11119,8 +11126,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 let left = self.condition_operand(a);
                 if left.as_ref().is_some_and(|t| !operators::boolean(t)) {
                     let left = self.expr(a)?;
+                    self.discard(&left);
                     let right = self.expr(b)?;
-                    self.reject_logical(op, *site, (&left, &left), &right)?;
+                    self.reject_logical(op, *site, (&left, &Type::Void), &right)?;
                     (vec![self.rejected_condition_jump(when_true)], true)
                 } else {
                     let scope = self.locals.len();
