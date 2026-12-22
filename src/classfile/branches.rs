@@ -454,7 +454,10 @@ impl Code {
     /// Replaces a constant condition's code from `start` with javac's: a `goto` if `taken`, else
     /// nothing. Returns the remaining jumps, or `None` if metadata points into the code.
     pub fn drop_condition(&mut self, start: usize, taken: bool) -> Option<Vec<usize>> {
-        if !self.discard_since(start) {
+        let classes = self.take_class_references(start);
+        let discarded = self.discard_since(start);
+        self.class_references.extend(classes.map(|class| (start, class)));
+        if !discarded {
             return None;
         }
         Some(if taken {
@@ -483,6 +486,7 @@ impl Code {
             return false;
         }
         self.bytes.truncate(start);
+        drop(self.take_class_references(start));
         self.debug.retract(start, end);
         self.frames.split_off(&(start + 1));
         self.folded.retain(|&(at, ..)| at < start);
@@ -799,6 +803,11 @@ impl Code {
             keep
         });
         self.missing_parameters.retain(|(pc, _)| live[*pc]);
+        self.class_references.retain_mut(|(pc, _)| {
+            let keep = *pc == len || reachable[*pc];
+            *pc = offsets[*pc];
+            keep
+        });
         for &(start, _, _) in &self.folded {
             live[start] = false;
         }
@@ -953,6 +962,9 @@ impl Code {
             return false;
         }
         self.bytes.truncate(jump);
+        for (pc, _) in &mut self.class_references {
+            *pc = (*pc).min(jump);
+        }
         if let Some(i) = self.dead_jumps.iter().position(|&pc| pc == jump) {
             self.dead_jumps.swap_remove(i);
         } else {
@@ -1143,11 +1155,11 @@ impl Code {
     }
 
     /// Replaces whole instructions in `start..end` with branch-free `with` and relocates the rest.
-    fn rewrite(&mut self, edits: &[(usize, usize, &[u8])]) -> Result<()> {
+    /// The edits are in order.
+    pub(super) fn rewrite(&mut self, edits: &[(usize, usize, &[u8])]) -> Result<()> {
         let edit = |pc: usize| {
-            edits
-                .iter()
-                .find(|(start, end, _)| (*start..*end).contains(&pc))
+            let next = edits.partition_point(|(start, ..)| *start <= pc);
+            edits[..next].last().filter(|(_, end, _)| pc < *end)
         };
         let len = self.bytes.len();
         let mut ops = vec![];
@@ -1215,6 +1227,13 @@ impl Code {
             })
             .collect();
         self.initialized_this_at = offsets[self.initialized_this_at];
+        if let Some(store) = &mut self.outer_this_store {
+            store.start = offsets[store.start];
+            store.end = offsets[store.end];
+        }
+        for (pc, _) in &mut self.class_references {
+            *pc = offsets[*pc];
+        }
         let ranges = LocalRanges::default();
         self.debug.relocate(&offsets, &ranges);
         let live = vec![true; len + 1];
@@ -1392,6 +1411,9 @@ impl Code {
             *jump = map(*jump);
         }
         for (pc, _) in &mut self.helper_uses {
+            *pc = map(*pc);
+        }
+        for (pc, _) in &mut self.class_references {
             *pc = map(*pc);
         }
         for pc in self

@@ -10,6 +10,7 @@ pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
 mod pool;
+mod pool_order;
 use crate::messages::{diag, msg};
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
@@ -545,6 +546,10 @@ pub struct Code {
     /// The constructor's `this.this$N = this$N` and its required stack depth. Remove it if the
     /// field is omitted. Otherwise fill in the field index during serialization.
     outer_this_store: Option<OuterStore>,
+    /// Whether the code has an `ldc` or `ldc_w`.
+    loads_constant: bool,
+    /// Classes that `Gen` enters for constant expressions, by position.
+    class_references: Vec<(usize, u16)>,
     /// The constant pushed by the code's final bytes, which a conversion may replace.
     constant_push: Option<(usize, crate::constant::Constant)>,
     /// Position of the last instruction emitted by `op`, and `max_stack` before it.
@@ -610,6 +615,11 @@ impl Code {
             stack: std::mem::replace(&mut self.max_stack, previous_stack),
             pool_start: pool.items.len(),
         });
+    }
+    fn fill_outer_store(&mut self, field: u16) {
+        if let Some(store) = self.outer_this_store {
+            self.bytes[store.end - 2..store.end].copy_from_slice(&field.to_be_bytes());
+        }
     }
     pub fn map_frame_locals(&mut self, map: impl Fn(Vec<Type>) -> Vec<Type>) {
         for frame in self.frames.values_mut() {
@@ -687,6 +697,9 @@ impl Code {
         self.wide_stores.extend(stores.map(|(pc, ty)| (base + pc, ty)));
         self.parameters = self.parameters.max(expression.parameters);
         self.labeled_goto |= expression.labeled_goto;
+        self.loads_constant |= expression.loads_constant;
+        self.class_references
+            .extend(expression.class_references.into_iter().map(|(pc, class)| (base + pc, class)));
         self.unreachable |= expression.unreachable;
         self.fixed
             .extend(expression.fixed.into_iter().map(|pc| base + pc));
@@ -814,6 +827,7 @@ impl Code {
         true
     }
     pub fn ldc(&mut self, index: u16) {
+        self.loads_constant = true;
         if let Ok(index) = u8::try_from(index) {
             self.op(0x12, 1);
             self.bytes.push(index);
@@ -2198,13 +2212,13 @@ pub fn encode(
     );
     let outer = class.outer_instance();
     let outer_field = classes.emits_outer_this(class)?;
-    let first_store = methods
+    let (mut ordered, access_methods) = order_methods(class, methods, pool, classes)?;
+    let mut first_store = ordered
         .iter()
-        .flatten()
-        .filter_map(|c| c.outer_this_store)
+        .filter_map(|(_, code)| code.as_ref()?.outer_this_store)
         .map(|s| s.pool_start)
         .min();
-    let (store_field, member_order) = if let Some(outer) = outer
+    let (mut store_field, mut member_order) = if let Some(outer) = outer
         && outer_field
         && let Some(first) = first_store
     {
@@ -2218,8 +2232,27 @@ pub fn encode(
             MemberOrder::for_outer_store(pool, first, field),
         )
     } else {
+        if first_store.is_some() {
+            return Err("outer field store without enclosing instance".into());
+        }
         (None, MemberOrder::default())
     };
+    if pool.affects_ldc(ordered.iter().filter_map(|(_, code)| code.as_ref())) {
+        // `Gen` generates the constructor of an anonymous class first, and `Lower`
+        // puts access methods and `$values` first in the class.
+        let mut codes: Vec<_> = ordered.iter_mut().collect();
+        codes.sort_by_key(|(method, _)| {
+            !(access_methods.contains(&method.name)
+                || class.anonymous.is_some() && method.name == "<init>"
+                || method.flags & 0x1000 != 0 && method.name.starts_with("$values"))
+        });
+        let mut codes: Vec<_> = codes.into_iter().filter_map(|(_, code)| code.as_mut()).collect();
+        if let Some(field) = store_field {
+            codes.iter_mut().for_each(|code| code.fill_outer_store(field));
+        }
+        pool.order_like_gen(&mut codes)?;
+        (store_field, first_store, member_order) = (None, None, MemberOrder::default());
+    }
     write_header(&mut body, class, pool)?;
     let header_end = pool.items.len();
     write_fields(&mut body, class, pool, classes, outer, outer_field)?;
@@ -2229,7 +2262,7 @@ pub fn encode(
         member_order: &member_order,
         code_constants: code_constants.as_deref(),
     };
-    write_methods(&mut body, class, methods, pool, classes, &context)?;
+    write_methods(&mut body, class, ordered, pool, classes, &context)?;
     let outer_store = first_store.filter(|_| outer_field);
     let (n, data) = class_attributes(class, pool, classes, header_end, outer_store)?;
     u2(&mut body, n);
@@ -2352,22 +2385,23 @@ fn write_fields(
     Ok(())
 }
 
-/// Source methods, then the generated ones in javac's order.
-fn write_methods(
-    body: &mut Vec<u8>,
-    class: &Class,
+type MethodCode<'c> = (Cow<'c, crate::syntax::Method>, Option<Code>);
+
+/// The methods to write: source methods, then the generated ones in javac's order. Also returns
+/// the names of the access methods.
+fn order_methods<'c>(
+    class: &'c Class,
     methods: Vec<Option<Code>>,
     pool: &mut ClassGen,
     classes: &Classes<'_>,
-    context: &MethodContext<'_>,
-) -> Result<()> {
+) -> Result<(Vec<MethodCode<'c>>, Vec<String>)> {
     let mut elide_clinit = false;
     // javac 21 emits source methods, bridges and lambdas, followed by methods from `Lower`
     // (`$values`, access methods) and finally `<clinit>` from `Gen`.
     let late = |m: &crate::syntax::Method| {
         m.name == "<clinit>" || (m.flags & 0x1000 != 0 && m.name.starts_with("$values"))
     };
-    let mut ordered: Vec<(&crate::syntax::Method, Option<Code>)> = vec![];
+    let mut ordered: Vec<MethodCode<'c>> = vec![];
     let mut lowered = vec![];
     let mut clinit = None;
     for (method, mut code) in class.methods.iter().zip(methods) {
@@ -2385,44 +2419,51 @@ fn write_methods(
                         )
                     });
             }
-            clinit = Some((method, code));
+            clinit = Some((Cow::Borrowed(method), code));
         } else if late(method) {
-            lowered.push((method, code));
+            lowered.push((Cow::Borrowed(method), code));
         } else {
-            ordered.push((method, code));
+            ordered.push((Cow::Borrowed(method), code));
         }
     }
-    let (synthetic, synthetic_code): (Vec<_>, Vec<_>) = std::mem::take(&mut pool.synthetic_methods)
-        .into_iter()
-        .unzip();
-    let (access, access_code): (Vec<_>, Vec<_>) =
-        std::mem::take(&mut pool.access_methods).into_iter().unzip();
+    let owned = |(method, code)| -> MethodCode<'c> { (Cow::Owned(method), code) };
+    let synthetic = std::mem::take(&mut pool.synthetic_methods).into_iter().map(owned);
+    let access: Vec<_> = std::mem::take(&mut pool.access_methods).into_iter().map(owned).collect();
+    let names = access.iter().map(|(method, _)| method.name.clone()).collect();
     // `Lower` puts access methods first in the class, so Gen numbers their bootstrap methods first.
-    for code in access_code.iter().flatten() {
-        pool.note_bootstrap_uses(&code.bytes);
+    for (_, code) in &access {
+        if let Some(code) = code {
+            pool.note_bootstrap_uses(&code.bytes);
+        }
     }
     if classes.compiler_level >= 24 {
         // javac 23+ runs LambdaToMethod after Lower, so lambdas follow Lower's methods.
-        let (bridges, lambdas): (Vec<_>, Vec<_>) = synthetic
-            .iter()
-            .zip(synthetic_code)
-            .partition(|(method, _)| method.flags & 0x0040 != 0);
+        let (bridges, lambdas): (Vec<_>, Vec<_>) =
+            synthetic.partition(|(method, _)| method.flags & 0x0040 != 0);
         ordered.extend(bridges);
         ordered.extend(lowered);
-        ordered.extend(access.iter().zip(access_code));
+        ordered.extend(access);
         ordered.extend(lambdas);
     } else {
-        ordered.extend(synthetic.iter().zip(synthetic_code));
+        ordered.extend(synthetic);
         ordered.extend(lowered);
-        ordered.extend(access.iter().zip(access_code));
+        ordered.extend(access);
     }
-    ordered.extend(clinit);
-    count(body, ordered.len() - usize::from(elide_clinit))?;
-    for (method, code) in ordered {
-        if elide_clinit && method.name == "<clinit>" {
-            continue;
-        }
-        write_method(body, class, method, code, pool, classes, context)?;
+    ordered.extend(clinit.filter(|_| !elide_clinit));
+    Ok((ordered, names))
+}
+
+fn write_methods(
+    body: &mut Vec<u8>,
+    class: &Class,
+    methods: Vec<MethodCode<'_>>,
+    pool: &mut ClassGen,
+    classes: &Classes<'_>,
+    context: &MethodContext<'_>,
+) -> Result<()> {
+    count(body, methods.len())?;
+    for (method, code) in methods {
+        write_method(body, class, &method, code, pool, classes, context)?;
     }
     Ok(())
 }
@@ -2474,11 +2515,8 @@ fn write_method(
     let mut head = vec![];
     let mut n = 0u16;
     if let Some(mut code) = code {
-        if let Some(store) = code.outer_this_store {
-            let field = context
-                .store_field
-                .ok_or("outer field store without enclosing instance")?;
-            code.bytes[store.end - 2..store.end].copy_from_slice(&field.to_be_bytes());
+        if let Some(field) = context.store_field {
+            code.fill_outer_store(field);
         }
         if context.member_order.0.len() >= 2 {
             code.remap_members(context.member_order);

@@ -4296,7 +4296,8 @@ impl<'a, 'p> Context<'a, 'p> {
             let qualifier = self.lexical_binary_owner(scoped.receiver, owner, field.flags)?;
             let (reference, address_type) =
                 self.field_reference(owner, qualifier, field, offset)?;
-            self.drop_constant_reference(reference, field, usage, checkpoint, Some(owner));
+            let pruned = !std::ptr::eq(scoped.receiver, self.class);
+            self.drop_constant_reference(reference, field, usage, checkpoint, Some(owner), pruned);
             let mut capture = scoped.capture;
             if field.flags & STATIC == 0 {
                 let constant = usage != FieldUse::Write && field.constant.get().is_some();
@@ -4617,7 +4618,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let checkpoint = self.pool.checkpoint();
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         let class = (!loaded).then_some(qualifier);
-        self.drop_constant_reference(reference, field, usage, checkpoint, class);
+        self.drop_constant_reference(reference, field, usage, checkpoint, class, receiver.is_none());
         if field.flags & STATIC != 0 {
             if loaded {
                 // javac's TransTypes coerces an intersection-typed selector to the member's owner.
@@ -4838,6 +4839,7 @@ impl<'a, 'p> Context<'a, 'p> {
         usage: FieldUse,
         checkpoint: crate::classfile::PoolCheckpoint,
         class: Option<&Class>,
+        pruned: bool,
     ) {
         if usage != FieldUse::Write
             && field.constant.get().is_some()
@@ -4845,7 +4847,12 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.pool.discard_unused(checkpoint);
             if let Some(class) = class {
-                self.pool.class(&class.name);
+                let class = self.pool.class(&class.name);
+                if pruned {
+                    self.pool.pruned_classes.push(class);
+                } else {
+                    self.code.refer_to_class(class);
+                }
             }
         }
     }
@@ -8745,6 +8752,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let outer = std::mem::take(&mut self.code);
         let result = self.unfolded_expr(expr);
         let code = std::mem::replace(&mut self.code, outer);
+        self.code.keep_class_references(&code);
         let ty = result?;
         if !(!ty.reference()
             && ty != Type::Void
@@ -11002,6 +11010,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let start = self.code.position();
             let (alive, max_stack) = (self.code.alive(), self.code.max_stack);
             let mut branch = self.condition_jumps_lowered(expr, when_true, offset, operand)?;
+            self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             if self.code.discard_since(start) {
                 self.code.set_alive(alive);
                 self.code.max_stack = max_stack;
@@ -11756,6 +11765,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => false,
             };
             if zero && self.code.retract_push(0x03) {
+                drop(self.code.take_class_references(self.code.position()));
                 return Ok(self.jump_if(
                     match op {
                         Compare::Eq => 0x9a,

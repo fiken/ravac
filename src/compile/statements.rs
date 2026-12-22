@@ -543,7 +543,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let field = &self.class.fields[index];
         let name = &field.name;
         if field.constant.get().is_some() {
-            self.record_constant_classes(&expr.expr, true)?;
+            self.record_constant_classes(&expr.expr, true, strings::ConstantUse::Field)?;
             if self.classes.lint_cast || self.classes.warn_forward_reference {
                 self.initializing_field = Some(field);
                 self.constant(&expr.expr)?;
@@ -707,6 +707,9 @@ impl<'a, 'p> Context<'a, 'p> {
             };
         if reaches_test {
             self.source_line(Some(site));
+            if constant.is_some() {
+                self.record_constant_classes(condition, true, strings::ConstantUse::Code)?;
+            }
             match constant {
                 Some(crate::constant::Constant::Bool(true)) => {
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -848,7 +851,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = if let Some(test) = condition {
             self.source_line(Some(site.condition));
             match self.loop_constant(test)? {
-                Some(crate::constant::Constant::Bool(true)) => None,
+                Some(crate::constant::Constant::Bool(true)) => {
+                    self.record_constant_classes(test, true, strings::ConstantUse::Code)?;
+                    None
+                }
                 other => {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
                         self.unreachable_statement(Some(site.body))?;

@@ -2745,3 +2745,86 @@ class Main {
 }"#;
     compare_methods("for-each-slots", source, &["list", "array"]);
 }
+
+#[test]
+fn constants_have_the_indices_that_choose_ldc_in_javac() {
+    let texts: String = (0..40).map(|i| format!("s = \"t{i}\"; m{}(); ", i % 8)).collect();
+    let methods: String = (0..8).map(|i| format!("static void m{i}() {{ s = \"u{i}\" + s; }} ")).collect();
+    let source = format!(
+        r#"package demo;
+import static java.lang.reflect.Modifier.*;
+import java.util.function.*;
+class Main {{
+    enum E {{ P, Q, R }}
+    static String s;
+    private int hidden;
+    static final int LOCAL = Character.MAX_RADIX + 1, FLAGS = STATIC | FINAL;
+    static final Supplier<String> FIRST = () -> "lambda";
+    class Inner {{ int f = hidden; String t = "inner"; }}
+    static void constants() {{
+        {texts}
+        if (Short.SIZE > 3 && s == null) s = "never";
+        while (Byte.SIZE == 8) {{ s += Integer.SIZE + 1; break; }}
+        try {{ s += Long.parseLong("1"); }} catch (NumberFormatException e) {{ s = "bad"; }} finally {{ s += "f"; }}
+    }}
+    {methods}
+    static String last(Object o) {{
+        String r = switch (E.valueOf("P")) {{ case P -> "p"; case Q -> "q"; default -> "r"; }};
+        return o instanceof Integer i ? "int" : r + (o instanceof Long ? "long" : "other") + 70000 + 1e9 + "tail";
+    }}
+    public static void main(String[] args) {{
+        constants();
+        System.out.println(s + last("x") + FIRST.get() + new Main().new Inner().t + LOCAL + FLAGS);
+        System.out.println(new Object() {{ public String toString() {{ return "anonymous" + s; }} }});
+    }}
+}}"#
+    );
+    common::compare_instructions("ldc-indices", &source, &["demo.Main", "demo.Main$1"]);
+}
+
+#[test]
+fn classes_of_folded_constants_are_kept_like_javac() {
+    let source = r#"package demo;
+class Main {
+    static class A { static final int N = 5, Z = 0; static final String T = "t"; static final boolean B = true; }
+    static class Text { String s = "x" + A.N; }
+    static class While { void a() { while (A.B) hashCode(); } }
+    static class Do { int x; void a() { do x++; while (!A.B); } }
+    static class Head { String a(char c, String s) { return c + A.T + s; } }
+    public static void main(String[] args) { System.out.println(new Text().s + new Head().a('c', "s")); }
+}"#;
+    let workspace = Workspace::new("loop-constant-classes");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        ["Text", "While", "Do", "Head"].map(|class| {
+            let text = javap(&workspace.0.join(out), &format!("demo.Main${class}"));
+            let entry = |line: &&str| line.contains("class of") || line.contains("invokedynamic") || line.contains("=class");
+            let mut lines: Vec<_> = text.lines().filter(entry).map(str::to_owned).collect();
+            lines.sort();
+            lines
+        })
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}
+
+#[test]
+fn an_array_for_each_variable_ends_before_the_index_update() {
+    let source = r#"package demo;
+class Main {
+    static int sum(int[] a) {
+        int s = 0;
+        for (int v : a) { int w = v; if (w == 2) continue; s += w; }
+        for (int v : a) s += v;
+        return s;
+    }
+    public static void main(String[] args) { System.out.println(sum(new int[] { 1, 2, 3 })); }
+}"#;
+    let workspace = Workspace::new("for-each-variables");
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: std::process::Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-g", "-d", out, "Main.java"]));
+        success(jdk("javap").args(["-l", "-p", "-cp"]).arg(workspace.0.join(out)).arg("demo.Main")).stdout
+    };
+    assert_eq!(compile(ravac(), "ours"), compile(jdk("javac"), "reference"));
+}
