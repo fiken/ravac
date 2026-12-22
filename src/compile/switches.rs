@@ -358,7 +358,7 @@ impl Context<'_, '_> {
     }
 
     /// A guard may assign only to variables declared within it.
-    pub(super) fn guard_assignment(&mut self, target: &Expr) -> Result<()> {
+    pub(super) fn guard_assignment(&mut self, target: &Expr, value: Option<&Expr>) -> Result<()> {
         let Some(start) = self.guard_locals else {
             return Ok(());
         };
@@ -372,12 +372,37 @@ impl Context<'_, '_> {
         {
             return Ok(());
         }
-        let kind = CaptureKind::GuardAssignment;
+        let offset = target.member_offset();
+        let end = value.map_or(0, |value| self.last_operand(value) + 1).max(offset.unwrap_or(0));
+        let kind = CaptureKind::GuardAssignment(end);
         self.flow_issue(
-            target.member_offset(),
+            offset,
             BodyError::InvalidCapture(kind, name.clone()),
             || kind.message(name, false),
         )
+    }
+
+    /// The last position in `value` where a variable can be read.
+    fn last_operand(&self, value: &Expr) -> usize {
+        let last = std::cell::Cell::new(0);
+        value.any_operand(&|part| {
+            let end = match part {
+                Expr::Lambda(lambda) => Some(lambda.body_end),
+                Expr::Switch(switch) => Some(switch.end),
+                _ => match part.anonymous_allocation() {
+                    Some((name, _)) => self
+                        .classes
+                        .find(name)
+                        .ok()
+                        .flatten()
+                        .and_then(|class| Some(class.hierarchy_sites.as_ref()?.end)),
+                    None => part.member_offset(),
+                },
+            };
+            last.set(last.get().max(end.unwrap_or(0)));
+            false
+        });
+        last.get()
     }
 
     pub(super) fn case_error(&mut self, offset: usize, mut kind: BodyError) -> Result<()> {

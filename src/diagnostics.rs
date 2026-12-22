@@ -827,8 +827,9 @@ pub enum CaptureKind {
     InnerClass,
     Resource,
     Guard,
-    /// Assignment in a guard to a variable declared outside it.
-    GuardAssignment,
+    /// Assignment in a guard to a variable declared outside it. javac reports it after the value,
+    /// which ends here.
+    GuardAssignment(usize),
 }
 
 pub type CaptureSites = Vec<(usize, CaptureKind)>;
@@ -846,7 +847,7 @@ impl CaptureKind {
                     name
                 );
             }
-            Self::GuardAssignment => {
+            Self::GuardAssignment(_) => {
                 return diag!(raw, "compiler.err.cannot.assign.not.declared.guard", name);
             }
         };
@@ -1197,6 +1198,8 @@ pub enum BodyError {
     VoidTarget(VoidTargetError, Option<usize>),
     InvalidCapture(CaptureKind, String),
     FlowException(String),
+    /// An exception that nothing catches in a lambda. javac reports it at the end, given here.
+    LambdaException(String, usize),
     Exception(String),
     MethodDeclaration(String),
     RecordPattern {
@@ -1275,6 +1278,7 @@ impl BodyDiagnostic {
                 | BodyError::UnreachableStatement
                 | BodyError::InvalidCapture(..)
                 | BodyError::FlowException(_)
+                | BodyError::LambdaException(..)
         ) || matches!(self.kind, BodyError::Assignment(kind, _) if kind.requires_flow())
     }
 
@@ -1348,7 +1352,7 @@ impl BodyError {
             | Self::FlowBadClass(_)
             | Self::UnreachableStatement => 1,
             Self::Assignment(..) => 2,
-            Self::FlowException(_) => 3,
+            Self::FlowException(_) | Self::LambdaException(..) => 3,
             _ => 4,
         }
     }
@@ -1356,7 +1360,9 @@ impl BodyError {
     /// Where the `Flow` analyzer is when it reports this error at `offset`.
     pub fn flow_order(&self, offset: usize) -> (usize, usize) {
         let at = match self {
-            Self::Assignment(AssignmentError::UninitializedAtReturn(end), _) => *end,
+            Self::Assignment(AssignmentError::UninitializedAtReturn(end), _)
+            | Self::LambdaException(_, end)
+            | Self::InvalidCapture(CaptureKind::GuardAssignment(end), _) => *end,
             _ => offset,
         };
         (self.flow_analyzer().into(), at)
@@ -1783,6 +1789,7 @@ impl BodyError {
             | BodyError::RewrittenInvocation(message)
             | BodyError::AnonymousConstructor { message, .. }
             | BodyError::FlowException(message)
+            | BodyError::LambdaException(message, _)
             | BodyError::Exception(message) => {
                 return message.clone();
             }

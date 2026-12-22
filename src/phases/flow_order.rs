@@ -2,10 +2,37 @@
 
 use super::schedule::Message;
 use crate::hash::HashMap;
-use crate::syntax::{Class, STATIC, Stmt};
+use crate::syntax::{Class, INTERFACE, Method, MethodSpan, STATIC, Stmt};
 
-/// A visit within a class: the round of `visitClassDef`, the start of the member and the position.
-type Key = (u8, usize, usize);
+/// Where an analyzer is in a class, from the outermost visit to the innermost.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    /// The round of `visitClassDef`.
+    round: u8,
+    /// The start of the visited member.
+    member: usize,
+    /// A constructor runs the instance initializers since JDK 22, between its other parts.
+    part: Part,
+    /// The start of an initializer that a constructor runs.
+    initializer: usize,
+    /// What javac reports when it leaves the member or the initializer.
+    end: bool,
+    offset: usize,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    #[default]
+    BeforeSuper,
+    Initializers,
+    AfterSuper,
+}
+
+impl Key {
+    fn at(round: u8, member: usize, offset: usize) -> Self {
+        Self { round, member, offset, ..Self::default() }
+    }
+}
 
 struct Visit<'a> {
     classes: HashMap<&'a str, &'a Class>,
@@ -13,8 +40,8 @@ struct Visit<'a> {
     level: u8,
 }
 
-/// Sorts the flow diagnostics of a top-level class and its nested classes. The errors of one class
-/// come in the order that javac reports them.
+/// Sorts the flow diagnostics of a top-level class and its nested classes. The errors within one
+/// member come in the order that javac reports them.
 pub(super) fn sort(messages: &mut Vec<Message>, members: &[Class], level: u8) {
     if messages.len() < 2 {
         return;
@@ -39,7 +66,7 @@ pub(super) fn sort(messages: &mut Vec<Message>, members: &[Class], level: u8) {
         match analyzer {
             1..=3 => visit.class(top, group, analyzer, &mut sorted),
             _ => {
-                group.sort_by_key(|m| (m.pos, m.text.attribution_key()));
+                group.sort_by_key(|m| (m.text.attribution_key(), m.pos));
                 sorted.append(&mut group);
             }
         }
@@ -47,8 +74,11 @@ pub(super) fn sort(messages: &mut Vec<Message>, members: &[Class], level: u8) {
     *messages = sorted;
 }
 
-fn offset(message: &Message) -> usize {
-    message.text.attribution_key().1
+/// Where the analyzer is in `class` when it reports the message.
+fn offset(class: &Class, message: &Message) -> usize {
+    let order = message.text.attribution_key().1;
+    // An outer lambda can find the exception of an anonymous class, which javac reports there.
+    if contains(class, order) { order } else { message.pos }
 }
 
 fn contains(class: &Class, offset: usize) -> bool {
@@ -65,32 +95,35 @@ impl Visit<'_> {
         let mut errors = vec![];
         let mut warnings = vec![];
         for message in messages {
-            let at = offset(&message);
+            let at = message.pos;
             // An error at the name of a class says that its declaration is unreachable.
             let declares = |child: &&&Class| {
                 message.error
                     && analyzer == 1
                     && child.hierarchy_sites.as_ref().is_some_and(|sites| sites.declaration == at)
             };
-            let child = children.iter().find(|child| contains(child, at)).filter(|c| !declares(c));
-            if let Some(child) = child {
+            let child = children.iter().find(|child| contains(child, at));
+            if let Some(child) = child.filter(declares) {
+                errors.push((self.nested(class, child, analyzer), message));
+            } else if let Some(child) = child {
                 match nested.iter_mut().find(|(_, c, _)| std::ptr::eq(*c, *child)) {
                     Some((.., group)) => group.push(message),
                     None => nested.push((self.nested(class, child, analyzer), child, vec![message])),
                 }
             } else if message.error {
-                errors.push(message);
+                errors.push((self.error_key(class, &message, analyzer), message));
             } else {
-                warnings.push((self.key(class, at, analyzer), message));
+                warnings.push((self.key(class, offset(class, &message), analyzer), message));
             }
         }
+        errors.sort_by_key(|(key, _)| Key { offset: 0, ..*key });
         nested.sort_by_key(|(key, ..)| *key);
         warnings.sort_by_key(|(key, _)| *key);
         let mut nested = nested.into_iter().peekable();
         let mut warnings = warnings.into_iter().peekable();
-        let mut last = (0, 0, 0);
-        for error in errors {
-            last = last.max(self.error_key(class, &error, analyzer));
+        let mut last = Key::default();
+        for (key, error) in errors {
+            last = last.max(key);
             self.until(Some(last), &mut nested, &mut warnings, analyzer, out);
             out.push(error);
         }
@@ -121,7 +154,7 @@ impl Visit<'_> {
     }
 
     fn nested(&self, owner: &Class, class: &Class, analyzer: usize) -> Key {
-        let Some(sites) = class.hierarchy_sites.as_ref() else { return (0, 0, 0) };
+        let Some(sites) = class.hierarchy_sites.as_ref() else { return Key::default() };
         if class.member_name.is_none() {
             return self.key(owner, sites.declaration, analyzer);
         }
@@ -131,71 +164,90 @@ impl Visit<'_> {
             (_, 2) => 4,
             _ => 0,
         };
-        (round, sites.start, sites.start)
+        Key::at(round, sites.start, sites.start)
     }
 
-    /// javac reports the exceptions that nothing catches at the end of the member, and an
-    /// initializer that cannot complete at the end of its block.
+    /// javac reports the exceptions that nothing catches at the end of the lambda or the member,
+    /// and an initializer that cannot complete at the end of its block.
     fn error_key(&self, class: &Class, error: &Message, analyzer: usize) -> Key {
-        let offset = offset(error);
-        let key = self.key(class, offset, analyzer);
+        let offset = offset(class, error);
         let text = &error.text.text;
-        let is = |raw: &str, name: &str| {
-            text.contains(&format!("compiler.err.{raw}"))
-                || crate::diagnostics::plain::error_argument(text, name).is_some()
+        let is = |names: &[&str]| {
+            names.iter().any(|name| {
+                text.contains(&format!("compiler.err.{name}"))
+                    || crate::diagnostics::plain::error_argument(text, name).is_some()
+            })
         };
-        let spans = class.methods.iter().filter_map(|m| m.source_span.as_deref());
-        let blocks = class.initializer_blocks.iter().map(|b| (b.offset, b.end));
+        if analyzer == 2
+            && let Some(field) = class.fields.iter().find(|f| f.offset == Some(offset))
+            && is(&["var.might.not.have.been.initialized", "var.not.initialized.in.default.constructor"])
+        {
+            return if field.flags & STATIC != 0 {
+                Key::at(1, usize::MAX, offset)
+            } else {
+                Key { part: Part::AfterSuper, ..Key::at(3, 0, offset) }
+            };
+        }
+        let end = match analyzer {
+            1 => is(&["initializer.must.be.able.to.complete.normally"]),
+            // The order of an error in a lambda is already the end of the lambda.
+            3 => {
+                offset == error.pos
+                    && is(&["unreported.exception.need.to.catch.or.throw", "unreported.exception.implicit.close"])
+            }
+            _ => false,
+        };
+        Key { end, ..self.key(class, offset, analyzer) }
+    }
+
+    /// Visits static initializers, then instance initializers and then methods. Since JDK 22, all
+    /// but `AliveAnalyzer` visit the instance initializers from the constructors that call `super`.
+    fn key(&self, class: &Class, offset: usize, analyzer: usize) -> Key {
+        let spans = || class.methods.iter().filter_map(|m| Some((m, m.source_span.as_deref()?)));
+        let runs = self.level >= 22 && analyzer != 1;
+        if class.hierarchy_sites.as_ref().is_some_and(|sites| sites.declaration == offset) {
+            // An error of the default constructor, which is the first member.
+            return Key { part: Part::AfterSuper, ..Key::at(3, 0, offset) };
+        }
+        if let Some((method, span)) = spans().find(|(_, span)| (span.start..=span.end).contains(&offset)) {
+            let after = runs && method.name == "<init>" && super_end(method, span).is_some_and(|end| offset >= end);
+            let part = if after { Part::AfterSuper } else { Part::BeforeSuper };
+            return Key { part, ..Key::at(3, span.start, offset) };
+        }
         let statics = class.methods.iter().filter(|m| m.name == "<clinit>").flat_map(|m| &m.body);
         let statics = statics.filter_map(|s| match s.kind {
-            Stmt::StaticBlock(offset, end, _) => Some((offset, end)),
+            Stmt::StaticBlock(start, end, _) => Some((true, start, end)),
             _ => None,
         });
-        let within = |(start, end): &(usize, usize)| (*start..=*end).contains(&offset);
-        let mut blocks = blocks.chain(statics);
-        let end = if analyzer == 3 && is("unreported.exception", "unreported.exception.need.to.catch.or.throw") {
-            blocks.chain(spans.map(|span| (span.start, span.end))).find(within)
-        } else if analyzer == 1 && is("initializer.must", "initializer.must.be.able.to.complete.normally") {
-            blocks.find(within)
-        } else {
-            None
-        };
-        let start = |end| if key.1 == offset { end } else { key.1 };
-        end.map_or(key, |(_, end)| (key.0, start(end), key.2.max(end)))
-    }
-
-    /// Visits static initializers, then instance initializers and then methods. Since JDK 22,
-    /// the first constructor that calls `super` runs the instance initializers. An error at the
-    /// name of a field says that it is not assigned after them, or that it is unreachable.
-    fn key(&self, class: &Class, offset: usize, analyzer: usize) -> Key {
-        if let Some(field) = class.fields.iter().find(|f| f.offset == Some(offset)) {
-            if analyzer == 1 {
-                return (if field.flags & STATIC != 0 { 1 } else { 2 }, offset, offset);
-            }
-            return if field.flags & STATIC != 0 { (1, usize::MAX, offset) } else { (3, 0, offset) };
-        }
-        let spans = || class.methods.iter().filter_map(|m| Some((m, m.source_span.as_deref()?)));
-        if let Some((_, span)) = spans().find(|(_, span)| (span.start..=span.end).contains(&offset)) {
-            return (3, span.start, offset);
-        }
-        let block = class.initializer_blocks.iter().any(|b| (b.offset..=b.end).contains(&offset));
-        let sites = class.hierarchy_sites.as_ref();
+        let blocks = class.initializer_blocks.iter().map(|b| (false, b.offset, b.end));
+        let block = blocks.chain(statics).find(|(_, start, end)| (*start..=*end).contains(&offset));
         let field = || {
-            let starts = &sites?.initialized_fields;
-            let (_, start) = starts[..starts.partition_point(|f| f.1 <= offset)].last()?;
-            let between = |at: usize| (*start..=offset).contains(&at);
-            let left = spans().any(|(_, span)| between(span.start))
-                || class.initializer_blocks.iter().any(|b| between(b.offset))
-                || class.fields.iter().any(|f| f.flags & STATIC != 0 && f.offset.is_some_and(between));
-            (!left).then_some(())
+            let field = class.fields.iter().filter(|f| f.offset.is_some_and(|at| at <= offset));
+            let field = field.max_by_key(|f| f.offset)?;
+            Some((field.flags & STATIC != 0 || class.flags & INTERFACE != 0, field.offset?))
         };
-        if !block && field().is_none() {
-            return (1, offset, offset);
+        let (is_static, start) =
+            block.map(|(is_static, start, _)| (is_static, start)).or_else(field).unwrap_or((true, offset));
+        if is_static || !runs {
+            return Key::at(if is_static { 1 } else { 2 }, start, offset);
         }
-        if self.level < 22 {
-            return (2, offset, offset);
-        }
-        let constructor = spans().find(|(m, _)| m.name == "<init>");
-        (3, constructor.map_or(0, |(_, span)| span.start), offset)
+        let constructor = spans().find(|(m, span)| m.name == "<init>" && super_end(m, span).is_some());
+        let member = constructor.map_or(0, |(_, span)| span.start);
+        Key { part: Part::Initializers, initializer: start, ..Key::at(3, member, offset) }
     }
+}
+
+/// Where the statements after the call of the superclass constructor start.
+fn super_end(constructor: &Method, span: &MethodSpan) -> Option<usize> {
+    let mut statements = constructor.body.iter();
+    while let Some(statement) = statements.next() {
+        match statement.kind {
+            Stmt::This(..) => return None,
+            Stmt::Super(..) if statement.offset.is_some() => {
+                return Some(statements.find_map(|s| s.offset).unwrap_or(span.end));
+            }
+            _ => {}
+        }
+    }
+    Some(span.body)
 }

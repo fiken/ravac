@@ -921,7 +921,11 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         }
                         diagnostics::BodyError::InvocationAfterArguments(_, order)
                         | diagnostics::BodyError::TargetMismatch { order, .. }
-                        | diagnostics::BodyError::ConstructorPlacement(_, order) => order,
+                        | diagnostics::BodyError::ConstructorPlacement(_, order)
+                        | diagnostics::BodyError::InvalidCapture(
+                            diagnostics::CaptureKind::GuardAssignment(order),
+                            _,
+                        ) => order,
                         _ => error.offset,
                     };
                     if !attribution {
@@ -930,22 +934,6 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     let entry = (file, sort_offset, message);
                     if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
                         capture_errors.push(entry);
-                        // javac's CaptureAnalyzer scans an assignment's value before its guard target.
-                        let n = capture_errors.len();
-                        if matches!(
-                            error.kind,
-                            diagnostics::BodyError::InvalidCapture(
-                                diagnostics::CaptureKind::GuardAssignment,
-                                _
-                            )
-                        ) && n > 1
-                            && capture_errors[n - 2].0 == file
-                            && capture_errors[n - 2].1 > capture_errors[n - 1].1
-                        {
-                            capture_errors[n - 1].1 = capture_errors[n - 2].1;
-                            capture_errors[n - 1].2.attribution_order =
-                                capture_errors[n - 2].2.attribution_order;
-                        }
                     } else if error.requires_flow_analysis() {
                         flow_errors.push(entry);
                     } else {
