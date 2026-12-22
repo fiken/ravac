@@ -489,11 +489,24 @@ impl Context<'_, '_> {
             return;
         }
         let block = statements.as_ptr_range().end as usize;
-        if let Some(numbered) = self.numbered_blocks.remove(&block) {
+        // Blocks inside this one have ended, so all groups from its first one are its own.
+        if let Some(numbered) = self.numbered_blocks.remove(&block)
+            && let Some(&first) = numbered.groups.values().min()
+        {
             let reused = Rc::make_mut(&mut self.reused_addresses);
-            for group in numbered.groups.into_values() {
-                reused.groups[group].clear();
+            reused.groups.truncate(first);
+            for offset in numbered.declared.keys() {
+                if let Some(groups) = reused.declared.get_mut(offset) {
+                    groups.retain(|&group| group < first);
+                    if groups.is_empty() {
+                        reused.declared.remove(offset);
+                    }
+                }
             }
+            self.shared_addresses.retain(|&(group, _)| group < first);
+            self.cleared_addresses.retain(|&group, _| group < first);
+            // A block that failed to compile can be left.
+            self.numbered_blocks.retain(|_, b| b.groups.values().all(|&group| group < first));
         }
     }
 
