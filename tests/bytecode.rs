@@ -3282,3 +3282,29 @@ static void q7(){ if (c) { if (!(O instanceof String p10)) { } ; } else { u(); }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("if-end-bindings", source, &["demo.J1", "demo.J3"]);
 }
+
+#[test]
+fn a_condition_value_drops_every_goto_to_its_end() {
+    let source = r#"package demo;
+class L1 { static int i; static boolean a,b; static boolean c(){return b;} static void u(){}
+static void m1(){ boolean v=(i>3?false:false)&&c(); }
+static void m2(){ if ((i>3?false:false)&&c()) u(); }
+static void m3(){ boolean v=(i>3?false:false)||c(); }
+static void m4(){ boolean v=(i>3?true:true)&&c(); }
+static void m5(){ boolean v=(i>3?true:true)||c(); }
+static void m6(){ boolean v=(i>3?false:false)&&c(); u(); }
+static void m7(){ if (a) { boolean v=(i>3?false:false)&&c(); } }
+static void m8(){ if (a) { boolean v=(i>3?false:false)&&c(); u(); } }
+static void m9(){ if (a) { boolean v=(i>3?true:true)||c(); } }
+static void n1(){ if (a) { if ((i>3?false:false)&&c()) u(); } }
+static void n2(){ if (a) { boolean v=(i>3?false:false)?a:b; } }
+static void n3(){ if (a) { boolean v=(i>3?false:false)&&c()&&a; } }
+static void n4(){ if (a) { boolean v=a&&((i>3?false:false)&&c()); } }
+static void n5(){ boolean v=a&&((i>3?false:false)&&c()); }
+static void n6(){ boolean v=a||((i>3?false:false)&&c()); }
+static void n7(){ boolean v=!((i>3?true:true)||c()); }
+static void n8(){ boolean v=((a||b)?false:false)&&c(); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("condition-value-gotos", source, &["demo.L1"]);
+}

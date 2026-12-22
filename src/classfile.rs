@@ -1491,7 +1491,7 @@ impl Code {
         locals: Vec<Type>,
     ) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
-        if let Some(last) = jumps.iter().position(|jump| jump + 3 == self.position())
+        while let Some(last) = jumps.iter().position(|jump| jump + 3 == self.position())
             && self.elide_goto(jumps[last])
         {
             jumps.remove(last);
