@@ -297,6 +297,24 @@ fn coverage_records_statement_and_method_ranges() {
 }
 
 #[test]
+fn coverage_survives_removed_jumps() {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new("coverage-removed-jump");
+    let source = r#"class Jumps {
+    public static void main(String[] args) {
+        System.out.print("ok");
+        for (final boolean b; true; b = true)
+            break;
+    }
+}"#;
+    std::fs::write(workspace.0.join("Jumps.java"), source).unwrap();
+    success(ravac().current_dir(&workspace.0).args(["-Xjcov", "-d", "out", "Jumps.java"]));
+    let classes = workspace.0.join("out");
+    let run = success(jdk("java").args(["-Xverify:all", "-cp"]).arg(&classes).arg("Jumps"));
+    assert_eq!(run.stdout, b"ok");
+}
+
+#[test]
 fn unboxed_generic_reads_start_at_the_cast_or_its_parentheses() {
     compare_lines(
         "line-numbers-generic-reads",

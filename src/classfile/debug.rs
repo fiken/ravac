@@ -265,6 +265,10 @@ impl DebugTables {
             }
         }
         self.locals.retain(|r| r.start < r.end);
+        for (from, to, ..) in &mut self.coverage {
+            *from = (*from).min(start);
+            *to = (*to).min(start);
+        }
         for (_, range) in &mut self.open {
             range.start = range.start.min(start);
         }
