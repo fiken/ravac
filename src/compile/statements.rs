@@ -566,7 +566,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let reference = self
             .pool
             .field(&self.class.name, name, &field.ty.descriptor());
-        self.emit_field(FieldRef::Direct(reference), field, true);
+        self.emit_field(FieldRef::Direct(reference), field, true, None);
         Ok(true)
     }
 

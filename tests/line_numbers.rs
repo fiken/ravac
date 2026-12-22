@@ -837,6 +837,10 @@ fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
 }
 
 fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
+    compare_lines_at(name, "21", source, classes);
+}
+
+fn compare_lines_at(name: &str, release: &str, source: &str, classes: &[&str]) {
     use common::{Workspace, execute, jdk, ravac, success};
     let workspace = Workspace::new(name);
     std::fs::write(workspace.0.join("Main.java"), source).unwrap();
@@ -1438,5 +1442,50 @@ public class Main {
 }
 "#,
         &["demo.Main"],
+    );
+}
+
+#[test]
+fn access_methods_are_called_on_the_line_of_the_field() {
+    compare_lines_at(
+        "line-numbers-access-methods",
+        "8",
+        r#"package demo;
+public class Main {
+    private int a;
+    private static int s;
+    private Main n;
+    private Integer b;
+    static int z(int... i) { return 1; }
+    class In {
+        int f(Main p) {
+            z(1,
+                a,
+                s,
+                p
+                    .n
+                    .a);
+            p
+                .a
+                = 3;
+            p
+                .a
+                += a
+                    + 2;
+            p
+                .a
+                ++;
+            p
+                .b
+                += 2;
+            return s;
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(1);
+    }
+}
+"#,
+        &["demo.Main", "demo.Main$In"],
     );
 }

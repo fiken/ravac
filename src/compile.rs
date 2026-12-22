@@ -4943,7 +4943,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(c) = capture {
             self.capture_access(c, offset, false, true);
             if c.erroneous {
-                self.emit_field(index, field, false);
+                self.emit_field(index, field, false, offset);
                 self.failed_value_site = offset;
                 return Ok(Type::Error(None));
             }
@@ -4986,7 +4986,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.emit_literal(value);
         } else {
-            self.emit_field(index, field, false);
+            self.emit_field(index, field, false, offset);
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
@@ -9577,7 +9577,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.code.op(op, field.ty.width());
         }
-        self.emit_field(index, field, true);
+        self.emit_field(index, field, true, offset);
         if bridged && !keep {
             self.discard(&field.ty);
         }

@@ -27,6 +27,7 @@ enum UpdateTarget<'a> {
         owner: Option<Type>,
         field: &'a Field,
         parts: Option<Vec<LvalPart>>,
+        site: Option<usize>,
     },
     Array(Option<Vec<LvalPart>>),
 }
@@ -82,11 +83,13 @@ impl UpdateTarget<'_> {
                 owner: address,
                 field,
                 parts,
+                site: place,
             } => Some(Self::Field {
                 index: FieldRef::Bridged(host, owner, *qualified_super, Some(!site)),
                 owner: address.clone(),
                 field,
                 parts: parts.clone(),
+                site: *place,
             }),
             _ => None,
         }
@@ -114,8 +117,8 @@ impl UpdateTarget<'_> {
         match self {
             Self::ClassLiteral => {}
             Self::Local(slot) => ctx.code.load(*slot, ty)?,
-            Self::Field { index, field, .. } => {
-                ctx.emit_field(*index, field, false);
+            Self::Field { index, field, site, .. } => {
+                ctx.emit_field(*index, field, false, *site);
                 let read = ty.clone().read_type();
                 if cast && read.descriptor() != field.ty.descriptor() {
                     ctx.checkcast(&read)?;
@@ -136,10 +139,11 @@ impl UpdateTarget<'_> {
         if let Self::Field {
             index: index @ FieldRef::Bridged(..),
             field,
+            site,
             ..
         } = self
         {
-            ctx.emit_field(*index, field, true);
+            ctx.emit_field(*index, field, true, *site);
             return Ok(());
         }
         self.copy_result(ctx, ty);
@@ -150,8 +154,8 @@ impl UpdateTarget<'_> {
         match self {
             Self::ClassLiteral => ctx.code.op(0x57, -1),
             Self::Local(slot) => ctx.code.store(*slot, ty)?,
-            Self::Field { index, field, .. } => {
-                ctx.emit_field(*index, field, true);
+            Self::Field { index, field, site, .. } => {
+                ctx.emit_field(*index, field, true, *site);
                 if matches!(index, FieldRef::Bridged(..)) {
                     ctx.discard(&field.ty);
                 }
@@ -315,6 +319,13 @@ impl<'a> Context<'a, '_> {
                 index,
                 owner,
                 field,
+                site: match receiver {
+                    // `convert` leaves the position it builds the new access at.
+                    Some(receiver) if matches!(parts.as_deref(), Some([LvalPart::Temp(..)])) => {
+                        value_site(receiver)
+                    }
+                    _ => offset,
+                },
                 parts,
             },
             ty,
@@ -501,6 +512,7 @@ impl<'a> Context<'a, '_> {
             index: FieldRef::Bridged(host, owner, qualified_super, access_site),
             field,
             parts: None,
+            site: place_site,
             ..
         } = target
             && !rhs.contains_switch()
@@ -545,6 +557,7 @@ impl<'a> Context<'a, '_> {
                 FieldUpdate::Assign { right, .. } => right.width(),
                 _ => 1,
             };
+            self.source_line(place_site);
             let index = self.update_access_index(
                 host,
                 (owner, &field.name),
@@ -964,6 +977,7 @@ impl<'a> Context<'a, '_> {
             index: FieldRef::Bridged(host, owner, qualified_super, access_site),
             field,
             parts: None,
+            site: place_site,
             ..
         } = target
             && ty.numeric()
@@ -972,6 +986,7 @@ impl<'a> Context<'a, '_> {
                 opcode: if up { 0x60 } else { 0x64 },
                 post: !prefix,
             };
+            self.source_line(place_site);
             let index = self.update_access_index(
                 host,
                 (owner, &field.name),
