@@ -335,8 +335,12 @@ impl Context<'_, '_> {
         }
         let initial = self.finals.clone();
         // javac's genTry reads the position before and after the body.
+        if body.is_empty() {
+            self.code.set_pending_line(None);
+        }
         self.code.resolve_pending();
         let start = self.code.position();
+        let alive = self.code.alive();
         let before = self.code.before_discard();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
@@ -525,6 +529,7 @@ impl Context<'_, '_> {
         if let Some(checkpoint) = checkpoint {
             self.code.forget_since(start, before);
             self.code.discard_empty_try(start);
+            self.code.set_alive(alive);
             self.pool.discard_unused(checkpoint);
             self.code.set_pending_line(None);
             if !body.is_empty() {

@@ -595,6 +595,46 @@ public class Main {
 }
 
 #[test]
+fn code_after_an_empty_try_keeps_its_lines() {
+    compare_lines(
+        "line-numbers-empty-try",
+        r#"package demo;
+public class Main {
+    static int k = 4;
+    static int zero;
+    static int divided() {
+        try {
+        } catch (RuntimeException e) {
+            return 9;
+        } finally {
+            k++;
+            k = k / zero;
+        }
+        return k;
+    }
+    static int dropped(int n) {
+        while (n < 3)
+            try {
+            } catch (RuntimeException e) {
+                return 9;
+            }
+        return n;
+    }
+    public static void main(String[] args) {
+        try {
+            divided();
+        } catch (ArithmeticException e) {
+            System.out.println(e.getStackTrace()[0].getLineNumber());
+        }
+        System.out.println(dropped(3));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");
