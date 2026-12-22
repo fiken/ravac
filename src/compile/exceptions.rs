@@ -531,6 +531,7 @@ impl Context<'_, '_> {
         }
         if empty {
             self.end_ungenerated();
+            exits.clear();
         }
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);

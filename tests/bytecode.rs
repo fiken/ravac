@@ -3308,3 +3308,19 @@ static void n8(){ boolean v=((a||b)?false:false)&&c(); }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("condition-value-gotos", source, &["demo.L1"]);
 }
+
+#[test]
+fn several_catches_of_a_try_without_code_generate_nothing() {
+    let source = r#"package demo;
+class T { static int i; static boolean b; static final boolean K = true;
+static void m1(){ try { } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } }
+static void m2(){ i = 3; try { ; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } finally { i = 4; } }
+static void m3(){ try { int k; } catch (IllegalStateException e) { i++; } catch (IllegalArgumentException e) { i += 2; } catch (RuntimeException e) { i--; } i++; }
+static void m4(){ for (int j = 0; j < 3; j++) try { int k; } catch (IllegalStateException e) { continue; } catch (IllegalArgumentException e) { break; } catch (RuntimeException e) { return; } i++; }
+static void m5(){ if (false) { try { i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } finally { i++; } i++; } }
+static void m6(){ i = 3; i += 1000; i += 1000; i += 70; i += 80; if (K || b) return; try { i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } i++; }
+static void m7(){ i = 3; i += 1000; i += 1000; i += 70; i += 80; try { if (false) i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } i++; }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("empty-try-catches", source, &["demo.T"]);
+}
