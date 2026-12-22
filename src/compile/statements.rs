@@ -882,6 +882,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
                         self.unreachable_statement(Some(site.body))?;
                     }
+                    self.lower_conditional = self.classes.debug.coverage
+                        && self.folded_boolean(test, None, false)?.is_some();
                     self.condition_start = Some(site.condition);
                     self.coverage_role = CoverageRole::STATEMENT;
                     Some(self.condition_jumps(test, false)?)
@@ -890,8 +892,8 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
-        // With `-Xjcov`, `genStat` reads the position before the body.
-        if self.classes.debug.coverage && self.code.alive() {
+        // With `-Xjcov`, `genStat` reads the position before the body, also if it is dead.
+        if self.classes.debug.coverage {
             self.code.resolve_pending();
         }
         let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))?;

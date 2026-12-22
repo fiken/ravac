@@ -3534,3 +3534,18 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn coverage_of_false_loop_conditions_keeps_the_jump() {
+    compare_coverage(
+        "coverage-false-loops",
+        r#"class Main { static boolean c(int i){return i>3;} static void f(int i){}
+ static void a(Object o){ while (false && c(2)) f(1); f(3); }
+ static void b(Object o){ while (false && !(o instanceof String w)) f(1); f(3); }
+ static void d(Object o){ while (c(1)) { while (false && c(2)) ; } }
+ static void e(Object o){ if (c(1)) while (false && o instanceof String w && c(2)) f(w.length()); else f(3); }
+}
+"#,
+        &["Main"],
+    );
+}
