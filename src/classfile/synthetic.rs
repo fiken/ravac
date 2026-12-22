@@ -148,6 +148,7 @@ impl ClassGen {
         if self.enum_map.is_none() && classes.target_level >= 11 {
             return Ok(());
         }
+        let omitted = classes.omitted(class);
         let mut has_map = false;
         let synthetic = self
             .synthetic_methods
@@ -165,6 +166,7 @@ impl ClassGen {
             let reached = |site: Site| site.within(class, lambda, classes);
             for (pc, usage) in code.helper_uses.drain(..) {
                 match usage {
+                    Use::EnumSwitch(_) | Use::EnumMap { .. } if omitted => {}
                     Use::EnumSwitch(switch) => {
                         let enums = &mut helpers.get_mut(&host.name).unwrap().enums;
                         let mapped = enums.get_mut(&switch.owner).unwrap();

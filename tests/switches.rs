@@ -1996,3 +1996,15 @@ static void m5(int x) { do { x--; } while (switch (t) { case HOURS -> a; default
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("switch-condition-temporaries", source, &["demo.T", "demo.T$1"]);
 }
+
+#[test]
+fn classes_in_dead_branches_map_no_enum_constants() {
+    let source = r#"package demo;
+class T { static final boolean K = true; static int i; static E e;
+static void a() { if (false) { new Object() { void z() { switch (e) { case A: i++; case B: i++; } } }.z(); } switch (e) { case B: i++; } }
+static void b() { if (!K) { class L { void z() { switch (e) { case C: i++; } } } new L().z(); } switch (e) { case D: i++; } } }
+class U { static E e; static int i; static void a() { if (false) { new Object() { void z() { switch (e) { case A: i++; } } }.z(); } } }
+enum E { A, B, C, D }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dead-class-enum-map", source, &["demo.T"]);
+}
