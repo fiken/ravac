@@ -1130,3 +1130,22 @@ class Bad implements Source {
     let errors = compare_diagnostics("dependent-super-clash", &[("Bad.java", source)], &[]);
     assert!(errors.contains("compiler.err.name.clash"), "{errors}");
 }
+
+#[test]
+fn raw_supertypes_erase_every_interface_above_them() {
+    for (body, valid) in [
+        ("class Q implements X, G {}", true),
+        ("class Q implements G, X {}", true),
+        ("class P implements G {} class Q extends P implements X {}", true),
+        ("class Q implements G<String>, X<Integer> {}", true),
+        ("class Q implements G, X<Integer> {}", false),
+        ("class Q implements G, N {}", false),
+        ("class Q implements G<String>, X {}", false),
+    ] {
+        let source = format!(
+            "interface X<A> {{}} interface N extends X<Integer> {{}} interface G<A> extends N {{}} {body}"
+        );
+        let raw = compare_diagnostics("raw-supertypes", &[("Q.java", &source)], &[]);
+        assert_eq!(raw.is_empty(), valid, "{body}: {raw}");
+    }
+}

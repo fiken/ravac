@@ -1933,7 +1933,10 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             roots.extend(self.vars[r].lower.iter().filter_map(ivar));
         }
+        // javac solves a call with a proper result on its own, without dropping any variables.
+        let merges = self.merges.take_if(|_| proper(&result));
         self.minimize(first, roots, lambda_result);
+        self.merges = merges.or(self.merges.take());
         Some((result, std::ptr::from_ref(method.method) as usize, thrown))
     }
 

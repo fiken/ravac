@@ -370,12 +370,13 @@ impl<'a, 'p> Context<'a, 'p> {
             exit: self.jump_target(),
             loop_index: loop_label.then_some(self.loops.len()),
         });
-        let falls = if loop_label {
-            self.statements(body)?
-        } else {
-            self.block(body)?
-        };
+        let scope = self.locals.len();
+        let falls = self.statements(body)?;
         let label = self.labels.pop().unwrap();
+        // `addBindings2Scope`: the body's bindings outlive the label unless a `break` leaves it.
+        if label.exit.reachable_break {
+            self.close_block(scope)?;
+        }
         self.finish_jumps(label.exit, falls)
     }
 

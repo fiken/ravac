@@ -18089,3 +18089,41 @@ class T {{
 }}"#));
     }
 }
+
+#[test]
+fn a_branching_argument_is_not_captured_against_a_wildcard_formal() {
+    let source = r#"package demo;
+import java.util.*;
+class Main {
+    static <A extends Comparable<? super A>> A max(Collection<? extends A> c) { return Collections.max(c); }
+    static <A> A first(List<? extends A> l) { return l.get(0); }
+    static int select(boolean b, List<Integer> l, List<Integer> m) {
+        switch (max(b ? l : m)) { case 1: return 10; case 3: return 30; }
+        return switch (first(switch (l.size()) { case 1 -> m; default -> l; })) { case 2 -> 20; default -> 0; };
+    }
+    public static void main(String[] args) {
+        System.out.println(select(true, List.of(1), List.of(2)) + select(false, List.of(1), List.of(3)) + select(false, List.of(4), List.of(2)));
+    }
+}"#;
+    assert_eq!(compare_program("branching-argument-selector", source), b"60\n");
+}
+
+#[test]
+fn a_chained_generic_call_makes_a_conditional_a_poly_expression() {
+    let source = r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+class Main {
+    static Long count(List<String> l) { return l == null ? 0L : l.stream().collect(Collectors.counting()); }
+    static Integer last(boolean b, List<String> l) {
+        return b ? l.stream().collect(Collectors.collectingAndThen(Collectors.toList(), v -> null)) : 1;
+    }
+    public static void main(String[] args) {
+        System.out.println(count(null) + " " + count(List.of("a")) + " " + last(true, List.of()) + " " + last(false, null));
+    }
+}"#;
+    assert_eq!(compare_program("chained-generic-conditional", source), b"0 1 null 1\n");
+    both_reject("chained-generic-conditional-target", r#"import java.util.*;
+import java.util.stream.*;
+class T { long m(boolean b, List<String> l) { return b ? 1 : l.stream().collect(Collectors.collectingAndThen(Collectors.toList(), v -> 1)); } }"#);
+}

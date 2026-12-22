@@ -3148,3 +3148,30 @@ fn a_cleared_pattern_variable_is_assigned_again_by_a_write() {
         &[],
     );
 }
+
+#[test]
+fn bindings_outlive_a_labeled_statement_without_a_break() {
+    let main = |body: &str| {
+        format!(
+            "package demo;\nclass Main {{\n    static void run(Object o) {{\n{body}\n    }}\n    public static void main(String[] a) {{ run(\"abc\"); }}\n}}"
+        )
+    };
+    let source = main(
+        r#"
+        int n = 1;
+        a: b: if (!(o instanceof String s && s.length() > n)) { n++; return; }
+        int m = 2;
+        System.out.println(s + m);
+        c: while (!(o instanceof CharSequence t)) { o = "x"; continue c; }
+        Runnable r = () -> System.out.println(t + s);
+        r.run();"#,
+    );
+    compare_instructions("labeled-bindings", &source, &["demo.Main"]);
+    let source = main(
+        r#"
+        a: if (!(o instanceof String s)) break a;
+        System.out.println(s);"#,
+    );
+    let raw = compare_diagnostics("labeled-binding-break", &[("Main.java", &source)], &[]);
+    assert!(raw.contains("cant.resolve"), "{raw}");
+}

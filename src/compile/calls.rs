@@ -2489,7 +2489,11 @@ impl<'a> Context<'a, '_> {
         let Expr::Call(receiver, name, args, _, _) = expr else {
             return None;
         };
-        let methods = self.argument_methods(receiver.as_deref(), name, args).ok()??;
+        let Some(methods) = self.argument_methods(receiver.as_deref(), name, args).ok()? else {
+            let (_, methods) = infer::invoked_methods(self, receiver.as_deref(), name, args)?;
+            return (!methods.is_empty() && methods.iter().all(Candidate::method_variable_result))
+                .then_some(false);
+        };
         let mut results = methods.iter().map(|m| {
             if let Some(result) = m.boolean_or_numeric_result() {
                 return Some(result);
@@ -2559,10 +2563,10 @@ impl<'a> Context<'a, '_> {
             {
                 true
             }
+            // Only the branches of a conditional are captured.
             Some(formal) if formal.direct_wildcard().is_some() => {
-                specificity::all_results(arg, &mut |part| {
-                    infer::poly(part) || self.variable_call(part)
-                })
+                matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                    || infer::poly(arg) || self.variable_call(arg)
             }
             _ => false,
         }

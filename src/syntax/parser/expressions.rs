@@ -573,12 +573,14 @@ impl<'a> Parser<'a> {
         self.lambda_names.push(Default::default());
         let body_offset = self.words[self.pos].0;
         let mut statement_error = None;
+        let mut grouped_body = false;
         let body = if self.peek() == "{" {
             LambdaBody::Block(self.block()?)
         } else {
             let mut offset = body_offset;
             let value = self.expr_at(0, &mut offset)?;
-            if !value.statement_expression() || self.last_group == Some((body_offset, self.pos)) {
+            grouped_body = self.last_group == Some((body_offset, self.pos));
+            if !value.statement_expression() || grouped_body {
                 statement_error = Some(offset);
             }
             LambdaBody::Value(Box::new(LocatedExpr {
@@ -595,6 +597,7 @@ impl<'a> Parser<'a> {
         Ok(Expr::Lambda(Box::new(Lambda {
             offset,
             statement_error,
+            grouped_body,
             body_offset,
             body_end: self.words[self.pos - 1].0,
             parameter_annotations,

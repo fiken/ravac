@@ -366,12 +366,16 @@ impl Code {
 
     pub fn empty_since(&self, start: usize) -> bool {
         let end = self.position();
-        start == end
-            || self
-                .blanks
-                .removed
-                .last()
-                .is_some_and(|r| r.start <= start && r.end == end)
+        let mut from = start;
+        while from < end {
+            let removed = self.blanks.removed.iter().rev();
+            let Some(to) = removed.filter(|r| r.start <= from && r.end > from).map(|r| r.end).max()
+            else {
+                return false;
+            };
+            from = to;
+        }
+        true
     }
 
     pub fn before_discard(&self) -> BeforeDiscard {
@@ -602,7 +606,8 @@ impl Code {
         let mut empty_handlers: Vec<_> = self
             .handlers
             .iter()
-            .filter(|h| h.start >= h.end && h.entry < len && self.frames.contains_key(&h.entry))
+            .filter(|h| h.entry < len && self.frames.contains_key(&h.entry))
+            .filter(|h| h.start >= h.end || ops[index[h.start]..index[h.end]].iter().all(|op| op.removed))
             .map(|h| (h.start, h.entry))
             .collect();
         let mut empty_entries = vec![];

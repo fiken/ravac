@@ -132,6 +132,30 @@ pub fn compare_class_files(name: &str, sources: &[(&str, &str)], classes: &[&str
     }
 }
 
+/// Like `compare_class_files` for one source, comparing only the instructions.
+pub fn compare_instructions(name: &str, source: &str, classes: &[&str]) {
+    let workspace = Workspace::new(name);
+    fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut compiler: Command, out: &str| {
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        workspace.0.join(out)
+    };
+    let reference = compile(jdk("javac"), "reference");
+    let ours = compile(ravac(), "ours");
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    let code = |classes: &Path, class: &str| -> Vec<String> {
+        let text = javap(classes, class);
+        let lines = text.lines().filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(pc, _)| pc.parse::<usize>().is_ok())
+        });
+        lines.map(str::to_owned).collect()
+    };
+    for class in classes {
+        assert_eq!(code(&ours, class), code(&reference, class), "{class}");
+    }
+}
+
 /// Compiles `demo.Main` with javac and ravac, runs both and compares standard output.
 pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
     let workspace = Workspace::new(name);

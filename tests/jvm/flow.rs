@@ -1,5 +1,5 @@
 //! Control flow, definite assignment and conditional evaluation.
-use crate::common::{Workspace, compare_diagnostics, compare_program, execute, jdk, success};
+use crate::common::{Workspace, compare_diagnostics, compare_instructions, compare_program, execute, jdk, success};
 use std::{fs, process::Command};
 
 #[test]
@@ -955,4 +955,201 @@ fn boolean_branches_preserve_assignment_and_short_circuit_effects() {
         }"#,
     );
     assert_eq!(output, b"7\n4\n18\n");
+}
+
+#[test]
+fn finalizers_ignore_assignments_in_dead_code_that_leaves_the_try() {
+    let output = compare_program(
+        "dead-exit-assignments",
+        r#"package demo;
+        class Main {
+            static boolean yields(int i, boolean b) {
+                final int x;
+                return switch (i) {
+                    default -> {
+                        try {
+                            yield false ? switch (i) { default -> { yield b && (x = i) > 0; } } : b;
+                        } finally { x = 4; System.out.println(x); }
+                    }
+                };
+            }
+            static void breaks(int i) {
+                final int x;
+                done: { try { if (false) { x = i; break done; } } finally { x = 5; } System.out.println(x); }
+            }
+            public static void main(String[] args) { System.out.println(yields(1, true)); breaks(2); }
+        }"#,
+    );
+    assert_eq!(output, b"4\ntrue\n5\n");
+    let live = "class T { void f(int i, boolean b) { final int x; done: { try { if (b) { x = i; break done; } } finally { b = false; } return; } x = 5; } }";
+    let raw = compare_diagnostics("live-exit-assignment", &[("T.java", live)], &[]);
+    assert!(raw.contains("var.might.already.be.assigned"), "{raw}");
+}
+
+#[test]
+fn a_try_with_only_dropped_code_before_its_exit_keeps_the_handler() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        done: { try { if (false) c = 1; break done; } finally { c = 4; } }
+        done: { try { int y; break done; } catch (Error e) { c = 2; } }
+        try { int y; if (false) c = 1; } catch (Error e) { c = 3; }
+    }
+    public static void main(String[] args) { f(true); System.out.println(c); }
+}"#;
+    compare_instructions("dropped-try-code", source, &["demo.Main"]);
+}
+
+#[test]
+fn conditionals_as_conditions_unbox_and_jump_like_javac() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static Boolean F = true;
+    static <A> A id(A a) { return a; }
+    static void operands(boolean b) {
+        if (!(b ? F : F)) c++;
+        if ((b ? id(b) : id(!b)) && b) c++;
+        if (!(b ? id(b) : null)) c++;
+        if (!(b ? (c > 1 ? id(b) : c > 2) : id(b))) c++;
+        if (!switch (c) { case 1 -> id(b); default -> F; }) c++;
+        if (!switch (c) { case 1 -> b ? id(b) : F; default -> { yield b ? id(!b) : b; } }) c++;
+        if (b ? F : F) c++;
+        if (b ? id(b) : id(!b)) c++;
+    }
+    static <B extends Boolean> void variable(B x, B y) { if (!(c > 1 ? x : y)) c++; }
+    static int jumps(boolean b) {
+        int x;
+        do c++; while (b ? c < 9 : c < 5);
+        do { c++; if (c > 90) return 0; } while (!(b ? c > 20 && (x = c) > 0 : false));
+        assert b ? c > 1 : c > 2;
+        do c++; while (b ? false : false);
+        if (!(b ? c > 1 : c > 2) || b) c += 3;
+        return x + c;
+    }
+    public static void main(String[] args) {
+        operands(true); operands(false == args.length > 0);
+        variable(true, false);
+        System.out.println(c + " " + jumps(true) + " " + jumps(false));
+    }
+}"#;
+    compare_instructions("conditional-conditions", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_settled_condition_leaves_only_one_arm_of_a_condition() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        if (!((b || true) ? c > 3 : c > 4)) c += 3;
+        if (!((b && false) ? c > 3 : c > 4)) c += 5;
+        if (!(switch (c) { case 1 -> true; default -> true; } ? c > 9 : c > 20)) c += 7;
+        if (!((b ? true : true) ? c > 30 : c > 4)) c += 9;
+        if (!((true ? true : c < 3) ? c > 40 || c < 9 : b)) c += 11;
+        if (true ? null != null : b) c += 13;
+    }
+    public static void main(String[] args) { f(true); f(false); System.out.println(c); }
+}"#;
+    compare_instructions("settled-conditions", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_resource_with_only_dropped_code_in_its_body_has_no_handler() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(AutoCloseable r) throws Exception {
+        try (AutoCloseable a = r) { if (false) c = 1; }
+        try (AutoCloseable a = r) { int y; }
+        try (AutoCloseable a = r) { assert true; }
+        done: { try (AutoCloseable a = r) { if (false) c = 1; break done; } }
+        c += 50;
+    }
+    static int g(AutoCloseable r) throws Exception { try (AutoCloseable a = r) { int y; return c; } }
+    public static void main(String[] args) throws Exception {
+        f(null); f(() -> c++); System.out.println(c + " " + g(() -> c++) + " " + c);
+    }
+}"#;
+    compare_instructions("dropped-resource-body", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_finally_after_a_body_with_only_dropped_code_fixes_its_end() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        while (c < 9) { c++; try { int y; } finally { if (b) continue; } }
+        while (c < 20) { c++; try { if (false) c = 1; } finally { if (c > 15) break; } }
+        while (c < 30) { c++; try { } finally { if (b) continue; } }
+    }
+    public static void main(String[] args) { f(true); f(false); System.out.println(c); }
+}"#;
+    compare_instructions("dropped-finally-body", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_dropped_operand_is_still_checked() {
+    let error = |name: &str, operand: &str, after: &str| {
+        let source = format!(
+            "class Main {{ static boolean th() throws Exception {{ return true; }}
+    static void f(boolean b) {{ int y; final int w; int z = 4; boolean q = {operand} && b; {after} }} }}"
+        );
+        compare_diagnostics(name, &[("Main.java", &source)], &["-XDrawDiagnostics"])
+    };
+    for (operand, after, key) in [
+        ("(true ? true : nope)", "", "cant.resolve"),
+        ("(null == null || nope)", "", "cant.resolve"),
+        ("(true ? true : 5)", "", "operator.cant.be.applied.1"),
+        ("(null == null ? true : y > 0)", "", "var.might.not.have.been.initialized"),
+        ("(null == null ? true : th())", "", "unreported.exception"),
+        ("(null == null ? true : (w = 1) > 0)", "w = 2;", "var.might.already.be.assigned"),
+        (
+            "(null == null ? true : (z = 1) > 0)",
+            "Runnable r = () -> System.out.println(z);",
+            "cant.ref.non.effectively.final.var",
+        ),
+    ] {
+        let output = error("dropped-operand-errors", operand, after);
+        assert!(output.contains(key), "{operand}: {output}");
+    }
+}
+
+#[test]
+fn a_dropped_operand_may_declare_classes_and_lambdas() {
+    let source = r#"package demo;
+import java.util.function.BooleanSupplier;
+class Main {
+    static final String K = "k";
+    static int c;
+    static boolean get(BooleanSupplier s) { return s.getAsBoolean(); }
+    static void f(boolean b) {
+        boolean q = (true ? true : new Object() { boolean f() { return b; } }.f()) && b;
+        q |= (true ? K == "k" : get(() -> b)) && null == null;
+        q ^= (null == null ? false : get(() -> !b)) || b;
+        c++;
+        System.out.println(q + " " + c);
+    }
+    public static void main(String[] args) { f(true); f(false); }
+}"#;
+    assert_eq!(compare_program("dropped-operand-classes", source), b"false 1\ntrue 2\n");
+    compare_instructions("dropped-operand-code", source, &["demo.Main"]);
+}
+
+#[test]
+fn a_conditional_keeps_an_arm_that_declares_a_class_like_lower() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        if (true ? null == null : new Object() { boolean f() { return b; } }.f()) c++; else c--;
+        if (null == null ? b : new Object() { boolean f() { return b; } }.f()) c++; else c--;
+        if ((true || b) ? b : new Object() { boolean f() { return b; } }.f()) c++;
+        if (!((true || b) ? b : new Object() { boolean f() { return b; } }.f())) c++;
+    }
+    public static void main(String[] args) { f(true); System.out.println(c); }
+}"#;
+    compare_instructions("conditional-class-arm", source, &["demo.Main"]);
 }

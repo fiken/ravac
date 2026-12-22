@@ -711,9 +711,6 @@ impl Context<'_, '_> {
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
-        for (_, _, state) in &self.resources[index].branches {
-            self.finals.merge(state.clone());
-        }
         let cleanup_entry = self.finals.clone();
         let finalizer_writes = self.final_write_sites.len();
         let falls = if empty {
@@ -753,7 +750,12 @@ impl Context<'_, '_> {
         }
         self.truncate_locals(scope);
         self.land_all(exits)?;
-        if !empty {
+        // Lower replaces a `try` with an empty body by its finalizer.
+        let lowered = match body {
+            [Statement { kind: Stmt::Try(inner, ..), .. }] => inner.is_empty(),
+            _ => body.is_empty(),
+        };
+        if !lowered {
             self.code.resolve_pending();
         }
         if normal && falls {
@@ -1003,7 +1005,7 @@ impl Context<'_, '_> {
                     kind: crate::lint::WarningKind::UnusedResource(name.into(), site),
                 });
         }
-        if body.is_empty() {
+        if body.is_empty() || normal && self.code.empty_since(start) {
             // javac drops an empty `try`, leaving the close.
             self.resources.pop();
             self.source_line(Some(site.body_end));

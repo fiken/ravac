@@ -4595,7 +4595,7 @@ fn supplier_result_site<'e>(
     let mut first = None;
     match &lambda.body {
         LambdaBody::Value(value) => first = Some(&**value),
-        LambdaBody::Block(body) => specificity::exit_expressions(body, &mut |value| {
+        LambdaBody::Block(body) => specificity::exit_expressions(body, &mut |value, _| {
             if !matches!(value.expr, Expr::Null) { first.get_or_insert(value); }
         }, false),
     }
@@ -4603,7 +4603,7 @@ fn supplier_result_site<'e>(
     if let Expr::Switch(switch) = root {
         let mut result = None;
         for group in &switch.groups {
-            specificity::exit_expressions(&group.body, &mut |value| {
+            specificity::exit_expressions(&group.body, &mut |value, _| {
                 if !matches!(value.expr, Expr::Null) { result.get_or_insert(value); }
             }, true);
         }

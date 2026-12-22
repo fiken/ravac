@@ -188,14 +188,21 @@ impl Context<'_, '_> {
                 return Some(t.reference() == captured.result.reference());
             }
         } else if let Expr::Lambda(lambda) = arg {
+            // Each result, and whether it is in parentheses.
             let mut returns = vec![];
             match &lambda.body {
-                LambdaBody::Value(value) => returns.push(&value.expr),
-                LambdaBody::Block(stmts) => return_expressions(stmts, &mut returns),
+                LambdaBody::Value(value) => returns.push((&value.expr, lambda.grouped_body)),
+                // javac's `LambdaReturnScanner` does not enter labeled statements.
+                LambdaBody::Block(stmts) => visit_exits(
+                    stmts,
+                    &mut |value, grouped| returns.push((&value.expr, grouped)),
+                    false,
+                    false,
+                ),
             }
             if !returns.is_empty()
                 && (captured.result.reference() != r.result.reference()
-                    || returns.iter().all(|e| {
+                    || returns.iter().all(|(e, _)| {
                         matches!(
                             e,
                             Expr::Lambda(_)
@@ -212,28 +219,45 @@ impl Context<'_, '_> {
                         return Some(false);
                     }
                 }
+                let scopes = match &lambda.body {
+                    LambdaBody::Block(body)
+                        if !matches!(body.as_slice(), [only] if matches!(only.kind, Stmt::Return { .. })) =>
+                    {
+                        let (sam, ..) = self.functional_signature(left).ok()?;
+                        self.return_scopes(body, &lambda.explicit_types, lambda, sam)
+                            .unwrap_or_default()
+                    }
+                    _ => infer::BranchScopes::default(),
+                };
                 if captured.result.reference() != r.result.reference() {
                     // javac: a poly expression is never a standalone primitive.
-                    return Some(returns.iter().all(|e| {
-                        let poly = match e {
-                            Expr::Switch(_) => true,
-                            Expr::Conditional(_, yes, no, _) => {
-                                !infer::standalone_conditional(&probe, yes, no)
+                    return Some(returns.iter().all(|&(e, grouped)| {
+                        scopes.with_scope(&probe, e, |scope| {
+                            let poly = match e {
+                                Expr::Switch(_) => true,
+                                // `ArgumentAttr` leaves the parentheses with a deferred type.
+                                Expr::Call(_, _, _, None, _) if grouped => true,
+                                Expr::Conditional(_, yes, no, _) => {
+                                    grouped || !infer::standalone_conditional(scope, yes, no)
+                                }
+                                _ => false,
+                            };
+                            if poly {
+                                return captured.result.reference();
                             }
-                            _ => false,
-                        };
-                        if poly {
-                            return captured.result.reference();
-                        }
-                        probe
-                            .invocation_expr(e, CallContext::standalone(e))
-                            .is_ok_and(|t| t.reference() == captured.result.reference())
+                            scope
+                                .type_probe(&mut Pool::default())
+                                .invocation_expr(e, CallContext::standalone(e))
+                                .is_ok_and(|t| t.reference() == captured.result.reference())
+                        })
                     }));
                 }
                 if !self.related_interfaces(&captured.result, &r.result) {
-                    return Some(returns.iter().all(|e| {
-                        probe
-                            .functional_preference(solver, &captured.result, &r.result, e)
+                    return Some(returns.iter().all(|(e, _)| {
+                        scopes
+                            .with_scope(&probe, e, |scope| {
+                                scope.functional_preference(solver, &captured.result, &r.result, e)
+                            })
                             .unwrap_or(false)
                     }));
                 }
@@ -277,7 +301,7 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
 }
 
 pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<&'a Expr>) {
-    exit_expressions(statements, &mut |value| out.push(&value.expr), false);
+    exit_expressions(statements, &mut |value, _| out.push(&value.expr), false);
 }
 
 pub(super) fn all_results<'e>(expr: &'e Expr, test: &mut impl FnMut(&'e Expr) -> bool) -> bool {
@@ -317,44 +341,57 @@ pub(super) fn lambda_results(lambda: &crate::syntax::Lambda) -> Vec<&Expr> {
 pub(super) fn switch_results(switch: &Switch) -> Vec<&Expr> {
     let mut out = vec![];
     for arm in &switch.groups {
-        exit_expressions(&arm.body, &mut |value| out.push(&value.expr), true);
+        exit_expressions(&arm.body, &mut |value, _| out.push(&value.expr), true);
     }
     out
 }
 
 pub(super) fn exit_expressions<'a>(
     statements: &'a [Statement],
-    out: &mut impl FnMut(&'a LocatedExpr),
+    out: &mut impl FnMut(&'a LocatedExpr, bool),
     yields: bool,
+) {
+    visit_exits(statements, out, yields, true);
+}
+
+fn visit_exits<'a>(
+    statements: &'a [Statement],
+    out: &mut impl FnMut(&'a LocatedExpr, bool),
+    yields: bool,
+    labeled: bool,
 ) {
     for statement in statements {
         match &statement.kind {
             Stmt::Return {
-                value: Some(value), ..
-            } if !yields => out(value),
-            Stmt::Yield { value, .. } if yields => out(value),
+                value: Some(value),
+                parenthesized,
+            } if !yields => out(value, parenthesized.is_some()),
+            Stmt::Yield {
+                value,
+                parenthesized,
+            } if yields => out(value, parenthesized.is_some()),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
-                exit_expressions(a, out, yields);
-                exit_expressions(b, out, yields);
+                visit_exits(a, out, yields, labeled);
+                visit_exits(b, out, yields, labeled);
             }
             Stmt::Try(body, catches, _) => {
-                exit_expressions(body, out, yields);
+                visit_exits(body, out, yields, labeled);
                 for c in catches {
-                    exit_expressions(&c.body, out, yields);
+                    visit_exits(&c.body, out, yields, labeled);
                 }
             }
             Stmt::Switch(s) => {
                 for arm in &s.groups {
-                    exit_expressions(&arm.body, out, yields);
+                    visit_exits(&arm.body, out, yields, labeled);
                 }
             }
             Stmt::Block(body, _)
             | Stmt::For(body)
             | Stmt::Synchronized(_, body, _)
-            | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body, _)
             | Stmt::DoWhile(body, _, _)
-            | Stmt::Resource(_, _, body, _) => exit_expressions(body, out, yields),
+            | Stmt::Resource(_, _, body, _) => visit_exits(body, out, yields, labeled),
+            Stmt::Labeled(_, _, body) if labeled => visit_exits(body, out, yields, labeled),
             _ => {}
         }
     }

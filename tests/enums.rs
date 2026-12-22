@@ -119,3 +119,27 @@ fn static_imports_find_member_types_inherited_by_source_enums() {
         &[],
     );
 }
+
+#[test]
+fn constant_bodies_switch_on_their_enum_through_a_map() {
+    let source = r#"package demo;
+enum Main {
+    A {
+        int pick(Main m) {
+            Runnable r = () -> { switch (m) { case B: System.out.println("b"); break; default: } };
+            r.run();
+            return switch (m) { case B -> nested(m); default -> 1; };
+        }
+        int nested(Main m) {
+            return new Object() { int f() { switch (m) { case B: return 7; default: return 8; } } }.f();
+        }
+    },
+    B;
+    int pick(Main m) { switch (m) { case A: return 3; default: return 4; } }
+    public static void main(String[] args) {
+        for (Main m : values()) System.out.println(A.pick(m) + B.pick(m));
+    }
+}"#;
+    let classes = ["demo.Main", "demo.Main$1", "demo.Main$1$1", "demo.Main$2"];
+    compare_instructions("constant-body-switch", source, &classes);
+}
