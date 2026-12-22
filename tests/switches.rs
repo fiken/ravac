@@ -1982,3 +1982,17 @@ class Main { public static void main(String[] a) { } }"#;
     let classes = ["T", "T$1L", "T$1", "T$2", "T$If", "U", "U$1"].map(|c| format!("demo.{c}"));
     common::compare_instructions("lambda-enum-switches", source, &classes.each_ref().map(|c| &**c));
 }
+
+#[test]
+fn conditions_keep_the_goto_after_the_temporaries_of_a_switch() {
+    let source = r#"package demo; import java.util.concurrent.TimeUnit;
+class T { static boolean a, b; static final boolean F = false, K = true; static TimeUnit t;
+static void m1(int[] x) { for (int v : x) { if (switch ("") { default -> F && a; }) { } } }
+static void m2(Object o, int[] x) { for (int v : x) { if (switch (o) { case null, default -> F && a; }) { } } }
+static void m3(int[] x) { for (int v : x) { if (switch (v) { default -> F && a; }) { } } }
+static void m4(int x) { do { x--; } while ((F && b) || (F ? (switch (t) { case DAYS -> a; default -> b; }) : a)); }
+static void m5(int x) { do { x--; } while (switch (t) { case HOURS -> a; default -> b; }); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("switch-condition-temporaries", source, &["demo.T", "demo.T$1"]);
+}

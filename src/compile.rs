@@ -11346,11 +11346,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 let (never, always) = (!self.code.alive(), otherwise.jumps.is_empty());
                 let lambdas = self.pool.lambda_mark();
                 let mut yes_branch = self.condition_arm(never, |s| {
-                    s.scoped(scope, |s| {
+                    let pruned = u32::from(kept == Some(false));
+                    s.code.pruned += pruned;
+                    let branch = s.scoped(scope, |s| {
                         let offset = offsets.arms[usize::from(reverse)].value;
                         s.operand_condition = standalone;
                         s.condition_jumps_at(yes, when_true && !crossed, Some(offset))
-                    })
+                    });
+                    s.code.pruned -= pruned;
+                    branch
                 })?;
                 if kept == Some(false) {
                     self.drop_pruned_lambdas(lambdas);
@@ -11374,11 +11378,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 let lambdas = self.pool.lambda_mark();
                 let mut result = self.condition_arm(always, |s| {
-                    s.scoped(scope, |s| {
+                    let pruned = u32::from(kept == Some(true));
+                    s.code.pruned += pruned;
+                    let branch = s.scoped(scope, |s| {
                         let offset = offsets.arms[usize::from(!reverse)].value;
                         s.operand_condition = standalone;
                         s.condition_jumps_at(no, when_true, Some(offset))
-                    })
+                    });
+                    s.code.pruned -= pruned;
+                    branch
                 })?;
                 if kept == Some(true) {
                     self.drop_pruned_lambdas(lambdas);
