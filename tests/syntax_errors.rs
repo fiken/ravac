@@ -1110,6 +1110,10 @@ fn declarations_as_arms_and_unfinished_selections_are_rejected() {
             r#"class X1 { int f; void m(X1 x) { x.; x.f.; this.; x.f = x.; x.m(x.); Runnable r = () -> {
     x. }; if (true) x.; x. } }"#,
         ),
+        (
+            "X5.java",
+            r#"class X5 { void m() { if (true) class A {} } void m() {} class B extends B {} }"#,
+        ),
     ] {
         compare_diagnostics("class-arm", &[source], &[]);
     }

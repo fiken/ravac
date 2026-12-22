@@ -398,6 +398,7 @@ impl DeclarationError {
                 | Self::EnumGeneric
                 | Self::ExtraneousSemicolon
                 | Self::VariableNotAllowed
+                | Self::ClassNotAllowed
                 | Self::SwitchCaseUnexpectedStatement
                 | Self::RestrictedType(..)
                 | Self::LambdaParameters(_)
