@@ -8975,8 +8975,11 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         let line = self.code.pending_line();
         let blank_default = (!initialized && local.ty.is_some()).then(|| {
-            // javac's `addLocalVar` starts no line.
+            // javac's `addLocalVar` resolves pending jumps, but starts no line.
             self.code.set_pending_line(None);
+            if self.code.jumps_pending() {
+                self.code.resolve_pending();
+            }
             let at = self.code.position();
             self.code.default_value(ty);
             at

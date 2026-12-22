@@ -664,6 +664,78 @@ public class Main {
 }
 
 #[test]
+fn blank_locals_resolve_pending_jumps() {
+    compare_lines(
+        "line-numbers-blank-jumps",
+        r#"package demo;
+public class Main {
+    static boolean c(int i) {
+        return i > 1;
+    }
+    static void u(int i) {
+        System.out.print(i);
+    }
+    static int nested(boolean c) {
+        {
+            int v;
+            if (c)
+                v = 3;
+            else {
+                int w;
+            }
+        }
+        return 1;
+    }
+    static void alone(boolean c) {
+        if (c)
+            u(1);
+        else {
+            int w;
+        }
+    }
+    static void loop(boolean d, boolean c) {
+        do {
+            int v;
+            if (d)
+                v = 2;
+            if (c)
+                continue;
+            int w;
+        } while (d);
+    }
+    static void negated(int a) {
+        if (!(switch (a) {
+            case 0 -> { u(2); yield c(0); }
+            default -> false;
+        })) {
+            int v;
+        }
+        u(3);
+    }
+    static void joined(int a) {
+        if (c(1) && switch (a) {
+            case 0 -> { yield c(0); }
+            default -> false;
+        }) {
+        }
+        int v;
+        u(4);
+    }
+    public static void main(String[] args) {
+        u(nested(true) + nested(false));
+        alone(true);
+        alone(false);
+        loop(false, true);
+        negated(0);
+        joined(0);
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");

@@ -1538,10 +1538,30 @@ impl Code {
         if self.skipped > 0 {
             return;
         }
-        // javac's `resolvePending` first drops a pending `goto` to here.
-        let end = self.position();
-        if self.wide {
+        // javac's `resolvePending` first drops a pending `goto` to here. Dead code has no jumps there.
+        let mut end = self.position();
+        while self.landing.0 == end
+            && self.fixed.last() != Some(&end)
+            && let Some(jump) = end.checked_sub(3)
+            && self.dead_jumps.contains(&jump)
+            && self.landing.1.contains(&jump)
+            && self.elide_goto(jump)
+        {
+            end -= 3;
+        }
+        if self.wide || end != self.position() {
             // Wide jumps stay.
+        } else if self.landing.0 == end && self.dead_jumps.contains(&end.wrapping_sub(3)) {
+            let mut last = end - 3;
+            while self.dead_jumps.contains(&last.wrapping_sub(3)) {
+                last -= 3;
+            }
+            if self.fixed.last().is_none_or(|&at| at < last)
+                && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == last)
+                && self.bytes[jump] == 0xa7
+            {
+                self.blank_jump(jump);
+            }
         } else if self.landing.0 == end
             && self.fixed.last() != Some(&end)
             && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
