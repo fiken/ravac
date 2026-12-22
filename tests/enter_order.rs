@@ -993,3 +993,20 @@ fn a_field_unset_at_a_return_is_reported_at_the_end_of_the_constructor() {
         }
     }
 }
+
+#[test]
+fn code_after_an_endless_do_while_is_unreachable() {
+    for body in [
+        "do { return; u(); } while (true); u();",
+        "do { return; u(); } while (K); u(); u();",
+        "do { return; u(); } while (n > 0); u();",
+        "do { if (n > 0) break; return; } while (true); u();",
+        "do { do { return; u(); } while (true); u(); } while (true); u();",
+        "do { return; } while (switch (n) { default -> { yield true; } }); u();",
+    ] {
+        let source = format!(
+            "class T {{ static int n; static final boolean K = true; static void u() {{ }} void m() {{ {body} }} }}"
+        );
+        compare_diagnostics("endless-do-while", &[("T.java", &source)], &[]);
+    }
+}

@@ -732,7 +732,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes_before = self.finals.local_writes.clone();
         let reaches_test = self.loop_body_in(body, None)?;
         let mut falls = reaches_test;
-        let constant =
+        let mut constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
                 self.loop_constant(condition)?
             } else {
@@ -774,7 +774,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             let edges = self.unreached(|s| s.condition_jumps(condition, true))?;
             self.unreached_class_bodies([condition])?;
-            let constant = self.loop_constant(condition)?;
+            constant = self.loop_constant(condition)?;
             let exit = std::mem::replace(&mut self.finals, edges.taken);
             if !matches!(constant, Some(crate::constant::Constant::Bool(false))) {
                 self.leave_dead_code();
