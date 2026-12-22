@@ -3603,8 +3603,15 @@ fn a_do_while_keeps_only_a_goto_that_javac_emits() {
             }
         }
     }
+    let values = ["c() && K", "F ? c() : false", "K ? false : true", "c() || K", "c() ? F : F", "null != null"];
+    for (i, first) in values.iter().enumerate() {
+        for (j, second) in values.iter().enumerate() {
+            let switch = format!("switch (n) {{ case 1 -> {first}; default -> {second}; }}");
+            methods.push_str(&format!("static void k{i}{j}() {{ do {{ u(); }} while ({switch}); }}\n"));
+        }
+    }
     let source = format!(
-        "package demo; class Main {{ static int n; static boolean c() {{ return n++ > 3; }} static void u() {{ }}
+        "package demo; class Main {{ static int n; static final boolean K = true, F = false; static boolean c() {{ return n++ > 3; }} static void u() {{ }}
 {methods} public static void main(String[] a) {{ }} }}"
     );
     common::compare_instructions("do-while-goto", &source, &["demo.Main"]);

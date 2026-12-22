@@ -1124,6 +1124,9 @@ impl Code {
     pub fn forget_constant_goto(&mut self, end: usize) {
         if self.constant_end == end && self.elided + 3 == end {
             self.elided = super::NO_JUMP;
+            if self.adopted != end.checked_sub(3) {
+                self.adopting = None;
+            }
         }
     }
 
