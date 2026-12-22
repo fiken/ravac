@@ -1782,7 +1782,7 @@ fn bridge(
         class
             .source
             .as_ref()
-            .and_then(|source| source.line(class.hierarchy_sites.as_ref()?.declaration)),
+            .and_then(|source| source.line(class.generated_start()?)),
     );
     code.op(0x2a, 1);
     let mut slot = 1;

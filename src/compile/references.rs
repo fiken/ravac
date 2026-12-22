@@ -2257,7 +2257,6 @@ impl<'a> Context<'a, '_> {
         inner
             .forbidden_locals
             .extend(self.forbidden_locals.iter().cloned());
-        inner.source_line(Some(lambda.body_offset));
         let mut rejected_statement = false;
         // javac's TransPatterns wraps a lambda body with record accessors in one handler.
         let record_scope = inner.locals.len();
@@ -2267,6 +2266,9 @@ impl<'a> Context<'a, '_> {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
                 inner.hoist_expression(expr, value.offset);
+                let start = inner.bound_value_site(expr).or(Some(lambda.body_offset));
+                let mut line = inner.line_at(start);
+                inner.code.mark_line(line);
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
                         let unknown_receiver = match expr {
@@ -2324,8 +2326,12 @@ impl<'a> Context<'a, '_> {
                     let first = inner.diagnostic_count();
                     inner.return_value(value, &result)?;
                     inner.wrap_lambda_returns(first, expr);
+                    if let Some(read) = inner.erased_read_start(expr) {
+                        line = inner.line_at(Some(read));
+                        inner.code.set_first_line(line);
+                    }
                 }
-                inner.emit_return()?;
+                inner.emit_return_at(line)?;
             }
             LambdaBody::Block(stmts) => {
                 if inner.statements(stmts)? {
@@ -2340,7 +2346,7 @@ impl<'a> Context<'a, '_> {
                         inner.finish_record_region(record_scope, true)?;
                     }
                     inner.source_line(Some(lambda.body_end));
-                    inner.emit_return()?;
+                    inner.emit_return_at(None)?;
                 }
                 inner.finish_scoped_locals(0)?;
             }
@@ -4629,7 +4635,7 @@ impl<'a> Context<'a, '_> {
         } else {
             inner.coerce(&target.ret.erased(), result)?;
         }
-        inner.emit_return()?;
+        inner.emit_return_at(None)?;
         let code = inner.code;
         let body = self.prepare_synthetic(
             LambdaOrigin::MethodReference,

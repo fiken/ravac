@@ -1544,16 +1544,9 @@ public class Main extends p1.X {
         success(jdk("javac").args(["--release", release, "-d"]).arg(&reference).args(&files));
         success(ravac().args(["--release", release, "-d"]).arg(&ours).args(&files));
         assert_eq!(execute(&ours).stdout, execute(&reference).stdout, "release {release}");
-        // `javap -v` carries `stack=`; access methods have no line numbers yet.
-        let listing = |classes: &Path, class: &str| {
-            javap(classes, class)
-                .lines()
-                .filter(|line| *line != "LineNumberTable:" && !line.starts_with("line "))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        // `javap -v` carries `stack=`.
         for class in ["demo.Main", "demo.Main$I"] {
-            assert_eq!(listing(&ours, class), listing(&reference, class), "{class} release {release}");
+            assert_eq!(javap(&ours, class), javap(&reference, class), "{class} release {release}");
         }
     }
 }

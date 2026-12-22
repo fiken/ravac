@@ -73,7 +73,7 @@ pub(super) fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) 
 pub struct BeforeDiscard {
     frame: Option<super::Frame>,
     lines: super::debug::LineMark,
-    settled: Option<(usize, super::debug::LineMark)>,
+    pending: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -378,7 +378,7 @@ impl Code {
         BeforeDiscard {
             frame: self.frames.get(&self.position()).cloned(),
             lines: self.debug.line_mark(),
-            settled: self.debug.settled,
+            pending: self.debug.pending,
         }
     }
 
@@ -388,24 +388,7 @@ impl Code {
         self.frames.split_off(&start);
         self.frames.extend(before.frame.map(|frame| (start, frame)));
         self.debug.restore_lines(before.lines);
-        self.debug.settled = before.settled;
-    }
-
-    /// javac's `visitBlock` clears `pendingStatPos`: a statement that ends the block without
-    /// emitting code leaves no line entry.
-    pub fn end_block_lines(&mut self, block: super::debug::BlockLines) {
-        let mut pc = self.position();
-        while pc > block.start && self.debug.drop_pending_line(pc) {
-            // Removed code is not there either.
-            let removed = self.blanks.removed.iter().filter(|r| r.end == pc && r.start < pc);
-            match removed.map(|r| r.start).min() {
-                Some(start) => pc = start.max(block.start),
-                None => return,
-            }
-        }
-        if pc == block.start && !self.debug.restore_settled(pc) {
-            self.debug.restore_lines(block.mark);
-        }
+        self.debug.pending = before.pending;
     }
 
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
@@ -988,7 +971,6 @@ impl Code {
                 }
             }
         }
-        self.debug.settle_line(jump);
         // Branches that landed before the goto are pending again.
         let mut landed = match std::mem::take(&mut self.previous_landing) {
             (at, landed) if at == jump => landed,
@@ -1010,6 +992,7 @@ impl Code {
         });
         landed.extend(moved.iter().flatten());
         self.landing = (jump, landed);
+        self.adopting = Some(jump);
         // javac adopts the branches without emitting a goto after dead code, so a goto before
         // them is the last instruction when they resolve.
         if let Some(moved) = moved

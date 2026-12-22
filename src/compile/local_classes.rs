@@ -973,7 +973,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     self.expr(e)?;
                     self.expr(&v.expr)?;
                 }
-                Stmt::Block(b) | Stmt::StaticBlock(_, _, b) => self.block(b)?,
+                Stmt::Block(b, _) | Stmt::StaticBlock(_, _, b) => self.block(b)?,
                 Stmt::Labeled(label, _, b) => {
                     let scope = self.hidden.len();
                     self.statements(b)?;
@@ -1002,7 +1002,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                         self.hide_patterns(test, false);
                     }
                 }
-                Stmt::DoWhile(b, e) => {
+                Stmt::DoWhile(b, e, _) => {
                     self.block(b)?;
                     self.expr(e)?;
                     if self.binds(e, false) && !Liveness::breaks_to(b, None) {
@@ -1030,7 +1030,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                         }
                     }
                 }
-                Stmt::Try(b, cs) => {
+                Stmt::Try(b, cs, _) => {
                     self.block(b)?;
                     for c in cs {
                         self.hide(&c.name);
@@ -1051,7 +1051,7 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                     self.block(b)?;
                     self.hidden.truncate(n);
                 }
-                Stmt::ForEach(l, e, b) => {
+                Stmt::ForEach(l, e, b, _) => {
                     self.expr(&e.expr)?;
                     self.hide(&l.name);
                     self.block(b)?;
@@ -1361,7 +1361,7 @@ impl<'s> Liveness<'s> {
                 self.jumps.push((exits, label.as_deref()));
                 false
             }
-            Stmt::Block(b)
+            Stmt::Block(b, _)
             | Stmt::For(b)
             | Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _) => self.sequence(b),
@@ -1387,14 +1387,14 @@ impl<'s> Liveness<'s> {
                 let [_, breaks] = self.resolve(start, Some(labels.as_slice()));
                 breaks || test.as_ref().is_some_and(|t| !Self::always(t))
             }
-            Stmt::DoWhile(b, test) => {
+            Stmt::DoWhile(b, test, _) => {
                 let labels = std::mem::take(&mut self.labels);
                 let start = self.jumps.len();
                 let alive = self.sequence(b);
                 let [continues, breaks] = self.resolve(start, Some(labels.as_slice()));
                 breaks || (alive || continues) && !Self::always(test)
             }
-            Stmt::ForEach(_, _, b) => {
+            Stmt::ForEach(_, _, b, _) => {
                 let labels = std::mem::take(&mut self.labels);
                 let start = self.jumps.len();
                 self.sequence(b);
@@ -1420,7 +1420,7 @@ impl<'s> Liveness<'s> {
                 let [_, breaks] = self.resolve(start, None);
                 alive || falls || breaks || !exhaustive
             }
-            Stmt::Try(b, catches) => {
+            Stmt::Try(b, catches, _) => {
                 let mut alive = self.sequence(b);
                 for c in catches {
                     alive |= self.sequence(&c.body);

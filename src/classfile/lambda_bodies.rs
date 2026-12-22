@@ -170,7 +170,7 @@ impl Tree {
                 vec![value(c)?, block(y)?, block(n)?],
             ),
             Stmt::Empty => op("skip", vec![]),
-            Stmt::Block(s) => block(s)?,
+            Stmt::Block(s, _) => block(s)?,
             Stmt::Local(d, init) if d.annotations.is_empty() => {
                 let mut nodes = vec![Self::Name(d.name.clone())];
                 nodes.extend(d.ty.iter().cloned().map(Self::Type));
@@ -198,8 +198,8 @@ impl Tree {
                     block(u)?,
                 ],
             ),
-            Stmt::DoWhile(b, c) => op("do", vec![block(b)?, value(c)?]),
-            Stmt::Try(body, catches) => {
+            Stmt::DoWhile(b, c, _) => op("do", vec![block(b)?, value(c)?]),
+            Stmt::Try(body, catches, _) => {
                 let mut nodes = vec![block(body)?];
                 for c in catches {
                     let mut handler = vec![Self::Name(c.name.clone())];

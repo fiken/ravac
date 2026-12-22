@@ -351,6 +351,13 @@ fn invalid_type_bound(
 
 /// An unresolved name or call gets the `null` type in place of javac's error type.
 /// javac's preferred diagnostic position of a value expression, where known.
+impl Expr {
+    /// javac's position of a call or field access, whose value erasure can require a cast of.
+    fn read_site(&self) -> Option<usize> {
+        value_site(self).filter(|_| matches!(self, Self::Call(..) | Self::Field(..)))
+    }
+}
+
 fn value_site(expr: &Expr) -> Option<usize> {
     match expr {
         Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
@@ -715,6 +722,8 @@ struct JumpTarget {
     switch: bool,
     finals: Option<FinalAssignments>,
     resources: usize,
+    /// Enclosing `try` statements with a `catch`.
+    tries: usize,
     yields: usize,
 }
 
@@ -866,6 +875,8 @@ struct Context<'a, 'p> {
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
+    /// Where the value converted next starts, if known.
+    value_start: Option<usize>,
     /// A parameterized class path value can expose an unresolved type argument
     /// through a later selection, such as api.items.get(0).
     class_path_value: Option<ClassPathValue>,
@@ -899,6 +910,7 @@ struct Context<'a, 'p> {
     erased_test: Option<(usize, Vec<usize>)>,
     deferred_read: Option<usize>,
     resources: Vec<resources::Cleanup>,
+    tries: usize,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
     yields: Vec<switches::YieldTarget>,
@@ -1021,6 +1033,10 @@ struct Context<'a, 'p> {
     slot_aliases: HashMap<usize, usize>,
     /// Conditional expressions wrapped in a LetExpr for pattern bindings.
     binding_conditionals: Vec<usize>,
+    /// Expressions not compiled yet whose bindings javac declares right before them.
+    binding_roots: Vec<*const Expr>,
+    /// Where `TransPatterns` left the last pattern switch.
+    switch_site: Option<usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
     hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
     /// The slot the next `push_local` aliases.
@@ -1091,6 +1107,7 @@ impl<'a, 'p> Context<'a, 'p> {
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
+            value_start: None,
             class_path_value: None,
             inaccessible_write: None,
             own_result: false,
@@ -1108,6 +1125,7 @@ impl<'a, 'p> Context<'a, 'p> {
             erased_test: None,
             deferred_read: None,
             resources: vec![],
+            tries: 0,
             resource_uses: HashMap::default(),
             loops: vec![],
             yields: vec![],
@@ -1186,6 +1204,8 @@ impl<'a, 'p> Context<'a, 'p> {
             type_test_source: None,
             slot_aliases: HashMap::default(),
             binding_conditionals: vec![],
+            binding_roots: vec![],
+            switch_site: None,
             hoist_roots: HashMap::default(),
             pending_alias: None,
             hoist_aliases: HashMap::default(),
@@ -1292,6 +1312,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(None);
             };
             body = rest;
+        } else if method.source_span.is_none() && method.name != "<clinit>" {
+            self.source_line(self.class_start());
         }
         self.code.record_accessors.get_or_insert_with(Vec::new);
         let falls = self.statements(body)?;
@@ -1384,7 +1406,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.attribution_error(args.offset, BodyError::FlexibleConstructorsDisabled);
             }
-            self.source_line(invocation[0].offset);
+            self.source_line(method.source_span.as_deref().map(|s| s.body));
             body = invocation;
         }
         let delegate_site = body.first().and_then(|s| match &s.kind {
@@ -1410,6 +1432,9 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.classes.compiler_level >= 24 {
                 self.store_enclosing_instance();
             }
+        }
+        if invocation.is_some() {
+            self.source_line(body[0].offset);
         }
         if self.class.name == "java/lang/Object" && !delegating {
             // The root class has no superclass, so its constructor calls none.
@@ -1708,7 +1733,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 this.coerce_erased_read(base, &required)?;
                                 let actual = types::capture_conversion(this.classes, actual, base);
                                 this.convert_assignment_at(&actual, &required, base, Some(at))?;
-                                this.check_not_null(None);
+                                this.check_not_null(value_site(base));
                                 return Ok(());
                             }
                             let context = CallContext::standalone(base);
@@ -1724,7 +1749,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 base,
                                 Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
                             ) {
-                                this.check_not_null(None);
+                                this.check_not_null(value_site(base));
                             }
                             Ok(())
                         };
@@ -1902,6 +1927,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
             let init = self.pool.method(owner_name, "<init>", &desc);
+            self.source_line(call_paren);
             self.code.indexed(0xb7, init, -1 - arity);
             if let Some((method, owner)) = invoked {
                 self.note_missing_parameters(method, owner, access_site)?;
@@ -1942,15 +1968,14 @@ impl<'a, 'p> Context<'a, 'p> {
             let mut blocks = self.class.initializer_blocks.iter().peekable();
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
-                    self.initializer(&block.body, block.offset)?;
+                    self.initializer(&block.body, block.offset, block.end)?;
                 }
                 let Some(field) = self.class.fields.get(index) else {
                     break;
                 };
                 if let Some(init) = &field.initializer {
                     let before = self.analyzing().then(|| self.snapshot());
-                    // javac positions the assignment at the field name.
-                    self.source_line(field.offset.or(init.offset));
+                    self.source_line(self.field_start(field).or(init.offset));
                     self.attribution_at(field.offset, |ctx| {
                         ctx.initialize_field_value(field, init)
                     })?;
@@ -1987,34 +2012,50 @@ impl<'a, 'p> Context<'a, 'p> {
     /// source body. Use the end of an initializer block or the field position.
     fn initializer_end(&self, method: &Method) -> Option<usize> {
         if method.name == "<clinit>" {
-            let last = method.body.last()?;
+            let last = method.body.iter().rfind(|stmt| {
+                !matches!(stmt.kind, Stmt::InitStatic(index, _)
+                    if self.class.fields[index].constant.get().is_some())
+            })?;
             return match &last.kind {
                 Stmt::StaticBlock(_, end, _) => Some(*end),
-                _ => last.offset,
+                _ => self.statement_position(last),
             };
         }
         if method.name != "<init>" {
             return None;
         }
         if self.classes.compiler_level >= 24 {
-            if self.class.anonymous.is_some() {
-                return self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
+            let declaration = self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
+            if !self.class.has_instance_initializers() {
+                return declaration;
             }
+            // Lower's block with the captures around the super() call comes last.
+            let outer = self.class.outer_instance().is_some()
+                && (self.classes.null_check_outer_this
+                    || self.classes.emits_outer_this(self.class).unwrap_or(true));
+            if outer || self.class.local_captures().next().is_some() {
+                return declaration;
+            }
+            // Otherwise Gen's block, at the last field that it turned into an assignment.
             let fields = &self.class.fields;
-            if self.class.initializer_blocks.is_empty()
-                && !fields
-                    .iter()
-                    .any(|f| f.initializer.is_some() && f.flags & STATIC == 0)
-            {
-                return None;
-            }
-            return fields
-                .iter()
-                .rev()
-                .find(|f| {
-                    f.initializer.is_some() && (f.flags & STATIC == 0 || f.constant.get().is_none())
+            let instance = fields.iter().rposition(|f| f.initializer.is_some());
+            let assigned = self.class.methods.iter().find(|m| m.name == "<clinit>");
+            let assigned = assigned.and_then(|clinit| {
+                clinit.body.iter().rev().find_map(|stmt| match stmt.kind {
+                    Stmt::InitStatic(index, _)
+                        if !fields[index].hidden_synthetic()
+                            && fields[index].constant.get().is_none() =>
+                    {
+                        Some(index)
+                    }
+                    _ => None,
                 })
-                .and_then(|f| f.offset);
+            });
+            return if assigned > instance {
+                assigned.and_then(|index| fields[index].offset)
+            } else {
+                instance.and_then(|index| self.field_start(&fields[index]))
+            };
         }
         let field = self
             .class
@@ -2024,9 +2065,16 @@ impl<'a, 'p> Context<'a, 'p> {
         match (self.class.initializer_blocks.last(), field) {
             (Some(block), Some(index)) if block.before_field > index => Some(block.end),
             (Some(block), None) => Some(block.end),
-            (_, Some(index)) => self.class.fields[index].offset,
+            (_, Some(index)) => self.field_start(&self.class.fields[index]),
             (None, None) => None,
         }
+    }
+
+    /// Where the declaration of an instance field with an initializer starts.
+    fn field_start(&self, field: &Field) -> Option<usize> {
+        let starts = &self.class.hierarchy_sites.as_ref()?.initialized_fields;
+        let start = starts.binary_search_by_key(&field.offset?, |f| f.0);
+        start.map_or(field.offset, |index| Some(starts[index].1))
     }
     fn flow_issue(
         &mut self,
@@ -2563,7 +2611,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         let actual = self.deferring_read(expr, |s| s.target_expr(expr, ty))?;
         self.coerce_erased_read(expr, ty)?;
-        self.convert(&actual, ty)
+        self.convert_value(&actual, ty, expr, None)
     }
     fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
         self.checked_assignment_at(expr, ty, None)
@@ -3073,7 +3121,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let reverse = false;
-        self.source_line(offsets.map(|o| o.start));
+        self.source_line(offsets.map(|o| o.condition));
         self.lower_conditional = true;
         let alive = self.code.alive();
         let otherwise = self.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))?;
@@ -3116,7 +3164,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let (mut yes_false, mut no_false) = (None, None);
         let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(attach_yes, dropped == Some(true), 0, |s| {
-            s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
+            s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
                 s.deferring_read(yes, |s| {
@@ -3150,7 +3198,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if landed {
                 s.code.set_alive(alive);
             }
-            s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
+            s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].position()));
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
                 s.deferring_read(no, |s| {
@@ -3482,7 +3530,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let primitive = types::unboxed(ty).unwrap_or_else(|| ty.clone());
         if primitive != *ty {
-            self.convert(ty, &primitive)?;
+            self.convert_value(ty, &primitive, expr, None)?;
         }
         if primitive != *pt {
             self.convert_numeric(&primitive, pt);
@@ -5389,7 +5437,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             actual
         };
-        self.convert(&actual, ty)?;
+        self.convert_value(&actual, ty, arg, offset)?;
         Ok(actual)
     }
 
@@ -6130,6 +6178,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             // TransTypes casts the erased `Object` result to the array type
                             // only where the target needs it.
+                            self.source_line(site.map(|s| s.arguments));
                             let result = self.code.clone_array(ty, self.pool);
                             if matches!(context, CallContext::Discard) {
                                 return Ok(Type::Object("java/lang/Object".into()));
@@ -7541,7 +7590,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(code) => code,
             None => {
                 // A switch qualifier runs first, like other operands that need an empty stack.
-                self.check_not_null(None);
+                self.check_not_null(value_site(base).or(Some(*base_site)));
                 let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
                 self.code.store(slot, &receiver)?;
                 let (loaded, code) = self.nested_code(|s| s.code.load(slot, &receiver));
@@ -7571,7 +7620,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     s.checkcast(&receiver.erased())
                 })?;
             }
-            self.within_code(&mut base_code, |s| s.check_not_null(None));
+            self.within_code(&mut base_code, |s| {
+                s.check_not_null(value_site(base).or(Some(*base_site)))
+            });
             if anonymous.is_some()
                 && matches!(receiver, Type::Capture(_))
                 && self.pool.emitting
@@ -8608,6 +8659,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
+        self.start_binding_root(expr);
         let value = if expr.operation_site().is_some() {
             self.constant_without_lint(expr)?
         } else {
@@ -8663,6 +8715,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 })
             },
         )?;
+        self.start_value(&declared_right, None, rhs, Some(site.right));
         let right = self.unbox_operand(&declared_right)?;
         if !operators::OperatorKind::of(op).accepts(&left, &right) {
             self.note_failed_operand(rhs, site.right);
@@ -9437,10 +9490,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
-    fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
+    fn initializer(&mut self, body: &[Statement], offset: usize, end: usize) -> Result<bool> {
         self.in_initializer_block = true;
         let lower = protected::enter_lower_member(self.classes, self.class, offset);
-        let normal = self.handler_block(body)?;
+        let normal = self.handler_block(body, Some(end))?;
         drop(lower);
         self.in_initializer_block = false;
         if !normal {
@@ -9566,13 +9619,24 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_block(scope)?;
         Ok(falls_through)
     }
+    /// Like `block`, for a block in javac's tree with its closing brace at `end`.
+    fn block_to(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
+        let scope = self.locals.len();
+        let falls_through = self.statements(statements)?;
+        self.source_line(end);
+        self.close_block(scope)?;
+        self.code.set_pending_line(None);
+        Ok(falls_through)
+    }
     /// A block that TransPatterns gives its own MatchException handler: a `try` body or an
     /// initializer block.
-    fn handler_block(&mut self, statements: &[Statement]) -> Result<bool> {
+    fn handler_block(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
         let falls_through = self.statements(statements)?;
+        self.source_line(end);
         self.close_block(scope)?;
+        self.code.set_pending_line(None);
         self.finish_record_region(scope, falls_through)?;
         self.code.record_accessors = enclosing;
         Ok(falls_through)
@@ -9666,7 +9730,6 @@ impl<'a, 'p> Context<'a, 'p> {
     fn loop_head(&mut self) -> usize {
         self.code.resolve_pending();
         self.code.enter();
-        self.code.settle_line();
         self.code.mark(self.frame_locals())
     }
     /// javac resolves the back edge to the loop start, which fixes the position after it.
@@ -9686,6 +9749,7 @@ impl<'a, 'p> Context<'a, 'p> {
             switch: false,
             finals: None,
             resources: self.resources.len(),
+            tries: self.tries,
             yields: self.yields.len(),
         }
     }
@@ -9862,18 +9926,20 @@ impl<'a, 'p> Context<'a, 'p> {
         test: &Expr,
         body: &[Statement],
         updates: &[Statement],
+        site: LoopSite,
     ) -> Result<bool> {
         let scope = self.locals.len();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
+        self.source_line(Some(site.condition));
         let enter = self.condition_jumps(test, true)?;
         let exit = self.code.jump(0xa7, 0);
         self.code.close_locals(scope);
         let bindings = self.hide_bindings(scope);
         let exit_finals = std::mem::replace(&mut self.finals, enter.taken);
         self.land_all(enter.jumps)?;
-        if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
+        if self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))? {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
         } else {
@@ -9980,9 +10046,22 @@ impl<'a, 'p> Context<'a, 'p> {
             .collect()
     }
     /// javac attributes `for` loop updates before the body and analyzes their flow afterward.
-    fn loop_body_and_updates(&mut self, body: &[Statement], updates: &[Statement]) -> Result<bool> {
+    fn loop_body_and_updates(
+        &mut self,
+        body: &[Statement],
+        updates: &[Statement],
+        site: LoopSite,
+    ) -> Result<bool> {
         let start = self.diagnostics.as_ref().map_or(0, |d| d.len());
-        if !self.loop_body(body)? {
+        self.breaks.push(self.jump_target());
+        self.loops.push(self.jump_target());
+        // A block starts before its first statement.
+        let falls = match body {
+            [only] if only.offset == Some(site.body) => self.block(body)?,
+            _ => self.branch_body(body)?,
+        };
+        let target = self.loops.pop().unwrap();
+        if !self.finish_jumps(target, falls)? {
             return Ok(false);
         }
         let middle = self.diagnostics.as_ref().map_or(0, |d| d.len());
@@ -9996,17 +10075,20 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(true)
     }
-    fn loop_body(&mut self, body: &[Statement]) -> Result<bool> {
-        self.loop_body_in(body, false)
-    }
     /// With `variable`, the body shares javac's block with the enhanced `for` variable, whose end
-    /// resolves pending jumps.
-    fn loop_body_in(&mut self, body: &[Statement], variable: bool) -> Result<bool> {
+    /// resolves pending jumps. That block can have an end position.
+    fn loop_body_in(
+        &mut self,
+        body: &[Statement],
+        variable: Option<Option<usize>>,
+    ) -> Result<bool> {
         self.breaks.push(self.jump_target());
         self.loops.push(self.jump_target());
-        let falls = self.block(body)?;
-        if variable {
+        let falls = self.branch_body(body)?;
+        if let Some(end) = variable {
+            self.source_line(end);
             self.code.resolve_pending();
+            self.code.set_pending_line(None);
         }
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
@@ -10078,7 +10160,9 @@ impl<'a, 'p> Context<'a, 'p> {
         iterable: &LocatedExpr,
         offset: Option<usize>,
         body: &[Statement],
+        site: ForEachSite,
     ) -> Result<()> {
+        self.source_line(Some(site.iterable));
         let scope = self.locals.len();
         let failed = self.failed_value_site;
         // javac declares `arr$` or `i$` before the expression that initializes it.
@@ -10128,7 +10212,7 @@ impl<'a, 'p> Context<'a, 'p> {
             array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
         }
         let Type::Array(element, _) = &array else {
-            return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
+            return self.for_each_iterable(&array, local, body, erroneous, iterable.offset, site);
         };
         let ty = &self.foreach_variable_type(local, element);
         if !erroneous {
@@ -10138,6 +10222,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let stack = self.code.stack_type(&array);
         let array_slot = self.declare_validated(&format!("<array:{scope}>"), &stack)?;
         self.code.store(array_slot, &stack)?;
+        self.source_line(Some(site.iterable));
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
         self.code.op(0xbe, 0);
@@ -10146,6 +10231,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.integer(0, self.pool);
         self.code.local(0x36, index_slot, -1)?;
         let head = self.loop_head();
+        self.source_line(Some(site.iterable));
         self.code.local(0x15, index_slot, 1)?;
         self.code.local(0x15, length_slot, 1)?;
         let end = self.jump_if(0xa2, -2);
@@ -10155,14 +10241,16 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(site) = iterable.offset {
             self.warn_assignment(element, ty, site, None)?;
         }
+        self.value_start = Some(site.iterable);
         self.convert_at(element, ty, iterable.offset, None)?;
         self.store_local(local, ty, true)?;
         let mut initial = self.finals.clone();
         let writes = self.begin_loop_writes();
-        if self.loop_body_in(body, true)? {
+        if self.loop_body_in(body, Some(None))? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
             // A field written before the back edge stays possibly assigned after the loop.
             initial.possible.extend(self.finals.possible.drain());
+            self.source_line(Some(site.iterable));
             self.code.iinc(index_slot, 1)?;
             self.back_edge(head)?;
             // AssignAnalyzer leaves the loop with the body's assignments, unlike a `while`.
@@ -10193,6 +10281,7 @@ impl<'a, 'p> Context<'a, 'p> {
         body: &[Statement],
         erroneous: bool,
         site: Option<usize>,
+        lines: ForEachSite,
     ) -> Result<()> {
         if self.classes.compiler_level >= 23
             && self.pool.emitting
@@ -10222,9 +10311,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
         let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;
+        self.source_line(Some(lines.iterable));
         self.iterator_call(collection, erroneous)?;
         self.code.store(slot, &iterator)?;
         let head = self.loop_head();
+        self.source_line(Some(lines.iterable));
         self.code.load(slot, &iterator)?;
         let has_next = self
             .pool
@@ -10239,6 +10330,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(site) = site {
             self.warn_assignment(&element, ty, site, None)?;
         }
+        self.value_start = (!ty.reference()).then_some(lines.iterable);
         if !self.convertible(&element, ty, true)? {
             self.convert_at(&element, ty, site, None)?;
         } else if ty.reference() {
@@ -10257,7 +10349,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut initial = self.finals.clone();
         let writes = self.begin_loop_writes();
-        if self.loop_body_in(body, true)? {
+        if self.loop_body_in(body, Some(Some(lines.body_end)))? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
             // A field written before the back edge stays possibly assigned after the loop.
             initial.possible.extend(self.finals.possible.drain());
@@ -10466,6 +10558,16 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(None)
     }
 
+    /// Starts the line of the temporary that TransPatterns gives the operand of `instanceof`,
+    /// unless it is a local variable.
+    fn start_pattern_operand(&mut self, value: &Expr, site: TypeTestSite) {
+        let local = matches!(value, Expr::Name(name, _) if self.slot(name).is_some()
+            || self.class.local_captures().any(|c| c.local == *name));
+        if !local {
+            self.source_line(Some(site.operator));
+        }
+    }
+
     fn pattern_jump(
         &mut self,
         value: &Expr,
@@ -10482,6 +10584,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.code.op(0x03, 1);
             return Ok(vec![self.jump_if(0x99, -1)]);
+        }
+        if let PatternSite::Instanceof(site) = site {
+            self.start_pattern_operand(value, site);
         }
         // TransPatterns declares the binding and a temporary before the tested expression.
         let reserved = (local.name != "_" && !matches!(value, Expr::Name(..)) && value.branches())
@@ -10519,6 +10624,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
             misses.push(self.jump_if_within(0x99, -1, &[(current, &source)]));
             if local.name != "_" {
+                self.source_line(Some(local.type_offset));
                 self.primitive_binding_value(current, &source, ty)?;
                 self.store_binding(local, ty)?;
             }
@@ -10567,6 +10673,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let stored = stored.filter(|_| source.is_none() && !captured);
         let temps: Vec<_> = stored.iter().map(|ty| (temp, ty)).collect();
         let no = self.jump_if_within(0x99, -1, &temps);
+        self.source_line(Some(local.type_offset));
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -10755,11 +10862,12 @@ impl<'a, 'p> Context<'a, 'p> {
         when_true: bool,
         offset: Option<usize>,
     ) -> Result<ConditionBranch> {
+        self.start_binding_root(expr);
         let start = self.code.position();
         let mut value_jump = false;
         let (mut jumps, primitive_boolean) = match expr {
             Expr::Matches(value, Pattern::Record(record), site) => (
-                self.record_jumps(value, record, site.value, when_true)?,
+                self.record_jumps(value, record, *site, when_true)?,
                 true,
             ),
             Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => (
@@ -10889,10 +10997,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
-                self.source_line(Some(offsets.start));
                 self.lower_conditional = true;
                 let otherwise = self.condition_jumps(condition, reverse)?;
-                self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let yes_branch = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(reverse)].value;
                     s.condition_jumps_at(yes, when_true, Some(offset))
@@ -10902,7 +11008,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 let end = self.code.jump(0xa7, 0);
                 self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
-                self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
                 let mut result = self.scoped(scope, |s| {
                     let offset = offsets.arms[usize::from(!reverse)].value;
                     s.condition_jumps_at(no, when_true, Some(offset))
@@ -10970,6 +11075,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.failed_value_site = Some(site.arguments);
                 } else {
                     let site = erasure::read_site(value).or(value_site(value)).or(offset);
+                    self.start_value(&ty, None, value, offset.or(site));
                     self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
@@ -11073,7 +11179,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn finally_block(&mut self, cleanup: &[Statement], end: usize) -> Result<bool> {
-        let falls = self.block(cleanup)?;
+        let falls = self.block_to(cleanup, Some(end))?;
         if !falls && self.pool.emitting {
             self.classes
                 .warnings
@@ -11169,6 +11275,13 @@ impl<'a, 'p> Context<'a, 'p> {
         coerce_at: Option<usize>,
         prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
     ) -> Result<(Type, Type)> {
+        let start = self.value_start.take();
+        let prepare_left = |s: &mut Self, left: &Type, right: &Type| {
+            s.value_start = start;
+            let prepared = prepare_left(s, left, right);
+            s.value_start = None;
+            prepared
+        };
         // javac's `completeBinop` generates the operand for the operator's parameter type.
         if let (Some(at), Expr::Switch(switch)) = (coerce_at, rhs)
             && let Some(own) = self.coerced_switch_type(switch, &Type::Void, at != switch.offset)?
@@ -11298,6 +11411,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ctx.promote_left(&left, right))
             })
         };
+        self.start_value(&declared_left, None, lhs, Some(site.left));
         // The operator for references takes `Object`, so TransTypes casts neither operand.
         let (mut left, declared_right) = if reference_left {
             self.deferring_read(rhs, operands)?
@@ -11329,6 +11443,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut right = declared_right.clone();
         if !equality || !left.reference() {
+            self.start_value(&right, None, rhs, Some(site.right));
             right = self.unbox_operand(&right)?;
         }
         let comparable = if equality {
@@ -11457,8 +11572,11 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(self.jump_if(inverse, -2))
     }
     fn source_line(&mut self, offset: Option<usize>) {
-        let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
+        let line = self.line_at(offset);
         self.code.mark_line(line);
+    }
+    fn line_at(&self, offset: Option<usize>) -> Option<u16> {
+        self.class.source.as_ref()?.line(offset?)
     }
     fn attribution_at<T>(
         &mut self,

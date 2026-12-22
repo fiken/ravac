@@ -1885,6 +1885,8 @@ impl<'a> Parser<'a> {
         }
         if min == 0 && self.take("?") {
             let question = self.words[self.pos - 1].0;
+            let condition_grouped = self.last_group == Some((start, self.pos - 1));
+            let condition = if condition_grouped { start } else { *offset };
             *offset = question;
             let before_yes = self.switch_expressions;
             let yes_start = self.words[self.pos].0;
@@ -1909,6 +1911,7 @@ impl<'a> Parser<'a> {
                 ConditionalSite {
                     grouped: false,
                     start,
+                    condition,
                     question,
                     arms: [
                         ConditionalArmSite {

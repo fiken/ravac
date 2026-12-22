@@ -251,10 +251,10 @@ pub(super) fn simple_fallthrough(statements: &[Statement]) -> Option<bool> {
             Stmt::Empty => falls,
             Stmt::Return { value: Some(_), .. } | Stmt::Throw(_) => false,
             Stmt::If(_, a, b, _) => simple_fallthrough(a)? | simple_fallthrough(b)?,
-            Stmt::Block(body) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
+            Stmt::Block(body, _) | Stmt::Synchronized(_, body, _) | Stmt::Resource(_, _, body, _) => {
                 simple_fallthrough(body)?
             }
-            Stmt::Try(body, catches) => {
+            Stmt::Try(body, catches, _) => {
                 let mut any = simple_fallthrough(body)?;
                 for handler in catches {
                     any |= simple_fallthrough(&handler.body)?;
@@ -337,7 +337,7 @@ pub(super) fn exit_expressions<'a>(
                 exit_expressions(a, out, yields);
                 exit_expressions(b, out, yields);
             }
-            Stmt::Try(body, catches) => {
+            Stmt::Try(body, catches, _) => {
                 exit_expressions(body, out, yields);
                 for c in catches {
                     exit_expressions(&c.body, out, yields);
@@ -348,12 +348,12 @@ pub(super) fn exit_expressions<'a>(
                     exit_expressions(&arm.body, out, yields);
                 }
             }
-            Stmt::Block(body)
+            Stmt::Block(body, _)
             | Stmt::For(body)
             | Stmt::Synchronized(_, body, _)
             | Stmt::Labeled(_, _, body)
-            | Stmt::ForEach(_, _, body)
-            | Stmt::DoWhile(body, _)
+            | Stmt::ForEach(_, _, body, _)
+            | Stmt::DoWhile(body, _, _)
             | Stmt::Resource(_, _, body, _) => exit_expressions(body, out, yields),
             _ => {}
         }

@@ -70,6 +70,8 @@ struct RecordMatch {
     component_temp: usize,
     /// The next `record_input` reads the instanceof or case operand.
     top: bool,
+    /// Where the pattern that `narrow_pattern` binds starts.
+    start: usize,
     /// Local holding the instanceof operand, which javac tests without a temporary.
     source_local: Option<(usize, Type)>,
     misses: Vec<usize>,
@@ -174,10 +176,12 @@ impl<'a> Context<'a, '_> {
         &mut self,
         value: &Expr,
         record: &RecordPattern,
-        outer: usize,
+        site: TypeTestSite,
         when_true: bool,
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
+        let outer = site.value;
+        self.start_pattern_operand(value, site);
         let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
         let erased = std::mem::take(&mut self.type_test_erased);
         let erased = self.type_test_source.take().filter(|_| erased);
@@ -438,6 +442,7 @@ impl<'a> Context<'a, '_> {
             throwable,
             locals,
         );
+        self.source_line(Some(self.pool.pattern_site));
         let cause = self.scratch_slot();
         let ty = Type::Object(throwable.into());
         self.code.store(cause, &ty)?;
@@ -486,6 +491,7 @@ impl<'a> Context<'a, '_> {
             let known = [&pattern.pending[..], &pattern.stored].concat();
             let misses = self.lower_type_test(slot, source, target, tmp, known)?;
             pattern.misses.extend(misses);
+            self.source_line(Some(pattern.start));
             return self.primitive_binding_value(slot, source, target);
         }
         // The callers checked the cast. `source` can rule it out below an erroneous argument.
@@ -511,6 +517,7 @@ impl<'a> Context<'a, '_> {
         if discard {
             return Ok(());
         }
+        self.source_line(Some(pattern.start));
         self.code.load(slot, source)?;
         if erased.is_none() && self.needless_checkcast(source, target)? {
             return Ok(());
@@ -645,6 +652,7 @@ impl<'a> Context<'a, '_> {
         let bound = std::mem::take(&mut pattern.bound_input);
         let case_selector = pattern.case_selector.take();
         if let Some((slot, ty)) = &case_selector {
+            self.source_line(Some(offset));
             self.code.load(*slot, ty)?;
         }
         let local = pattern.source_local.take();
@@ -724,6 +732,7 @@ impl<'a> Context<'a, '_> {
             self.code.store(slot, target)?;
             self.bind_wide_record(slot, target);
         } else if mismatch.is_none() {
+            pattern.start = offset;
             self.narrow_pattern(value, target, pattern, local, temp, false)?;
             self.code.store(slot, target)?;
             self.bind_wide_record(slot, target);
@@ -812,6 +821,7 @@ impl<'a> Context<'a, '_> {
             }
             let consumed = pattern.consumed.contains(&pattern.path);
             if !consumed {
+                self.source_line(Some(record.span.start));
                 self.code.load(input.slot, target)?;
                 let start = self.code.position();
                 self.code.indexed(
@@ -900,6 +910,7 @@ impl<'a> Context<'a, '_> {
                                 let discard = unnamed && !primitive;
                                 let temp = pattern.component_temp;
                                 let value = &types.value;
+                                pattern.start = local.type_offset;
                                 self.narrow_pattern(value, target, pattern, None, temp, discard)?;
                                 on_stack = !discard;
                             }
@@ -917,6 +928,7 @@ impl<'a> Context<'a, '_> {
                             pattern.misses.push(miss);
                         }
                         if !unnamed {
+                            self.source_line(Some(local.type_offset));
                             self.code.load(temp, &types.value)?;
                         }
                         on_stack = !unnamed;

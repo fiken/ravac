@@ -326,7 +326,7 @@ impl TargetScan<'_, '_> {
                     self.exprs(value.as_ref().map(|v| &v.expr));
                 }
                 Stmt::Locals(body)
-                | Stmt::Block(body)
+                | Stmt::Block(body, _)
                 | Stmt::Labeled(_, _, body)
                 | Stmt::StaticBlock(_, _, body)
                 | Stmt::For(body) => self.statements(body),
@@ -340,7 +340,7 @@ impl TargetScan<'_, '_> {
                     self.expr(lock);
                     self.statements(body);
                 }
-                Stmt::Try(body, catches) => {
+                Stmt::Try(body, catches, _) => {
                     self.statements(body);
                     for catch in catches {
                         for alternative in &catch.alternatives {
@@ -360,7 +360,7 @@ impl TargetScan<'_, '_> {
                     self.expr(value);
                     self.statements(body);
                 }
-                Stmt::ForEach(local, iterable, body) => {
+                Stmt::ForEach(local, iterable, body, _) => {
                     self.annotations(&local.annotations);
                     self.expr(&iterable.expr);
                     self.statements(body);
@@ -370,7 +370,7 @@ impl TargetScan<'_, '_> {
                     self.statements(update);
                     self.statements(body);
                 }
-                Stmt::DoWhile(body, condition) => {
+                Stmt::DoWhile(body, condition, _) => {
                     self.statements(body);
                     self.expr(condition);
                 }

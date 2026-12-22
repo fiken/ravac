@@ -191,11 +191,10 @@ impl Helper {
         count(&mut body, active.len() + usize::from(self.assertions.is_some()))?;
         let mut code = Code::default();
         if classes.debug.lines {
-            let first = match self.assertions {
-                Some(site) => Some(site),
-                None => active.last().map(|(offset, _, _)| offset.start),
-            };
-            code.mark_line(first.and_then(|offset| host.source.as_ref()?.line(offset)));
+            code.mark_line(
+                self.assertions
+                    .and_then(|offset| host.source.as_ref()?.line(offset)),
+            );
         }
         if self.assertions.is_some() {
             u2(&mut body, STATIC | FINAL | SYNTHETIC);
@@ -217,7 +216,10 @@ impl Helper {
         // Lower prepends each map's field and initializer, so the initializers run from the last
         // map, while the fields keep the order javac entered them.
         let mut fields = vec![];
-        for &(_, owner, mapped) in &active {
+        for &(site, owner, mapped) in &active {
+            if classes.debug.lines {
+                code.mark_line(host.source.as_ref().and_then(|s| s.line(site.start)));
+            }
             let field = &mapped.field;
             fields.push((pool.utf(field), pool.utf("[I")));
             let array = pool.field(&self.name, field, "[I");

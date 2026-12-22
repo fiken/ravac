@@ -383,3 +383,409 @@ public class Main implements AutoCloseable {
     assert!(!expected.is_empty());
     assert_eq!(lines(ravac(), "ours"), expected);
 }
+
+/// Compares output, instructions and line tables of `classes`, without the stack map frames.
+fn compare_lines(name: &str, source: &str, classes: &[&str]) {
+    use common::{Workspace, execute, jdk, ravac, success};
+    let workspace = Workspace::new(name);
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let compile = |mut tool: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(tool.current_dir(&workspace.0).args(args));
+        let classes = workspace.0.join(out);
+        let output = execute(&classes).stdout;
+        (classes, output)
+    };
+    let (ours, output) = compile(ravac(), "ravac");
+    let (reference, expected) = compile(jdk("javac"), "javac");
+    assert_eq!(output, expected);
+    for class in classes {
+        let listing = |classes: &std::path::Path| {
+            let args = ["-c", "-l", "-p", "-cp"];
+            let output = success(jdk("javap").args(args).arg(classes).arg(class));
+            let listing = String::from_utf8(output.stdout).unwrap();
+            let lines = listing.lines().map(|line| {
+                let words = line.split_whitespace().filter(|word| !word.starts_with('#'));
+                words.collect::<Vec<_>>().join(" ")
+            });
+            lines.collect::<Vec<_>>()
+        };
+        assert_eq!(listing(&ours), listing(&reference), "{class}");
+    }
+}
+
+#[test]
+fn boxing_and_unboxing_get_the_line_of_the_converted_value() {
+    compare_lines(
+        "line-numbers-boxing",
+        r#"package demo;
+import java.util.*;
+class Main {
+  int n; Integer w;
+  static void a(Main t) {
+    int i = 0;
+    do {
+      i++;
+    } while (t.n < 5);
+  }
+  static void b(Integer i) {
+    System.out.println(
+        i + 1);
+  }
+  static void c(Integer i) {
+    List<Object> l = List.of(1,
+        i * 2);
+  }
+  static void d(Main t) {
+    Object o = Map.of("a",
+        t.w + 1);
+  }
+  static void e(Main t) {
+    if (t.n == 0
+        && t.w > 0) { }
+  }
+  static void f(Main t) {
+    foo("x",
+        t.w);
+  }
+  static void foo(String s, int i) {}
+  static void g(Main t) {
+    Object[] o = {
+        "a",
+        t.w + 1 };
+  }
+  static void h(Main t) {
+    foo2("x",
+        t.n);
+  }
+  static void foo2(String s, Integer i) {}
+  static void t(String n, Runnable r) { try { r.run(); System.out.println(n + " ok"); } catch (Throwable e) { StringBuilder s = new StringBuilder(n); for (var x : e.getStackTrace()) if (x.getClassName().equals("demo.Main") && !x.getMethodName().matches("main|t|lambda.*")) s.append(":").append(x.getLineNumber()); System.out.print(s + " "); } }
+  public static void main(String[] v) { t("a", () -> a(null)); t("b", () -> b(null)); t("c", () -> c(null)); t("d", () -> d(new Main())); t("e", () -> e(new Main())); t("f", () -> f(new Main())); t("g", () -> g(new Main())); t("h", () -> h(null)); System.out.println(); }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn operands_and_exits_get_their_own_lines() {
+    compare_lines(
+        "line-numbers-operands",
+        r#"package demo;
+import java.util.*;
+class Main {
+  static int z(int i) { if (i > 0) throw new RuntimeException("x"); return i; }
+  static Object n;
+  int[] arr = {
+    1,
+    z(0)
+  };
+  static int a(int k) {
+    int r = k > 0
+      ? z(0)
+      : z(1);
+    return r +
+      z(k > 5
+        ? 1
+        : 0) +
+      n.hashCode();
+  }
+  static String b(String s) {
+    try {
+      return s
+        .trim()
+        .concat(
+          n.toString()
+        );
+    } finally {
+      s = null;
+    }
+  }
+  static void c(int[] q) {
+    q[
+      0
+    ] =
+      q[1] /
+      q[0];
+    q[0]++; q
+      [5] = 1;
+  }
+  static Object d() {
+    synchronized (Main.class) {
+      return new ArrayList<Object>(
+        List.of(1))
+        .get(
+          z(1));
+    }
+  }
+  static boolean e(Object o) {
+    return o == null
+      || o.hashCode() == 0
+      && n.hashCode() == 1
+      || z(1) > 0;
+  }
+  static void f(Object o) {
+    for (int i = 0;
+         i < n.hashCode();
+         i++) { }
+  }
+  static void g(Object o) {
+    while (true) {
+      switch (o) {
+        case String s
+          when n.equals(s) -> { }
+        default -> n.notify();
+      }
+    }
+  }
+  static void h(Object o) {
+    Runnable r = () ->
+      n.hashCode();
+    if (o != null)
+      r.run();
+    else
+      throw
+        new IllegalStateException(
+          "" + z(1));
+  }
+  static void t(Runnable r) { try { r.run(); } catch (Throwable e) { StringBuilder s = new StringBuilder(e.getClass().getSimpleName()); for (var x : e.getStackTrace()) if (x.getClassName().startsWith("demo.Main") && !x.getMethodName().equals("main")) s.append(" ").append(x.getMethodName().replaceAll("lambda.*", "l")).append(":").append(x.getLineNumber()); System.out.println(s); } }
+  public static void main(String[] v) { t(() -> a(0)); t(() -> a(1)); t(() -> a(9)); t(() -> b("s")); t(() -> b(null)); t(() -> c(new int[]{0, 1})); t(() -> c(new int[]{1, 1})); t(() -> d()); t(() -> e("")); t(() -> e("a")); t(() -> f(null)); t(() -> g("s")); t(() -> h(1)); t(() -> h(null)); }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn pattern_bindings_get_the_line_of_their_test() {
+    compare_lines(
+        "line-numbers-bindings",
+        r#"package demo;
+class Main {
+  sealed interface S permits A, B {}
+  record A(String s) implements S { public String s() { if (s == null) throw new RuntimeException("acc"); return s; } }
+  record B(Main o) implements S {}
+  Main head; Object pat; int n; int[] arr;
+  static boolean a(Main t) {
+    boolean r = t != null &&
+        t.head.pat instanceof String s &&
+        s.length() > 0;
+    return r;
+  }
+  static boolean b(Main t, Main u) {
+    if ((t.n == 1 || t.n == 0) &&
+        t.pat instanceof String s &&
+        u.head.n > 0 &&
+        s.isEmpty()) {
+      return true;
+    }
+    return false;
+  }
+  static void c(Main t) {
+    if (t.n == 0 &&
+        t.head.pat instanceof String s &&
+        s.length() == 1) {
+      System.out.println();
+    }
+  }
+  static int d(S x, Main q) {
+    return switch (x) {
+      case A(String s)
+          when s.length() > 5 -> 1;
+      case A a -> q.n;
+      case B(Main o) -> o
+          .head.n;
+    };
+  }
+  static String e(Main t) {
+    return "a"
+        + t.n
+        + t.head
+            .n
+        + t.head.pat;
+  }
+  static void f(Main t) {
+    t.arr = new int[] {1,
+        t.head == null ? 1 : 2,
+        t.head.n};
+  }
+  static void g(Integer i, Main t) {
+    throw new IllegalStateException(String.format("a %s %s",
+        i + 1, t.n));
+  }
+  static int h(Object o, Main t) {
+    return switch (o) {
+      case Integer i -> t.head.n;
+      case String s -> s.length() +
+          t.head.n;
+      default -> 0;
+    };
+  }
+  static void i(Main t) { Object o = t;
+    do {
+      t = t.head;
+    } while (t.n
+        < 5);
+  }
+  static void t(String n, Runnable r) { try { r.run(); System.out.println(n + " ok"); } catch (Throwable e) { StringBuilder s = new StringBuilder(n + e.getClass().getSimpleName()); for (var x : e.getStackTrace()) if (x.getClassName().startsWith("demo.Main") && !x.getMethodName().equals("main")) s.append(" ").append(x.getMethodName().replaceAll("lambda.*", "l")).append(":").append(x.getLineNumber()); System.out.println(s); } }
+  public static void main(String[] v) { Main z = new Main(), y = new Main(); y.pat = "s"; Main w = new Main(); w.head = y;
+    t("a", () -> a(z)); t("b1", () -> b(null, z)); t("c", () -> c(z)); t("d", () -> d(new A(null), z)); t("e", () -> e(z)); t("f", () -> f(z)); t("g", () -> g(null, z)); t("h", () -> h(1, z)); t("h3", () -> h("s", null)); t("i", () -> i(w)); }
+}
+"#,
+        &["demo.Main", "demo.Main$A"],
+    );
+}
+
+#[test]
+fn merged_record_cases_follow_the_positions_of_trans_patterns() {
+    compare_lines(
+        "line-numbers-merged-cases",
+        r#"package demo;
+public class Main {
+    sealed interface I permits A, B { String name(); }
+    record A(String name) implements I {}
+    record B(String name) implements I {}
+    record R(I a, I b) {
+        public I b() {
+            if (b == null) throw new IllegalStateException();
+            return b;
+        }
+    }
+    static String merged(R r) {
+        return switch (r) {
+            case R(A a, A b) -> "aa" + a.name();
+            case R(A a, B b) when b.name() != null -> "ab";
+            case R(A a, B b) -> "a?";
+            case R(B a, A b) -> "ba";
+            case R(B a, B b) -> b.name();
+        };
+    }
+    static int statement(Object o) {
+        int result = 0;
+        switch (o) {
+            case R(A(String a), A b):
+                result = 1;
+                break;
+            case R(A(String a), B b):
+                result = 2;
+                break;
+            case Integer i when i > 3:
+                result = 3;
+            default:
+                result += 4;
+        }
+        return result;
+    }
+    static void run(Runnable r) {
+        try {
+            r.run();
+        } catch (RuntimeException e) {
+            for (var x : e.getStackTrace()) {
+                String m = x.getMethodName();
+                if (m.equals("merged") || m.equals("statement")) {
+                    System.out.println(m + ":" + x.getLineNumber());
+                }
+            }
+        }
+    }
+    public static void main(String[] args) {
+        A a = new A("a");
+        B b = new B(null);
+        System.out.println(merged(new R(a, a)) + merged(new R(a, b)) + merged(new R(b, a)));
+        System.out.println(statement(new R(a, b)) + statement(5) + statement(1));
+        run(() -> merged(new R(a, null)));
+        run(() -> statement(new R(a, null)));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn generated_members_have_line_numbers() {
+    compare_lines(
+        "line-numbers-generated",
+        r#"package demo;
+import java.util.function.*;
+
+public class Main {
+    @Deprecated
+    record Point(
+        int x, int y) {
+        Point {
+            assert
+                x > 0;
+        }
+    }
+
+    enum Color {
+        RED,
+        GREEN
+    }
+
+    interface Shape<T> { T area(T t); }
+
+    static class Square
+        implements Shape<Integer> {
+        private int side;
+        public Integer area(Integer n) { return n * side; }
+        class Part { int read() { return side++; } }
+    }
+
+    static int colors(Color c) {
+        int n = 0;
+        do {
+            switch (c) {
+                case RED -> n += 2;
+                case GREEN -> n++;
+            }
+        } while (
+            n < 3);
+        try {
+            n /= n - 3;
+        } catch (ArithmeticException e) {
+            n = 7;
+        } finally {
+            n++;
+        }
+        return n;
+    }
+
+    static int policy(java.lang.annotation.RetentionPolicy p) {
+        switch (p) {
+            case CLASS:
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
+    static int text(String s) {
+        return switch (s) {
+            case "a" ->
+                1;
+            case "b" -> 2;
+            default -> 3;
+        };
+    }
+
+    public static void main(String[] args) {
+        System.out.println(new Point(1, 2) + " " + new Point(1, 2).equals(new Point(1, 3)));
+        System.out.println(colors(Color.RED) + colors(Color.GREEN) + text("b")
+            + policy(java.lang.annotation.RetentionPolicy.CLASS));
+        Shape<Integer> shape = new Square();
+        System.out.println(shape.area(4) + new Square().new Part().read());
+    }
+}
+"#,
+        &[
+            "demo.Main",
+            "demo.Main$Point",
+            "demo.Main$Color",
+            "demo.Main$Square",
+            "demo.Main$Square$Part",
+            "demo.Main$1",
+        ],
+    );
+}

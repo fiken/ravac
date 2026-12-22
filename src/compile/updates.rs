@@ -533,6 +533,7 @@ impl<'a> Context<'a, '_> {
             }
             let value = self.expr(rhs).and_then(|value| match &update {
                 FieldUpdate::Assign { right, .. } if value != Type::Boolean => {
+                    self.start_value(&value, Some(right), rhs, Some(site.right));
                     self.convert_at(&value, right, Some(site.right), None)
                 }
                 FieldUpdate::Concat => self.value_of_primitive(&value),
@@ -711,6 +712,7 @@ impl<'a> Context<'a, '_> {
             self.compound_concat(read.erased(), rhs, site)
         } else {
             target.read(self, ty, duplicate)?;
+            self.value_start = types::unboxed(&left).map(|_| site.left);
             self.binary_value(left, op, rhs, site, true)
         };
         self.concat_result = None;
@@ -745,6 +747,7 @@ impl<'a> Context<'a, '_> {
             }
             Ok(())
         } else {
+            self.value_start = Some(site.left);
             self.convert_at(&result, ty, Some(site.right), None)
         }
     }
@@ -756,6 +759,7 @@ impl<'a> Context<'a, '_> {
         target: &UpdateTarget<'_>,
         (ty, number): (&Type, &Type),
         up: bool,
+        start: Option<usize>,
     ) -> Result<()> {
         target.read(self, ty, false)?;
         let old = ty.erased();
@@ -770,6 +774,7 @@ impl<'a> Context<'a, '_> {
             .as_ref()
             .unwrap_or(target)
             .read(self, ty, true)?;
+        self.value_start = start;
         self.convert(ty, number)?;
         match number {
             Type::Long => self.code.long(1, self.pool),
@@ -779,6 +784,7 @@ impl<'a> Context<'a, '_> {
         }
         self.arithmetic(number, number, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(number);
+        self.value_start = start;
         self.convert(number, &old)?;
         target.store(self, ty)?;
         self.code.load(value, &old)?;
@@ -941,12 +947,13 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Error(None));
         };
+        let start = if prefix { Some(operator) } else { place.start(Some(operator)) };
         if !prefix
             && let Some(number) = types::unboxed(&ty)
             && number.numeric()
             && (target.address_width() == 0 || target.parts().is_some())
         {
-            self.boxed_postfix(&target, (&ty, &number), up)?;
+            self.boxed_postfix(&target, (&ty, &number), up, start)?;
             if discard {
                 self.code.op(0x57, -1);
                 return Ok(Type::Void);
@@ -1005,6 +1012,7 @@ impl<'a> Context<'a, '_> {
         if !prefix && !discard {
             target.copy_result(self, &ty);
         }
+        self.value_start = start;
         self.convert(&ty, &number)?;
         match number {
             Type::Long => self.code.long(1, self.pool),
@@ -1014,6 +1022,7 @@ impl<'a> Context<'a, '_> {
         }
         self.arithmetic(&number, &number, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(&number);
+        self.value_start = start;
         self.convert(&number, &ty.erased())?;
         let let_expr = target.let_expr();
         if prefix && (!discard || let_expr) {

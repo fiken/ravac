@@ -1027,14 +1027,14 @@ fn visible_locals<'a>(body: &'a [Statement], at: usize, out: &mut Vec<&'a str>) 
             Stmt::Local(local, _) => out.push(&local.name),
             Stmt::Locals(list) => visible_locals(list, at, out),
             _ if !contains => {}
-            Stmt::Block(b)
+            Stmt::Block(b, _)
             | Stmt::For(b)
             | Stmt::Labeled(_, _, b)
             | Stmt::Synchronized(_, b, _)
-            | Stmt::DoWhile(b, _) => visible_locals(b, at, out),
+            | Stmt::DoWhile(b, _, _) => visible_locals(b, at, out),
             Stmt::Loop(_, b, u, _) => inner(&[b, u], out),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) => inner(&[a, b], out),
-            Stmt::ForEach(local, _, b) => {
+            Stmt::ForEach(local, _, b, _) => {
                 out.push(&local.name);
                 visible_locals(b, at, out);
             }
@@ -1044,7 +1044,7 @@ fn visible_locals<'a>(body: &'a [Statement], at: usize, out: &mut Vec<&'a str>) 
                 }
                 visible_locals(b, at, out);
             }
-            Stmt::Try(b, catches) => {
+            Stmt::Try(b, catches, _) => {
                 let mut lists = vec![&b[..]];
                 lists.extend(catches.iter().map(|c| &c.body[..]));
                 if let Some(c) = catches.iter().rev().find(|c| c.offset <= at) {
