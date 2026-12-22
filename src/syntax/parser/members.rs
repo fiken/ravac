@@ -1645,7 +1645,10 @@ impl<'a> Parser<'a> {
             {
                 self.warnings.events.push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Varargs((**element).clone(), name_offset),
+                    kind: crate::lint::WarningKind::Varargs(
+                        (**element).clone(), name_offset,
+                        crate::lint::WarningScopes::declaration(&class.name, name_offset),
+                    ),
                 });
             }
             params.shrink_to_fit();
@@ -1699,7 +1702,10 @@ impl<'a> Parser<'a> {
                 // javac's Check.checkVarargsMethodDecl for the implicit canonical constructor.
                 self.warnings.events.push(crate::lint::Warning {
                     offset: sites.declaration,
-                    kind: crate::lint::WarningKind::Varargs((**element).clone(), sites.declaration),
+                    kind: crate::lint::WarningKind::Varargs(
+                        (**element).clone(), sites.declaration,
+                        crate::lint::WarningScopes::declaration(&class.name, sites.declaration),
+                    ),
                 });
             }
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {

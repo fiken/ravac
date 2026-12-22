@@ -570,16 +570,16 @@ impl SelectedCall<'_, '_> {
         } else {
             self.report_unchecked(ctx, offset, end, positions);
         }
-        self.warn_varargs_creation(classes, offset, end);
+        self.warn_varargs_creation(ctx, offset, end);
     }
 
-    pub(super) fn warn_varargs_creation(&self, classes: &Classes<'_>, offset: usize, end: usize) {
+    pub(super) fn warn_varargs_creation(&self, ctx: &Context<'_, '_>, offset: usize, end: usize) {
         let method = self.method;
         if self.expand
             && method.target_error.is_none()
             && let Some(Type::Array(element, _)) = method.params.last()
         {
-            method.warn_varargs_array(classes, offset, end, element);
+            method.warn_varargs_array(ctx, offset, end, element);
         }
     }
 
@@ -775,9 +775,10 @@ impl SelectedCall<'_, '_> {
 
     pub(super) fn warn_inexact(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         VarargsSite { offset, order }: VarargsSite,
     ) -> Result<()> {
+        let classes = ctx.classes;
         if self.expand || self.errors.last_failed || self.method.flags & VARARGS == 0 {
             return Ok(());
         }
@@ -790,7 +791,9 @@ impl SelectedCall<'_, '_> {
         {
             classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::InexactVarargs((**element).clone(), order),
+                kind: crate::lint::WarningKind::InexactVarargs(
+                    (**element).clone(), order, crate::lint::WarningScopes::body(ctx.class, ctx.lexical_method),
+                ),
             });
         }
         Ok(())
@@ -805,7 +808,7 @@ impl SelectedCall<'_, '_> {
         if ctx.pool.emitting
             && let Some(last) = last
         {
-            self.warn_inexact(ctx.classes, last)?;
+            self.warn_inexact(ctx, last)?;
         }
         let inferred = match &self.unchecked {
             Some((_, thrown)) => thrown.as_deref(),
@@ -1001,15 +1004,15 @@ impl<'a> Candidate<'a> {
 
     pub(super) fn warn_varargs_array(
         &self,
-        classes: &Classes<'_>,
+        ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
         element: &Type,
     ) {
-        if !element.reifiable() && !safe_varargs::trusted(classes, self.method) {
-            classes.warnings.borrow_mut().push(crate::lint::Warning {
+        if !element.reifiable() && !safe_varargs::trusted(ctx.classes, self.method) {
+            ctx.classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::Array(element.clone().array_of(1), end),
+                kind: crate::lint::WarningKind::Array(element.clone().array_of(1), end, crate::lint::WarningScopes::body(ctx.class, ctx.lexical_method)),
             });
         }
     }
@@ -1032,7 +1035,7 @@ impl<'a> Candidate<'a> {
             && let Some((mut formals, params)) = crate::signature::warning_parameters(sig)
             && params.iter().any(|t| t.signature() != t.descriptor())
         {
-            if let Some(class) = class_parameters {
+            if let Some(class) = &class_parameters {
                 let own = formals.trim_matches(['<', '>']).split(',').filter(|n| !n.is_empty());
                 let names: Vec<_> = class.iter().map(|(name, _)| *name).chain(own).collect();
                 formals = format!("<{}>", names.join(","));
@@ -1046,6 +1049,8 @@ impl<'a> Candidate<'a> {
                     formals,
                     params,
                     varargs: self.flags & VARARGS != 0,
+                    declaration: crate::lint::MethodIndex::new(self.owner, self.method),
+                    class_parameters: class_parameters.is_some(),
                 },
             });
         }

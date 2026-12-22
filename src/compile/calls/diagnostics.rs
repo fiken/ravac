@@ -114,6 +114,33 @@ fn compact_detail(reason: &str) -> Option<&str> {
     Some(&rest[rest.find(", (compiler.misc.")? + 2..])
 }
 
+/// The groups of where clauses that explain a name in `reason` or in another kept group.
+fn mentioned_clauses(reason: &str, clauses: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    let mut groups: Vec<_> = clauses.split("\n- ").skip(1).map(|group| (group, false)).collect();
+    let mut text = reason.to_owned();
+    while let Some((group, kept)) = groups.iter_mut().find(|(group, kept)| {
+        let labels = group.split_once(": ").and_then(|(_, rest)| rest.split_once(",{"));
+        !kept
+            && labels.is_some_and(|(labels, _)| {
+                labels.split(',').any(|label| {
+                    let label = notes::strip(label);
+                    if label.starts_with("compiler.misc.captured.type") {
+                        text.contains("captureof") || text.contains(&*label)
+                    } else if label.starts_with("compiler.misc.") {
+                        text.contains(&*label) || label.contains("intersection") && text.contains('&')
+                    } else {
+                        notes::strip(&text).split(|c| !word(c)).any(|part| part == label)
+                    }
+                })
+            })
+    }) {
+        *kept = true;
+        text.push_str(group);
+    }
+    groups.iter().filter(|(_, kept)| *kept).map(|(group, _)| format!("\n- {group}")).collect()
+}
+
 /// Whether an argument mismatch in `message` names a variable being inferred, which javac's
 /// `inferArgMismatchTemplate` does not match.
 fn mentions_variables(message: &str) -> bool {
@@ -449,6 +476,9 @@ impl Context<'_, '_> {
                 }
                 simple(source.get(*start..token_end(source, name)?)?)
             }
+            Expr::Conditional(_, _, _, site) => {
+                crate::syntax::simple_argument(source.get(site.start..)?, contextual)
+            }
             _ => return None,
         };
         Self::short_expression(text)
@@ -509,7 +539,9 @@ impl Context<'_, '_> {
                         Expr::Conditional(_, yes, no, site)
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            position(site.question).map(ArgumentDisplay::Text)
+                            self.argument_text(expr)
+                                .or_else(|| position(site.question))
+                                .map(ArgumentDisplay::Text)
                         }
                         _ if known.is_some() => self
                             .diagnostic_standalone_type(expr)
@@ -789,9 +821,18 @@ impl Context<'_, '_> {
                 None => match scopes.with_scope(self, branch, |ctx| {
                     ctx.type_probe(&mut Pool::default()).expr(branch)
                 }) {
-                    Ok(ty) => self
-                        .expression_conversion_reason(Some(branch), &ty, to)?
-                        .map(|why| (MismatchSite::Branch(pos), why)),
+                    Ok(ty) => {
+                        let ty = types::capture_conversion(self.classes, ty, branch);
+                        self.expression_conversion_reason(Some(branch), &ty, to)?.map(|why| {
+                            let why = match branch {
+                                Expr::Conditional(..) => {
+                                    format!("(compiler.misc.incompatible.type.in.conditional: {why})")
+                                }
+                                _ => why,
+                            };
+                            (MismatchSite::Branch(pos), why)
+                        })
+                    }
                     Err(_) => return Ok(None),
                 },
             };
@@ -2156,7 +2197,7 @@ impl<'a> Context<'a, '_> {
                 },
             );
             if expand && let Some(element) = params.last() {
-                candidate.warn_varargs_array(self.classes, args.offset, args.end, element);
+                candidate.warn_varargs_array(self, args.offset, args.end, element);
             }
             if let Some(site) = super_site {
                 candidate.report_raw_call(self.classes, site);
@@ -4836,7 +4877,8 @@ impl<'a> Context<'a, '_> {
         };
         let failed_capture_candidate = attempted.iter().any(|m| m.capture_mismatch.is_some());
         let deferred_display = |arg: &Argument| {
-            failed_capture_candidate && matches!(arg.display, Some(ArgumentDisplay::Text(_)))
+            matches!(arg.display, Some(ArgumentDisplay::Text(_)))
+                && (failed_capture_candidate || matches!(arg.expr, Some(Expr::Conditional(..))))
         };
         let mut clauses = WhereClauses::default();
         let rich = with_where || top_level && self.classes.disambiguate_tvars.get();
@@ -5241,7 +5283,14 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                     && !noargs
                     && !matches!(message.argument, Some(MismatchSite::Argument(_)))
                 {
-                    message.text.append_clauses(clauses.render(self.classes));
+                    let mut rendered = clauses.render(self.classes);
+                    if let InvocationDiagnostic::Message(text) = &message.text
+                        && let Some(why) = text
+                            .strip_prefix("prob.found.req: (compiler.misc.incompatible.type.in.conditional: ")
+                    {
+                        rendered = mentioned_clauses(why, &rendered);
+                    }
+                    message.text.append_clauses(rendered);
                 }
                 return Ok(Some(message));
             }

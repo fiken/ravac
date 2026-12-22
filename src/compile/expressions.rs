@@ -418,7 +418,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset: site.operand,
-                    kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end),
+                    kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end, crate::lint::WarningScopes::body(self.class, self.lexical_method)),
                 });
         }
         let mut stack = erased.unwrap_or_else(|| self.code.stack_type(&actual));

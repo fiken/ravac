@@ -160,7 +160,7 @@ impl Warning {
     /// diagnostics.
     pub(crate) fn render_unchecked(&self, classes: &Classes<'_>) -> Option<RenderedUnchecked> {
         let scope = match &self.kind {
-            WarningKind::Varargs(_, scope) => *scope,
+            WarningKind::Varargs(_, scope, _) => *scope,
             WarningKind::Cast(..)
             | WarningKind::Assignment(..)
             | WarningKind::Array(..)
@@ -254,22 +254,18 @@ impl Warning {
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
-            WarningKind::RawCall { order, .. } | WarningKind::InexactVarargs(_, order) => {
+            WarningKind::RawCall { order, .. } | WarningKind::InexactVarargs(_, order, _) => {
                 (*order, *order, 0)
             }
             WarningKind::Assignment(_, _, end, _)
-            | WarningKind::Array(_, end)
+            | WarningKind::Array(_, end, _)
             | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
-            WarningKind::Cast(_, _, end) | WarningKind::RedundantCast(_, end) => {
+            WarningKind::Cast(_, _, end, _) | WarningKind::RedundantCast(_, end, _) => {
                 (*end, usize::MAX - self.offset, 0)
             }
             WarningKind::Overload { class, .. } => (*class, *class, 0),
             WarningKind::EqualsWithoutHash { end, .. } => (*end, self.offset, 0),
-            WarningKind::Override {
-                scope,
-                varargs: true,
-                ..
-            } => (*scope, self.offset, 0),
+            WarningKind::Override { order, .. } => *order,
             _ => (self.offset, self.offset, 0),
         }
     }
@@ -320,10 +316,11 @@ pub(crate) enum WarningKind {
     },
     SerializableAccess(serial::AccessScope, String),
     UnreachableCatch(Vec<Type>),
-    InexactVarargs(Type, usize),
+    InexactVarargs(Type, usize, TypeScope),
     Overload {
         class: usize,
         methods: [(String, String); 2],
+        clauses: String,
     },
     EqualsWithoutHash {
         owner: String,
@@ -335,6 +332,7 @@ pub(crate) enum WarningKind {
         description: String,
     },
     Override {
+        order: (usize, usize, usize),
         scope: usize,
         varargs: bool,
         diagnostic: String,
@@ -345,12 +343,12 @@ pub(crate) enum WarningKind {
     Strictfp,
     MissingDeprecatedAnnotation(usize),
     RawType(String, Vec<RawAnnotation>),
-    Cast(Type, Type, usize),
-    RedundantCast(Type, usize),
-    Assignment(Type, Type, usize, Option<std::rc::Rc<WarningScopes>>),
+    Cast(Type, Type, usize, TypeScope),
+    RedundantCast(Type, usize, TypeScope),
+    Assignment(Type, Type, usize, TypeScope),
     /// Element type and the offset whose lint scope applies (javac checks the method's).
-    Varargs(Type, usize),
-    Array(Type, usize),
+    Varargs(Type, usize, TypeScope),
+    Array(Type, usize, TypeScope),
     UnsafeVarargsUse(String),
     /// Static member selected through an expression, with its `kindname` and owner (`None` for an
     /// anonymous class).
@@ -369,6 +367,9 @@ pub(crate) enum WarningKind {
         formals: String,
         params: Vec<Type>,
         varargs: bool,
+        declaration: Option<MethodIndex>,
+        /// A constructor reference adds the parameters of its class.
+        class_parameters: bool,
     },
     UncheckedCall {
         end: usize,
@@ -721,17 +722,35 @@ impl Category {
     }
 }
 
-struct MethodIndex(String, usize);
+/// The method, field or class whose type variables a warning's types name.
+pub(crate) type TypeScope = Option<std::rc::Rc<WarningScopes>>;
+
+enum MemberIndex {
+    Class,
+    Method(usize),
+    /// The method around this offset.
+    Offset(usize),
+}
+
+pub(crate) struct MethodIndex(String, MemberIndex);
 
 impl MethodIndex {
-    fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
+    pub(crate) fn new(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> Option<Self> {
         let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
-        Some(Self(owner.name.clone(), index))
+        Some(Self(owner.name.clone(), MemberIndex::Method(index)))
     }
 
     fn lookup<'a>(&self, classes: &'a Classes<'_>) -> Option<Declaration<'a>> {
         let owner = classes.find(&self.0).ok().flatten()?;
-        Some(Declaration(owner, Some(owner.methods.get(self.1)?)))
+        let method = match self.1 {
+            MemberIndex::Class => None,
+            MemberIndex::Method(index) => Some(owner.methods.get(index)?),
+            MemberIndex::Offset(at) => owner
+                .methods
+                .iter()
+                .find(|m| m.source_span.as_ref().is_some_and(|s| s.start <= at && at <= s.name)),
+        };
+        Some(Declaration(owner, method))
     }
 }
 
@@ -749,6 +768,19 @@ struct WarningTypes<'a> {
 }
 
 impl WarningScopes {
+    /// The scope of code in `method`, which is not in `owner` for an initializer.
+    pub(crate) fn body(owner: &crate::syntax::Class, method: &crate::syntax::Method) -> TypeScope {
+        let scope = MethodIndex::new(owner, method)
+            .unwrap_or_else(|| MethodIndex(owner.name.clone(), MemberIndex::Class));
+        Some(std::rc::Rc::new(Self { callee: scope, caller: None }))
+    }
+
+    /// The scope of the declaration of the method of `owner` that has its name at `offset`.
+    pub(crate) fn declaration(owner: &str, offset: usize) -> TypeScope {
+        let scope = MethodIndex(owner.to_owned(), MemberIndex::Offset(offset));
+        Some(std::rc::Rc::new(Self { callee: scope, caller: None }))
+    }
+
     pub(crate) fn shared(
         owner: &crate::syntax::Class,
         method: &crate::syntax::Method,
@@ -792,12 +824,12 @@ impl WarningKind {
         let mut names = crate::diagnostics::names::SimpleNames::new(true);
         match self {
             Self::InterruptedClose(ty, _)
-            | Self::RedundantCast(ty, _)
-            | Self::InexactVarargs(ty, _)
+            | Self::RedundantCast(ty, ..)
+            | Self::InexactVarargs(ty, ..)
             | Self::RedundantSafeVarargs(ty)
-            | Self::Array(ty, _)
-            | Self::Varargs(ty, _) => names.add(classes, ty),
-            Self::Cast(source, target, _) | Self::Assignment(source, target, _, _) => {
+            | Self::Array(ty, ..)
+            | Self::Varargs(ty, ..) => names.add(classes, ty),
+            Self::Cast(source, target, ..) | Self::Assignment(source, target, ..) => {
                 names.add(classes, source);
                 names.add(classes, target);
             }
@@ -843,7 +875,43 @@ impl WarningKind {
         if let Some(names) = &names {
             printer = printer.names(names);
         }
-        let (source, target, key) = match self {
+        // javac names and explains the types in the order found, required.
+        let scoped = |scope: &TypeScope, types: &[&Type], message: &dyn Fn(Vec<String>) -> String| {
+            let printed = || {
+                let mut printer = TypePrinter::new(classes);
+                if let Some(names) = &names {
+                    printer = printer.names(names);
+                }
+                message(types.iter().map(|ty| printer.print(ty)).collect())
+            };
+            let Some((callee, caller)) = scope.as_ref().filter(|_| !raw).and_then(|scope| {
+                Some((scope.callee.lookup(classes)?, scope.caller.as_ref().and_then(|m| m.lookup(classes))))
+            }) else {
+                return printed();
+            };
+            let mut clauses = WhereClauses::default();
+            clauses.simple_names = simplify;
+            // An argument's type belongs to the caller, its parameter's to the callee.
+            let last = types.len() - 1;
+            let scoped: Vec<_> = types
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| (*ty, caller.filter(|_| i < last).unwrap_or(callee)))
+                .collect();
+            for (ty, scope) in &scoped {
+                clauses.visit(classes, ty, *scope);
+            }
+            let mut printer = TypePrinter::new(classes).plain().qualified(!simplify);
+            if let Some(names) = &names {
+                printer = printer.names(names);
+            }
+            let labeled: Vec<_> =
+                scoped.iter().map(|(ty, scope)| clauses.caller_type(classes, ty, *scope)).collect();
+            let mut text = message(labeled.iter().map(|ty| printer.print(ty)).collect());
+            text.push_str(&clauses.render_plain_in(classes, Some(caller.unwrap_or(callee))));
+            text
+        };
+        let (source, target, scope, key) = match self {
             Self::UncheckedNote(_) => return None,
             Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
@@ -1001,14 +1069,10 @@ impl WarningKind {
                     &[&owner],
                 ));
             }
-            Self::RedundantCast(ty, _) => {
-                let ty = printer.print(ty);
-                return Some(warn(
-                    raw,
-                    Some("cast"),
-                    "compiler.warn.redundant.cast",
-                    &[&ty],
-                ));
+            Self::RedundantCast(ty, _, scope) => {
+                return Some(scoped(scope, &[ty], &|types| {
+                    warn(raw, Some("cast"), "compiler.warn.redundant.cast", &[&types[0]])
+                }));
             }
             Self::Serial(warning) => return Some(warning.message(raw)),
             Self::UnreachableCatch(types) => {
@@ -1037,14 +1101,12 @@ impl WarningKind {
             }
             Self::Overload {
                 methods: [(a, owner_a), (b, owner_b)],
+                clauses,
                 ..
             } => {
-                return Some(warn(
-                    raw,
-                    Some("overloads"),
-                    "compiler.warn.potentially.ambiguous.overload",
-                    &[&a, &owner_a, &b, &owner_b],
-                ));
+                let key = "compiler.warn.potentially.ambiguous.overload";
+                let text = warn(raw, Some("overloads"), key, &[&a, &owner_a, &b, &owner_b]);
+                return Some(text + clauses);
             }
             Self::YieldReference => return Some(ParseWarning::YieldReference.message(raw).into()),
             Self::ExtraneousSemicolon => {
@@ -1075,15 +1137,11 @@ impl WarningKind {
                     &[&from, &to],
                 ));
             }
-            Self::InexactVarargs(ty, _) => {
-                let ty = printer.print(ty);
-                let array = format!("{ty}[]");
-                return Some(warn(
-                    raw,
-                    None,
-                    "compiler.warn.inexact.non-varargs.call",
-                    &[&ty, &array],
-                ));
+            Self::InexactVarargs(ty, _, scope) => {
+                return Some(scoped(scope, &[ty], &|types| {
+                    let array = format!("{}[]", types[0]);
+                    warn(raw, None, "compiler.warn.inexact.non-varargs.call", &[&types[0], &array])
+                }));
             }
             Self::UnsafeVarargsUse(name) => {
                 return Some(warn(
@@ -1134,14 +1192,11 @@ impl WarningKind {
                     &[&annotation, &reason],
                 ));
             }
-            Self::Array(ty, _) => {
-                let ty = printer.print(ty);
-                return Some(warn(
-                    raw,
-                    Some("unchecked"),
-                    "compiler.warn.unchecked.generic.array.creation",
-                    &[&ty],
-                ));
+            Self::Array(ty, _, scope) => {
+                let key = "compiler.warn.unchecked.generic.array.creation";
+                return Some(scoped(scope, &[ty], &|types| {
+                    warn(raw, Some("unchecked"), key, &[&types[0]])
+                }));
             }
             Self::RawField { name, owner } => {
                 let owner =
@@ -1159,6 +1214,8 @@ impl WarningKind {
                 formals,
                 params,
                 varargs,
+                declaration,
+                class_parameters,
                 ..
             } => {
                 // The raw type is a type, which names an inner class after its outer class.
@@ -1171,6 +1228,21 @@ impl WarningKind {
                 } else {
                     name
                 };
+                let mut where_clauses = String::new();
+                let mut symbol = None;
+                if !raw && let Some(scope) = declaration.as_ref().and_then(|d| d.lookup(classes)) {
+                    let mut clauses = WhereClauses::default();
+                    clauses.simple_names = simplify;
+                    if *class_parameters {
+                        clauses.formals(classes, Declaration(scope.0, None));
+                    }
+                    clauses.formals(classes, scope);
+                    if let Some(method) = scope.1 {
+                        clauses.signature(classes, method, scope);
+                    }
+                    where_clauses = clauses.render_plain(classes);
+                    symbol = (!class_parameters).then(|| clauses.plain_symbol(classes, scope, name));
+                }
                 let params = params
                     .iter()
                     .enumerate()
@@ -1186,13 +1258,15 @@ impl WarningKind {
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                let method = format!("{formals}{name}({params})");
-                return Some(warn(
+                let method = symbol.unwrap_or_else(|| format!("{formals}{name}({params})"));
+                let mut message = warn(
                     raw,
                     Some("unchecked"),
                     "compiler.warn.unchecked.call.mbr.of.raw.type",
                     &[&method, &owner],
-                ));
+                );
+                message.push_str(&where_clauses);
+                return Some(message);
             }
             Self::UncheckedCall {
                 name,
@@ -1262,35 +1336,19 @@ impl WarningKind {
                 message.push_str(&suffix);
                 return Some(message);
             }
-            Self::Varargs(ty, _) => {
-                let ty = printer.print(ty);
-                return Some(warn(
-                    raw,
-                    Some("unchecked"),
-                    "compiler.warn.unchecked.varargs.non.reifiable.type",
-                    &[&ty],
-                ));
+            Self::Varargs(ty, _, scope) => {
+                let key = "compiler.warn.unchecked.varargs.non.reifiable.type";
+                return Some(scoped(scope, &[ty], &|types| {
+                    warn(raw, Some("unchecked"), key, &[&types[0]])
+                }));
             }
-            Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type"),
-            Self::Assignment(source, target, _, _) => (source, target, "unchecked.assign"),
+            Self::Cast(source, target, _, scope) => (source, target, scope, "unchecked.cast.to.type"),
+            Self::Assignment(source, target, _, scope) => (source, target, scope, "unchecked.assign"),
         };
-        let from = printer.print(source);
-        let to = printer.print(target);
-        let reason = frag!(raw, &format!("compiler.misc.{key}"));
-        let mut message = warn(
-            raw,
-            Some("unchecked"),
-            "compiler.warn.prob.found.req",
-            &[&reason, &from, &to],
-        );
-        if !raw && let Self::Assignment(_, _, _, Some(method)) = self
-            && let Some(WarningTypes { clauses, caller, .. }) = method.clauses(
-                classes, std::slice::from_ref(target), std::slice::from_ref(source), simplify,
-            )
-        {
-            message.push_str(&clauses.render_plain_in(classes, caller));
-        }
-        Some(message)
+        Some(scoped(scope, &[source, target], &|types| {
+            let reason = frag!(raw, &format!("compiler.misc.{key}"));
+            warn(raw, Some("unchecked"), "compiler.warn.prob.found.req", &[&reason, &types[0], &types[1]])
+        }))
     }
 }
 
@@ -1633,7 +1691,7 @@ impl Lint {
                     WarningKind::Serial(w) => w.member,
                     WarningKind::Override { scope, .. } => *scope,
                     WarningKind::UncheckedNote(scope) => *scope,
-                    WarningKind::Varargs(_, scope) => *scope,
+                    WarningKind::Varargs(_, scope, _) => *scope,
                     WarningKind::Unchecked(rendered) => rendered.scope,
                     _ => event.offset,
                 };

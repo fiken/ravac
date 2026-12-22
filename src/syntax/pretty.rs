@@ -3,7 +3,7 @@ mod expressions;
 pub(crate) use expressions::quoted;
 mod lambdas;
 mod simple;
-pub(crate) use simple::{simple_text, token_length};
+pub(crate) use simple::{simple_argument, simple_text, token_length};
 mod statements;
 use crate::classpath::Classes;
 use crate::hash::HashMap;

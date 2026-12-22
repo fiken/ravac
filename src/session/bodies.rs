@@ -573,7 +573,8 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 warnings[file].events.append(&mut body_events);
             }
             if lint.enabled(lint::Category::Overloads, false) {
-                compile::overloads::check(class, &classes, &mut warnings[file], draw_diagnostics);
+                let raw = draw_diagnostics && !console::rich();
+                compile::overloads::check(class, &classes, &mut warnings[file], raw);
             }
             if lint.enabled(lint::Category::Serial, false) {
                 lint::serial::check(class, &classes, &mut warnings[file])?;

@@ -39,6 +39,17 @@ class D { void m() { foo(); } }
     }
 }
 "#,
+        r#"import java.util.*;
+class A<T> {
+    void ok(String s) {} void list(List<String> l) {} <N extends Number> void gen(N n, String s) {}
+    void loop(List<? extends Number> l, T t) { for (int i : l.get(0)) {} for (Object o : t) {} }
+    void m(boolean b, List<?> w, int i) {
+        ok(b ? "" : 1); ok(b ? (b ? 1 : 2) : ""); list(b ? w : null); list(b ? null : w);
+        gen(b ? "a"+/* c */"b" : w.get(0), new HashMap<String,String>(), 1);
+        gen(b ? new HashMap<String,String>() : null, "");
+    }
+}
+"#,
         // javac shows no source line for a position on an empty line.
         "class A { void m() { if (true) return; else\n",
         "class A {\n\n  int x = y +;\n\n void f() { int z = \n\n",

@@ -63,6 +63,41 @@ pub(crate) fn simple_text(source: &str, contextual_quotes: bool) -> String {
     text.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").replace(MISSING, "")
 }
 
+/// `simple_text` of the argument that starts `source`.
+pub(crate) fn simple_argument(source: &str, contextual_quotes: bool) -> String {
+    let (mut depth, mut end) = (0, 0);
+    let mut commas = vec![];
+    while end < source.len() {
+        let tail = &source[end..];
+        if tail.starts_with(char::is_whitespace) {
+            end += tail.len() - tail.trim_start().len();
+        } else if tail.starts_with("//") {
+            end += tail.find(['\r', '\n']).unwrap_or(tail.len());
+        } else if let Some(comment) = tail.strip_prefix("/*") {
+            end += comment.find("*/").map_or(tail.len(), |close| close + 4);
+        } else {
+            match tail.as_bytes()[0] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => break,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => commas.push(end),
+                _ => {}
+            }
+            end += token(tail, true).0;
+        }
+    }
+    // A comma between type arguments does not end the argument.
+    let end = commas.into_iter().find(|&comma| {
+        let mut tokens = lex(&source[..end], contextual_quotes);
+        let index = lex(&source[..comma], contextual_quotes).len();
+        let generic = generic_brackets(&tokens);
+        tokens.truncate(index);
+        let open = |text: &str| tokens.iter().zip(&generic).filter(|(t, g)| **g && t.is(text)).count();
+        open("<") == open(">")
+    }).unwrap_or(end);
+    simple_text(&source[..end], contextual_quotes)
+}
+
 const MISSING: &str = "/*missing*/";
 
 fn lex(source: &str, contextual_quotes: bool) -> Vec<Token> {

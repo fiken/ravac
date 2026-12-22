@@ -5387,7 +5387,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(last) = last
             && !matches!(args.last(), Some(Expr::Conditional(..) | Expr::Switch(_)))
         {
-            call.warn_inexact(self.classes, last)?;
+            call.warn_inexact(self, last)?;
         }
         let index = (std::ptr::from_ref(call.method).addr() - base.addr())
             / std::mem::size_of::<calls::Candidate>();
@@ -7297,7 +7297,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 positions,
             );
-            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
+            call.warn_varargs_creation(self, allocation_args.offset, allocation_args.end);
         } else if self.pool.emitting
             && binary != owner.name
             && !raw_outer
@@ -7319,7 +7319,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 &allocation_args.positions,
             );
-            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
+            call.warn_varargs_creation(self, allocation_args.offset, allocation_args.end);
             for warning in &mut self.classes.warnings.borrow_mut()[start..] {
                 if let crate::lint::WarningKind::UncheckedCall { owner, kind, .. } =
                     &mut warning.kind
@@ -8676,7 +8676,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset: site.cast,
-                    kind: crate::lint::WarningKind::RedundantCast(target.clone(), site.end),
+                    kind: crate::lint::WarningKind::RedundantCast(target.clone(), site.end, crate::lint::WarningScopes::body(self.class, self.lexical_method)),
                 });
         }
     }
@@ -10347,7 +10347,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.report_body_error(offset, BodyError::VoidNotAllowed)?;
             }
-            self.report_body_error(site, BodyError::ForeachNotApplicable(array.clone()))?;
+            self.report_body_error(site, BodyError::ForeachNotApplicable(array.capture_upper_bound()))?;
             match array.width() {
                 0 => {}
                 2 => self.code.op(0x58, -2),

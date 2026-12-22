@@ -195,8 +195,21 @@ impl Deprecation {
                 ("deprecation", "")
             };
             let key = format!("compiler.warn.has.been.deprecated{suffix}");
-            crate::lint::warn(false, Some(category), &key, &[&symbol, &owner])
+            crate::lint::warn(false, Some(category), &key, &[&symbol, &owner]) + &self.where_clauses(classes)
         })
+    }
+
+    fn where_clauses(&self, classes: &Classes<'_>) -> String {
+        use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+        let Symbol::Method(owner, index, false) = &self.symbol else { return String::new() };
+        let Some(owner) = classes.find(owner).ok().flatten() else { return String::new() };
+        let Some(method) = owner.methods.get(*index) else { return String::new() };
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = crate::diagnostics::names::simplified(classes, false);
+        let scope = Declaration(owner, Some(method));
+        clauses.formals(classes, scope);
+        clauses.signature(classes, method, scope);
+        clauses.render_plain(classes)
     }
 }
 

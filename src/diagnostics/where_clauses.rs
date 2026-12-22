@@ -304,14 +304,18 @@ impl<'a> WhereClauses<'a> {
         self.visit_bounds(classes, &bound, &|_| scope);
     }
 
-    pub(super) fn signature(&mut self, classes: &'a Classes<'_>, method: &Method, scope: Declaration<'a>) {
+    pub(crate) fn signature(&mut self, classes: &'a Classes<'_>, method: &Method, scope: Declaration<'a>) {
         // A loaded method declares its generic parameters in its signature.
-        let generic = method.binary_signature.as_deref().and_then(crate::signature::warning_parameters);
+        let generic = method.binary_signature.as_deref().and_then(crate::signature::warning_types);
+        let mut result = None;
         match generic {
-            Some((_, params)) => params.iter().for_each(|param| self.visit(classes, param, scope)),
+            Some((_, params, generic)) => {
+                params.iter().for_each(|param| self.visit(classes, param, scope));
+                result = generic;
+            }
             None => method.params.iter().for_each(|(_, param)| self.visit(classes, param, scope)),
         }
-        self.visit(classes, &method.ret, scope);
+        self.visit(classes, result.as_ref().unwrap_or(&method.ret), scope);
     }
 
     pub(crate) fn truncate_captures(&mut self, len: usize) {
@@ -605,6 +609,20 @@ impl<'a> WhereClauses<'a> {
         })
     }
 
+    /// `caller_type` with a scope for each variable.
+    pub(crate) fn plain_type_in(
+        &self,
+        classes: &Classes<'_>,
+        ty: &Type,
+        scope: &impl Fn(&str) -> Declaration<'a>,
+    ) -> Type {
+        crate::syntax::map_variables(ty, &|name, bound| {
+            let (declaring, _) = scope(name).parameter(classes, name)?;
+            self.plain_name(name, declaring)
+                .map(|label| Type::Variable(label.into(), bound.clone().into()))
+        })
+    }
+
     fn plain_printer<'c>(&'c self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
         let printer = TypePrinter::new(classes);
         if let Some(names) = &self.names {
@@ -664,7 +682,7 @@ impl<'a> WhereClauses<'a> {
         };
         let params = params
             .iter()
-            .map(|p| self.plain_type(p, scope))
+            .map(|p| self.caller_type(classes, p, scope))
             .collect::<Vec<_>>();
         super::format_method_symbol(
             classes,
@@ -705,6 +723,14 @@ impl<'a> WhereClauses<'a> {
                             ty => printer.print(ty),
                         };
                         let (kind, location) = match scope.1 {
+                            Some(method) if method.name == "<init>" => {
+                                let class = scope.0;
+                                let outer = class.enclosing.as_deref().map(|outer| format!("{outer}$"));
+                                let name = outer
+                                    .and_then(|outer| class.name.strip_prefix(&outer))
+                                    .unwrap_or(class.name.rsplit('/').next().unwrap());
+                                ("constructor", self.plain_symbol(classes, *scope, name))
+                            }
                             Some(method) => {
                                 ("method", self.plain_symbol(classes, *scope, &method.name))
                             }

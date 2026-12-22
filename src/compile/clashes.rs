@@ -196,6 +196,7 @@ pub(super) fn synthetic_implementation_warnings(
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset: site,
             kind: crate::lint::WarningKind::Override {
+                order: (site, site, 0),
                 scope: site,
                 varargs: false,
                 diagnostic: warning.labeled_message(

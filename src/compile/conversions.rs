@@ -185,7 +185,7 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order, None),
+                    kind: crate::lint::WarningKind::Assignment(from.clone(), to.clone(), order, crate::lint::WarningScopes::body(self.class, self.lexical_method)),
                 });
         }
         Ok(())

@@ -374,6 +374,11 @@ pub(crate) fn mentioned_types(signature: &str) -> Vec<Type> {
 }
 
 pub(crate) fn warning_parameters(signature: &str) -> Option<(String, Vec<Type>)> {
+    warning_types(signature).map(|(prefix, params, _)| (prefix, params))
+}
+
+/// The type parameters, parameter types and result of a method.
+pub(crate) fn warning_types(signature: &str) -> Option<(String, Vec<Type>, Option<Type>)> {
     let (prefix, signature) = if let Some((vars, rest)) = formals(signature) {
         (
             format!(
@@ -387,13 +392,16 @@ pub(crate) fn warning_parameters(signature: &str) -> Option<(String, Vec<Type>)>
     };
     let mut rest = signature.strip_prefix('(')?;
     let mut params = vec![];
+    let mut variable = |name: &str| {
+        Some(Type::Variable(
+            name.into(),
+            Type::Object("java/lang/Object".into()).into(),
+        ))
+    };
     while !rest.starts_with(')') {
-        params.push(read_type(&mut rest, &mut |name| {
-            Some(Type::Variable(
-                name.into(),
-                Type::Object("java/lang/Object".into()).into(),
-            ))
-        })?);
+        params.push(read_type(&mut rest, &mut variable)?);
     }
-    Some((prefix, params))
+    let mut rest = &rest[1..];
+    let result = (!rest.starts_with('V')).then(|| read_type(&mut rest, &mut variable)).flatten();
+    Some((prefix, params, result))
 }

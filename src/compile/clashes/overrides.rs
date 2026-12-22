@@ -1,5 +1,6 @@
 use super::returns::{can_return, class_label, trivial_result};
 use super::*;
+use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 
 pub(super) fn symbol(classes: &Classes<'_>, method: &Method) -> String {
     crate::diagnostics::method_symbol(classes, method, &method.name)
@@ -26,6 +27,73 @@ fn access(flags: u16) -> (u8, &'static str) {
         (0, "private")
     } else {
         (1, "package")
+    }
+}
+
+impl Signature {
+    /// `ty` with the names of the method's own type parameters.
+    pub(super) fn named(&self, ty: &Type) -> Type {
+        crate::syntax::map_variables(ty, &|name, bound| {
+            let index = name.strip_prefix("#M")?.strip_suffix('#')?.parse::<usize>().ok()?;
+            Some(Type::Variable(self.names.get(index)?.as_str().into(), bound.clone().into()))
+        })
+    }
+
+    /// Where the variables of the signature of `method`, seen as a member of `class`, are declared.
+    pub(super) fn scope<'a>(
+        &self,
+        method: Declaration<'a>,
+        class: Option<&'a Class>,
+    ) -> impl Fn(&str) -> Declaration<'a> {
+        move |name| match class {
+            Some(class) if !self.names.iter().any(|n| *n == name) => Declaration(class, None),
+            _ => method,
+        }
+    }
+}
+
+/// The where clauses of an override warning and the types it names, with their labels.
+struct ExplainedOverride<'a> {
+    clauses: WhereClauses<'a>,
+    types: Vec<Type>,
+}
+
+impl<'a> ExplainedOverride<'a> {
+    fn new(
+        classes: &'a Classes<'_>,
+        receiver: &Type,
+        m: &Member<'a>,
+        p: &Member<'a>,
+        problem: &OverrideProblem,
+        simplify: bool,
+    ) -> Self {
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = simplify;
+        let scopes = [m, p].map(|member| Declaration(member.owner, Some(member.method)));
+        for (member, scope) in [m, p].into_iter().zip(scopes) {
+            clauses.formals(classes, scope);
+            clauses.signature(classes, member.method, scope);
+        }
+        let mut types = vec![];
+        if let Some((a, b)) = m.signature(classes, receiver).zip(p.signature(classes, receiver)) {
+            let overridden = if a.names.len() == b.names.len() { (a, scopes[0]) } else { (b, scopes[1]) };
+            let found: Vec<(&Type, (&Signature, _))> = match problem {
+                OverrideProblem::UncheckedReturn => vec![(&a.result, (a, scopes[0])), (&b.result, overridden)],
+                OverrideProblem::UncheckedThrows(_) => {
+                    let thrown = incompatible_throws(classes, &a.throws, &b.throws);
+                    thrown.map(|(ty, _)| (ty, (a, scopes[0]))).into_iter().collect()
+                }
+                _ => vec![],
+            };
+            let class = receiver.class_name().and_then(|name| classes.find(&name).ok().flatten());
+            for (ty, (signature, declaration)) in found {
+                let ty = signature.named(ty);
+                let scope = signature.scope(declaration, class);
+                clauses.visit_in(classes, &ty, &scope);
+                types.push(clauses.plain_type_in(classes, &ty, &scope));
+            }
+        }
+        Self { clauses, types }
     }
 }
 
@@ -81,10 +149,13 @@ impl OverrideProblem {
                 }
             }
         }
+        let explained = plain.then(|| ExplainedOverride::new(classes, receiver, m, p, self, simplify));
         let symbol = |member: &Member<'_>| {
-            if plain {
-                let (owner, method) = (member.owner, member.method);
-                crate::diagnostics::simple_method_symbol(classes, owner, method, false, &names)
+            if let Some(explained) = &explained
+                && member.method.name != "<init>"
+            {
+                let scope = Declaration(member.owner, Some(member.method));
+                explained.clauses.plain_symbol(classes, scope, &member.method.name)
             } else {
                 symbol(classes, member.method)
             }
@@ -132,7 +203,8 @@ impl OverrideProblem {
                 let relation = format!("compiler.misc.varargs.{relation}");
                 let relation = msg!(&relation, name, owner, prior, other);
                 let key = format!("compiler.warn.override.varargs.{key}");
-                crate::lint::warn(false, None, &key, &[&relation])
+                let clauses = explained.map(|e| e.clauses.render_plain(classes));
+                crate::lint::warn(false, None, &key, &[&relation]) + &clauses.unwrap_or_default()
             };
         }
         let unchecked = matches!(self, Self::UncheckedReturn);
@@ -164,7 +236,8 @@ impl OverrideProblem {
             let mut arguments: Vec<&dyn std::fmt::Display> = vec![&relation];
             arguments.extend(rest);
             let key = format!("compiler.warn.override.unchecked.{detail}");
-            crate::lint::warn(false, Some("unchecked"), &key, &arguments)
+            let clauses = explained.as_ref().map(|e| e.clauses.render_plain(classes));
+            crate::lint::warn(false, Some("unchecked"), &key, &arguments) + &clauses.unwrap_or_default()
         };
         let detail = match self {
             Self::DefaultObject | Self::Varargs => unreachable!(),
@@ -195,6 +268,11 @@ impl OverrideProblem {
                 format!("has weaker access than {level}")
             }
             Self::Return | Self::UncheckedReturn => {
+                if let Some([actual, expected]) = explained.as_ref().map(|e| e.types.as_slice()) {
+                    let mut printer = crate::diagnostics::TypePrinter::new(classes).names(&names);
+                    let (actual, expected) = (printer.print(actual), printer.print(expected));
+                    return plain_warning("ret", &[&actual, &expected]);
+                }
                 let a = m.signature(classes, receiver).unwrap();
                 let b = p.signature(classes, receiver).unwrap();
                 let mut printer = crate::diagnostics::TypePrinter::new(classes);
@@ -224,6 +302,10 @@ impl OverrideProblem {
                     return format!(
                         "compiler.warn.override.unchecked.thrown: {relation}, {exception}"
                     );
+                }
+                if let Some([thrown]) = explained.as_ref().map(|e| e.types.as_slice()) {
+                    let thrown = crate::diagnostics::TypePrinter::new(classes).names(&names).print(thrown);
+                    return plain_warning("thrown", &[&thrown]);
                 }
                 let a = m.signature(classes, receiver).unwrap();
                 let b = p.signature(classes, receiver).unwrap();
@@ -346,6 +428,49 @@ pub(in crate::compile) fn incompatible_throws<'a>(
     unchecked.map(|t| (t, true))
 }
 
+/// javac checks a method's overrides before the types in its declaration, and a class's
+/// implementations after its header, the last member of an interface first.
+fn unchecked_order(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    m: &Member<'_>,
+    p: &Member<'_>,
+    offset: usize,
+) -> (usize, usize, usize) {
+    // Checking the class comes first for abstract methods.
+    let implements = p.owner.flags & p.method.flags & ABSTRACT != 0;
+    let declaration = m.method.source_span.as_deref().filter(|s| s.name == offset);
+    if let Some(span) = declaration.filter(|_| !implements) {
+        return (span.start, 0, 0);
+    }
+    let sites = receiver
+        .class_name()
+        .and_then(|name| classes.source_class(&name))
+        .and_then(|class| class.hierarchy_sites.as_deref())
+        .filter(|sites| sites.declaration == offset || declaration.is_some());
+    match sites {
+        Some(sites) => implementation_order(classes, sites, p, 1),
+        None => (offset, offset, 0),
+    }
+}
+
+/// `before` orders the warnings about one method.
+fn implementation_order(
+    classes: &Classes<'_>,
+    sites: &crate::syntax::HierarchySites,
+    p: &Member<'_>,
+    before: usize,
+) -> (usize, usize, usize) {
+    let header = sites.parent.iter().chain(&sites.interfaces).map(|site| site.offset).max();
+    let index = p.owner.methods.iter().position(|m| std::ptr::eq(m, p.method));
+    let rank = types::hierarchy_rank(classes, &p.owner.name, &mut HashMap::default());
+    (
+        header.unwrap_or(sites.declaration),
+        usize::MAX - rank,
+        usize::MAX - 2 * index.unwrap_or(0) - before,
+    )
+}
+
 pub(super) fn record_warnings(
     classes: &Classes<'_>,
     receiver: &Type,
@@ -356,11 +481,18 @@ pub(super) fn record_warnings(
     warnings: Vec<OverrideProblem>,
 ) {
     for warning in warnings {
+        let varargs = matches!(warning, OverrideProblem::Varargs);
+        let order = if varargs {
+            (scope, offset, 0)
+        } else {
+            unchecked_order(classes, receiver, m, p, offset)
+        };
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset,
             kind: crate::lint::WarningKind::Override {
+                order,
                 scope,
-                varargs: matches!(warning, OverrideProblem::Varargs),
+                varargs,
                 diagnostic: warning.message(classes, receiver, m, p, true),
                 description: warning.message(classes, receiver, m, p, false),
             },
@@ -429,13 +561,7 @@ pub(super) fn deprecated_methods(
             site.declaration
         };
         if interface {
-            let index = prior
-                .owner
-                .methods
-                .iter()
-                .position(|m| std::ptr::eq(m, prior.method))
-                .unwrap();
-            usage.order = Some((site.declaration, usize::MAX - index, 0));
+            usage.order = Some(implementation_order(classes, site, prior, 0));
         }
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset,

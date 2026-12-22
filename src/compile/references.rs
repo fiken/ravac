@@ -5369,7 +5369,7 @@ impl<'a> Context<'a, '_> {
             && expand
             && let Some(Type::Array(element, _)) = method.params.last()
         {
-            method.warn_varargs_array(self.classes, offset, offset, element);
+            method.warn_varargs_array(self, offset, offset, element);
         }
         if method.owner.binary_on_class_path
             && let Some(missing) = self.classes.missing_binary_result(&method.ret)?

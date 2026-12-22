@@ -3425,7 +3425,7 @@ impl Context<'_, '_> {
         let mut body_marks = vec![];
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             body_marks.push(self.diagnostic_len());
-            if falls && previous_nonempty && self.pool.emitting {
+            if falls && previous_nonempty && !expression && self.pool.emitting {
                 self.classes
                     .warnings
                     .borrow_mut()

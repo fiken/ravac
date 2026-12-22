@@ -1633,19 +1633,52 @@ class W2b { void m(int i) { int x = "a"; switch (i) { case 1: i++; case 2: i++; 
 }
 
 #[test]
-fn plain_raw_type_warnings_explain_type_variables() {
-    let w = Workspace::new("plain-rawtypes");
-    std::fs::write(w.0.join("R.java"), r#"import java.util.*;
+fn plain_unchecked_warnings_explain_type_variables() {
+    for (lint, source) in [
+        ("-Xlint:rawtypes", r#"import java.util.*;
 class R<T extends Comparable<T>> {
     class In<U> {}
     R r; List l; Map.Entry e; R.In i;
     <T> void f(R x) { class T<T> {} T t; }
-}"#).unwrap();
-    let run = |mut compiler: std::process::Command| {
-        let out = compiler.current_dir(&w.0).args(["-Xlint:rawtypes", "R.java"]).output().unwrap();
-        String::from_utf8(out.stderr).unwrap()
-    };
-    assert_eq!(run(jdk("javac")), run(ravac()));
+}"#),
+        ("-Xlint:unchecked", r#"import java.util.*;
+class R<T> {
+    <Q> Q m(R<Q> r) { return null; }
+    <T extends Number> void own(T t) {}
+    <Z extends List<T>> R(Z z, T... t) {}
+    static class In<X> { <Z extends List<X>> In(Z z, X x) {} }
+    static void s(R r, List l, Map m) {
+        r.m(r); r.own(1); l.add(1); m.put(1, 2); l.toArray(l.toArray());
+        new R(null, 2); new In(null, 1);
+    }
+}"#),
+        ("-Xlint:unchecked,cast,overrides,deprecation,overloads", r#"import java.util.*;
+import java.util.function.*;
+class R<T> {
+    List<T> lt;
+    <Q> void casts(Object o, T... t) { T x = (T) o; List<Q> l = (List<Q>) o; T y = (T) x; lt = (List) l; }
+    static <W> List<W> va(W... w) { return null; }
+    void calls(T t, List<T> u) { va(t); va(u, u); va((Object) u); R.class.newInstance(); }
+    <Z extends T> void captures(List<? extends T> l, Object o) { List<? super T> s = (List<? super T>) o; List<T> z = (List<T>) l; }
+    void arity(List<T>... v) {}
+}
+class M<T> extends R<T> { void arity(List<T>[] v) {} void calls(T t, List u) {} }
+abstract class N<T> implements Iterable<T> {
+    public Iterator iterator() { return null; }
+    void over(Function<T,T> f) {} void over(Predicate<T> f) {}
+}
+interface I { List<String> a(); <S> List<S> c(Class<S> s); }
+class G<M> implements I { public List<String> a() { return null; } public <S> List<S> c(Class<S> s) { return null; } }
+class H extends G {}"#),
+    ] {
+        let w = Workspace::new("plain-rawtypes");
+        std::fs::write(w.0.join("R.java"), source).unwrap();
+        let run = |mut compiler: std::process::Command| {
+            let out = compiler.current_dir(&w.0).args([lint, "R.java"]).output().unwrap();
+            String::from_utf8(out.stderr).unwrap()
+        };
+        assert_eq!(run(jdk("javac")), run(ravac()));
+    }
 }
 
 #[test]
@@ -1726,4 +1759,27 @@ class B { @S(OLD) void m() {} @S(E.DEP) int f; }
     for sources in [[a, e, s], [e, s, a], [g, e, s], [e, g, s]] {
         compare_diagnostics("deprecated-annotation-constant", &sources, &["-Xlint:all"]);
     }
+}
+
+#[test]
+fn override_warnings_precede_those_of_the_declaration() {
+    compare_diagnostics("override-order", &[("C.java", r#"import java.util.*;
+interface C0 { List<String> m(); @Deprecated List<String> n(); }
+class C1 implements C0 { public List m() { return null; } @Override public List n() { return null; } }
+class C2 { List<String> m(Date d) { d.getYear(); return new ArrayList(); } }
+class C3 extends C2 { List m(Date d) { return null; } }
+class G<M> implements C0 { public List<String> m() { return null; } public List<String> n() { return null; } }
+class H extends G {}"#)], &["-Xlint:all"]);
+}
+
+#[test]
+fn switch_expressions_do_not_warn_about_falling_through() {
+    compare_diagnostics("switch-expression-fallthrough", &[("S.java", r#"class S {
+    int f(int i) {
+        return switch (i) {
+            case 1: if (i > 2) yield 3;
+            default: i++; switch (i) { case 2: i++; case 3: } yield 1;
+        };
+    }
+}"#)], &["-Xlint:fallthrough"]);
 }
