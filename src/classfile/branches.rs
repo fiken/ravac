@@ -1094,7 +1094,9 @@ impl Code {
         landed.extend(moved.iter().flatten());
         self.landing = (jump, landed);
         self.adopting = Some(jump);
-        self.elided = jump;
+        if self.adopted != Some(jump) {
+            self.elided = jump;
+        }
         // javac adopts the branches without emitting a goto after dead code, so a goto before
         // them is the last instruction when they resolve.
         if let Some(moved) = moved
@@ -1136,19 +1138,16 @@ impl Code {
 
     /// Emits a `goto` to here again that was removed last. javac keeps it if it resolves other
     /// jumps before it.
-    pub fn restore_goto(&mut self) {
+    pub fn restore_goto(&mut self, locals: Vec<crate::syntax::Type>) {
         let start = self.position();
-        if self.elided != start
-            || self.landing.0 != start
-            || self.wide
-            || !self.frames.contains_key(&start)
-        {
+        if self.elided != start || self.landing.0 != start || self.wide {
             return;
         }
         let mut landed = std::mem::take(&mut self.landing.1);
         landed.extend(self.branches_to(start));
         landed.sort_unstable();
         landed.dedup();
+        landed.retain(|branch| !self.resolved.contains(branch));
         self.bytes.extend([0xa7, 0, 3]);
         let end = self.position();
         for &branch in &landed {
@@ -1157,6 +1156,8 @@ impl Code {
         // A switch may also jump to the `goto`.
         if let Some(frame) = self.frames.get(&start).cloned() {
             self.frames.insert(end, frame);
+        } else {
+            self.frame(locals);
         }
         self.landing = (end, landed);
         self.landing.1.push(start);

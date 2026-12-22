@@ -762,7 +762,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;
                     if alive && self.code.any_emitted(&edges.jumps) {
-                        self.code.restore_goto();
+                        let locals = self.frame_locals();
+                        self.code.restore_goto(locals);
                         self.code.fix_position();
                     }
                     for edge in edges.jumps {

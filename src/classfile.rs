@@ -511,6 +511,8 @@ pub struct Code {
     previous_landing: (usize, Vec<usize>),
     /// Position that only pending jumps reach, where javac's `branch(goto_)` emits no goto.
     adopting: Option<usize>,
+    /// The last `goto` emitted at such a position.
+    adopted: Option<usize>,
     /// The end of the last `checkcast`.
     cast_end: usize,
     /// Where `elide_goto` last removed a `goto`.
@@ -1451,6 +1453,9 @@ impl Code {
         let pos = self.bytes.len();
         if opcode == 0xa7 && !self.labeled_goto {
             self.labeled_goto = self.frames.contains_key(&pos);
+        }
+        if opcode == 0xa7 && self.goto_adopted() && self.elided != pos {
+            self.adopted = Some(pos);
         }
         if self.dead {
             self.dead_jumps.push(pos);

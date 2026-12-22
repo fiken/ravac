@@ -3566,3 +3566,46 @@ class Main { static final String CS = "cs"; static final long CL = -9L; static O
     common::compare_program("concat-kept-constant", source);
     common::compare_instructions("concat-kept-constant-code", source, &["demo.Main"]);
 }
+
+#[test]
+fn a_do_while_keeps_only_a_goto_that_javac_emits() {
+    let yields = [
+        "if (c()) yield true; else yield false;",
+        "if (c()) yield true; yield false;",
+        "if (c()) yield false; yield true;",
+        "u(); yield false;",
+        "if (c()) u(); yield false;",
+        "if (c()) yield c(); else yield false;",
+        "try { if (c()) yield true; } finally { u(); } yield false;",
+        "yield switch (n) { case 3 -> true; default -> false; };",
+        "yield c();",
+    ];
+    let loops = [
+        "do { u(); } while (SWITCH); u();",
+        "do { if (c()) continue; u(); } while (c() && SWITCH); u();",
+        "do { if (c()) break; } while (c() || SWITCH); u();",
+        "do { try { u(); } finally { n++; } } while (c() ? c() : SWITCH);",
+        "do { } while (!(SWITCH)); u();",
+    ];
+    let mut methods = String::new();
+    for (i, body) in yields.iter().enumerate() {
+        for (j, code) in loops.iter().enumerate() {
+            for (k, switch) in [
+                format!("switch (n) {{ default -> {{ {body} }} }}"),
+                format!("switch (n) {{ case 1: {body} default: yield true; }}"),
+                format!("switch (n) {{ case 1 -> true; default -> {{ {body} }} }}"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let code = code.replace("SWITCH", switch);
+                methods.push_str(&format!("static void m{i}{j}{k}() {{ {code} }}\n"));
+            }
+        }
+    }
+    let source = format!(
+        "package demo; class Main {{ static int n; static boolean c() {{ return n++ > 3; }} static void u() {{ }}
+{methods} public static void main(String[] a) {{ }} }}"
+    );
+    common::compare_instructions("do-while-goto", &source, &["demo.Main"]);
+}

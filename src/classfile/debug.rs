@@ -206,6 +206,7 @@ impl Code {
         if self.adopting != Some(self.bytes.len()) {
             self.settle_line();
             self.adopting = Some(self.bytes.len());
+            self.elided = self.bytes.len();
         }
     }
 
