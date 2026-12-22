@@ -1074,3 +1074,18 @@ class Main {
 }"#;
     compare_instructions("dropped-resource-body", source, &["demo.Main"]);
 }
+
+#[test]
+fn a_finally_after_a_body_with_only_dropped_code_fixes_its_end() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(boolean b) {
+        while (c < 9) { c++; try { int y; } finally { if (b) continue; } }
+        while (c < 20) { c++; try { if (false) c = 1; } finally { if (c > 15) break; } }
+        while (c < 30) { c++; try { } finally { if (b) continue; } }
+    }
+    public static void main(String[] args) { f(true); f(false); System.out.println(c); }
+}"#;
+    compare_instructions("dropped-finally-body", source, &["demo.Main"]);
+}

@@ -727,7 +727,12 @@ impl Context<'_, '_> {
         }
         self.truncate_locals(scope);
         self.land_all(exits)?;
-        if !empty {
+        // Lower replaces a `try` with an empty body by its finalizer.
+        let lowered = match body {
+            [Statement { kind: Stmt::Try(inner, _), .. }] => inner.is_empty(),
+            _ => body.is_empty(),
+        };
+        if !lowered {
             self.code.resolve_pending();
         }
         if normal && falls {
