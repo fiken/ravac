@@ -1850,3 +1850,23 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn initializers_in_a_compact_constructor_cannot_assign_finals() {
+    common::compare_diagnostics(
+        "compact-constructor-initializers",
+        &[(
+            "K4.java",
+            r#"class K4 {
+    record A(int x) { A { final int k; class L { final int f; { f = 1; } final int g; int h = (g = 2); static final int s; static { s = 1; } class M { final int m; { this.m = 1; } M() { } }
+        L() { final int u; u = 1; } } new L(); k = 1; } }
+    record B(int x) { B { new Object() { final int f; { f = 1; final int v; v = 1; Runnable r = () -> { final int z; z = 1; }; } void q() { final int v; v = 1; new Object() { final int w; { w = 1; } }; } }; } }
+    record C(int x) { C(int x) { this.x = x; new Object() { final int f; { f = 1; } }; } final static int q; static { q = 1; } void m() { new Object() { final int f; { f = 1; } }; } }
+    record D(int x) { static Object o = new Object() { final int f; { f = 1; } }; D { } }
+    record E(int x) { E { record I(int y) { static final int t; static { t = 1; } I { final int f; f = 1; } I(int a, int b) { this(a); final int f; f = 1; } } } }
+    record F(int x) { F { Runnable r = () -> new Object() { final int f; { f = 1; } }; } }
+}"#,
+        )],
+        &[],
+    );
+}

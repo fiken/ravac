@@ -2204,6 +2204,22 @@ impl<'a, 'p> Context<'a, 'p> {
             && f.initializer.is_none()
             && self.initializer_static == Some(f.flags & STATIC != 0)
     }
+    /// Whether javac's `env.enclMethod` is a compact constructor. The initializers of a class
+    /// have the method around it.
+    fn in_compact_constructor(&self) -> bool {
+        let compact = |m: &Method| m.source_span.as_deref().is_some_and(|s| s.compact_constructor);
+        if !self.in_initializer_block && self.initializing_field.is_none() {
+            return compact(self.lexical_method);
+        }
+        let mut class = self.class;
+        while let Some(outer) = class.enclosing.as_deref().and_then(|c| self.classes.source_class(c)) {
+            if let Some(method) = class.declaring_method_in(outer) {
+                return compact(method);
+            }
+            class = outer;
+        }
+        false
+    }
     fn blank_final_target(
         &self,
         field: &Field,
@@ -2214,12 +2230,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && matches!(receiver, None | Some(Expr::This(_)))
             && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
             && self.class.field_initializer(field).is_none()
-            && !(offset.is_some()
-                && self
-                    .lexical_method
-                    .source_span
-                    .as_deref()
-                    .is_some_and(|s| s.compact_constructor))
+            && !(offset.is_some() && self.in_compact_constructor())
             && !(field.flags & STATIC != 0
                 && self.initializing_field.is_some()
                 && self.lambda_site.is_some())
@@ -9179,14 +9190,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let first = (self.finals.unassigned.contains(name) || blank_final || dead)
             && self.finals.local_writes.insert(name.to_owned());
         // javac's `isAssignableAsBlankFinal` is false for all variables of a compact constructor.
-        if blank_final
-            && offset.is_some()
-            && self
-                .lexical_method
-                .source_span
-                .as_deref()
-                .is_some_and(|s| s.compact_constructor)
-        {
+        if blank_final && offset.is_some() && self.in_compact_constructor() {
             return self.assignment_error(AssignmentError::FinalLocal, name, offset);
         }
         if first && !blank_final {
