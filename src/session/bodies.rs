@@ -925,8 +925,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         _ => error.offset,
                     };
                     if !attribution {
-                        message.attribution_order =
-                            Some((error.kind.flow_analyzer().into(), error.offset));
+                        message.attribution_order = Some(error.kind.flow_order(error.offset));
                     }
                     let entry = (file, sort_offset, message);
                     if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {

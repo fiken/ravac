@@ -973,3 +973,23 @@ fn initializers_report_their_end_after_the_classes_in_them() {
         compare_diagnostics("initializer-ends", &[("T.java", source)], &[]);
     }
 }
+
+#[test]
+fn a_field_unset_at_a_return_is_reported_at_the_end_of_the_constructor() {
+    let run = "Runnable r = new Runnable() { public void run() { int k; k++; if (k > 0) return; } };";
+    for body in [
+        format!("if (i > 0) return; {run} throw new RuntimeException();"),
+        format!("if (i > 0) return; int p; p++; {run} if (i > 1) return;"),
+        format!("if (i > 0) return; Runnable l = () -> {{ int q; q++; return; }}; {run} for (;;) {{ }}"),
+        format!("if (i > 0) return; class L {{ final int w; L(int i) {{ if (i > 0) return; {run} throw new Error(); }} }}"),
+    ] {
+        for source in [
+            format!("class T {{ final int id, z; T(int i) {{ {body} }} void m() {{ {run} }} }}"),
+            format!("class T {{ class N {{ final int id; N(int i) {{ {body} }} }} T() {{ }} T(int i) {{ {body} }} final int f; }}"),
+            format!("record T(int id) {{ T(int id) {{ int i = id; {body} }} }}"),
+            format!("record T(int id) {{ T {{ int i = id; {body} }} }}"),
+        ] {
+            compare_diagnostics("unset-at-return", &[("T.java", &source)], &[]);
+        }
+    }
+}

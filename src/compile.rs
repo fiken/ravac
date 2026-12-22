@@ -1476,7 +1476,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
-            self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
+            let end = method.source_span.as_deref().map(|s| s.end).or(offset);
+            let error = AssignmentError::UninitializedAtReturn(end.unwrap_or_default());
+            self.assignment_error(error, &name, offset)?;
         }
         self.close_scoped_locals(parameter_scope)?;
         if let Some((start, end)) = initializer_annotations {
@@ -2270,7 +2272,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.classes.stop.defer_flow()
             {
                 let mut message = crate::diagnostics::keys::Message::from(plain());
-                message.attribution_order = Some((kind.flow_analyzer().into(), offset));
+                message.attribution_order = Some(kind.flow_order(offset));
                 if let BodyError::FlowBadClass(name) = kind {
                     message.bad_class = Some(name.into());
                 }

@@ -770,6 +770,8 @@ pub struct BodyDiagnostic {
 #[derive(Clone, Copy)]
 pub enum AssignmentError {
     Uninitialized,
+    /// A field at a `return`. javac checks it at the end of the constructor, given here.
+    UninitializedAtReturn(usize),
     DefaultConstructor,
     AlreadyAssigned,
     AssignedInLoop,
@@ -785,6 +787,7 @@ impl AssignmentError {
         matches!(
             self,
             Self::Uninitialized
+                | Self::UninitializedAtReturn(_)
                 | Self::DefaultConstructor
                 | Self::AlreadyAssigned
                 | Self::AssignedInLoop
@@ -795,7 +798,7 @@ impl AssignmentError {
 
     pub fn message(self, name: &str, raw: bool) -> String {
         let key = match self {
-            Self::Uninitialized => "var.might.not.have.been.initialized",
+            Self::Uninitialized | Self::UninitializedAtReturn(_) => "var.might.not.have.been.initialized",
             Self::DefaultConstructor => "var.not.initialized.in.default.constructor",
             Self::AlreadyAssigned => "var.might.already.be.assigned",
             Self::AssignedInLoop => "var.might.be.assigned.in.loop",
@@ -1348,6 +1351,15 @@ impl BodyError {
             Self::FlowException(_) => 3,
             _ => 4,
         }
+    }
+
+    /// Where the `Flow` analyzer is when it reports this error at `offset`.
+    pub fn flow_order(&self, offset: usize) -> (usize, usize) {
+        let at = match self {
+            Self::Assignment(AssignmentError::UninitializedAtReturn(end), _) => *end,
+            _ => offset,
+        };
+        (self.flow_analyzer().into(), at)
     }
 
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
