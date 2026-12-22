@@ -705,6 +705,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes_before = self.finals.local_writes.clone();
         let reaches_test = self.loop_body_in(body, None)?;
         let mut falls = reaches_test;
+        let mut binds = false;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
                 self.loop_constant(condition)?
@@ -725,7 +726,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
-                    self.lower_conditional = self.folded_boolean(condition, None, false)?.is_some();
+                    let folded = self.folded_boolean(condition, None, false)?.is_some();
+                    self.lower_conditional = folded;
                     self.condition_start = Some(site);
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
@@ -738,6 +740,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     for edge in edges.jumps {
                         self.code.patch_jump(edge, head)?;
                     }
+                    binds = !folded && self.ends_with_binding(condition)?;
                 }
             }
         } else {
@@ -774,7 +777,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
-        self.finish_break_target(falls)
+        let falls = self.finish_break_target(falls)?;
+        // TransPatterns declares the bindings in a block around the loop, whose
+        // `endScopes` reads the position.
+        if binds {
+            self.code.resolve_pending();
+            self.code.set_pending_line(None);
+        }
+        Ok(falls)
     }
 
     /// AssignAnalyzer still visits the `for` updates and the `do` condition after an abrupt loop
