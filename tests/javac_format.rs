@@ -1068,3 +1068,36 @@ fn class_names_in_failed_builds_have_no_marks() {
         assert!(file == "Quoted.java" || !errors.contains(['\u{1}', '\u{2}', '\u{3}']), "{errors:?}");
     }
 }
+
+/// Compares raw and plain output of several files, given in order.
+fn files_like_javac(workspace: &str, sources: &[(&str, &str)], options: &[&str]) {
+    let w = Workspace::new(workspace);
+    for (file, source) in sources {
+        std::fs::write(w.0.join(file), source).unwrap();
+    }
+    let files = || sources.iter().map(|(file, _)| file);
+    for raw in [&[][..], &["-XDrawDiagnostics"]] {
+        let run = |mut command: std::process::Command| {
+            let output = command.current_dir(&w.0).args(["-d", "out"]).args(options).args(raw)
+                .args(files()).output().unwrap();
+            (output.status.code(), String::from_utf8(output.stderr).unwrap())
+        };
+        let expected = run(jdk("javac"));
+        for jobs in ["1", "3"] {
+            let mut command = ravac();
+            command.env("RAVAC_JOBS", jobs);
+            assert_eq!(run(command), expected, "{options:?} {raw:?} {jobs}");
+        }
+    }
+}
+
+#[test]
+fn annotation_member_errors_follow_those_of_earlier_classes() {
+    let c = ("C.java", r#"class C { int f() { return ""; } }"#);
+    let b = ("B.java", "@interface B { void z(); }");
+    let u = ("U.java", "class U { void z() { Thread.currentThread().stop(); } }");
+    let d = ("D.java", "class D { int f() { return true; } } @interface E { Object o(); int i() default 1; }");
+    for sources in [&[c, b, u][..], &[b, c, u], &[c, d, b, u], &[u, d, c]] {
+        files_like_javac("javac-format-annotation-members", sources, &[]);
+    }
+}

@@ -219,7 +219,7 @@ impl<'s> Parsed<'s> {
                                 void_parameters.insert((i, anchor), declaration);
                             }
                             // javac's `Check.Validator` runs while attributing the declaration.
-                            if issue.validator() {
+                            if issue.validator() || issue.annotation_member_check() {
                                 validator_errors.insert((i, anchor));
                             }
                             if issue.semantic() {
