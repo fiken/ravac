@@ -322,7 +322,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Entries in `locals` that hold no slot of their own.
-    fn alias_slot(&self, index: usize) -> Option<usize> {
+    pub(super) fn alias_slot(&self, index: usize) -> Option<usize> {
         self.slot_aliases.get(&index).copied()
     }
 
@@ -333,6 +333,11 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(slot) = self.alias_slot(index) {
             return slot;
         }
+        self.slots_before(index)
+    }
+
+    /// The first slot after the locals before `index`.
+    pub(super) fn slots_before(&self, index: usize) -> usize {
         (0..index)
             .filter(|i| !self.slot_aliases.contains_key(i))
             .map(|i| self.local_width(i))

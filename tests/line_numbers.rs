@@ -2717,6 +2717,35 @@ class Main { static final boolean T = true; int fld; boolean bb; Main nx; static
 }
 
 #[test]
+fn bindings_declared_around_a_body_stay_open() {
+    compare_lines(
+        "line-numbers-around-body",
+        r#"package demo;
+class Main { static boolean c(int i){return i>4;} static int f(int i){return i;}
+ static void a(Object o,int k){ f(1); for (int i = 0; i < 3 && (!(o instanceof String v) || c(1)); i++, k++) if (!(o instanceof String w) || k > 2) continue; throw new RuntimeException(); }
+ static void a1(Object o,int k){ for (int i = 0; i < 3; i++, k++) if (!(o instanceof String w) || k > 2) continue; f(1); }
+ static void a2(Object o,int k){ for (int i = 0; i < 3; i++, k++) if (k > 2) continue; f(1); }
+ static void a3(Object o,int k){ while (c(1)) if (!(o instanceof String w) || k > 2) continue; f(1); }
+ static void a4(Object o,int k){ while (c(1)) { if (!(o instanceof String w) || k > 2) continue; } f(1); }
+ static void a5(Object o,int k){ for (int i = 0; i < 3; i++, k++) if (o instanceof String w && k > 2) continue; f(1); }
+ static void a6(Object o,int k){ for (int i = 0; i < 3 && !(o instanceof String v); i++, k++) if (o instanceof String w && k > 2) continue; f(1); }
+ static void a7(Object o,int k){ for (; !(o instanceof String v); ) if (!(o instanceof String w) || k > 2) continue; f(1); }
+ static void a8(Object o,int k){ for (; !(o instanceof String v) || c(1); k++) if (!(o instanceof String w) || k > 2) continue; f(1); }
+ static void b(Object o,int k){ L: for (int i = 0; i < 3 && (o instanceof String v); i++, k++) { do { if (!(o instanceof String w) || c(4)) { int l = k; break; } else break L; } while (c(7) && (o instanceof String x)); ; } f(1); }
+ static void b1(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { if (!(o instanceof String w) || c(4)) { int l = k; break; } else break L; } while (c(7)); } f(1); }
+ static void b2(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { if (c(4)) { int l = k; break; } else break L; } while (c(7) && (o instanceof String x)); } f(1); }
+ static void b3(Object o,int k){ L: while (c(1)) { do { if (!(o instanceof String w) || c(4)) { break; } else break L; } while (c(7) && (o instanceof String x)); } f(1); }
+ static void b4(Object o,int k){ L: while (c(1)) { while (c(2)) { if (!(o instanceof String w) || c(4)) { int l = k; break; } else break L; } } f(1); }
+ static void b5(Object o,int k){ L: while (c(1)) { if (!(o instanceof String w) || c(4)) { int l = k; } else break L; } f(1); }
+ static void b6(Object o,int k){ L: while (c(1)) { for (;;) { if (!(o instanceof String w) || c(4)) { int l = k; break; } else break L; } } f(1); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn a_fixed_position_stays_fixed_over_dead_code() {
     compare_lines(
         "line-numbers-fixed-dead",

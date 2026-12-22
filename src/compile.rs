@@ -9983,6 +9983,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
                 return false;
             }
+            // Declared around the scope.
+            if self.alias_slot(i).is_some_and(|slot| slot < self.slots_before(scope)) {
+                return false;
+            }
             let name = &self.locals[i].0;
             if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
                 return false;
