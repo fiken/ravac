@@ -2791,3 +2791,24 @@ class Main { static boolean c(int i){return i>4;} static int f(int i){return i;}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn constants_under_bindings_convert_at_run_time() {
+    compare_lines(
+        "line-numbers-let-constant",
+        r#"package demo;
+class Main { static final boolean T = true, F = false; static int c; static short sh; static boolean z; static Integer I=1; static Long L=1L; static Short Sh=1; static Byte Bt=1; static long lo; static void p(Object o){} static void p(double o){}
+ static void a(Object o){ double x=(F ? (o instanceof String t ? (F ? sh : 5L) : (L)) : 1.5f); p(x); }
+ static void a1(Object o){ double x=(F ? L : 1.5f); p(x); }
+ static void a2(Object o){ double x=F ? 5L : 1.5f; p(x); }
+ static void b(Object o){ java.util.function.Supplier<Object> u=()->{ double x=o instanceof String t ? (z ? (z||c<9 ? c : 3) : L) : T ? (F ? (byte)c : 1.5f) : (c>3 ? c : Bt); return x; }; p(u.get()); }
+ static void b1(){ double x=T ? (F ? (byte)c : 1.5f) : (c>3 ? c : Bt); p(x); }
+ static void b2(){ double x=z ? 3 : T ? (F ? (byte)c : 1.5f) : (c>3 ? c : Bt); p(x); }
+ static void d(){ double x; x=T ? L : (F ? 5L : c>3 ? lo : 2.0); p(x); }
+ static void e(Object o){ p((z ? o instanceof String t && z ? (I) : o instanceof String t && z ? 2.0 : 2.0 : Sh)); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

@@ -8922,6 +8922,8 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Ends the scope of the bindings that javac declares in a `LetExpr`. Its `endScopes` reads
     /// the position if the last code of the value, where `test` is false, has them assigned.
     fn end_bindings(&mut self, test: &Expr, scope: usize) {
+        // Gen loads the value of a `LetExpr`, so it folds no conversion of a constant.
+        self.code.load_constant();
         if !test.bindings(false).is_empty() || test.tests_record(false) {
             self.code.resolve_pending();
         }

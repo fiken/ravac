@@ -1341,6 +1341,10 @@ impl Code {
                 },
         )
     }
+    /// Leaves the constant that the code ends with as it is.
+    pub fn load_constant(&mut self) {
+        self.constant_push = None;
+    }
     /// Removes the constant the code ends with, unless a branch lands after its start.
     pub fn take_constant_push(&mut self) -> Option<crate::constant::Constant> {
         let (start, value) = self.constant_push.take()?;
