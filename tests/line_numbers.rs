@@ -635,6 +635,35 @@ public class Main {
 }
 
 #[test]
+fn blank_locals_get_no_line() {
+    compare_lines(
+        "line-numbers-blank-local",
+        r#"package demo;
+public class Main {
+    static int k;
+    static boolean c() {
+        return k++ < 3;
+    }
+    static void u(int i) {
+        System.out.print(i);
+    }
+    static void last() {
+        while (c()) {
+            u(1);
+            int v1;
+        }
+        u(2);
+    }
+    public static void main(String[] args) {
+        last();
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
+
+#[test]
 fn coverage_includes_synthetic_class_files() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-synthetic");

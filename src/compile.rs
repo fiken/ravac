@@ -8973,12 +8973,18 @@ impl<'a, 'p> Context<'a, 'p> {
         slot: usize,
         depth: usize,
     ) -> Result<()> {
+        let line = self.code.pending_line();
         let blank_default = (!initialized && local.ty.is_some()).then(|| {
+            // javac's `addLocalVar` starts no line.
+            self.code.set_pending_line(None);
             let at = self.code.position();
             self.code.default_value(ty);
             at
         });
         self.code.store(slot, ty)?;
+        if blank_default.is_some() {
+            self.code.set_pending_line(line);
+        }
         if initialized && self.classes.debug.vars {
             self.code.start_local(depth, slot, &local.name, ty);
         }
