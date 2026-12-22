@@ -420,6 +420,23 @@ public class Main {
 }
 
 #[test]
+fn a_branch_that_lands_before_an_empty_try_keeps_its_frame() {
+    let source = r#"package demo;
+public class Main {
+    static int run(int x) {
+        int v;
+        if (x > 1) { v = x * 2; } else { boolean unused; }
+        try { } catch (IllegalStateException e) { v = 9; }
+        x++;
+        return x;
+    }
+
+    public static void main(String[] args) { System.out.println(run(1) + run(2)); }
+}"#;
+    compare_methods("empty-try-branch", source, &["run"]);
+}
+
+#[test]
 fn lambda_methods_are_named_after_their_enclosing_method() {
     let workspace = Workspace::new("bytecode-lambdas");
     let file = workspace.0.join("Main.java");

@@ -405,8 +405,9 @@ impl Code {
 
     pub fn discard_empty_try(&mut self, start: usize) {
         let end = self.position();
+        // Ranges that only meet stay apart, since a branch can land between them.
         if let Some(last) = self.blanks.removed.last_mut()
-            && start <= last.end
+            && start < last.end
             && last.start <= end
         {
             last.start = start.min(last.start);
