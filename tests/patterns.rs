@@ -3215,7 +3215,7 @@ fn loops_keep_the_bindings_after_a_null_comparison_that_decides() {
 #[test]
 fn do_loops_end_at_the_scope_of_their_bindings() {
     let mut source = String::from(
-        "package demo; class T { static Object o; static boolean a, b; static int i; record R(String a, int b) { }\n",
+        "package demo; class T { static final boolean K = true; static Object o; static boolean a, b; static int i; record R(String a, int b) { }\n",
     );
     let conditions = [
         "o instanceof String p && p.length() > 1",
@@ -3232,6 +3232,9 @@ static void b{i}() {{ if (b) {{ do {{ i++; if (a) break; }} while ({test}); }} e
 static void c{i}() {{ do {{ i++; if (a) break; }} while ({test}); }}\n"
         ));
     }
+    source.push_str(
+        "static void d() { while (b) { do { if (a) break; if (K || b) return; } while (o instanceof String p); } }",
+    );
     source.push_str("} class Main { public static void main(String[] a) { } }");
     common::compare_instructions("do-binding-scope", &source, &["demo.T"]);
 }

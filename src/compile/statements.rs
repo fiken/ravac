@@ -741,7 +741,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     for edge in edges.jumps {
                         self.code.patch_jump(edge, head)?;
                     }
-                    binds = !folded && self.ends_with_binding(condition)?;
+                    binds = alive && !folded && self.ends_with_binding(condition)?;
                 }
             }
         } else {
