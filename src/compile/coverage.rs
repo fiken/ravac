@@ -1,4 +1,5 @@
 use super::*;
+use crate::classfile::CoverageRange;
 use crate::syntax::unicode::Coverage;
 
 pub(super) const STATEMENT: u16 = 0x1;
@@ -71,7 +72,7 @@ impl Context<'_, '_> {
     }
 
     /// Adds an entry for the code since `start`. Outside blocks, the arguments that a lambda
-    /// captures are positioned at the top level class.
+    /// captures are positioned at the top level class, or at a switch on an enum in it.
     pub(super) fn cover_since(
         &mut self,
         start: CoverageStart,
@@ -81,16 +82,16 @@ impl Context<'_, '_> {
     ) {
         let range = if flags & BLOCK != 0 {
             self.coverage_captures = start.captures;
-            range
+            range.map(Into::into)
         } else {
             range.map(|range| self.merge_captures(self.coverage_captures - start.captures, range))
         };
         self.code.cover(start.at, end, range, flags);
     }
 
-    pub(super) fn merge_captures(&self, captures: usize, (start, end): (u32, u32)) -> (u32, u32) {
+    pub(super) fn merge_captures(&self, captures: usize, (start, end): (u32, u32)) -> CoverageRange {
         if captures == 0 {
-            return (start, end);
+            return (start, end).into();
         }
         let mut class = self.class;
         while let Some(outer) = class.enclosing.as_ref().and_then(|name| self.classes.source_class(name)) {
@@ -100,7 +101,11 @@ impl Context<'_, '_> {
         let first = self.classes.compiler_level < 25;
         let at = if first { Some(0) } else { class.generated_start() };
         let class = at.and_then(|at| self.coverage()?.range(at, at));
-        (class.map_or(start, |class| start.min(class.0)), end)
+        CoverageRange {
+            start: class.map_or(start, |class| start.min(class.0)),
+            end,
+            own: (!first).then_some(start),
+        }
     }
 
     pub(super) fn cover_statement(&mut self, start: CoverageStart, stmt: &Statement) {
@@ -613,7 +618,7 @@ impl Context<'_, '_> {
             && role.marks
         {
             let flags = if when_true { 0x80 } else { 0x100 };
-            self.code.cover(jump, end, marked.or(range), flags);
+            self.code.cover(jump, end, marked.map(Into::into).or(range), flags);
         }
     }
 }

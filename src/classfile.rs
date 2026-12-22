@@ -6,7 +6,7 @@ mod bridge;
 mod debug;
 mod lambda_bodies;
 pub(crate) mod synthetic;
-pub(crate) use debug::DebugOptions;
+pub(crate) use debug::{CoverageRange, DebugOptions};
 mod annotations;
 mod module;
 mod pool;

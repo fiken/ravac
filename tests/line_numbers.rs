@@ -2518,3 +2518,88 @@ static void m7(boolean a,boolean b,int i){ int n=1; n+=(((null==null||b)?(true?t
         &["demo.Main"],
     );
 }
+
+#[test]
+fn coverage_of_captures_starts_at_the_last_enum_map() {
+    use common::{Workspace, jdk, ravac, success};
+    let source = r#"enum E1 { A, B }
+enum E2 { A, B }
+class Main {
+    java.util.function.Supplier<Object> g(int k) {
+        return () -> f(k);
+    }
+    Object f(int k) { return null; }
+    int h(E1 e) { switch (e) { case A: return 1; default: return 2; } }
+    java.util.function.Supplier<Object> g2(int k) {
+        return () -> f(k);
+    }
+    int h2(E2 e) { switch (e) { case A: return 1; default: return 2; } }
+    java.util.function.Supplier<Object> g3(int k) {
+        return () -> f(k);
+    }
+    int h3(E1 e) { switch (e) { case A: return 1; default: return 2; } }
+    java.util.function.Supplier<Object> g4(int k) {
+        return () -> f(k);
+    }
+    static class N {
+      java.util.function.Supplier<Object> g3(int k) {
+        return () -> f2(k);
+      }
+      Object f2(int k) { return null; }
+    }
+}
+class Late {
+    java.util.function.Supplier<Object> g(int k) {
+        return () -> f(k);
+    }
+    Object f(int k) { return null; }
+    static class N {
+      java.util.function.Supplier<Object> g3(int k) {
+        return () -> f2(k);
+      }
+      Object f2(int k) { return null; }
+      int h(E1 e) { return switch (e) { case A -> 1; default -> 2; }; }
+      java.util.function.Supplier<Object> g4(int k) {
+        return () -> f2(k);
+      }
+    }
+}
+class Mixed {
+    java.util.function.Supplier<Object> g(int k) {
+        return () -> f(k);
+    }
+    Object f(int k) { return null; }
+    int h(E1 e) { switch (e) { case A: return 1; default: return 2; } }
+    Mixed(int i) { }
+    static class P { private P() { } private int z; }
+    void m() { new P().z++; assert f(1) == null; }
+    java.util.function.Supplier<Object> g3(int k) {
+        return () -> f(k);
+    }
+}
+class Alone {
+    java.util.function.Supplier<Object> g(int k) {
+        return () -> f(k);
+    }
+    Object f(int k) { return null; }
+}"#;
+    let workspace = Workspace::new("coverage-captures");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let ranges = |mut tool: std::process::Command, out: &str, class: &str| {
+        success(tool.current_dir(&workspace.0).args(["-Xjcov", "-d", out, "Main.java"]));
+        let classes = workspace.0.join(out);
+        let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(classes).arg(class));
+        let listing = String::from_utf8(listing.stdout).unwrap();
+        let rows = listing.lines().map(str::trim);
+        let rows = rows.filter(|row| {
+            row.contains("descriptor:")
+                || row.ends_with("statement") || row.ends_with("block")
+        });
+        rows.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for class in ["Main", "Main$N", "Late", "Late$N", "Mixed", "Alone"] {
+        let expected = ranges(jdk("javac"), "javac", class);
+        assert!(expected.iter().any(|row| row.contains("statement")));
+        assert_eq!(ranges(ravac(), "ravac", class), expected, "{class}");
+    }
+}

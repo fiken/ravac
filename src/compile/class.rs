@@ -65,6 +65,7 @@ impl ClassOutput {
                     }
                 }
                 classfile::synthetic::settle_keys(class, classes, &mut pool, &mut methods)?;
+                classfile::synthetic::settle_captures(class, classes, &mut pool, &mut methods)?;
                 protected::renumber_accesses(class, classes, &mut pool);
                 protected::emit(class, classes, &mut pool)?;
                 encode(class, *pool, methods, classes, None)?.ok_or("class file limit exceeded")?
@@ -1167,6 +1168,7 @@ pub fn compile_shared<'a>(
     if pool.exceeded_limit().is_none()
         && (classes.policy.is_some()
             || pool.enum_map.is_some()
+            || classes.debug.coverage && class.enclosing.is_some() && pool.has_captures(&methods)
             || !class.nested.is_empty() && class.enclosing.is_none()
             || (classes.target_level < 11
                 && (class.enclosing.is_some() || !class.nested.is_empty()))

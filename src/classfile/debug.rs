@@ -54,10 +54,25 @@ impl DebugOptions {
     }
 }
 
+/// Source positions for `CharacterRangeTable`.
+#[derive(Clone, Copy)]
+pub struct CoverageRange {
+    pub start: u32,
+    pub end: u32,
+    /// The start without the captured arguments, if Lower places them after the whole nest.
+    pub own: Option<u32>,
+}
+
+impl From<(u32, u32)> for CoverageRange {
+    fn from((start, end): (u32, u32)) -> Self {
+        Self { start, end, own: None }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
-    coverage: Vec<(usize, usize, u32, u32, u16)>,
+    coverage: Vec<(usize, usize, CoverageRange, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
     /// First position that needed no entry because it repeats the line of the only one.
@@ -129,12 +144,25 @@ impl Code {
         Ok(())
     }
 
-    pub fn cover(&mut self, start: usize, end: usize, source: Option<(u32, u32)>, flags: u16) {
-        if let Some((lo, hi)) = source
+    pub fn cover(&mut self, start: usize, end: usize, source: Option<CoverageRange>, flags: u16) {
+        if let Some(range) = source
             && start < end
             && self.skipped == 0
         {
-            self.debug.coverage.push((start, end, lo, hi, flags));
+            self.debug.coverage.push((start, end, range, flags));
+        }
+    }
+
+    pub(crate) fn has_captures(&self) -> bool {
+        self.debug.coverage.iter().any(|(_, _, range, _)| range.own.is_some())
+    }
+
+    /// Lower's TreeMaker, which positions captured arguments, ended at `position`.
+    pub(super) fn place_captures(&mut self, position: u32) {
+        for (_, _, range, _) in &mut self.debug.coverage {
+            if let Some(own) = range.own {
+                range.start = own.min(position);
+            }
         }
     }
 
@@ -149,7 +177,7 @@ impl Code {
         if let Some(entry) = self.debug.coverage.last_mut()
             && (entry.0, entry.1) == (start, end)
         {
-            entry.4 |= 0x10;
+            entry.3 |= 0x10;
         }
     }
 
@@ -358,7 +386,7 @@ impl DebugTables {
             other
                 .coverage
                 .into_iter()
-                .map(|(start, end, lo, hi, flags)| (start + base, end + base, lo, hi, flags)),
+                .map(|(start, end, range, flags)| (start + base, end + base, range, flags)),
         );
         for (pc, line) in other.lines {
             self.add_line(base + pc, line);
@@ -400,11 +428,11 @@ impl DebugTables {
                 .retain(|&(start, end, ..)| start < end && end <= len);
             let mut table = Vec::new();
             count(&mut table, self.coverage.len())?;
-            for (start, end, lo, hi, flags) in self.coverage {
+            for (start, end, range, flags) in self.coverage {
                 count(&mut table, start)?;
                 count(&mut table, end - 1)?;
-                super::u4(&mut table, lo);
-                super::u4(&mut table, hi);
+                super::u4(&mut table, range.start);
+                super::u4(&mut table, range.end);
                 u2(&mut table, flags);
             }
             attribute(&mut out, pool.utf("CharacterRangeTable"), table)?;

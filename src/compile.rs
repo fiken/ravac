@@ -1435,7 +1435,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(span) = method.source_span.as_deref()
         {
             self.code
-                .cover(0, self.code.position(), coverage.range(span.body, span.end + 1), 2);
+                .cover(0, self.code.position(), coverage.range(span.body, span.end + 1).map(Into::into), 2);
         }
         Ok(Some(self.code))
     }
@@ -3712,7 +3712,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         mut arm: Code,
         dropped: bool,
-        range: Option<(u32, u32)>,
+        range: Option<classfile::CoverageRange>,
     ) -> Result<()> {
         if dropped {
             arm.drop_lines();

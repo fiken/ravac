@@ -199,6 +199,41 @@ pub(crate) fn settle_keys(
     Ok(())
 }
 
+/// Places captured arguments in coverage ranges where `Lower` made the last map of an enum. The
+/// whole nest is compiled.
+pub(crate) fn settle_captures(
+    class: &Class,
+    classes: &Classes<'_>,
+    pool: &mut ClassGen,
+    methods: &mut [Option<Code>],
+) -> Result<()> {
+    if !classes.debug.coverage || !pool.has_captures(methods) {
+        return Ok(());
+    }
+    let host = classes.nest_host(class)?;
+    let helpers = classes.synthetic_helpers.borrow();
+    let last = helpers
+        .get(&host.name)
+        .and_then(|helper| helper.enums.values().filter_map(|mapped| mapped.first_use).max());
+    let coverage = host.source.as_ref().and_then(|source| source.coverage.as_ref());
+    if let Some(site) = last
+        && let Some((position, _)) = coverage.and_then(|c| c.range(site.start, site.start))
+    {
+        let synthetic = pool.synthetic_methods.iter_mut().map(|(_, code)| code);
+        for code in methods.iter_mut().chain(synthetic).flatten() {
+            code.place_captures(position);
+        }
+    }
+    Ok(())
+}
+
+impl ClassGen {
+    pub(crate) fn has_captures(&self, methods: &[Option<Code>]) -> bool {
+        let synthetic = self.synthetic_methods.iter().map(|(_, code)| code);
+        methods.iter().chain(synthetic).flatten().any(Code::has_captures)
+    }
+}
+
 impl Helper {
     /// Numbers the constants by the first switch that `Lower` reaches with each.
     fn settle(&mut self) {
