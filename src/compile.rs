@@ -3631,8 +3631,8 @@ impl<'a, 'p> Context<'a, 'p> {
             })?;
             self.append_arm(left_code, kept == Some(false), left_range)?;
             let end = self.code.jump(0xa7, -pt.width());
-            if kept == Some(true) && end != NO_JUMP {
-                // Lower leaves only the arm.
+            if skipped == Some(false) && end != NO_JUMP {
+                // Nothing follows the arm.
                 self.code.blank_jump(end);
             }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
@@ -3718,8 +3718,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.keep_class_references(&right_code);
         } else {
             let end = self.code.jump(0xa7, -ty.width());
-            if kept == Some(true) && end != NO_JUMP {
-                // Lower leaves only the arm.
+            if skipped == Some(false) && end != NO_JUMP {
+                // Nothing follows the arm.
                 self.code.blank_jump(end);
             }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;

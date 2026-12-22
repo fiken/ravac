@@ -2917,3 +2917,25 @@ class Main { static int n; static boolean c(int i){return i>n;} static void u(in
         &["demo.Main"],
     );
 }
+
+#[test]
+fn arms_that_nothing_follows_need_no_jump() {
+    compare_lines(
+        "line-numbers-last-arm",
+        r#"package demo;
+class Main { static final boolean K=true; static Object O; static int c; static boolean s(java.util.function.BooleanSupplier x){return true;}
+ static boolean a(boolean b){ boolean z=!(O instanceof String q)?K:(c>1||true?b:c>3); return z; }
+ static boolean a1(boolean b){ boolean z=!(O instanceof String q)?K:(K?b:s(()->b)); return z; }
+ static boolean a2(boolean b){ boolean z=!(O instanceof String q)?K:((K)?b:new Object(){ boolean g(){ return b; } }.g()); return z; }
+ static int a3(int b){ int z=!(O instanceof String q)?2:(c>1||true?b:c); return z; }
+ static long a4(int b){ long z=!(O instanceof String q)?2:(c>1||true?b:c); return z; }
+ static long a5(int b){ return c>1||true?b:c; }
+ static boolean a6(boolean b){ if (!(O instanceof String q)?b:(c>1||true?b:c>3)) c++; return b; }
+ static int a7(int b){ return (c>1||true?(c>2||true?b:c):c)+1; }
+ static Object a8(Object b){ Object z=!(O instanceof String q)?b:(c>1||true?q:O); return z; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
