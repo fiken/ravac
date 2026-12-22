@@ -227,7 +227,10 @@ impl Context<'_, '_> {
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
-                self.code.resolve_pending();
+                // `genFinalizer` does nothing in dead code.
+                if self.code.alive() {
+                    self.code.resolve_pending();
+                }
                 let position = self.code.position();
                 self.resources[index].gaps.push(position);
                 Ok(true)

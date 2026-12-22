@@ -1625,7 +1625,11 @@ impl Context<'_, '_> {
             let enclosed = self.code.alive() && self.resources.len() > depth;
             // javac reloads the stashed operands before each exit, so the false path then also
             // needs its own exit.
-            let fall = self.condition_exit(index, depth, crossing, true, &stash)?;
+            let fall = if self.code.alive() || crossing || stash.is_empty() {
+                self.condition_exit(index, depth, crossing, true, &stash)?
+            } else {
+                None
+            };
             if branch.jumps.is_empty() {
                 return self.add_condition_exits(when_true, fall, vec![], &branch.taken, !crossing);
             }

@@ -1953,3 +1953,31 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn a_constant_yield_that_reloads_the_stack_leaves_no_jump() {
+    compare_lines(
+        "line-numbers-constant-yield",
+        r#"package demo;
+public class Main {
+    int f(int i) { return i; }
+    static int run(int p) {
+        return new Main().f(switch (p) {
+            case 0 -> true;
+            default -> {
+                try {
+                    yield false;
+                } catch (Throwable ex) {
+                    yield true;
+                }
+            }
+        } ? 5 : -1);
+    }
+    public static void main(String[] args) {
+        System.out.println(run(0) + run(1));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}
