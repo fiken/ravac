@@ -7,8 +7,36 @@ use super::*;
 use crate::syntax::{LambdaBody, Stmt};
 use std::rc::Rc;
 
-/// The pattern variables whose address a later declaration reuses, by its name offset.
-pub(super) type ReusedAddresses = Rc<HashMap<usize, Vec<String>>>;
+/// The pattern variables whose address a later declaration reuses.
+#[derive(Clone, Default)]
+pub(super) struct ReusedAddresses {
+    /// The groups at the address of a declaration, by its name offset.
+    declared: HashMap<usize, Vec<usize>>,
+    /// The pattern variables of one block at one address.
+    groups: Vec<HashSet<String>>,
+}
+
+impl ReusedAddresses {
+    fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    fn groups_at(&self, offset: usize) -> &[usize] {
+        self.declared.get(&offset).map_or(&[], |groups| groups)
+    }
+
+    pub(super) fn names(&self, offset: usize) -> impl Iterator<Item = &String> {
+        self.groups_at(offset).iter().flat_map(|&group| &self.groups[group])
+    }
+}
+
+/// The addresses in a block from its first loop that leaves pattern variables in scope.
+pub(super) struct NumberedBlock {
+    /// The address of each declaration and its place among those at the address.
+    declared: HashMap<usize, (usize, usize)>,
+    at: HashMap<usize, Vec<usize>>,
+    groups: HashMap<usize, usize>,
+}
 
 /// A `try` with an empty `finally`: the number of yield, break, loop and label targets around it
 /// and the variables not definitely assigned before it.
@@ -225,27 +253,52 @@ impl Context<'_, '_> {
         if introduced.is_empty() {
             return;
         }
-        let mut addresses = Addresses {
-            next: 0,
-            level: self.classes.compiler_level,
-            declared: vec![],
-        };
-        addresses.statements(parts);
-        let numbered = std::mem::take(&mut addresses.declared);
-        addresses.next = 0;
-        addresses.statements(rest);
+        for local in &introduced {
+            self.finals.local_writes.insert(local.name.clone());
+        }
+        if rest.is_empty() {
+            return;
+        }
+        let block = rest.as_ptr_range().end as usize;
+        let known = self.numbered_blocks.get(&block).is_some_and(|numbered| {
+            introduced.iter().all(|l| numbered.declared.contains_key(&l.name_offset))
+        });
+        if !known {
+            let mut addresses = Addresses {
+                next: 0,
+                level: self.classes.compiler_level,
+                declared: vec![],
+            };
+            addresses.statements(parts);
+            addresses.next = 0;
+            addresses.statements(rest);
+            let mut numbered = NumberedBlock {
+                declared: HashMap::default(),
+                at: HashMap::default(),
+                groups: HashMap::default(),
+            };
+            for (offset, address) in addresses.declared {
+                let at = numbered.at.entry(address).or_default();
+                numbered.declared.insert(offset, (address, at.len()));
+                at.push(offset);
+            }
+            self.numbered_blocks.insert(block, numbered);
+        }
+        let numbered = self.numbered_blocks.get_mut(&block).unwrap();
         let reused = Rc::make_mut(&mut self.reused_addresses);
         for local in introduced {
-            self.finals.local_writes.insert(local.name.clone());
-            let Some((_, own)) = numbered.iter().find(|(offset, _)| *offset == local.name_offset)
-            else {
+            let Some(&(address, index)) = numbered.declared.get(&local.name_offset) else {
                 continue;
             };
-            for (offset, address) in &addresses.declared {
-                if address == own {
-                    reused.entry(*offset).or_default().push(local.name.clone());
+            let group = *numbered.groups.entry(address).or_insert_with(|| {
+                let group = reused.groups.len();
+                reused.groups.push(HashSet::default());
+                for &offset in &numbered.at[&address][index + 1..] {
+                    reused.declared.entry(offset).or_default().push(group);
                 }
-            }
+                group
+            });
+            reused.groups[group].insert(local.name.clone());
         }
     }
 
@@ -254,36 +307,35 @@ impl Context<'_, '_> {
         if self.reused_addresses.is_empty() {
             return;
         }
-        for name in self.reused_addresses.get(&offset).into_iter().flatten() {
-            if self.locals.iter().any(|(local, _)| local == name) {
-                self.finals.unassigned.insert(name.clone());
-                self.finals.local_writes.remove(name);
-                self.cleared_addresses.insert(name.clone(), self.next_loop);
-            }
+        for name in self.reused_addresses.names(offset) {
+            self.finals.unassigned.insert(name.clone());
+            self.finals.local_writes.remove(name);
+        }
+        for &group in self.reused_addresses.groups_at(offset) {
+            self.cleared_addresses.insert(group, self.next_loop);
         }
     }
 
     /// The variable of a for-each loop is not definitely assigned after it, but `letInit` has
     /// assigned it on the paths out of the body.
     pub(super) fn leave_for_each(&mut self, offset: usize) {
-        for name in self.reused_addresses.get(&offset).into_iter().flatten() {
-            if self.locals.iter().any(|(local, _)| local == name) {
-                self.finals.unassigned.insert(name.clone());
-            }
+        for name in self.reused_addresses.names(offset) {
+            self.finals.unassigned.insert(name.clone());
         }
     }
 
     /// Leaves out what the loop variable at `offset` wrote, for a loop whose body is never left.
     pub(super) fn before_for_each(&self, offset: usize, state: &mut FinalAssignments) {
-        for name in self.reused_addresses.get(&offset).into_iter().flatten() {
+        for name in self.reused_addresses.names(offset) {
             state.local_writes.remove(name);
         }
     }
 
     /// Whether a declaration in the loop `id` reuses the address of `name`.
     pub(super) fn cleared_in_loop(&self, name: &str, id: usize) -> bool {
-        !self.cleared_addresses.is_empty()
-            && self.cleared_addresses.get(name).is_some_and(|&next| next > id)
+        let groups = &self.reused_addresses.groups;
+        let mut cleared = self.cleared_addresses.iter();
+        cleared.any(|(&group, &next)| next > id && groups[group].contains(name))
     }
 
     /// Lets the new local `name` share its state with the pattern variables at its address.
@@ -291,10 +343,13 @@ impl Context<'_, '_> {
         if self.reused_addresses.is_empty() {
             return;
         }
-        self.shared_addresses.retain(|(a, b)| a != name && b != name);
-        if let Some(reused) = self.reused_addresses.get(&offset) {
-            let pairs = reused.iter().filter(|b| *b != name);
-            self.shared_addresses.extend(pairs.map(|b| (b.clone(), name.to_owned())));
+        let reused = &self.reused_addresses;
+        let own = reused.groups_at(offset);
+        self.shared_addresses.retain(|(group, local)| {
+            local != name && !own.contains(group) && !reused.groups[*group].contains(name)
+        });
+        if !own.is_empty() {
+            self.shared_addresses.extend(own.iter().map(|&group| (group, name.to_owned())));
             self.share_state(name);
         }
     }
@@ -311,7 +366,7 @@ impl Context<'_, '_> {
             }
         }
         for local in bindings {
-            for name in self.reused_addresses.get(&local.name_offset).into_iter().flatten() {
+            for name in self.reused_addresses.names(local.name_offset) {
                 self.finals.unassigned.remove(name);
                 self.finals.local_writes.insert(name.clone());
             }
@@ -320,23 +375,27 @@ impl Context<'_, '_> {
 
     /// Copies the state of `name` to the variables at the same address.
     pub(super) fn share_state(&mut self, name: &str) {
-        for (a, b) in &self.shared_addresses {
-            let other = match name {
-                _ if a == name => b,
-                _ if b == name => a,
-                _ => continue,
-            };
-            // `local_writes` leaves out a variable initialized where it is declared.
-            let unassigned = self.finals.unassigned.contains(name);
-            let written = !unassigned || self.finals.local_writes.contains(name);
-            for (state, holds) in [
-                (&mut self.finals.unassigned, unassigned),
-                (&mut self.finals.local_writes, written),
-            ] {
-                if holds {
-                    state.insert(other.clone());
-                } else {
-                    state.remove(other);
+        if self.shared_addresses.is_empty() {
+            return;
+        }
+        // `local_writes` leaves out a variable initialized where it is declared.
+        let unassigned = self.finals.unassigned.contains(name);
+        let written = !unassigned || self.finals.local_writes.contains(name);
+        for (group, local) in &self.shared_addresses {
+            let names = &self.reused_addresses.groups[*group];
+            if local != name && !names.contains(name) {
+                continue;
+            }
+            for other in names.iter().chain([local]).filter(|other| *other != name) {
+                for (state, holds) in [
+                    (&mut self.finals.unassigned, unassigned),
+                    (&mut self.finals.local_writes, written),
+                ] {
+                    if holds {
+                        state.insert(other.clone());
+                    } else {
+                        state.remove(other);
+                    }
                 }
             }
         }

@@ -787,3 +787,10 @@ fn results_of_nested_block_lambdas_are_typed_once_per_comparison() {
     );
     compile_before_deadline("nested-block-lambdas", &source, &[]);
 }
+
+#[test]
+fn loops_that_leave_pattern_variables_are_numbered_once() {
+    let loops: String = (0..2500).map(|i| format!("for (; !(o instanceof Long v{i}); ) {{ }}\n")).collect();
+    let source = format!("class Main {{ static void m(Object o) {{ {loops}{} }} }}", "{ int k = 1; }\n".repeat(2500));
+    compile_before_deadline("numbered-binding-loops", &source, &[]);
+}

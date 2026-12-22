@@ -3637,7 +3637,7 @@ impl Context<'_, '_> {
                 }) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
-                        for name in self.reused_addresses.get(&local.name_offset).into_iter().flatten() {
+                        for name in self.reused_addresses.names(local.name_offset) {
                             for state in [&mut direct, &mut initial] {
                                 state.unassigned.insert(name.clone());
                                 state.local_writes.remove(name);

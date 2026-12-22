@@ -1031,11 +1031,13 @@ struct Context<'a, 'p> {
     /// First writes to locals that are not final: the name, `next_loop` and the state's
     /// `first_repeating_loop` at the write.
     first_writes: Vec<(String, usize, usize)>,
-    reused_addresses: addresses::ReusedAddresses,
-    /// Pattern variables and the later locals now at their `AssignAnalyzer` addresses.
-    shared_addresses: Vec<(String, String)>,
-    /// `next_loop` when a declaration last made such a pattern variable unassigned.
-    cleared_addresses: HashMap<String, usize>,
+    reused_addresses: std::rc::Rc<addresses::ReusedAddresses>,
+    /// By the end of the block's statements.
+    numbered_blocks: HashMap<usize, addresses::NumberedBlock>,
+    /// Groups in `reused_addresses` and the local now at their `AssignAnalyzer` address.
+    shared_addresses: Vec<(usize, String)>,
+    /// `next_loop` when a declaration last made the variables of a group unassigned.
+    cleared_addresses: HashMap<usize, usize>,
     /// The `try` statements around the code with an empty `finally`.
     empty_finallies: Vec<addresses::EmptyFinally>,
     finals: FinalAssignments,
@@ -1226,6 +1228,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_write_sites: vec![],
             first_writes: vec![],
             reused_addresses: Default::default(),
+            numbered_blocks: HashMap::default(),
             empty_finallies: vec![],
             shared_addresses: vec![],
             cleared_addresses: HashMap::default(),
