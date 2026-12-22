@@ -1923,3 +1923,30 @@ static int f4(Object o){ switch(o instanceof Integer s ? s : W){ case 1: int z=1
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("selector-slots", source, &["demo.I11", "demo.I12"]);
 }
+
+#[test]
+fn yielded_conditionals_get_javacs_intersection_cast() {
+    let source = r#"package demo;
+import java.util.function.*;
+class I18 { static int i; static final String S="w"; static String s; static Object o; static <T> T id(T t){return t;} static <A> A sup(Supplier<A> s){return s.get();}
+static void g1(boolean t){ var x=id(switch(i){ case 1->t?t:S; default->S; }); }
+static void g2(boolean t){ var x=id(switch(i){ case 1->t?t:s; default->S; }); }
+static void g3(boolean t){ var x=id(t?t:S); }
+static void g4(boolean t){ var x=id(t?(t?t:S):S); }
+static void g5(boolean t){ var x=id(t?(t?t:S):1); }
+static void g6(boolean t){ var x=sup(()->t?t:S); }
+static void g7(boolean t){ var x=sup(()->{ return t?t:S; }); }
+static void g8(boolean t){ var x=sup(()->t?(t?1:S):S); }
+static void g9(boolean t){ var x=id(switch(i){ case 1->t?S:t; default->S; }); }
+static void h1(boolean t){ var x=id(switch(i){ case 1->t?t:1; default->S; }); }
+static void h2(boolean t){ var x=id(switch(i){ case 1->{ yield t?t:S; } default->S; }); }
+static void h3(boolean t){ var x=id(switch(i){ case 1->switch(i){case 2->t;default->S;}; default->S; }); }
+static void h4(boolean t){ var x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h5(boolean t){ Object x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h6(boolean t){ java.io.Serializable x=switch(i){ case 1->t?t:S; default->S; }; }
+static void h7(boolean t){ Comparable<?> x=id(switch(i){ case 1->t?t:S; default->S; }); }
+static void h8(boolean t){ var x=id(switch(i){ case 1->t?t:(s==null?S:1); default->S; }); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("yielded-intersection-cast", source, &["demo.I18"]);
+}

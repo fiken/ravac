@@ -1726,8 +1726,10 @@ impl Context<'_, '_> {
             && self.classes.compiler_level < 25
             && match declared {
                 Type::Intersection(bounds) => {
-                    let converted = targeted && self.code.read_type().is_none();
-                    let stack = self.code.stack_type(&ty);
+                    // A targeted conditional or switch has the erasure of the target.
+                    let erased = targeted && matches!(expr, Expr::Conditional(..) | Expr::Switch(_));
+                    let converted = targeted && !erased && self.code.read_type().is_none();
+                    let stack = if erased { declared.erased() } else { self.code.stack_type(&ty) };
                     let mut all = true;
                     for bound in bounds {
                         all &= types::assignable(self.classes, &stack, &bound.erased())?;
