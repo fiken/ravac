@@ -11135,11 +11135,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if failed_left || self.failed_value(b) {
                         self.failed_value_site = Some(site.operator);
                     }
-                    let clashed = self.binding_clashes(
-                        site.operator,
-                        &[a, b],
-                        &[(0, true, 1, true), (0, false, 1, false)],
-                    )?;
+                    let clashed = self.logical_binding_clashes(a, b, *site)?;
                     second.primitive_boolean = true;
                     if short_value == when_true {
                         second.jumps.extend(first.jumps);

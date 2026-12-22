@@ -157,7 +157,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Boolean)
             }
             // javac's Lower keeps only the right operand after a constant that does not decide.
-            Expr::And(a, b, _) | Expr::Or(a, b, _)
+            Expr::And(a, b, site) | Expr::Or(a, b, site)
                 if self.lowered_condition(a)? == Some(matches!(expr, Expr::And(..)))
                     && self.condition_operand(a).is_none_or(|t| operators::boolean(&t))
                     && self
@@ -180,6 +180,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     no.merge(skipped.taken);
                 }
+                self.logical_binding_clashes(a, b, *site)?;
                 self.truncate_locals(scope);
                 match self.false_outcome(expr) {
                     Some(outcome) => *outcome = Some(no),

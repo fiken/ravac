@@ -3242,3 +3242,17 @@ fn exceptions_thrown_by_guards_are_not_checked() {
         &[],
     );
 }
+
+#[test]
+fn a_binding_clash_is_reported_after_a_folded_null_comparison() {
+    common::compare_diagnostics(
+        "folded-binding-clash",
+        &[(
+            "V.java",
+            r#"class V { static void f(Object o) {
+  boolean q = (null == null || !(o instanceof String s)) && !(o instanceof String s);
+  boolean r = (null != null && (o instanceof String s)) || (o instanceof String s); } }"#,
+        )],
+        &[],
+    );
+}

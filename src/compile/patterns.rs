@@ -219,6 +219,16 @@ impl<'a> Context<'a, '_> {
         self.binding_clashes(offset, &[condition, yes, no], &pairs)
     }
 
+    pub(super) fn logical_binding_clashes(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        site: OperatorSite,
+    ) -> Result<bool> {
+        let pairs = [(0, true, 1, true), (0, false, 1, false)];
+        self.binding_clashes(site.operator, &[a, b], &pairs)
+    }
+
     /// javac's `MatchBindingsComputer` reports `match.binding.exists` at the operator when both
     /// sides of a (side, outcome, side, outcome) pair introduce the same name, unless either
     /// binding already triggered the error.
