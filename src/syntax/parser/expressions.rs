@@ -53,6 +53,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        starts.push(self.words[self.pos - 1].0);
         if matches!(ty, Type::Array(..)) && self.imports.generic_array(&ty) {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }

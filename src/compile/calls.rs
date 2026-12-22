@@ -213,6 +213,23 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
     ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
 }
 
+/// javac warns about a raw call after attributing the standalone arguments, before the others.
+pub(super) fn raw_call_order(args: &[Expr], offset: usize, end: usize) -> usize {
+    let warns = |arg: &Expr| {
+        !deferred_argument(arg)
+            && !matches!(
+                arg,
+                Expr::Name(..) | Expr::Field(..) | Expr::This(_) | Expr::ClassLiteral(..)
+                    | Expr::Null | Expr::String(_) | Expr::Int(_)
+            )
+            && !matches!(arg, Expr::New(Type::Parameterized(..), new, ..) if new.values.is_empty())
+    };
+    let Some(last) = args.iter().rposition(warns) else {
+        return offset;
+    };
+    args.get(last + 1).map_or(end, |next| first_value_site(next).unwrap_or(end))
+}
+
 fn call_argument_at(expr: &Expr, pos: usize) -> bool {
     matches!(expr, Expr::Call(_, _, args, None, Some(site)) if site.arguments == pos
         || args.iter().any(|arg| call_argument_at(arg, pos)))
@@ -530,6 +547,7 @@ impl SelectedCall<'_, '_> {
         ctx: &Context<'_, '_>,
         offset: usize,
         end: usize,
+        args: &[Expr],
         positions: &[usize],
         lifted: bool,
     ) {
@@ -540,7 +558,7 @@ impl SelectedCall<'_, '_> {
             if classes.compiler_level >= 25 && self.errors.invalid_value() {
                 end
             } else {
-                offset
+                raw_call_order(args, offset, end)
             },
             None,
         );

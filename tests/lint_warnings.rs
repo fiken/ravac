@@ -1670,3 +1670,19 @@ class B {}"#),
     ], &["-Xlint:missing-explicit-ctor"]);
     assert_eq!(shown.matches("[missing-explicit-ctor]").count(), 4, "{shown}");
 }
+
+#[test]
+fn unchecked_warnings_follow_the_expression_that_causes_them() {
+    compare_diagnostics("unchecked-order", &[("R.java", r#"import java.util.*;
+class R {
+    List<String>[] a = new List[]{ new ArrayList() };
+    void m(List r) {
+        List<String>[] b = new List[]{ r }, c = new List[3];
+        foo(new List[]{ r });
+        r.add(new ArrayList(r));
+        for (List<String> z : new List[]{ r }) {}
+    }
+    void foo(List<String>[] l) {}
+    List<String>[] ret(List r) { return new List[]{ r }; }
+}"#)], &["-Xlint:all"]);
+}

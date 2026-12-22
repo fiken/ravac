@@ -179,15 +179,7 @@ impl Context<'_, '_> {
             && types::unchecked_warning(self.classes, from, to)?
             && !types::assignable(self.classes, from, to)?
         {
-            let order = match expr {
-                Some(Expr::Call(_, _, _, _, Some(site))) => site.end,
-                Some(Expr::New(_, args, ..) | Expr::Anonymous(_, args)) => args.end,
-                Some(Expr::MemberNew(_, new)) => new.args.end,
-                Some(Expr::NewArray(_, lengths, _)) => {
-                    lengths.last().and_then(|n| n.offset).unwrap_or(offset)
-                }
-                _ => offset,
-            };
+            let order = expr.map_or(offset, |e| last_site(e, offset));
             self.classes
                 .warnings
                 .borrow_mut()
@@ -669,5 +661,18 @@ impl Context<'_, '_> {
             }
             None => self.code.op(0x93, 0),
         }
+    }
+}
+
+/// A position after the warnings of `expr`'s parts. javac checks the whole expression last.
+fn last_site(expr: &Expr, offset: usize) -> usize {
+    match expr {
+        Expr::Call(_, _, _, _, Some(site)) => site.end,
+        Expr::New(_, args, ..) | Expr::Anonymous(_, args) => args.end,
+        Expr::MemberNew(_, new) => new.args.end,
+        Expr::NewArray(_, lengths, _) => lengths.last().and_then(|n| n.offset).unwrap_or(offset),
+        Expr::ArrayInit(.., starts) => starts.last().map_or(offset, |end| offset.max(*end)),
+        Expr::Assign(_, value, _) => offset.max(last_site(&value.expr, offset)),
+        _ => offset,
     }
 }

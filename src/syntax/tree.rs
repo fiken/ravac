@@ -1736,7 +1736,7 @@ pub enum Expr {
     Char(u16),
     Lambda(Box<Lambda>),
     /// The last field is true for `new T[] {...}` and false for a plain `{...}` initializer.
-    /// javac's preferred positions of the elements follow.
+    /// javac's preferred positions of the elements and that of the closing brace follow.
     ArrayInit(
         Type,
         Box<[Expr]>,

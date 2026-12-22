@@ -1933,7 +1933,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         && (!call.errors.invalid_value() && !saved.errors.invalid_value()
                             || call.recovered_names())
                     {
-                        call.report_warnings(self, at, end, positions, false);
+                        call.report_warnings(self, at, end, args, positions, false);
                     }
                     // javac's Flow reports at the explicit call's parenthesis.
                     let offset = call_paren
@@ -6702,7 +6702,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let positions = self.call_positions();
-            call.report_warnings(self, site.arguments, site.end, positions, own_result);
+            call.report_warnings(self, site.arguments, site.end, args, positions, own_result);
             call.warn_identity(self, types, positions);
             call.warn_unsafe_varargs(self, args, positions);
         }
@@ -7278,7 +7278,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 if call.recovered_names() {
                     allocation_args.end
                 } else {
-                    allocation_args.offset
+                    // The class name comes first.
+                    let arguments = &allocation_args.values;
+                    let first = arguments.first().and_then(first_value_site);
+                    let end = allocation_args.end;
+                    calls::raw_call_order(arguments, first.unwrap_or(end), end)
                 },
                 None,
             );
@@ -10365,7 +10369,7 @@ impl<'a, 'p> Context<'a, 'p> {
             array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
         }
         let Type::Array(element, _) = &array else {
-            return self.for_each_iterable(&array, local, body, erroneous, iterable.offset, site);
+            return self.for_each_iterable(&array, local, body, erroneous, iterable, site);
         };
         let ty = &self.foreach_variable_type(local, element);
         if !erroneous {
@@ -10392,7 +10396,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
         if let Some(site) = iterable.offset {
-            self.warn_assignment(element, ty, site, None)?;
+            self.warn_assignment(element, ty, site, Some(&iterable.expr))?;
         }
         self.value_start = Some(site.iterable);
         self.convert_at(element, ty, iterable.offset, None)?;
@@ -10433,7 +10437,7 @@ impl<'a, 'p> Context<'a, 'p> {
         local: &LocalDecl,
         body: &[Statement],
         erroneous: bool,
-        site: Option<usize>,
+        iterable: &LocatedExpr,
         lines: ForEachSite,
     ) -> Result<()> {
         if self.classes.compiler_level >= 23
@@ -10480,8 +10484,9 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
         self.code.invoke_interface(next, 0, 0)?;
+        let site = iterable.offset;
         if let Some(site) = site {
-            self.warn_assignment(&element, ty, site, None)?;
+            self.warn_assignment(&element, ty, site, Some(&iterable.expr))?;
         }
         self.value_start = (!ty.reference()).then_some(lines.iterable);
         if !self.convertible(&element, ty, true)? {
