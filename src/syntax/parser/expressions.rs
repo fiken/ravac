@@ -1831,6 +1831,7 @@ impl<'a> Parser<'a> {
             }
             expr = Expr::Increment(Box::new(expr), up, false, operator).check_write(target_site);
         }
+        self.cover_expression(&expr, start, *offset);
         loop {
             let (op, width) = self.shift_operator().unwrap_or((self.peek(), 1));
             let precedence = match op {
@@ -1860,6 +1861,7 @@ impl<'a> Parser<'a> {
                     operator: *offset,
                 };
                 expr = self.instanceof_operand(Box::new(expr), site)?;
+                self.cover_expression(&expr, start, *offset);
                 continue;
             }
             let right_start = self.words[self.pos].0;
@@ -1895,6 +1897,7 @@ impl<'a> Parser<'a> {
                 ">=" => Expr::Compare(left, Compare::Ge, right, site),
                 _ => Expr::Binary(left, BinaryOp::from_symbol(op).unwrap(), right, site),
             };
+            self.cover_expression(&expr, start, *offset);
         }
         if min == 0 && self.take("?") {
             let question = self.words[self.pos - 1].0;
@@ -1942,6 +1945,7 @@ impl<'a> Parser<'a> {
                     ],
                 },
             );
+            self.cover_expression(&expr, start, *offset);
         }
         if min == 0
             && mode.allows_assignment()
@@ -1959,7 +1963,9 @@ impl<'a> Parser<'a> {
                 left,
                 right,
             };
-            return Ok(Expr::Compound(Box::new(expr), op, Box::new(rhs), site).check_write(left));
+            expr = Expr::Compound(Box::new(expr), op, Box::new(rhs), site).check_write(left);
+            self.cover_expression(&expr, start, *offset);
+            return Ok(expr);
         }
         if min == 0 && mode.allows_assignment() && self.take("=") {
             let target_site = *offset;
@@ -1976,6 +1982,7 @@ impl<'a> Parser<'a> {
                 *offset,
             )
             .check_write(target_site);
+            self.cover_expression(&expr, start, *offset);
         }
         Ok(expr)
     }

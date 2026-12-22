@@ -2265,6 +2265,7 @@ impl<'a> Context<'a, '_> {
         match &lambda.body {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
+                let covered = inner.coverage_start();
                 inner.hoist_expression(expr, value.offset);
                 let start = inner.bound_value_site(expr).or(Some(lambda.body_offset));
                 let mut line = inner.line_at(start);
@@ -2342,9 +2343,16 @@ impl<'a> Context<'a, '_> {
                         inner.code.set_first_line(line);
                     }
                 }
+                if result == Type::Void {
+                    inner.cover_lambda_value(covered, value, None);
+                }
                 inner.emit_return_at(line)?;
+                if result != Type::Void {
+                    inner.cover_lambda_value(covered, value, Some(&result));
+                }
             }
             LambdaBody::Block(stmts) => {
+                let covered = inner.coverage_start();
                 if inner.statements(stmts)? {
                     if result != Type::Void {
                         inner.case_error(
@@ -2359,6 +2367,7 @@ impl<'a> Context<'a, '_> {
                     inner.source_line(Some(lambda.body_end));
                     inner.emit_return_at(None)?;
                 }
+                inner.cover_block(covered, Some(lambda.body_end), coverage::BLOCK);
                 inner.finish_scoped_locals(0)?;
             }
         }
@@ -2457,6 +2466,7 @@ impl<'a> Context<'a, '_> {
                     }
                 });
         }
+        self.coverage_captures += usize::from(!captures.is_empty());
         let kind = if is_static { 6 } else { self.instance_handle_kind(self.class, PRIVATE) };
         self.functional_factory(
             &functional,
@@ -5569,6 +5579,9 @@ impl<'a> Context<'a, '_> {
                 self.load_captured(c)?;
                 captures.push(c.field.ty.clone());
             }
+        }
+        if !captures.is_empty() && (super_target.is_some() || qualified) {
+            self.coverage_captures += 1;
         }
         let is_static = method.flags & STATIC != 0;
         // javac turns such a reference into a lambda.

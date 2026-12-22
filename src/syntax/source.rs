@@ -64,7 +64,7 @@ pub struct SourceChecks {
     pub header_reads: Option<HeaderReads>,
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<usize>>,
-    pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
+    pub coverage_sites: Option<Box<unicode::CoverageSites>>,
     pub header_types: Vec<HeaderType>,
     pub invalid_bounds: Vec<(usize, InvalidTypeBound)>,
     pub type_applications: TypeApplications,

@@ -961,6 +961,15 @@ impl<'a> Parser<'a> {
                         flags,
                         constant: Default::default(),
                     });
+                    if let Some(sites) = &mut self.checks.coverage_sites {
+                        let (at, token) = self.words[self.pos];
+                        let site = unicode::CoverageSite {
+                            start: declaration_start,
+                            end: at + token.len(),
+                            flags: 1,
+                        };
+                        sites.statements.insert(name_offset, site);
+                    }
                     if !self.take(",") {
                         if !self.take(";") {
                             if self.peek().is_empty() {

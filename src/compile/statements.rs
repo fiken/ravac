@@ -200,13 +200,20 @@ impl<'a, 'p> Context<'a, 'p> {
         let before = self.finals.clone();
         let live = self.code.skipped == 0;
         self.pool.uses_assertion_status |= live;
+        let start = self.code.position();
         let flag = self.assertion_flag(if live { stmt.offset } else { None })?;
         self.code.indexed(0xb2, flag, 1);
         let disabled = self.jump_if(0x9a, -1);
+        let covered = self.coverage_start();
         let success = self.condition_jumps(condition, true)?;
+        if let Some(covered) = covered {
+            let range = self.assert_range(stmt.offset, condition);
+            self.cover_assert(start, covered, range, condition, detail.is_some(), &success.jumps);
+        }
         self.truncate_locals(scope);
         let error = "java/lang/AssertionError";
         // Lower's `new AssertionError(detail)`.
+        let covered = self.coverage_start();
         let allocation = self.code.position();
         self.source_line(stmt.offset);
         self.code.indexed(0xbb, self.pool.class(error), 1);
@@ -243,6 +250,7 @@ impl<'a, 'p> Context<'a, 'p> {
             -1 - arg.as_ref().map_or(0, Type::width),
         );
         self.code.op(0xbf, -1);
+        self.cover_detail(covered.filter(|_| detail.is_some()), stmt.offset);
         let mut exits = success.jumps;
         exits.push(disabled);
         self.land_all(exits)?;
@@ -718,6 +726,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let alive = self.code.alive();
                     self.lower_conditional = self.folded_boolean(condition, false)?.is_some();
                     self.condition_start = Some(site);
+                    self.coverage_role = CoverageRole::STATEMENT;
                     let edges = self.condition_jumps(condition, true)?;
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
@@ -854,6 +863,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.unreachable_statement(Some(site.body))?;
                     }
                     self.condition_start = Some(site.condition);
+                    self.coverage_role = CoverageRole::STATEMENT;
                     Some(self.condition_jumps(test, false)?)
                 }
             }
@@ -952,6 +962,10 @@ impl<'a, 'p> Context<'a, 'p> {
             let other = if value { no } else { yes };
             if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
                 self.omit_dead_classes(other);
+                // Lower drops the branch anyway, which `-Xjcov` shows.
+                if self.classes.debug.coverage {
+                    return true;
+                }
             }
             if self.classes.compiler_level >= 24 {
                 analyzers::declares_no_class_with_lambdas(other)
@@ -967,13 +981,17 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let group = |at| self.class.source.as_ref()?.grouped_read(at);
         self.condition_start = offset.and_then(group).or(offset);
+        self.coverage_role = CoverageRole::STATEMENT;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
-        if no.is_empty() && yes_continues && lowered.is_none() && self.code.alive() {
+        // With `-Xjcov`, `genStat` reads the position before an empty `else`.
+        let coverage = self.classes.debug.coverage;
+        let otherwise_part = !no.is_empty() || has_else && coverage;
+        if !otherwise_part && yes_continues && lowered.is_none() && self.code.alive() {
             self.code.settle_dropped_goto();
         }
         // Without `else`, javac elides the `goto`, unless jumps are wide.
@@ -983,13 +1001,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let bindings = self.hide_bindings(scope);
         let mut yes_finals = std::mem::replace(&mut self.finals, before);
         let end = wide_end.or_else(|| {
-            (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
+            (yes_continues && otherwise_part && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
         });
         // Where the `then` branch falls through, it joins without the bindings.
         if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;
+        if coverage && otherwise_part && lowered.is_none() {
+            self.code.resolve_pending();
+        }
         let arm = self.code.position();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;

@@ -339,6 +339,7 @@ impl Context<'_, '_> {
             self.code.set_pending_line(None);
         }
         self.code.resolve_pending();
+        let covered = self.coverage_start();
         let start = self.code.position();
         let alive = self.code.alive();
         let before = self.code.before_discard();
@@ -347,6 +348,7 @@ impl Context<'_, '_> {
         self.push_catches();
         let normal = self.handler_block(body, Some(body_end));
         self.code.resolve_pending();
+        self.cover_block(covered, Some(body_end), coverage::BLOCK);
         let gaps = self.pop_catches();
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
@@ -487,7 +489,9 @@ impl Context<'_, '_> {
             self.source_line(Some(catch.offset));
             self.code.store(slot, &caught)?;
             let start = self.code.position();
+            let covered = self.coverage_start();
             let falls = self.block_to(&catch.body, Some(catch.body_end))?;
+            self.cover_block(covered, Some(catch.body_end), coverage::BLOCK);
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
             if falls {

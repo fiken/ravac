@@ -130,13 +130,27 @@ impl Code {
         Ok(())
     }
 
-    pub fn cover(&mut self, start: usize, source: Option<(u32, u32)>, flags: u16) {
+    pub fn cover(&mut self, start: usize, end: usize, source: Option<(u32, u32)>, flags: u16) {
         if let Some((lo, hi)) = source
-            && start < self.position()
+            && start < end
+            && self.skipped == 0
         {
-            self.debug
-                .coverage
-                .push((start, self.position(), lo, hi, flags));
+            self.debug.coverage.push((start, end, lo, hi, flags));
+        }
+    }
+
+    /// Removes the entry just added for code since `start`.
+    pub fn uncover(&mut self, start: usize) {
+        self.debug.coverage.pop_if(|entry| entry.0 >= start);
+    }
+
+    /// Marks the entry just added for the code since `start` as a flow target.
+    pub fn cover_target(&mut self, start: usize) {
+        let end = self.position();
+        if let Some(entry) = self.debug.coverage.last_mut()
+            && (entry.0, entry.1) == (start, end)
+        {
+            entry.4 |= 0x10;
         }
     }
 

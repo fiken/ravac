@@ -297,6 +297,109 @@ fn coverage_records_statement_and_method_ranges() {
 }
 
 #[test]
+fn coverage_ranges_match_the_lowered_tree() {
+    use common::{Workspace, jdk, ravac, success};
+    let source = r#"import java.util.function.*;
+class Main {
+    enum E { A, B; int t() { switch (this) { case A: return 1; } return 2; } }
+    static final boolean T = true;
+    static int started;
+    static { started = 1; }
+    int field = started + 1, other;
+    { other = field; }
+    Boolean z;
+    Object o;
+    Boolean gz() { return z; }
+    int conditions(int k, boolean q, Boolean b, Object p, Object[] all) {
+        if (k > 1 && q || !(b)) { k++; } else { }
+        if ((b)) k++; else if (((Boolean) o)) { k--; }
+        while (q) { k++; q = k < 9 ? k > 3 : false; }
+        do k++; while (k < 20 && (gz()));
+        for (int i = 0, j = 1; i < j; i++, k++) { if (i == 3) continue; }
+        for (Object a : all) { if (a instanceof String s && s.length() > 1) s.trim(); }
+        if (o instanceof Integer i) { i.intValue(); }
+        k += b ? 1 : (k);
+        assert (b) : "x";
+        assert k > 0;
+        return k;
+    }
+    int constants(int k, boolean q) {
+        if (true) { k++; } else { k--; }
+        if (!T) { k = 1; } else if (q) { k = 7; } else k = 6;
+        if (T && q) k++;
+        if (T && k > 2 && k < 9) k++;
+        try { k++; } finally { }
+        try { k++; if (q) { k--; } } catch (Exception e) { k++; } finally { k--; }
+        synchronized (this) { k++; }
+        try (java.io.StringReader w = null; java.io.StringReader x = w) { k++; if (q) return 3; }
+        while (true)
+        {
+            if (k > 21) break;
+            try
+            {
+            }
+            catch (IllegalStateException e)
+            {
+                if (k > 64) return 8;
+            }
+            k++;
+        }
+        return k;
+    }
+    int switches(E e, String s, int k) {
+        switch (e) { case A: k++; break; case B: k--; }
+        switch (e) { case A -> k++; case B -> { } default -> { k = 3; k++; } }
+        int z = switch (s) { case "Aa", "BB" -> 1; case "q" -> { k++; yield 2; } default -> 3; };
+        switch (s) { case "Aa": k++; case "BB": k--; break; default: }
+        switch (s) { case "a" -> s = "2"; default -> { } }
+        switch (s) { }
+        switch (42) { case 42: k++; }
+        if (switch (s) { case "a" -> true; default -> k > 2; }) k++;
+        return z + k;
+    }
+}
+class Lambdas {
+    int field;
+    int m(Object o) { return field; }
+    class In { }
+    void lambdas(int p, Object x) {
+        IntSupplier a = () -> field;
+        IntSupplier c = () -> m(null) + p;
+        Supplier<In> g = In::new;
+        Runnable r = () -> { IntSupplier q = () -> p; };
+        IntUnaryOperator o = n -> 2 * n;
+        BiFunction<Integer, Integer, Integer> b = (k, l) -> k > l ? k : l;
+        Consumer<String> d = t -> t.trim();
+        BooleanSupplier e = () -> (x == null);
+    }
+}"#;
+    let workspace = Workspace::new("coverage-lowered");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let tables = |mut tool: std::process::Command, out: &str, class: &str| {
+        success(tool.current_dir(&workspace.0).args(["-Xjcov", "-d", out, "Main.java"]));
+        let classes = workspace.0.join(out);
+        let listing = success(jdk("javap").args(["-v", "-p", "-cp"]).arg(classes).arg(class));
+        let listing = String::from_utf8(listing.stdout).unwrap();
+        let mut rows = vec![];
+        let mut table = false;
+        for line in listing.lines() {
+            let line = line.trim();
+            table = line == "CharacterRangeTable:"
+                || table && line.starts_with(|c: char| c.is_ascii_digit());
+            if table || line.contains("descriptor:") {
+                rows.push(line.to_owned());
+            }
+        }
+        rows
+    };
+    for class in ["Main", "Main$E", "Lambdas"] {
+        let expected = tables(jdk("javac"), "javac", class);
+        assert!(expected.iter().any(|row| row == "CharacterRangeTable:"));
+        assert_eq!(tables(ravac(), "ravac", class), expected, "{class}");
+    }
+}
+
+#[test]
 fn coverage_survives_removed_jumps() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-removed-jump");

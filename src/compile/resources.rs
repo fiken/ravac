@@ -327,7 +327,9 @@ impl Context<'_, '_> {
             let preview = classes.preview_errors.borrow().len();
             let notes = classes.lambda_notes.borrow().len();
             let annotations = self.code.annotation_counts();
+            let covered = self.coverage_start();
             let result = self.block_to(body, Some(end));
+            self.cover_block(covered, Some(end), coverage::BLOCK);
             self.code.discard_finally_copy_sites(annotations);
             classes.lambda_notes.borrow_mut().truncate(notes);
             classes.preview_errors.borrow_mut().truncate(preview);
@@ -530,6 +532,7 @@ impl Context<'_, '_> {
             // The `goto` that ends the null check's `then` branch.
             self.code.settle_dropped_goto();
             self.land(skip)?;
+            self.coverage_start();
         }
         Ok(exceptions)
     }
@@ -644,7 +647,9 @@ impl Context<'_, '_> {
         self.code.op(0xc2, -1);
         let index = self.push_cleanup(Finalizer::Monitor(slot), None);
         let start = self.code.position();
+        let covered = self.coverage_start();
         let normal = self.block_to(body, Some(end))?;
+        self.cover_block(covered, Some(end), coverage::BLOCK);
         self.source_line(Some(end));
         let exit = if normal {
             self.finalize(index, true)?;
@@ -847,6 +852,7 @@ impl Context<'_, '_> {
             [Statement { kind: Stmt::Resource(.., inner), .. }] if inner.statement == site.statement => None,
             _ => Some(site.body_end),
         };
+        let covered = self.coverage_start();
         self.source_line(Some(local.map_or(site.statement, |local| local.name_offset)));
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
@@ -908,6 +914,11 @@ impl Context<'_, '_> {
         check_type(&ty, self.classes)?;
         let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
         self.code.store(slot, &ty)?;
+        match (local, covered) {
+            (Some(local), _) => self.cover_declaration(covered, local.name_offset),
+            (None, Some(start)) => self.cover_resource(start, site.statement, init),
+            _ => {}
+        }
         if erroneous {
             self.mark_erroneous_local(self.locals.len() - 1);
             if local.is_some() {
@@ -997,13 +1008,16 @@ impl Context<'_, '_> {
             },
             Some(name.into()),
         );
+        let covered_try = self.coverage_start();
         if !body.is_empty() {
             self.source_line(Some(site.statement));
             self.code.settle_line();
         }
         let start = self.code.position();
         let outer = self.thrown.replace(vec![]);
+        let covered = self.coverage_start();
         let normal = self.handler_block(body, body_end)?;
+        self.cover_block(covered, body_end, coverage::BLOCK);
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         if lint_resource
             && let Some(used) = self.resource_uses.remove(name)
@@ -1039,7 +1053,9 @@ impl Context<'_, '_> {
         let gaps = self.resources[index].gaps.clone();
         let normal_exit = if normal {
             self.finalize(index, true)?;
-            self.source_line(Some(site.body_end));
+            if !self.classes.debug.coverage {
+                self.source_line(Some(site.body_end));
+            }
             Some(self.code.jump(0xa7, 0))
         } else {
             None
@@ -1114,6 +1130,7 @@ impl Context<'_, '_> {
         self.source_line(Some(site.statement));
         self.code.resolve_pending();
         self.code.set_pending_line(None);
+        self.cover_try(covered_try, site.statement, body_end);
         Ok(normal)
     }
 

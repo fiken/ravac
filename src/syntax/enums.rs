@@ -137,6 +137,7 @@ impl Parser<'_> {
         self.attach_doc_comments(docs, offset);
         self.warnings
             .scope(&annotations, start..self.words[self.pos].0);
+        self.cover_from(offset, start, 1);
         body.constants.push(Constant {
             offset,
             start,

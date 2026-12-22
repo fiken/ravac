@@ -485,7 +485,7 @@ impl<'s> Parsed<'s> {
                             coverage: source_checks[i]
                                 .coverage_sites
                                 .take()
-                                .map(|sites| Box::new(texts[i].coverage(sites, path))),
+                                .map(|sites| Box::new(texts[i].coverage(*sites, path))),
                             type_applications: std::mem::take(
                                 &mut source_checks[i].type_applications,
                             ),
