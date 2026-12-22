@@ -3522,10 +3522,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
             && !offsets.is_some_and(|s| {
-                s.grouped && unreached.is_none() || self.binding_conditionals.contains(&s.question)
+                s.grouped && lowered.is_none() || self.binding_conditionals.contains(&s.question)
             })
         {
-            let cast = unreached.map(|_| &ty);
+            let cast = lowered.map(|_| &ty);
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
                 s.coerce_arm(no, &right, pt, cast)
@@ -3628,6 +3628,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_expression(right_code)?;
             self.code
                 .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
+        }
+        if lowered.is_none() {
+            // Gen loads the arm it takes before it converts the conditional.
+            self.code.forget_constant_push();
         }
         wrap_errors(self);
         if left_failed && untargeted {
