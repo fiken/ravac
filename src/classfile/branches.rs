@@ -1058,6 +1058,7 @@ impl Code {
         locals: Vec<super::Type>,
         ty: &super::Type,
     ) -> Result<()> {
+        jumps.retain(|&jump| jump != super::NO_JUMP);
         if let Some(last) = jumps.iter().position(|&j| j + 3 == self.position())
             && self.elide_goto(jumps[last])
         {

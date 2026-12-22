@@ -473,6 +473,9 @@ pub struct MissingParameter {
     pub depth: i32,
 }
 
+/// A jump that javac does not emit.
+pub const NO_JUMP: usize = usize::MAX / 2;
+
 #[derive(Default)]
 pub struct Code {
     /// End of the synthetic assertion prologue at the start of <clinit>.
@@ -1418,10 +1421,16 @@ impl Code {
     }
     pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
+        if branch == NO_JUMP {
+            return Ok(());
+        }
         self.frame(locals);
         self.patch_jump(branch, self.position())
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
+        if branch == NO_JUMP {
+            return Ok(());
+        }
         if target == self.position() {
             if !self.dead_jumps.contains(&branch) {
                 if self.dead {
@@ -1459,6 +1468,9 @@ impl Code {
     }
     /// Lands `end` after a value of type `ty` that every incoming edge leaves on the stack.
     pub fn land_value(&mut self, end: usize, ty: &Type, locals: Vec<Type>) -> Result<()> {
+        if end == NO_JUMP {
+            return Ok(());
+        }
         self.frame(locals).stack = Some(Held::Value(frame_type(ty)));
         self.patch_jump(end, self.position())
     }

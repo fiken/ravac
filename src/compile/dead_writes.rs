@@ -60,12 +60,7 @@ impl Context<'_, '_> {
         let dead_code = std::mem::replace(&mut self.dead_code, true);
         self.finals = self.enter_condition_arm(Some(true), false);
         self.join_dead_writes();
-        let start = self.code.position();
-        let result = self.unemitted(false, |s| {
-            let result = f(s);
-            s.code.discard_since(start);
-            result
-        });
+        let result = self.ungenerated(f);
         self.dead_code = dead_code;
         result
     }

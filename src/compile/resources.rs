@@ -14,7 +14,7 @@ pub(super) struct Cleanup {
     /// javac's `gaps`: ranges of finalizer copies excluded from the handlers.
     pub(super) gaps: Vec<usize>,
     missing_return_fields: Vec<(String, Option<usize>)>,
-    branches: Vec<(BranchTarget, usize, FinalAssignments)>,
+    pub(super) branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
 
 impl Cleanup {
@@ -224,6 +224,9 @@ impl Context<'_, '_> {
 
     /// javac's `genFinalizer`.
     fn finalize(&mut self, index: usize, silent: bool) -> Result<bool> {
+        if !self.code.alive() && self.code.skipped == 0 {
+            return self.ungenerated(|s| s.finalize(index, silent));
+        }
         let position = self.code.position();
         match &self.resources[index].finalizer {
             Finalizer::Catches => {
@@ -786,7 +789,7 @@ impl Context<'_, '_> {
             }
             return Ok(());
         };
-        if self.finalize(index, true)? {
+        if self.finalize(index, true)? && self.code.alive() {
             self.source_line(Some(tree_end));
             exits.push(self.code.jump(0xa7, 0));
         }

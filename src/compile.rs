@@ -72,7 +72,7 @@ use crate::diagnostics::{
 use crate::hash::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
 
-use crate::classfile::{self, AnnotationScope, Code, Held, Pool};
+use crate::classfile::{self, AnnotationScope, Code, Held, NO_JUMP, Pool};
 use crate::syntax::*;
 use crate::types;
 
@@ -731,6 +731,16 @@ struct JumpTarget {
     yields: usize,
 }
 
+struct Ungenerated {
+    outer: Code,
+    /// The gaps and branches of each cleanup.
+    cleanups: Vec<(usize, usize)>,
+    exits: Vec<usize>,
+    yields: Vec<[usize; 2]>,
+    /// Of each scoped local.
+    unassigned_at: Vec<usize>,
+}
+
 struct Label {
     name: String,
     exit: JumpTarget,
@@ -1091,6 +1101,8 @@ struct Context<'a, 'p> {
     /// Whether the last method reference became a lambda, as javac 25's `TransTypes` makes it.
     early_lambda: bool,
     discarded_catch: bool,
+    /// The code around parts that javac generates nothing for.
+    ungenerated: Vec<Ungenerated>,
     /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
     /// Constructor call (argument position) whose type an analyzer probe requested.
@@ -1253,6 +1265,7 @@ impl<'a, 'p> Context<'a, 'p> {
             constant_receiver: false,
             early_lambda: false,
             discarded_catch: false,
+            ungenerated: vec![],
             guard_locals: None,
             observe: None,
             observed: None,
@@ -1374,7 +1387,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 None => self.initializer_end(method),
             };
             self.source_line(end);
-            self.code.op(0xb1, 0);
+            if self.code.alive() {
+                self.code.op(0xb1, 0);
+            }
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
@@ -10992,6 +11007,53 @@ impl<'a, 'p> Context<'a, 'p> {
         let result = self.unemitted(false, f);
         self.drop_pruned_lambdas(lambdas);
         result
+    }
+    /// Checks code that javac generates nothing for, in a buffer that is thrown away. Exits from
+    /// it still carry their state.
+    fn ungenerated<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.begin_ungenerated();
+        let result = f(self);
+        self.end_ungenerated();
+        result
+    }
+    fn begin_ungenerated(&mut self) {
+        let mut code = self.code.nested();
+        code.set_alive(false);
+        code.skipped += 1;
+        self.ungenerated.push(Ungenerated {
+            outer: std::mem::replace(&mut self.code, code),
+            cleanups: self.resources.iter().map(|r| (r.gaps.len(), r.branches.len())).collect(),
+            exits: self.exit_counts(),
+            yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
+            unassigned_at: self.scoped_locals.iter().map(|l| l.unassigned_at).collect(),
+        });
+    }
+    fn end_ungenerated(&mut self) {
+        let Ungenerated { outer, cleanups, exits, yields, unassigned_at } =
+            self.ungenerated.pop().unwrap();
+        self.code = outer;
+        self.scoped_locals.truncate(unassigned_at.len());
+        for (local, at) in self.scoped_locals.iter_mut().zip(unassigned_at) {
+            local.unassigned_at = at;
+        }
+        let labels = self.labels.iter_mut().map(|l| &mut l.exit);
+        let targets = self.loops.iter_mut().chain(&mut self.breaks).chain(labels);
+        for (target, count) in targets.zip(exits) {
+            target.exits[count..].fill(NO_JUMP);
+        }
+        for (target, counts) in self.yields.iter_mut().zip(yields) {
+            target.forget_jumps(counts);
+        }
+        for (cleanup, (gaps, branches)) in self.resources.iter_mut().zip(cleanups) {
+            cleanup.gaps.truncate(gaps);
+            for (_, edge, _) in &mut cleanup.branches[branches..] {
+                *edge = NO_JUMP;
+            }
+        }
+    }
+    fn exit_counts(&self) -> Vec<usize> {
+        let labels = self.labels.iter().map(|l| &l.exit);
+        self.loops.iter().chain(&self.breaks).chain(labels).map(|t| t.exits.len()).collect()
     }
     /// Compiles code that javac attributes and lowers but Gen skips, then removes it.
     /// Only the code of a `condition` is self-contained.

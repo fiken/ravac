@@ -2745,3 +2745,14 @@ class Main {
 }"#;
     compare_methods("for-each-slots", source, &["list", "array"]);
 }
+
+#[test]
+fn unreached_updates_and_loop_conditions_leave_no_trace() {
+    let source = r#"package demo; class Main { static int n; static boolean c() { return n > 3; } static void p(int i) { System.out.print(i); }
+ static void a() { for (int b; ; b = 1) { p(1); break; } }
+ static void b(boolean b) { try { p(1); do { throw new RuntimeException(); } while (switch (n) { case 1 -> c(); default -> { yield b; } }); } finally { n++; } }
+ static void c(boolean b) { while (n < 3) { try { p(1); do { throw new RuntimeException(); } while (switch (n) { case 1 -> c(); default -> { yield b; } }); } finally { try { n++; continue; } catch (RuntimeException e) { p(2); continue; } } } }
+ static void d() { try { for (;; n = switch (n) { default -> { try { yield 1; } finally { p(1); } } }) { p(4); break; } } finally { p(3); } }
+ public static void main(String[] x) { a(); try { b(true); } catch (RuntimeException e) { } c(true); d(); } }"#;
+    common::compare_instructions("unreached-loop-parts", source, &["demo.Main"]);
+}
