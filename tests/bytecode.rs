@@ -3415,3 +3415,25 @@ static void m8(){ boolean q = (K && !(K || b)) && sup(() -> a || b); }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("grouped-negations", source, &["demo.T"]);
 }
+
+#[test]
+fn max_stack_leaves_out_what_javac_never_pushes() {
+    let source = r#"package demo;
+class T { static final long CL = 7; static long l; static double d;
+static void a() { l = CL >>> 2L; }
+static void b() { l = 1 + (l >>> 2L); }
+static void c() { d = 3 + d; } }
+class U { static final boolean K = true; static boolean b;
+static void a() { assert b || (K) : "m"; } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_class_files("max-stack", &[("Main.java", source)], &["demo.T"]);
+    let stack = |mut compiler: std::process::Command, out: &str| {
+        let workspace = Workspace::new(&format!("dead-assertion-{out}"));
+        fs::write(workspace.0.join("Main.java"), source).unwrap();
+        success(compiler.current_dir(&workspace.0).args(["-d", out, "Main.java"]));
+        let text = common::javap(&workspace.0.join(out), "demo.U");
+        let stacks = text.lines().filter(|l| l.contains("stack="));
+        stacks.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(stack(ravac(), "ours"), stack(jdk("javac"), "reference"));
+}
