@@ -3437,3 +3437,14 @@ class Main { public static void main(String[] a) { } }"#;
     };
     assert_eq!(stack(ravac(), "ours"), stack(jdk("javac"), "reference"));
 }
+
+#[test]
+fn empty_try_bodies_read_no_position() {
+    let source = r#"package demo;
+class T { static boolean b; static int i;
+static void a() { if (b) i++; else { try { } catch (RuntimeException e) { i--; } } }
+static void b() { while (b) { if (b) i++; else { try { } catch (RuntimeException e) { } finally { } } } }
+static void c() { if (b) i++; else { try { ; } catch (RuntimeException e) { i--; } } } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("empty-try-position", source, &["demo.T"]);
+}

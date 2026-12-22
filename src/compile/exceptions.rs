@@ -338,17 +338,20 @@ impl Context<'_, '_> {
             common_types.push((common, diagnostics));
         }
         let initial = self.finals.clone();
-        // javac's genTry reads the position before and after the body.
+        // javac's genTry reads the position before and after the body. Lower drops an empty one.
         if body.is_empty() {
             self.code.set_pending_line(None);
+        } else {
+            self.code.resolve_pending();
         }
-        self.code.resolve_pending();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
         let normal = self.handler_block(body, Some(body_end));
-        self.code.resolve_pending();
+        if !body.is_empty() {
+            self.code.resolve_pending();
+        }
         let gaps = self.pop_catches();
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
