@@ -43,6 +43,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether parsing the body from the current token to `end` would neither attach nor discard a
+    /// comment, except those before the body.
+    pub(super) fn body_without_docs(&self, end: usize) -> bool {
+        let body = self.words[self.pos].0..self.words[end - 1].0;
+        let next = self.pending_docs.partition_point(|c| c.token <= body.start);
+        self.unattached_docs.is_empty()
+            && self.pending_docs.get(next).is_none_or(|c| c.token > body.end)
+    }
+
+    pub(super) fn skip_body_docs(&mut self, end: usize) {
+        if !self.pending_docs.is_empty() {
+            self.take_doc_comments(self.words[end - 1].0);
+        }
+    }
+
     fn has_doc_comment(&self, token: usize) -> bool {
         self.source
             .doc_comments

@@ -37,6 +37,7 @@ pub(crate) struct SourceInfo {
     pub bodies: crate::late::Late<BodySites>,
 }
 
+#[derive(Default)]
 pub(crate) struct BodySites {
     pub type_applications: super::TypeApplications,
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,

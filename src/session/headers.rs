@@ -82,16 +82,18 @@ impl<'s> Headers<'s> {
         let mut declarations = Vec::with_capacity(inputs.len());
         let mut line_starts = Vec::with_capacity(inputs.len());
         let prefetch = inputs.len() >= 16;
-        // Defer bodies only when a fork is expected. Otherwise restart compilation.
+        // Defer bodies only when a fork is expected. Otherwise restart compilation. The analysis
+        // for this-escape fills some of the bodies again, which only a forking parent can do.
+        let this_escape = libraries.this_escape.is_some();
         let defer = splittable(
             binary,
             duplicates,
             draw_diagnostics,
             lint.expected.active(),
-            libraries.this_escape.is_some(),
+            this_escape
+                && (parallel::jobs(inputs.len().min(emit_count)) < 2
+                    || lint.werror && (!session.ordered_output || binary.sibling_output)),
         ) && lint.formatter.is_none()
-            && lint.defers_bodies()
-            && doc_comments.is_none()
             && binary.source_level >= 8
             && binary.policy.is_none()
             && !binary.debug.coverage
@@ -112,6 +114,7 @@ impl<'s> Headers<'s> {
             source.implicit_str = implicit_str;
             source.preview = preview;
             source.defer_bodies = defer;
+            source.eager_constructors = this_escape;
             if !duplicates.is_empty() {
                 let spans: Vec<_> = duplicates
                     .iter()

@@ -104,12 +104,12 @@ fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
 }
 
 /// In a successful build, a crashed child leaves its files to the parent. The output stays the same
-/// and only time is lost.
+/// and only time is lost. A restart kills the children of earlier rounds.
 fn assert_children_succeeded(build: &Build, stats: &str) {
     if build.code != Some(0) {
         return;
     }
-    if let Some(line) = stats.lines().find(|line| line.contains("abnormal exits")) {
+    if let Some(line) = stats.lines().rfind(|line| line.contains("abnormal exits")) {
         assert!(line.ends_with("abnormal exits 0"), "{line}");
     }
 }
@@ -253,6 +253,8 @@ fn grouped_name_qualifiers_do_not_restart_deferred_builds() {
             String text;
             int size(String value) { return (value).length(); }
             Runnable printer(Extra e) { return ((e.text))::trim; }
+            int own() { return (this.text).length() + (Extra.this.text).length(); }
+            int element(Extra[] all, int i) { return (all[i].text).length() + ((String) (all[i].text)).length(); }
         }"#,
     );
     assert_eq!(build.code, Some(0));
@@ -731,4 +733,207 @@ fn killed_child_leaves_no_temporary_files() {
         killed
     });
     assert!(killed, "no temporary file was seen during compilation");
+}
+
+/// Builds the files with three children, eagerly and serially. Returns the first build, whose
+/// diagnostics and output the others must match, and its statistics.
+fn compare_options(workspace: &Workspace, options: &[&str], files: &[&str]) -> (Build, String) {
+    let mut builds = [
+        &[("RAVAC_JOBS", "3")][..],
+        &[("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "0")],
+        &[("RAVAC_JOBS", "1"), ("RAVAC_DEFER", "0")],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, env)| {
+        let mut compiler = ravac_with(env);
+        compiler.args(options);
+        let mut result = build(workspace, compiler, &format!("out-{i}"), files);
+        let (stats, stderr): (Vec<_>, Vec<_>) =
+            result.stderr.lines().partition(|line| line.starts_with("ravac-jobs:"));
+        let stats = stats.join("\n");
+        result.stderr = stderr.join("\n");
+        assert_children_succeeded(&result, &stats);
+        (result, stats)
+    });
+    let first = builds.next().unwrap();
+    for (other, _) in builds {
+        assert_eq!(first.0.code, other.code);
+        assert_eq!(first.0.stderr, other.stderr);
+        assert!(first.0.classes == other.classes, "class files differ");
+    }
+    first
+}
+
+fn write_all(workspace: &Workspace, sources: &[(&str, &str)]) {
+    for (path, source) in sources {
+        let file = workspace.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+}
+
+/// Overrides of interface methods are ordered by descending index, from `usize::MAX`.
+#[test]
+fn deprecated_overrides_in_children_match_serial() {
+    let workspace = Workspace::new("deferred_deprecated_overrides");
+    write_all(&workspace, &[
+        ("Old.java", "public interface Old { @Deprecated void first(); @Deprecated void second(); }"),
+        ("A.java", "public abstract class A implements Old { public void second() { } public void first() { } }"),
+        ("B.java", "@SuppressWarnings(\"removal\") class B { void f() { Thread.currentThread().stop(); } }"),
+    ]);
+    let files = ["Old.java", "A.java", "B.java"];
+    let (build, _) = compare_options(&workspace, &["-Xlint:deprecation"], &files);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert_eq!(build.stderr.matches("[deprecation]").count(), 2, "{}", build.stderr);
+}
+
+#[test]
+fn qualified_anonymous_classes_do_not_restart_deferred_builds() {
+    let (build, stats) = run(
+        "deferred_qualified_anonymous",
+        r#"class Extra {
+            class Inner { int value() { return 1; } }
+            Object make(Extra e) { return e.new Inner() { int value() { return 2; } }; }
+        }"#,
+    );
+    assert_eq!(build.code, Some(0));
+    assert!(deferred_count(&stats) > 10, "{stats}");
+    assert!(!stats.contains("restarted"), "{stats}");
+}
+
+/// A pattern guard starting with a grouped name still restarts the build.
+#[test]
+fn restarted_module_builds_fork_again() {
+    let workspace = Workspace::new("deferred_module_restart");
+    let guard = "class A { int f(Object o) { return switch (o) { case String s when (s).isEmpty() -> 1; default -> 2; }; } }";
+    write_all(&workspace, &[
+        ("module-info.java", "module m { }"),
+        ("p/A.java", &format!("package p; {guard}")),
+        ("p/B.java", "package p; class B { int f() { return 1; } }"),
+        ("p/C.java", "package p; class C { int f() { return 2; } }"),
+        ("p/D.java", "package p; class D { int f() { return 3; } }"),
+        ("bad/C.java", "package p; class C { int f() { return \"\"; } }"),
+    ]);
+    let files = ["module-info.java", "p/A.java", "p/B.java", "p/C.java", "p/D.java"];
+    let (build, stats) = compare_options(&workspace, &[], &files);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    let (_, second) = stats.split_once("restarted").expect(&stats);
+    assert!(second.contains("clean"), "{stats}");
+
+    let files = ["module-info.java", "p/A.java", "p/B.java", "bad/C.java", "p/D.java"];
+    let (build, _) = compare_options(&workspace, &["-Xlint:all"], &files);
+    assert_eq!(build.code, Some(1), "{}", build.stderr);
+}
+
+#[test]
+fn lint_warnings_in_deferred_bodies_match_eager_parsing() {
+    let workspace = Workspace::new("deferred_lint");
+    write_all(&workspace, &[
+        ("Old.java", "public interface Old { @Deprecated void first(); @Deprecated void second(); }"),
+        ("Raw.java", r#"import java.util.*;
+class Raw {
+    List field;
+    List method(Map m) {
+        Map<List, Map<Set, String>> nested = new HashMap<List, Map<Set, String>>();
+        Object o = (List) m.get(new ArrayList());
+        for (Map.Entry e : (Set<Map.Entry>) m.entrySet()) { o = e; }
+        return o instanceof Set ? null : new ArrayList();
+    }
+}"#),
+        ("Override.java", r#"public abstract class Override implements Old {
+    @java.lang.Override public void first() { java.util.List l = null; }
+    @java.lang.Override public void second() { Thread.currentThread().stop(); }
+}"#),
+        ("Escape.java", r#"public class Escape {
+    static final java.util.List<Object> ALL = new java.util.ArrayList<>();
+    public Escape() { register(1); }
+    private void register(int i) { add(i, (this)); if (i > 1) helper(); }
+    private void helper() { ALL.add(this); }
+    public void add(int i, Object o) { }
+}"#),
+        ("Docs.java", r#"public class Docs {
+    /** Method. */ public int a() { /** Dangling. */ return 1; }
+    /** One. */ /** Two. */ public int b() { return 2; }
+    public int c() { return 3; } /** After. */
+}"#),
+    ]);
+    let files = ["Old.java", "Raw.java", "Override.java", "Escape.java", "Docs.java"];
+    for (options, expected) in [
+        (&["-Xlint:rawtypes"][..], &["[rawtypes]"][..]),
+        (&["-Xlint:classfile"], &[]),
+        (&["-Xlint:all"], &["[rawtypes]", "[this-escape]", "[deprecation]", "[unchecked]"]),
+        (&["-Xlint:all", "-Werror"], &["[rawtypes]"]),
+    ] {
+        let (build, stats) = compare_options(&workspace, options, &files);
+        assert_eq!(build.code, Some(i32::from(options.contains(&"-Werror"))), "{}", build.stderr);
+        for warning in expected {
+            assert!(build.stderr.contains(warning), "{options:?} {warning}\n{}", build.stderr);
+        }
+        if build.code == Some(0) {
+            assert!(deferred_count(&stats) > 3, "{options:?}\n{stats}");
+            assert!(!stats.contains("restarted"), "{options:?}\n{stats}");
+        }
+    }
+}
+
+#[test]
+fn classfile_warnings_follow_the_eager_load_order() {
+    let workspace = Workspace::new("deferred_classfile");
+    let missing = "public @interface Gone { int value(); }";
+    write_all(&workspace, &[
+        ("lib/Gone.java", missing),
+        ("lib/L1.java", "@Gone(1) public class L1 { public static int f() { return 1; } }"),
+        ("lib/L2.java", "@Gone(2) public class L2 { public static int f() { return 2; } }"),
+        ("lib/L3.java", "@Gone(3) public class L3 { }"),
+        ("A.java", "class A { int f() { return L2.f(); } }"),
+        ("B.java", "class B { L3 field; int f() { return L1.f(); } }"),
+        ("C.java", "class C { int f() { return 1; } int g() { return f(); } }"),
+    ]);
+    let compiled = jdk("javac").current_dir(workspace.0.join("lib"))
+        .args(["--release", "21", "-d", "../bin", "Gone.java", "L1.java", "L2.java", "L3.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    fs::remove_file(workspace.0.join("bin/Gone.class")).unwrap();
+    let options = ["-cp", "bin", "-Xlint:classfile"];
+    let (build, stats) = compare_options(&workspace, &options, &["A.java", "B.java", "C.java"]);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert_eq!(build.stderr.matches("Cannot find annotation method").count(), 3, "{}", build.stderr);
+    // The restart comes before the rest of the files are parsed.
+    let (first, _) = stats.split_once("restarted").expect(&stats);
+    assert!(!first.contains("method bodies deferred"), "{stats}");
+
+    // Compiled with the others, the annotation is not missing.
+    let files = ["A.java", "B.java", "C.java", "lib/Gone.java"];
+    let (build, stats) = compare_options(&workspace, &options, &files);
+    assert_eq!((build.code, build.stderr.as_str()), (Some(0), ""));
+    assert!(!stats.contains("restarted"), "{stats}");
+}
+
+/// Before Java 9, a loaded class makes its parent packages exist. Annotations that only the
+/// class file checks load must not hide the error for the import.
+#[test]
+fn annotations_loaded_for_classfile_warnings_create_no_packages() {
+    let workspace = Workspace::new("deferred_legacy_packages");
+    write_all(&workspace, &[
+        ("lib/x/y/Ann.java", "package x.y; public @interface Ann { int value(); }"),
+        ("lib/k/K.java", "package k; @x.y.Ann(1) public class K { }"),
+        ("A.java", "class A { k.K f; }"),
+        ("B.java", "class B { int f() { return 1; } }"),
+        ("Z.java", "import x.*; class Z { }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["--release", "8", "-Xlint:-options", "-d", "bin", "lib/x/y/Ann.java", "lib/k/K.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    for release in ["8", "9", "21"] {
+        for (mut compiler, jobs) in [(jdk("javac"), "1"), (ravac(), "1"), (ravac(), "3")] {
+            let out = compiler.current_dir(&workspace.0).env("RAVAC_JOBS", jobs)
+                .args(["--release", release, "-Xlint:classfile", "-Xlint:-options"])
+                .args(["-cp", "bin", "-d", "out", "A.java", "B.java", "Z.java"]).output().unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{compiler:?}\n{stderr}");
+            assert!(stderr.starts_with("Z.java:1: error: package x does not exist\n"), "{compiler:?}\n{stderr}");
+        }
+    }
 }

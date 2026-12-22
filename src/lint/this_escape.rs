@@ -2,6 +2,7 @@ use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::*;
+use crate::syntax::unicode::BodySites;
 
 #[derive(Default)]
 pub(crate) struct Calls {
@@ -221,6 +222,10 @@ struct Analyzer<'a> {
     stack: Vec<usize>,
     active: HashSet<(usize, Refs<'a>, Refs<'a>, Vec<Refs<'a>>)>,
     trace: Option<Vec<usize>>,
+    file: usize,
+    fill: &'a dyn Fn(usize, &Method) -> BodySites,
+    /// Positions in the bodies `fill` parsed.
+    sites: BodySites,
 }
 
 fn externally_extendable<'a>(class: &'a Class, classes: &'a Classes<'_>) -> bool {
@@ -252,6 +257,7 @@ pub(crate) fn check(
     calls: &Calls,
     sources: &mut [SourceWarnings],
     hosts: &HashSet<&str>,
+    fill: &dyn Fn(usize, &Method) -> BodySites,
     exported: impl Fn(usize, &Class) -> bool,
 ) {
     let mut traces: HashMap<(usize, &str), Vec<Vec<usize>>> = HashMap::default();
@@ -302,6 +308,9 @@ pub(crate) fn check(
             stack: vec![],
             active: HashSet::default(),
             trace: None,
+            file,
+            fill,
+            sites: BodySites::default(),
         };
         if classes.compiler_level < 25 || constructors.clone().any(|m| a.reaches_initializers(m)) {
             for field in &class.fields {
@@ -332,7 +341,8 @@ pub(crate) fn check(
                     .iter()
                     .map(|(name, _)| (name.as_str(), NONE)),
             );
-            a.statements(&constructor.body);
+            let body = a.body(constructor);
+            a.statements(body);
             traces.extend(a.trace.take());
         }
     }
@@ -395,6 +405,15 @@ impl<'a> Analyzer<'a> {
             };
             constructor = next;
         }
+    }
+
+    fn body(&mut self, method: &'a Method) -> &'a [Statement] {
+        if method.body.is_deferred() {
+            let sites = (self.fill)(self.file, method);
+            self.sites.call_arguments.extend(sites.call_arguments);
+            self.sites.grouped_arguments.extend(sites.grouped_arguments);
+        }
+        &method.body
     }
 
     fn start(&mut self) {
@@ -554,7 +573,8 @@ impl<'a> Analyzer<'a> {
             let saved = std::mem::replace(&mut self.frame, frame);
             let caller = std::mem::replace(&mut self.class, class);
             self.stack.push(site);
-            self.statements(&method.body);
+            let body = self.body(method);
+            self.statements(body);
             self.stack.pop();
             self.active.remove(&key);
             self.class = caller;
@@ -571,7 +591,8 @@ impl<'a> Analyzer<'a> {
                         .class
                         .source
                         .as_ref()
-                        .and_then(|s| s.grouped_arguments.get(&pos))
+                        .and_then(|s| s.grouped_argument(pos))
+                        .or_else(|| self.sites.grouped_arguments.get(&pos))
                         .copied()
                         .unwrap_or(pos);
                     self.leak(start)
@@ -684,14 +705,16 @@ impl<'a> Analyzer<'a> {
                     .class
                     .source
                     .as_ref()
-                    .and_then(|sinfo| sinfo.call_arguments.get(&s.arguments));
+                    .and_then(|sinfo| sinfo.call_argument_sites(s.arguments))
+                    .or_else(|| self.sites.call_arguments.get(&s.arguments))
+                    .cloned();
                 self.invoke(
                     s.arguments,
                     target,
                     receiver,
                     NONE,
                     args,
-                    positions.map_or(&[], |r| r.as_ref()),
+                    positions.as_deref().unwrap_or_default(),
                 )
             }
             Expr::New(_, args, ..) => self.allocation(args, None),

@@ -94,35 +94,45 @@ pub fn usage() {
     print!("{}{}", text(crate::options::USAGE), separator());
 }
 
-static HELD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+/// A deferring round inside `capture` holds its output in a level of its own.
+static HELD: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
 
 /// Holds diagnostics until `release`, allowing compilation to restart before anything is printed.
 pub fn hold() {
-    *HELD.lock().unwrap() = Some(Vec::new());
+    HELD.lock().unwrap().push(Vec::new());
 }
 
 /// Capture a module's diagnostics until earlier cross-module header
-/// collisions have been checked. These compilations always parse eagerly.
+/// collisions have been checked.
 pub fn capture<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
-    debug_assert!(HELD.lock().unwrap().is_none());
     hold();
     let result = run();
     flush();
-    let lines = HELD.lock().unwrap().take().unwrap_or_default();
+    let lines = HELD.lock().unwrap().pop().unwrap_or_default();
     PRINTED.fetch_sub(lines.len(), Ordering::Relaxed);
     (result, lines)
 }
 
-/// Prints or discards held output.
+/// Discards the output held last, or prints it, unless `capture` still holds it.
 pub fn release(print: bool) {
-    let held = HELD.lock().unwrap().take();
-    for line in held.into_iter().flatten() {
-        if print {
+    let mut levels = HELD.lock().unwrap();
+    let held = levels.pop().unwrap_or_default();
+    if !print {
+        PRINTED.fetch_sub(held.len(), Ordering::Relaxed);
+    } else if let Some(outer) = levels.last_mut() {
+        outer.extend(held);
+    } else {
+        drop(levels);
+        for line in held {
             emit(format_args!("{line}"));
-        } else {
-            PRINTED.fetch_sub(1, Ordering::Relaxed);
         }
     }
+}
+
+/// Discards all held output.
+pub fn discard() {
+    let held = std::mem::take(&mut *HELD.lock().unwrap());
+    PRINTED.fetch_sub(held.iter().map(Vec::len).sum(), Ordering::Relaxed);
 }
 
 static REPEATED: AtomicUsize = AtomicUsize::new(0);
@@ -162,7 +172,7 @@ fn print(args: fmt::Arguments<'_>) {
         REPEATED.fetch_sub(1, Ordering::Relaxed);
         return;
     }
-    if let Some(held) = &mut *HELD.lock().unwrap() {
+    if let Some(held) = HELD.lock().unwrap().last_mut() {
         held.push(args.to_string());
         return;
     }

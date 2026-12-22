@@ -182,6 +182,24 @@ impl Classes<'_> {
         Ok(format!("{}.class", name.rsplit('/').next().unwrap()))
     }
 
+    /// Whether `report_unknown_targets` could report something.
+    pub(super) fn has_unknown_targets(&self) -> bool {
+        let names = self.unknown_target_classes.borrow().clone();
+        if names.is_empty() {
+            return false;
+        }
+        let Ok(Some(element_type)) = self.find(ELEMENT_TYPE) else {
+            return true;
+        };
+        names.iter().filter(|name| self.source_class(name).is_none()).any(|name| {
+            self.loaded(name).and_then(|class| class.definition.as_ref()).is_some_and(|def| {
+                def.binary_target_checks
+                    .iter()
+                    .any(|t| !element_type.fields.iter().any(|f| &f.name == t))
+            })
+        })
+    }
+
     pub fn report_unknown_targets(
         &self,
         start: usize,

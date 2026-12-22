@@ -175,7 +175,7 @@ pub fn compile(
         Vec::new()
     };
     // The qualifier q determines the member type in q.new I() {}. Resolve it before binding names
-    // in the class body.
+    // in the class body. Files with such a class have no deferred bodies.
     let unresolved: Vec<_> = units
         .iter()
         .filter(|c| {
@@ -183,7 +183,7 @@ pub fn compile(
                 && !qualified_parents.contains_key(&c.name)
         })
         .collect();
-    if defer && (!rejected.is_empty() || !unresolved.is_empty()) {
+    if defer && !rejected.is_empty() {
         return Ok(Outcome::Restart(Reason::Deferred));
     }
     if rejected.is_empty() && !unresolved.is_empty() {
@@ -262,6 +262,7 @@ pub fn compile(
         module.as_ref(),
         emit_descriptor,
         &printable,
+        &reparse,
         &locate,
         lint,
     )? {
@@ -372,6 +373,9 @@ pub struct Session<'a> {
     pub duplicates: &'a [class_names::Duplicate],
     pub module: Option<&'a module::Compilation<'a>>,
     pub defer_allowed: bool,
+    /// Compile with a phase schedule from the start: an earlier round found errors that must
+    /// leave the class files and headers before them, or implicit sources to follow.
+    pub replay: bool,
 }
 
 impl<'a> Session<'a> {

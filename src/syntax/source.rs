@@ -181,6 +181,8 @@ pub struct Source<'a> {
     pub preview: bool,
     /// Skip method bodies without classes or annotations and fill them in by reparsing.
     pub defer_bodies: bool,
+    /// Parse constructors with the declarations also when deferring other bodies.
+    pub eager_constructors: bool,
     pub(super) doc_comments: Vec<doc_comments::Comment>,
     pub(super) deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
@@ -266,8 +268,8 @@ impl<'a> Source<'a> {
     /// Called when the token list becomes immutable.
     pub fn seal(&mut self) {
         self.words.seal();
-        if self.defer_bodies {
-            self.words.index_blocks();
+        if self.defer_bodies && self.words.index_blocks() {
+            self.defer_bodies = false;
         }
     }
 
@@ -280,6 +282,7 @@ impl<'a> Source<'a> {
             compiler_release,
             preview: false,
             defer_bodies: false,
+            eager_constructors: false,
             text: &translated.text,
             unnamed_sites: Vec::new(),
             invalid_unnamed_items: Vec::new(),
@@ -862,7 +865,7 @@ impl Source<'_> {
             && parser.syntax_error.is_none()
             && parser.syntax_error_end.is_none()
             && parser.generated.is_empty()
-            && parser.raw_validations.is_empty()
+            && (warnings.rawtypes || parser.raw_validations.is_empty())
             && !parser.has_assertion;
         clean.then_some(parsed)
     }

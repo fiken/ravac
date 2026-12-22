@@ -48,7 +48,7 @@ Classes from source and from class files share one representation, `syntax::Clas
 
 **Parallel compilation.** On Unix, builds of 32 files or more can be split between forked child processes. Each child starts with a copy-on-write snapshot of the class table and compiles its own share of the files. The parent collects the results in serial order and recompiles files that produced diagnostics, so the output is the same as in a serial build. `RAVAC_JOBS` sets the number of children, and `RAVAC_JOBS=1` turns forking off.
 
-**Deferred method bodies.** In larger builds, the parser skips most method bodies at first. Each body is parsed just before its file is compiled, usually in a child process. This leaves less work for the parent and uses less memory. If a deferred body turns out to need something from the whole build, such as reporting an error, the round restarts with all bodies parsed up front. `RAVAC_DEFER=0` turns deferral off.
+**Deferred method bodies.** In larger builds, the parser skips most method bodies at first. Each body is parsed just before its file is compiled, usually in a child process. This leaves less work for the parent and uses less memory. If a deferred body turns out to need something from the whole build, such as reporting an error, the round restarts with all bodies parsed up front. Lints whose warnings follow the order classes load in (`Lint::keeps_load_order`) also restart, with no classes loaded, if there is anything to report in that order. `RAVAC_DEFER=0` turns deferral off.
 
 **Lazy loading.** ravac reads classes from the classpath and the JDK only when they are needed.
 
