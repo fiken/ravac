@@ -192,9 +192,11 @@ impl Context<'_, '_> {
             let mut returns = vec![];
             match &lambda.body {
                 LambdaBody::Value(value) => returns.push((&value.expr, lambda.grouped_body)),
-                LambdaBody::Block(stmts) => exit_expressions(
+                // javac's `LambdaReturnScanner` does not enter labeled statements.
+                LambdaBody::Block(stmts) => visit_exits(
                     stmts,
                     &mut |value, grouped| returns.push((&value.expr, grouped)),
+                    false,
                     false,
                 ),
             }
@@ -349,6 +351,15 @@ pub(super) fn exit_expressions<'a>(
     out: &mut impl FnMut(&'a LocatedExpr, bool),
     yields: bool,
 ) {
+    visit_exits(statements, out, yields, true);
+}
+
+fn visit_exits<'a>(
+    statements: &'a [Statement],
+    out: &mut impl FnMut(&'a LocatedExpr, bool),
+    yields: bool,
+    labeled: bool,
+) {
     for statement in statements {
         match &statement.kind {
             Stmt::Return {
@@ -360,27 +371,27 @@ pub(super) fn exit_expressions<'a>(
                 parenthesized,
             } if yields => out(value, parenthesized.is_some()),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
-                exit_expressions(a, out, yields);
-                exit_expressions(b, out, yields);
+                visit_exits(a, out, yields, labeled);
+                visit_exits(b, out, yields, labeled);
             }
             Stmt::Try(body, catches) => {
-                exit_expressions(body, out, yields);
+                visit_exits(body, out, yields, labeled);
                 for c in catches {
-                    exit_expressions(&c.body, out, yields);
+                    visit_exits(&c.body, out, yields, labeled);
                 }
             }
             Stmt::Switch(s) => {
                 for arm in &s.groups {
-                    exit_expressions(&arm.body, out, yields);
+                    visit_exits(&arm.body, out, yields, labeled);
                 }
             }
             Stmt::Block(body)
             | Stmt::For(body)
             | Stmt::Synchronized(_, body, _)
-            | Stmt::Labeled(_, _, body)
             | Stmt::ForEach(_, _, body)
             | Stmt::DoWhile(body, _)
-            | Stmt::Resource(_, _, body, _) => exit_expressions(body, out, yields),
+            | Stmt::Resource(_, _, body, _) => visit_exits(body, out, yields, labeled),
+            Stmt::Labeled(_, _, body) if labeled => visit_exits(body, out, yields, labeled),
             _ => {}
         }
     }

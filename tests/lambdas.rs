@@ -1421,3 +1421,21 @@ class Main {
 }"#;
     compare_instructions("proper-nested-result", source, &["demo.Main"]);
 }
+
+#[test]
+fn labeled_returns_do_not_pick_a_lambda_overload() {
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static int c = 1;
+    static <T> String q(Function<String, T> f) { return "F" + f.apply("abc"); }
+    static String q(ToIntFunction<String> f) { return "I" + f.applyAsInt("abc"); }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        System.out.println(q((String x) -> { L: { if (c > 0) break L; return 2; } return (x.length()); }));
+        System.out.println(q((String x) -> { L: { if (c > 0) break L; return id(2); } return 1; }));
+        System.out.println(q((String x) -> { L: { if (c > 0) return 2; } return id(1); }));
+    }
+}"#;
+    assert_eq!(compare_program("labeled-lambda-returns", source), b"F3\nI1\nF2\n");
+}
