@@ -2766,3 +2766,20 @@ fn constant_yields_keep_the_handler_of_their_finally() {
  public static void main(String[] x) { a(1, true); a(1, false); b(1, true); b(3, false); c(1); } }"#;
     common::compare_instructions("constant-yield-finally", source, &["demo.Main"]);
 }
+
+#[test]
+fn class_bodies_in_unreached_updates_and_loop_conditions_have_no_initializers() {
+    common::compare_diagnostics(
+        "unreached-class-bodies",
+        &[(
+            "U.java",
+            r#"class U { static boolean g(Object o) { return true; }
+ static void a() { do { return; } while (g(new Object() { void m() { } int f; { } })); }
+ static void b() { for (;; g(new Object() { static int s; }), g(new Object() { { } int f; })) { return; } }
+ static void c() { do { return; } while (switch (new Object() { int f; }.f) { default -> g(new Object() { int f; }); }); }
+ static void d() { do { return; } while (g(new Object() { void m() { int f; } }) && g((Runnable) () -> new Object() { int f; }.f++)); }
+}"#,
+        )],
+        &[],
+    );
+}

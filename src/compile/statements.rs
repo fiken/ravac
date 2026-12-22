@@ -747,6 +747,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             let edges = self.unreached(|s| s.condition_jumps(condition, true))?;
+            self.unreached_class_bodies([condition])?;
             let constant = self.loop_constant(condition)?;
             let exit = std::mem::replace(&mut self.finals, edges.taken);
             if !matches!(constant, Some(crate::constant::Constant::Bool(false))) {

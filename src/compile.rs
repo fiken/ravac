@@ -10239,6 +10239,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.block(updates)?;
         } else if !updates.is_empty() {
             self.unreached(|s| s.block(updates))?;
+            self.unreached_class_bodies(dead_writes::update_operands(updates))?;
             self.leave_dead_code();
         }
         if let Some(diagnostics) = self.diagnostics.as_deref_mut() {

@@ -2,7 +2,9 @@
 //! leaves abruptly keeps its writes assigned if the finalizer completes. The `for` updates and
 //! the `do` condition after an abrupt body do the same. The next join takes over these writes.
 
+use super::hoisting::{Child, visit_children};
 use super::*;
+use crate::syntax::Stmt;
 
 #[derive(Default)]
 pub(super) struct DeadWrites {
@@ -65,6 +67,20 @@ impl Context<'_, '_> {
         result
     }
 
+    /// javac's `AliveAnalyzer` reports the first initializer or field of a class body in a
+    /// condition or update that is never reached. The cases of a `switch` make it reachable.
+    pub(super) fn unreached_class_bodies<'e>(
+        &mut self,
+        exprs: impl IntoIterator<Item = &'e Expr>,
+    ) -> Result<()> {
+        let mut offsets = vec![];
+        let _ = exprs.into_iter().all(|expr| dead_members(self.classes, expr, &mut offsets));
+        for offset in offsets {
+            self.unreachable_statement(Some(offset))?;
+        }
+        Ok(())
+    }
+
     /// The back edge of a loop whose body cannot complete normally.
     pub(super) fn check_dead_backedge(
         &mut self,
@@ -85,4 +101,47 @@ impl Context<'_, '_> {
         self.finals = finals;
         result
     }
+}
+
+pub(super) fn update_operands(updates: &[Statement]) -> Vec<&Expr> {
+    let mut exprs = vec![];
+    for update in updates {
+        match &update.kind {
+            Stmt::Eval(expr) => exprs.push(expr),
+            Stmt::Assign(target, value) => exprs.extend([target, &value.expr]),
+            _ => {}
+        }
+    }
+    exprs
+}
+
+/// Returns whether the code after `expr` is still dead.
+fn dead_members(classes: &Classes, expr: &Expr, offsets: &mut Vec<usize>) -> bool {
+    let mut dead = true;
+    visit_children(expr, |child| {
+        dead = dead
+            && match child {
+                Child::E(e) => dead_members(classes, e, offsets),
+                Child::A(a) => a.values.iter().all(|e| dead_members(classes, e, offsets)),
+                Child::S(switch) => {
+                    dead_members(classes, &switch.selector, offsets);
+                    false
+                }
+                Child::P(_) => true,
+            };
+    });
+    let body = match expr {
+        Expr::Anonymous(name, _) => Some(name),
+        Expr::MemberNew(_, new) => new.anonymous.as_ref(),
+        _ => None,
+    };
+    if dead && let Some(Ok(Some(class))) = body.map(|name| classes.find(name)) {
+        let of_kind = |kind: u16| {
+            let fields = class.fields.iter().filter(move |f| f.flags & STATIC == kind);
+            fields.filter(|f| !f.hidden_synthetic()).filter_map(|f| f.offset).min()
+        };
+        let blocks = class.initializer_blocks.iter().map(|b| b.offset);
+        offsets.extend(of_kind(STATIC).or(of_kind(0).into_iter().chain(blocks).min()));
+    }
+    dead
 }
