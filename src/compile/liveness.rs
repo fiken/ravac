@@ -8,7 +8,7 @@ pub(super) struct Liveness<'a> {
     pub constant: &'a dyn Fn(&Expr) -> Option<bool>,
     /// Whether the selector is no `enum`, string or integer, given the locals declared before the
     /// `switch` in the analyzed code. Only asked if the labels do not show it.
-    pub type_switch: &'a dyn Fn(&Expr, &[(&LocalDecl, Option<&Expr>)]) -> bool,
+    pub type_switch: &'a dyn Fn(&Switch, &[(&LocalDecl, Option<&Expr>)]) -> bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -240,7 +240,7 @@ impl<'s> Flow<'_, 's> {
             }
         }
         (typed || switch.groups.is_empty())
-            && (self.with.type_switch)(&switch.selector, &self.locals)
+            && (self.with.type_switch)(switch, &self.locals)
     }
 }
 
@@ -342,7 +342,7 @@ impl Context<'_, '_> {
                 Ok(Some(crate::constant::Constant::Bool(value))) => Some(value),
                 _ => None,
             },
-            type_switch: &|selector, locals| self.type_switch(selector, locals),
+            type_switch: &|switch, locals| self.type_switch(switch, locals),
         })
     }
 
@@ -362,14 +362,34 @@ impl Context<'_, '_> {
         out
     }
 
-    fn type_switch(&self, selector: &Expr, locals: &[(&LocalDecl, Option<&Expr>)]) -> bool {
+    fn names_no_variable(&self, name: &str) -> bool {
+        self.slot(name).is_none()
+            && matches!(self.constant(&Expr::Name(name.into(), None)), Ok(None))
+            && matches!(self.lexical_field(name), Ok(None))
+            && matches!(self.classes.imported_field(self.class, name), Ok(None))
+    }
+
+    fn type_switch(&self, switch: &Switch, locals: &[(&LocalDecl, Option<&Expr>)]) -> bool {
+        // Only places code, which a type probe throws away. Probes within it would multiply.
+        if self.probing_types {
+            return false;
+        }
+        // A simple name that is no variable is a constant of the selector's type.
+        let mut labels = switch.groups.iter().flat_map(|group| &group.labels);
+        let constant = |label: &CaseLabel| {
+            matches!(label, CaseLabel::Value { expr: Expr::Name(name, _), .. }
+                if !locals.iter().any(|(local, _)| local.name == *name) && self.names_no_variable(name))
+        };
+        if labels.any(constant) {
+            return false;
+        }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         for (local, value) in locals {
             let ty = local.ty.clone().or_else(|| probe.expr((*value)?).ok());
             probe.locals.push((local.name.clone(), ty.unwrap_or(Type::None)));
         }
-        let Ok(ty) = probe.expr(selector) else {
+        let Ok(ty) = probe.expr(&switch.selector) else {
             return false;
         };
         match types::unboxed(&ty).unwrap_or(ty) {
