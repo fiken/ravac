@@ -1733,3 +1733,223 @@ public class Main {
         &["demo.Main$Used", "demo.Main$Unused"],
     );
 }
+
+#[test]
+fn a_lone_jump_leaves_the_binding_before_it_open() {
+    compare_lines(
+        "line-numbers-open-binding",
+        r#"package demo;
+public class Main {
+    static int calls;
+    static boolean c(int i) { return ++calls % 3 != 0; }
+    static int f(int i) { return i; }
+    static int inCase(int k, Object o) {
+        switch (k) {
+        case 0 -> {
+            f(1);
+            if (o instanceof String p2 && p2.length() > 0)
+            {
+            }
+            else
+                break;
+        }
+        case 1 -> {
+            f(2);
+        }
+        }
+        return 1;
+    }
+    static int inLoop(int k, Object o) {
+        while (c(k)) {
+            f(1);
+            if (o instanceof String p2 && p2.length() > 0)
+            {
+            }
+            else
+                break;
+        }
+        return 1;
+    }
+    static int plain(int k, Object o) {
+        switch (k) {
+        case 0 -> {
+            f(1);
+            if (k > 3)
+            {
+            }
+            else
+                break;
+        }
+        case 1 -> {
+            f(2);
+        }
+        }
+        return 1;
+    }
+    static int e(int k, Object o) {
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2))
+                break;
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2))
+                break;
+            else { }
+        }
+        return 1;
+    }
+    static int g(int k, Object o) {
+        switch (k) {
+        case 0 -> {
+            f(1);
+            if (!(o instanceof String p2))
+                break;
+            p2.length();
+        }
+        case 1 -> {
+            f(2);
+            if (!(o instanceof String p2))
+                break;
+        }
+        default -> f(3);
+        }
+        return 1;
+    }
+    static void a(int k, Object o) {
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2)) {
+                f(3);
+                break;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2 && c(3)) || c(2))
+                break;
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2) || c(2))
+                break;
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2) || c(2))
+                continue;
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2) || c(2))
+                return;
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2) || c(2)) {
+                k = 3;
+                return;
+            }
+        }
+    }
+    static void b(int k, Object o) {
+        while (c(k)) {
+            f(1);
+            while (!(o instanceof String p2)) {
+            }
+        }
+        while (c(k)) {
+            f(1);
+            while (!(o instanceof String p2)) {
+                f(3);
+            }
+        }
+        while (c(k)) {
+            f(1);
+            for (; !(o instanceof String p2); k++) {
+            }
+        }
+        while (c(k)) {
+            f(1);
+            while (!(o instanceof String p2)) {
+                continue;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            while (!(o instanceof String p2)) {
+                f(3);
+                if (c(5)) continue;
+                f(4);
+            }
+        }
+        while (c(k)) {
+            f(1);
+            do {
+                f(3);
+            } while (!(o instanceof String p2));
+        }
+    }
+    static void d(int k, Object o) {
+        while (c(k)) {
+            f(1);
+            if (o instanceof String p2) {
+                f(3);
+            } else {
+                break;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (o instanceof String p2) {
+                f(3);
+            } else {
+                f(4);
+                break;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2)) {
+                f(3);
+                break;
+            } else {
+                f(4);
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (!(o instanceof String p2)) {
+                break;
+            } else if (c(3)) {
+                continue;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (o instanceof String p2) {
+                f(3);
+            } else if (c(3)) {
+                break;
+            } else {
+                continue;
+            }
+        }
+        while (c(k)) {
+            f(1);
+            if (o instanceof String p2) {
+                continue;
+            } else {
+                break;
+            }
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(inCase(0, "a") + inLoop(0, 1) + g(1, "b"));
+    }
+}
+"#,
+        &["demo.Main"],
+    );
+}

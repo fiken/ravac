@@ -378,6 +378,13 @@ impl Code {
         true
     }
 
+    /// Whether code since `start` changes the state that javac's `Code` had there. A lone `goto`
+    /// takes over the pending jumps instead of landing them.
+    pub fn enters_since(&self, start: usize) -> bool {
+        let code = &self.bytes[start.min(self.bytes.len())..];
+        !(code.is_empty() || code.len() == 3 && code[0] == 0xa7)
+    }
+
     pub fn before_discard(&self) -> BeforeDiscard {
         BeforeDiscard {
             frame: self.frames.get(&self.position()).cloned(),

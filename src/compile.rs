@@ -10175,7 +10175,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let bindings = self.hide_bindings(scope);
         let exit_finals = std::mem::replace(&mut self.finals, enter.taken);
         self.land_all(enter.jumps)?;
-        if self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))? {
+        let start = self.code.position();
+        let falls = self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))?;
+        let closes = self.code.enters_since(start);
+        if falls {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
         } else {
@@ -10190,7 +10193,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(true)?;
-        self.note_closed_bindings(scope);
+        if closes {
+            self.note_closed_bindings(scope);
+        }
         Ok(falls)
     }
     fn note_closed_bindings(&mut self, scope: usize) {

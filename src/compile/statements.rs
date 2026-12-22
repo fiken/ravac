@@ -985,9 +985,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, reverse)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
+        let arm = self.code.position();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
+        let mut closes = !yes_continues && self.code.enters_since(arm);
         // With `-Xjcov`, `genStat` reads the position before an empty `else`.
         let coverage = self.classes.debug.coverage;
         let otherwise_part = !no.is_empty() || has_else && coverage;
@@ -1014,6 +1016,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let arm = self.code.position();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
+        if !no_continues || self.code.position() != arm {
+            closes = !no_continues && self.code.enters_since(arm);
+        }
         // Lower leaves an empty statement of an `if` it drops.
         if !has_else && lowered == Some(false) {
             self.code.set_pending_line(line);
@@ -1048,7 +1053,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(end) = end {
             self.land(end)?;
         }
-        if !no_continues || !yes_continues && self.code.position() == arm {
+        if closes {
             self.note_closed_bindings(scope);
         }
         // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
