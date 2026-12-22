@@ -513,7 +513,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if !preserved.is_empty() {
                 let mut scan = self.scan();
                 scan.statements(body);
-                self.hoist_preserved(scan.decls, &preserved);
+                self.hoist_preserved(scan.decls, &preserved, statement.offset);
             }
         }
         if !matches!(
@@ -546,19 +546,27 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.locals.len();
         let first = decls[0].key;
         self.register(decls);
-        self.declare_hoisted(first);
+        self.declare_hoisted(first, statement.offset);
         Some(start + kept)
     }
 
     /// Reserves the slots of a statement's bindings. javac's `addLocalVar` resolves pending jumps,
-    /// but starts no line.
-    fn declare_hoisted(&mut self, first: usize) {
+    /// but starts no line, `site`'s, unless that closes the live range of a binding.
+    fn declare_hoisted(&mut self, first: usize, site: Option<usize>) {
         self.hoisted_slot(first);
         if self.code.jumps_pending() {
+            let open = |s: &Self, i: &usize| {
+                s.hoisted(*i) && s.code.range_open(s.slot_at(*i)) == Some(true)
+            };
+            let opened: Vec<_> = (0..self.locals.len()).filter(|i| open(self, i)).collect();
             let line = self.code.pending_line();
             self.code.set_pending_line(None);
             self.code.resolve_pending();
             self.code.set_pending_line(line);
+            if !opened.iter().all(|i| open(self, i)) {
+                self.source_line(site);
+                self.code.resolve_pending();
+            }
         }
     }
 
@@ -576,10 +584,15 @@ impl<'a, 'p> Context<'a, 'p> {
         for group in switch.groups.iter().filter(|g| !g.block) {
             scan.statements(&group.body);
         }
-        self.hoist_preserved(scan.decls, &preserved);
+        self.hoist_preserved(scan.decls, &preserved, statement.offset);
     }
 
-    fn hoist_preserved(&mut self, mut decls: Vec<HoistDecl>, preserved: &[usize]) {
+    fn hoist_preserved(
+        &mut self,
+        mut decls: Vec<HoistDecl>,
+        preserved: &[usize],
+        site: Option<usize>,
+    ) {
         decls.retain(|d| preserved.contains(&d.key) && self.placeholder(d.key).is_none());
         if !self.unnamed_hoisted() {
             decls.retain(|d| !d.unnamed);
@@ -587,7 +600,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(first) = decls.first().map(|d| d.key) {
             self.early_bindings.extend(decls.iter().map(|d| d.key));
             self.register(decls);
-            self.declare_hoisted(first);
+            self.declare_hoisted(first, site);
         }
     }
 

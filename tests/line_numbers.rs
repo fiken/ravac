@@ -3378,3 +3378,58 @@ class Main { static int c;
         &["demo.Main"],
     );
 }
+
+#[test]
+fn declared_bindings_take_the_line_when_a_range_closes() {
+    compare_lines(
+        "line-numbers-declared-bindings",
+        r#"package demo;
+class Main { static boolean c(int i){return i>3;} static void f(int i){}
+ static void a(int k,Object o){
+  while (!(o instanceof Integer u)) {
+   if (null != null && o instanceof String w)
+    ;
+  }
+ }
+ static void b(int k,Object o){
+  if (!(o instanceof String w) || c(4))
+   L1: {
+    if (null != null && o instanceof String w1) { }
+   }
+  else
+   f(6);
+ }
+ static void d(int k,Object o){
+  while (!(o instanceof Integer u)) {
+   if (false && o instanceof String w)
+    ;
+  }
+ }
+ static void e(int k,Object o){
+  while (!(o instanceof Integer u)) {
+   int q;
+   if (k > 2) f(1);
+  }
+ }
+ static void b2(int k,Object o){
+  if (c(1)) {
+   if (!(o instanceof String w))
+    { if (null != null && o instanceof String w1) { } }
+   else
+    f(6);
+  }
+ }
+ static void d2(int k,Object o){
+  if (c(1)) {
+   if (c(2))
+    { if (null != null && o instanceof String w1) { } }
+   else
+    f(6);
+  }
+ }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
