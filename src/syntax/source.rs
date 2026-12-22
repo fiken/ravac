@@ -81,7 +81,8 @@ pub struct SourceChecks {
     /// javac's position for each method call argument, keyed by the opening `(` position.
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
-    /// Parentheses around calls and field accesses on a later line, by the latter's position.
+    /// Parentheses around calls and field accesses on a later line, by the latter's position,
+    /// and the outer of two parentheses.
     pub grouped_reads: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
     /// The classes bounding type parameters, with the position of the parameter.

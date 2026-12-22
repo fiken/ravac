@@ -18127,3 +18127,21 @@ class Main {
 import java.util.stream.*;
 class T { long m(boolean b, List<String> l) { return b ? 1 : l.stream().collect(Collectors.collectingAndThen(Collectors.toList(), v -> 1)); } }"#);
 }
+
+#[test]
+fn doubled_parentheses_hide_a_primitive_lambda_result() {
+    common::compare_program(
+        "doubled-parentheses",
+        r#"package demo;
+import java.util.function.*;
+class Main { static <A> int q(Function<String, A> f) { return 1; } static int q(ToIntFunction<String> f) { return 2; }
+ interface P { int p(int a); } interface Q { Integer p(int a); } static int r(P p) { return 1; } static int r(Q p) { return 2; }
+ public static void main(String[] a) { int n = 1; Integer w = 2; boolean b = true;
+ System.out.println(q((String x) -> { return (((n))); })); System.out.println(q((String x) -> (n) + ((1)))); System.out.println(q((String x) -> ((n + 1))));
+ System.out.println(q((String x) -> b ? ((n)) : 1)); System.out.println(q((String x) -> b ? (n) : 1)); System.out.println(q((String x) -> (b ? n : 1))); System.out.println(q((String x) -> ((int) n)));
+ System.out.println(q((String x) -> ((w)))); System.out.println(q((String x) -> (w))); System.out.println(q((String x) -> ((
+   n))));
+ System.out.println(r((int x) -> ((x)))); System.out.println(r((int x) -> (x)));
+ } }"#,
+    );
+}

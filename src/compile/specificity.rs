@@ -191,7 +191,8 @@ impl Context<'_, '_> {
             // Each result, and whether it is in parentheses.
             let mut returns = vec![];
             match &lambda.body {
-                LambdaBody::Value(value) => returns.push((&value.expr, lambda.grouped_body)),
+                LambdaBody::Value(value) => returns
+                    .push((&value.expr, lambda.grouped_body.then_some(lambda.body_offset))),
                 // javac's `LambdaReturnScanner` does not enter labeled statements.
                 LambdaBody::Block(stmts) => visit_exits(
                     stmts,
@@ -233,7 +234,11 @@ impl Context<'_, '_> {
                     // javac: a poly expression is never a standalone primitive.
                     return Some(returns.iter().all(|&(e, grouped)| {
                         scopes.with_scope(&probe, e, |scope| {
-                            let poly = match e {
+                            let source = scope.class.source.as_ref();
+                            let doubled = grouped
+                                .is_some_and(|at| source.is_some_and(|s| s.grouped_read(at).is_some()));
+                            let grouped = grouped.is_some();
+                            let poly = doubled || match e {
                                 Expr::Switch(_) => true,
                                 // `ArgumentAttr` leaves the parentheses with a deferred type.
                                 Expr::Call(_, _, _, None, _) if grouped => true,
@@ -351,12 +356,12 @@ pub(super) fn exit_expressions<'a>(
     out: &mut impl FnMut(&'a LocatedExpr, bool),
     yields: bool,
 ) {
-    visit_exits(statements, out, yields, true);
+    visit_exits(statements, &mut |value, at| out(value, at.is_some()), yields, true);
 }
 
 fn visit_exits<'a>(
     statements: &'a [Statement],
-    out: &mut impl FnMut(&'a LocatedExpr, bool),
+    out: &mut impl FnMut(&'a LocatedExpr, Option<usize>),
     yields: bool,
     labeled: bool,
 ) {
@@ -365,11 +370,11 @@ fn visit_exits<'a>(
             Stmt::Return {
                 value: Some(value),
                 parenthesized,
-            } if !yields => out(value, parenthesized.is_some()),
+            } if !yields => out(value, *parenthesized),
             Stmt::Yield {
                 value,
                 parenthesized,
-            } if yields => out(value, parenthesized.is_some()),
+            } if yields => out(value, *parenthesized),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) => {
                 visit_exits(a, out, yields, labeled);
                 visit_exits(b, out, yields, labeled);

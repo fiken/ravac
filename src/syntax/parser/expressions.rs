@@ -937,6 +937,7 @@ impl<'a> Parser<'a> {
                     )
                 }
             } else {
+                let inner = self.words[self.pos].0;
                 let mut inside = self.expression(0, offset, mode.nested())?;
                 if let Expr::Conditional(_, _, _, site) = &mut inside {
                     site.grouped = true;
@@ -946,6 +947,9 @@ impl<'a> Parser<'a> {
                     if !self.recover_syntax_error() {
                         return Err(error);
                     }
+                }
+                if self.last_group == Some((inner, self.pos - 1)) {
+                    self.checks.grouped_reads.insert(start, start);
                 }
                 self.last_group = Some((start, self.pos));
                 if matches!(inside, Expr::Call(..) | Expr::Field(..))
