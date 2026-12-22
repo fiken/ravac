@@ -140,8 +140,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Matches(_, Pattern::Bind(local, _), _) if local.name != "_" => {
-                self.boolean_value(expr)
+            Expr::Matches(value, Pattern::Bind(local, _), _) if local.name != "_" => {
+                let ty = self.boolean_value(expr)?;
+                // The scope of javac's temporary for `value` ends here.
+                if !matches!(&**value, Expr::Name(name, _) if self.slot(name).is_some()) {
+                    self.code.resolve_pending();
+                }
+                Ok(ty)
             }
             Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;

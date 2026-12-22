@@ -69,13 +69,6 @@ pub(super) fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) 
     (slots[index] == slot && locals[index].width() > 0).then_some(index)
 }
 
-/// The frame and line entries at the start of code that may be discarded.
-pub struct BeforeDiscard {
-    frame: Option<super::Frame>,
-    lines: super::debug::LineMark,
-    pending: Option<u16>,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Instruction {
     pub(super) pc: usize,
@@ -377,42 +370,12 @@ impl Code {
         true
     }
 
-    pub fn before_discard(&self) -> BeforeDiscard {
-        BeforeDiscard {
-            frame: self.frames.get(&self.position()).cloned(),
-            lines: self.debug.line_mark(),
-            pending: self.debug.pending,
-        }
-    }
-
-    /// Drops the frames and line entries that code to be discarded recorded since `start`,
-    /// including a frame it landed at its end.
-    pub fn forget_since(&mut self, start: usize, before: BeforeDiscard) {
-        self.frames.split_off(&start);
-        self.frames.extend(before.frame.map(|frame| (start, frame)));
-        self.debug.restore_lines(before.lines);
-        self.debug.pending = before.pending;
-    }
-
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
         if self.assertion_init_end > 0 {
             self.blanks.removed.push(0..self.assertion_init_end);
             self.compact()?;
         }
         Ok(())
-    }
-
-    pub fn discard_empty_try(&mut self, start: usize) {
-        let end = self.position();
-        if let Some(last) = self.blanks.removed.last_mut()
-            && start <= last.end
-            && last.start <= end
-        {
-            last.start = start.min(last.start);
-            last.end = end;
-        } else {
-            self.blanks.removed.push(start..end);
-        }
     }
 
     pub fn blank_scope(
@@ -976,6 +939,10 @@ impl Code {
         }
     }
 
+    pub(crate) fn negate_jump(&mut self, jump: usize) {
+        self.bytes[jump] = negated(self.bytes[jump]);
+    }
+
     /// Like javac's `Code.resolve`, drops a `goto` to the next instruction if nothing has landed
     /// after it.
     pub(crate) fn elide_goto(&mut self, jump: usize) -> bool {
@@ -1054,6 +1021,7 @@ impl Code {
         landed.extend(moved.iter().flatten());
         self.landing = (jump, landed);
         self.adopting = Some(jump);
+        self.elided = jump;
         // javac adopts the branches without emitting a goto after dead code, so a goto before
         // them is the last instruction when they resolve.
         if let Some(moved) = moved
@@ -1064,6 +1032,31 @@ impl Code {
             self.elide_goto(before);
         }
         true
+    }
+
+    /// Emits a `goto` to here again that was removed last. javac keeps it if it resolves other
+    /// jumps before it.
+    pub fn restore_goto(&mut self) {
+        let start = self.position();
+        if self.elided != start || self.landing.0 != start || self.wide {
+            return;
+        }
+        let mut landed = std::mem::take(&mut self.landing.1);
+        landed.extend(self.branches_to(start));
+        landed.sort_unstable();
+        landed.dedup();
+        self.bytes.extend([0xa7, 0, 3]);
+        let end = self.position();
+        for &branch in &landed {
+            self.retarget(branch, end);
+        }
+        // A switch may also jump to the `goto`.
+        if let Some(frame) = self.frames.get(&start).cloned() {
+            self.frames.insert(end, frame);
+        }
+        self.landing = (end, landed);
+        self.landing.1.push(start);
+        self.adopting = None;
     }
 
     /// Branches to `target`, the end of the code, when the landings there are no longer known.
@@ -1109,6 +1102,7 @@ impl Code {
         locals: Vec<super::Type>,
         ty: &super::Type,
     ) -> Result<()> {
+        jumps.retain(|&jump| jump != super::NO_JUMP);
         if let Some(last) = jumps.iter().position(|&j| j + 3 == self.position())
             && self.elide_goto(jumps[last])
         {

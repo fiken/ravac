@@ -400,7 +400,7 @@ impl<'a> Context<'a, '_> {
         if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
             return Ok(None);
         }
-        let value = match self.constant(rhs)? {
+        let value = match self.lowered_constant(rhs)? {
             Some(Constant::Byte(v)) => i32::from(v),
             Some(Constant::Short(v)) => i32::from(v),
             Some(Constant::Char(v)) => i32::from(v),
@@ -419,6 +419,25 @@ impl<'a> Context<'a, '_> {
         } else {
             value.wrapping_neg()
         }))
+    }
+
+    /// The constant `Lower` leaves of `expr`, also where it keeps one arm of an int conditional.
+    fn lowered_constant(&mut self, expr: &Expr) -> Result<Option<Constant>> {
+        let mut arm = expr;
+        while !self.binding_root(arm)
+            && let Expr::Conditional(condition, yes, no, _) = arm
+            && let Some(value) = self.lowered_condition(condition)?
+        {
+            let (taken, other) = if value { (yes, no) } else { (no, yes) };
+            if !self.droppable_arm(other) {
+                return Ok(None);
+            }
+            arm = taken;
+        }
+        if !std::ptr::eq(arm, expr) && !self.probe_value_type(expr).is_some_and(|t| t.int_subrange()) {
+            return self.constant(expr);
+        }
+        self.constant(arm)
     }
 
     /// javac's `checkLossOfPrecision` for compound assignment (`-Xlint:lossy-conversions`).

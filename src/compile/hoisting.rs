@@ -382,6 +382,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 continue;
             }
             if name.starts_with(PLACEHOLDER) {
+                if *ty == Type::Void {
+                    continue;
+                }
                 match assigned.get(&slot) {
                     Some(&index) => out.push(self.locals[index].1.clone()),
                     None => out.extend((0..ty.width()).map(|_| Type::Wildcard)),
@@ -391,6 +394,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             slot += self.local_width(i);
         }
+        let used = out.iter().rposition(|ty| *ty != Type::Wildcard);
+        out.truncate(used.map_or(0, |last| last + 1));
         out
     }
 
@@ -491,6 +496,19 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Stmt::Switch(switch) = &statement.kind {
             self.hoist_case_preserved(switch);
         }
+        if let Stmt::ForEach(_, _, body, _) = &statement.kind
+            && !self.hoist_disabled
+        {
+            let mut preserved = vec![];
+            for nested in body {
+                preserved_bindings(nested, &mut preserved);
+            }
+            if !preserved.is_empty() {
+                let mut scan = self.scan();
+                scan.statements(body);
+                self.hoist_preserved(scan.decls, &preserved);
+            }
+        }
         if !matches!(
             statement.kind,
             Stmt::If(..) | Stmt::Loop(..) | Stmt::DoWhile(..) | Stmt::For(..)
@@ -517,14 +535,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut preserved = vec![];
         preserved_bindings(statement, &mut preserved);
         let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();
-        if kept > 0 && kept < decls.len() {
-            decls.sort_by_key(|d| !preserved.contains(&d.key));
-        } else {
-            preserved.clear();
-        }
+        decls.sort_by_key(|d| !preserved.contains(&d.key));
         let start = self.locals.len();
         let first = decls[0].key;
-        let kept = if preserved.is_empty() { 0 } else { kept };
         self.register(decls);
         self.hoisted_slot(first);
         Some(start + kept)
@@ -549,7 +562,10 @@ impl<'a, 'p> Context<'a, 'p> {
         for group in switch.groups.iter().filter(|g| !g.block) {
             scan.statements(&group.body);
         }
-        let mut decls = scan.decls;
+        self.hoist_preserved(scan.decls, &preserved);
+    }
+
+    fn hoist_preserved(&mut self, mut decls: Vec<HoistDecl>, preserved: &[usize]) {
         decls.retain(|d| preserved.contains(&d.key) && self.placeholder(d.key).is_none());
         if !self.unnamed_hoisted() {
             decls.retain(|d| !d.unnamed);
@@ -610,28 +626,44 @@ impl<'a, 'p> Context<'a, 'p> {
             if let Some(site) = question {
                 self.binding_conditionals.push(site);
             }
-            self.binding_roots.push(root);
+            self.binding_roots.push((root, question, decls[0].key));
             decls.reverse();
             self.register(decls);
         }
     }
 
-    /// Starts the line of the declarations that TransPatterns puts before `expr`, if any.
-    pub(super) fn start_binding_root(&mut self, expr: &Expr) {
+    /// Starts the declarations that TransPatterns puts before `expr`, if any. Returns the scope
+    /// to close after it.
+    pub(super) fn start_binding_root(&mut self, expr: &Expr) -> Option<usize> {
         if self.binding_roots.is_empty() || !root_kind(expr) {
-            return;
+            return None;
         }
-        if let Some(i) = self.binding_roots.iter().position(|&root| std::ptr::eq(root, expr)) {
-            self.binding_roots.swap_remove(i);
-            self.source_line(root_site(expr));
-        }
+        let i = self.binding_roots.iter().position(|r| std::ptr::eq(r.0, expr))?;
+        Some(self.start_bindings(i, root_site(expr)))
+    }
+
+    pub(super) fn start_binding_conditional(&mut self, question: usize) -> Option<usize> {
+        let i = self.binding_roots.iter().position(|r| r.1 == Some(question))?;
+        Some(self.start_bindings(i, Some(question)))
+    }
+
+    fn start_bindings(&mut self, root: usize, site: Option<usize>) -> usize {
+        let scope = self.locals.len();
+        let (.., key) = self.binding_roots.swap_remove(root);
+        self.source_line(site);
+        self.hoisted_slot(key);
+        scope
+    }
+
+    pub(super) fn binding_root(&self, expr: &Expr) -> bool {
+        root_kind(expr) && self.binding_roots.iter().any(|r| std::ptr::eq(r.0, expr))
     }
 
     /// The position of the `LetExpr` that TransPatterns makes of a value with patterns.
     pub(super) fn bound_value_site(&self, expr: &Expr) -> Option<usize> {
         match expr {
             Expr::Switch(switch) => switch.groups.iter().rev().find_map(|g| g.pattern_start()),
-            _ if self.binding_roots.iter().any(|&root| std::ptr::eq(root, expr)) => root_site(expr),
+            _ if self.binding_roots.iter().any(|r| std::ptr::eq(r.0, expr)) => root_site(expr),
             _ => None,
         }
     }
@@ -698,8 +730,11 @@ impl<'a, 'p> Context<'a, 'p> {
         // javac's class fails verification where only one outcome assigns a local that is read
         // later. Jumps keep the states apart.
         if !self.probing_types && self.assigns_one_outcome(expr) {
+            // `condition_jumps_at` asks again.
+            self.one_outcome.insert(outcome_key(expr), true);
             return Ok(None);
         }
+        (self.lower_condition, self.lower_conditional) = (false, false);
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
         self.start_value(&ty, None, expr, None);
         self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
@@ -951,6 +986,16 @@ impl<'a, 'p> Context<'a, 'p> {
             .any(|(name, _)| !name.starts_with(PLACEHOLDER));
         if !live && start <= self.locals.len() {
             self.truncate_locals(start);
+        } else if live && (start..self.locals.len()).all(|i| {
+            self.locals[i].0.starts_with(PLACEHOLDER)
+                || self.alias_slot(i).is_some_and(|slot| slot < self.slot_at(start))
+        }) {
+            // The bindings that stay in scope share earlier slots.
+            for (name, ty) in &mut self.locals[start..] {
+                if name.starts_with(PLACEHOLDER) {
+                    (*name, *ty) = (format!("{PLACEHOLDER}ended>"), Type::Void);
+                }
+            }
         }
     }
 }
@@ -973,13 +1018,43 @@ fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
                 preserved_bindings(nested, out);
             }
         }
-        Stmt::Labeled(_, _, body) => {
+        Stmt::Labeled(_, _, body)
+        | Stmt::Loop(_, body, ..)
+        | Stmt::DoWhile(body, ..)
+        | Stmt::For(body) => {
+            if let Stmt::Loop(Some(test), ..) | Stmt::DoWhile(_, test, _) = &statement.kind
+                && !may_break(body, false)
+            {
+                out.extend(test.bindings(false).iter().map(|local| local.name_offset));
+            }
             for nested in body {
                 preserved_bindings(nested, out);
             }
         }
         _ => {}
     }
+}
+
+/// Whether a `break` may leave a loop with `body`.
+fn may_break(body: &[Statement], nested: bool) -> bool {
+    body.iter().any(|statement| match &statement.kind {
+        Stmt::Break(label) => label.is_some() || !nested,
+        Stmt::Block(body, _)
+        | Stmt::Labeled(_, _, body)
+        | Stmt::Synchronized(_, body, _)
+        | Stmt::Resource(_, _, body, _) => may_break(body, nested),
+        Stmt::For(body)
+        | Stmt::ForEach(_, _, body, _)
+        | Stmt::Loop(_, body, ..)
+        | Stmt::DoWhile(body, ..) => may_break(body, true),
+        Stmt::If(_, yes, no, _) => may_break(yes, nested) || may_break(no, nested),
+        Stmt::Finally(body, cleanup, _) => may_break(body, nested) || may_break(cleanup, nested),
+        Stmt::Try(body, catches, _) => {
+            may_break(body, nested) || catches.iter().any(|c| may_break(&c.body, nested))
+        }
+        Stmt::Switch(switch) => switch.groups.iter().any(|g| may_break(&g.body, true)),
+        _ => false,
+    })
 }
 
 /// A condition without its negations, which swap its outcomes.

@@ -1,6 +1,6 @@
 use super::patterns::TypedPattern;
 use super::*;
-use crate::classfile::PrimitiveLabel;
+use crate::classfile::{NO_JUMP, PrimitiveLabel};
 use crate::constant::Constant;
 use std::borrow::Cow;
 
@@ -294,6 +294,16 @@ struct Dispatch {
 }
 
 impl YieldTarget {
+    pub(super) fn exit_counts(&self) -> [usize; 2] {
+        [self.exits.len(), self.taken.len()]
+    }
+    /// Drops the jumps of the exits added since `counts`.
+    pub(super) fn forget_jumps(&mut self, [exits, taken]: [usize; 2]) {
+        for exit in &mut self.exits[exits..] {
+            exit.jump = NO_JUMP;
+        }
+        self.taken[taken..].fill(NO_JUMP);
+    }
     pub(super) fn exit_count(&self) -> usize {
         self.exits.len() + self.taken.len()
     }

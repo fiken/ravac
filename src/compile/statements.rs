@@ -158,9 +158,6 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::DoWhile(body, condition, site) => {
                 return self.do_while(body, condition, *site);
             }
-            Stmt::Loop(Some(test), body, updates, site) if test.any_binding(false, &|_| true) => {
-                return self.exit_binding_loop(test, body, updates, *site);
-            }
             Stmt::Loop(condition, body, updates, site) => {
                 return self.loop_statement(condition, body, updates, *site);
             }
@@ -726,6 +723,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;
                     if alive && !edges.jumps.is_empty() {
+                        self.code.restore_goto();
                         self.code.fix_position();
                     }
                     for edge in edges.jumps {
@@ -903,6 +901,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.truncate_locals(scope);
         let falls = end.is_some();
         if let Some(exit) = end {
+            // Bindings of a false condition stay visible if no `break` exits the loop.
+            if let Some(test) = condition
+                && !self.loop_breaks()
+            {
+                self.push_outcome_bindings(&test.recovered_bindings(false), false);
+            }
             self.land_all(exit.jumps)?;
             self.finals = exit.taken;
         } else {
@@ -945,12 +949,15 @@ impl<'a, 'p> Context<'a, 'p> {
         has_else: bool,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let reverse = false;
         let false_bindings = condition.recovered_bindings(false);
         // javac's Lower keeps only the branch a constant condition takes, unless the other
         // declares a class.
-        let lowered = if reverse {
-            None
+        // The parentheses hide the constant type that Lower gives a negation.
+        let lowered = if matches!(condition, Expr::Unary(..)) {
+            match self.constant(condition)? {
+                Some(crate::constant::Constant::Bool(value)) => Some(value),
+                _ => None,
+            }
         } else {
             self.lowered_condition(condition)?
         }
@@ -959,10 +966,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
                 self.omit_dead_classes(other);
             }
-            if self.classes.compiler_level >= 24 {
-                analyzers::declares_no_class_with_lambdas(other)
-            } else {
-                analyzers::declares_no_class(other)
+            match self.classes.compiler_level {
+                ..=21 => true,
+                22 | 23 => analyzers::declares_no_class(other),
+                _ => analyzers::declares_no_class_with_lambdas(other),
             }
         });
         let start = self.code.position();
@@ -973,7 +980,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // The parentheses are taken to start on the line of `if`.
         self.condition_start = offset;
-        let otherwise = self.condition_jumps(condition, reverse)?;
+        let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {

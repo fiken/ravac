@@ -474,6 +474,9 @@ pub struct MissingParameter {
     pub depth: i32,
 }
 
+/// A jump that javac does not emit.
+pub const NO_JUMP: usize = usize::MAX / 2;
+
 #[derive(Default)]
 pub struct Code {
     /// End of the synthetic assertion prologue at the start of <clinit>.
@@ -499,6 +502,8 @@ pub struct Code {
     adopting: Option<usize>,
     /// The end of the last `checkcast`.
     cast_end: usize,
+    /// Where `elide_goto` last removed a `goto`.
+    elided: usize,
     /// Branches javac resolved before a later `goto` could adopt them.
     resolved: Vec<usize>,
     /// javac's `!Code.alive`: no path reaches the position, counting folded conditions.
@@ -1397,6 +1402,11 @@ impl Code {
         }
     }
     pub fn jump(&mut self, opcode: u8, delta: i32) -> usize {
+        // javac's `Code.branch` emits nothing in dead code.
+        if self.dead && opcode == 0xa7 {
+            self.depth += delta;
+            return NO_JUMP;
+        }
         let pos = self.bytes.len();
         if opcode == 0xa7 && !self.labeled_goto {
             self.labeled_goto = self.frames.contains_key(&pos);
@@ -1420,6 +1430,11 @@ impl Code {
         let frame = Frame::new(FrameLocals::Owned(locals), &self.held);
         self.wide_frames.insert(self.position(), frame);
     }
+    /// Tracks a value that dead code does not push.
+    pub fn skip_push(&mut self, width: i32) {
+        debug_assert!(self.dead);
+        self.depth += width;
+    }
     pub fn alive(&self) -> bool {
         !self.dead
     }
@@ -1437,10 +1452,16 @@ impl Code {
     }
     pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
+        if branch == NO_JUMP {
+            return Ok(());
+        }
         self.frame(locals);
         self.patch_jump(branch, self.position())
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
+        if branch == NO_JUMP {
+            return Ok(());
+        }
         if target == self.position() {
             if !self.dead_jumps.contains(&branch) {
                 if self.dead {
@@ -1462,22 +1483,35 @@ impl Code {
     }
     pub fn finish_condition(
         &mut self,
-        jumps: Vec<usize>,
+        mut jumps: Vec<usize>,
         taken: bool,
         end: usize,
         locals: Vec<Type>,
     ) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
-        let target = self.mark(locals.clone());
-        for jump in jumps {
-            self.patch_jump(jump, target)?;
+        if let Some(last) = jumps.iter().position(|jump| jump + 3 == self.position())
+            && self.elide_goto(jumps[last])
+        {
+            jumps.remove(last);
+        }
+        if !jumps.is_empty() {
+            let target = self.mark(locals.clone());
+            for jump in jumps {
+                self.patch_jump(jump, target)?;
+            }
         }
         self.op(if taken { 0x04 } else { 0x03 }, 1);
+        if end == NO_JUMP {
+            return Ok(());
+        }
         self.frame(locals).stack = Some(Held::Value(Type::Int));
         self.patch_jump(end, self.position())
     }
     /// Lands `end` after a value of type `ty` that every incoming edge leaves on the stack.
     pub fn land_value(&mut self, end: usize, ty: &Type, locals: Vec<Type>) -> Result<()> {
+        if end == NO_JUMP {
+            return Ok(());
+        }
         self.frame(locals).stack = Some(Held::Value(frame_type(ty)));
         self.patch_jump(end, self.position())
     }
