@@ -2046,3 +2046,77 @@ class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn arms_that_lower_replaces_start_at_what_is_left() {
+    compare_lines(
+        "line-numbers-replaced-arms",
+        r#"package demo;
+class Main {
+    int fld; static Main nx; static Integer bx = 3; static final boolean T = true;
+    static Object a(boolean q) {
+        return q ?
+            (false ?
+                bx :
+                nx.fld)
+            : bx;
+    }
+    static Object b(boolean q) {
+        return q ? true ?
+            nx.fld : bx : bx;
+    }
+    static Object c(boolean q) {
+        return q ? bx :
+            (T ?
+                nx.fld :
+                bx);
+    }
+    static int d(boolean q) {
+        return q ?
+            (T ?
+                nx.fld :
+                2)
+            : 4;
+    }
+    static boolean e(boolean q) {
+        return q ?
+            (T ?
+                nx.fld > 1 :
+                q)
+            : q;
+    }
+    static void f(boolean q) {
+        if (q ?
+            (T ?
+                nx.fld > 1 :
+                q)
+            : q) bx++;
+        if (q ?
+            q :
+            (T ?
+                nx.fld > 1 :
+                q)
+            ) bx++;
+    }
+    static int g(boolean q) {
+        return q ?
+            (T ?
+              (T ?
+                nx.fld :
+                2) : 3)
+            : 4;
+    }
+    static int h(boolean q) {
+        return q ?
+            (T ?
+              (q ?
+                nx.fld :
+                2) : 3)
+            : 4;
+    }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

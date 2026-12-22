@@ -685,7 +685,7 @@ impl Context<'_, '_> {
         let kept = |e| self.kept_arm(e).filter(|_| lowered);
         // Lower drops the parentheses around an expression it replaces.
         if let Some(arm) = kept(value) {
-            return self.tree_start(arm);
+            return self.tree_start(arm).or_else(|| self.lowered_site(value));
         }
         if let Some(group) = group(value) {
             return Some(group);
@@ -693,7 +693,7 @@ impl Context<'_, '_> {
         let mut first = value.first_operand()?;
         let start = loop {
             if let Some(arm) = kept(first) {
-                break self.tree_start(arm)?;
+                break self.tree_start(arm).or_else(|| self.lowered_site(first))?;
             }
             if let Some(group) = group(first) {
                 break group;

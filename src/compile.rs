@@ -3258,7 +3258,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if kept.is_some() {
             self.code.set_pending_line(None);
         } else {
-            let lowered = self.kept_arm(condition).and_then(|arm| self.tree_site(arm));
+            let lowered = self.lowered_site(condition);
             self.source_line(lowered.or(offsets.map(|o| o.condition)));
         }
         self.lower_conditional = true;
@@ -3310,7 +3310,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(attach_yes, dropped == Some(true), 0, |s| {
             if kept.is_none() {
-                s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
+                let site = offsets.map(|o| o.arms[usize::from(reverse)].position());
+                s.source_line(s.lowered_site(yes).or(site));
             }
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
@@ -3347,7 +3348,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 s.code.set_alive(alive);
             }
             if kept.is_none() {
-                s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].position()));
+                let site = offsets.map(|o| o.arms[usize::from(!reverse)].position());
+                s.source_line(s.lowered_site(no).or(site));
             }
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
@@ -11021,6 +11023,15 @@ impl<'a, 'p> Context<'a, 'p> {
         let value = self.lowered_condition(condition).ok()??;
         let (arm, other) = if value { (yes, no) } else { (no, yes) };
         self.droppable_arm(other).then_some(arm)
+    }
+
+    /// The position of what Lower leaves of `expr` if it replaces it.
+    fn lowered_site(&self, expr: &Expr) -> Option<usize> {
+        let arm = self.kept_arm(expr)?;
+        self.lowered_site(arm).or_else(|| self.tree_site(arm)).or_else(|| {
+            let Expr::Conditional(_, yes, _, sites) = expr else { return None };
+            Some(sites.arms[usize::from(!std::ptr::eq(arm, &**yes))].position())
+        })
     }
 
     /// javac 22+'s `Lower.noClassDefIn` keeps an arm that declares a class.
