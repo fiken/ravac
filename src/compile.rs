@@ -10386,9 +10386,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.iinc(index_slot, 1)?;
             self.back_edge(head)?;
             // AssignAnalyzer leaves the loop with the body's assignments, unlike a `while`.
+            self.before_for_each(local.name_offset, &mut initial);
             initial.local_writes.extend(self.finals.local_writes.drain());
         } else {
             self.check_dead_backedge(&initial.local_writes, &writes)?;
+            self.before_for_each(local.name_offset, &mut initial);
             initial.keep_dead_writes(&self.take_dead_writes());
         }
         self.close_scoped_locals(scope)?;
@@ -10488,9 +10490,11 @@ impl<'a, 'p> Context<'a, 'p> {
             // A field written before the back edge stays possibly assigned after the loop.
             initial.possible.extend(self.finals.possible.drain());
             self.back_edge(head)?;
+            self.before_for_each(local.name_offset, &mut initial);
             initial.local_writes.extend(self.finals.local_writes.drain());
         } else {
             self.check_dead_backedge(&initial.local_writes, &writes)?;
+            self.before_for_each(local.name_offset, &mut initial);
             initial.keep_dead_writes(&self.take_dead_writes());
         }
         self.close_scoped_locals(scope)?;

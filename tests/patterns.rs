@@ -3256,3 +3256,26 @@ fn a_binding_clash_is_reported_after_a_folded_null_comparison() {
         &[],
     );
 }
+
+#[test]
+fn a_for_each_variable_assigns_the_pattern_variable_at_its_address() {
+    common::compare_program(
+        "for-each-binding-address",
+        r#"package demo; class Main { static void run(Runnable r) { r.run(); }
+ static void a(Object o) { for (; !(o instanceof Long l);) { } run(() -> System.out.println(l)); for (long z : new long[0]) { throw new RuntimeException(); } l = 3L; }
+ public static void main(String[] x) { a(4L); } }"#,
+    );
+    common::compare_diagnostics(
+        "for-each-binding-addresses",
+        &[(
+            "U.java",
+            r#"class U {
+ static void p(long x) { } static void run(Runnable r) { }
+ void a(Object o) { for (; !(o instanceof Long l);) { } run(() -> p(l)); for (long z : new long[0]) { } l = 3L; }
+ void b(Object o) { for (; !(o instanceof Long l);) { } run(() -> p(l)); for (Object z : java.util.List.of()) { } l = 3L; }
+ void c(Object o, boolean b) { for (; !(o instanceof Long l);) { } run(() -> p(l)); for (long z : new long[0]) { if (b) break; return; } l = 3L; }
+}"#,
+        )],
+        &[],
+    );
+}

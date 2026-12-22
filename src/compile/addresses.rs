@@ -256,6 +256,23 @@ impl Context<'_, '_> {
         }
     }
 
+    /// The variable of a for-each loop is not definitely assigned after it, but `letInit` has
+    /// assigned it on the paths out of the body.
+    pub(super) fn leave_for_each(&mut self, offset: usize) {
+        for name in self.reused_addresses.get(&offset).into_iter().flatten() {
+            if self.locals.iter().any(|(local, _)| local == name) {
+                self.finals.unassigned.insert(name.clone());
+            }
+        }
+    }
+
+    /// Leaves out what the loop variable at `offset` wrote, for a loop whose body is never left.
+    pub(super) fn before_for_each(&self, offset: usize, state: &mut FinalAssignments) {
+        for name in self.reused_addresses.get(&offset).into_iter().flatten() {
+            state.local_writes.remove(name);
+        }
+    }
+
     /// Whether a declaration in the loop `id` reuses the address of `name`.
     pub(super) fn cleared_in_loop(&self, name: &str, id: usize) -> bool {
         !self.cleared_addresses.is_empty()

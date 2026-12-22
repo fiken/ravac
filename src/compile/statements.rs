@@ -94,7 +94,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let first = self.final_write_sites.len();
                 self.clear_address(local.name_offset);
                 self.for_each(local, iterable, stmt.offset, body, *site)?;
-                self.clear_address(local.name_offset);
+                self.leave_for_each(local.name_offset);
                 self.end_loop_writes(first);
             }
             Stmt::Throw(expr) => return self.throw_statement(stmt, expr),
