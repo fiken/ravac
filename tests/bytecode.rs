@@ -3542,3 +3542,27 @@ static void d() { d = K || b ? l : f; d = !(K || b) ? l : id(5); } }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("gen-folded-conditional", source, &["demo.T"]);
 }
+
+#[test]
+fn concatenations_fold_the_constant_that_lower_leaves() {
+    let source = r#"package demo;
+class Main { static final String CS = "cs"; static final long CL = -9L; static Object O; static boolean b; static String s; static int k; static long l; static int f; static int n() { return 1; } static void ss(String s) {}
+ static void a() { ss(CS + ((false) ? (int) (CL >>> 2L) : 246) + k); }
+ static void b() { ss(CS + (false ? n() : 246) + k); }
+ static void c() { ss(CS + (false ? 1 : 246) + k); }
+ static void d() { ss(CS + (false ? 1 : 246) + (switch (k & 3) { case 0 -> 1; default -> { n(); yield 0 + ((int) (l >>> 3L)); } })); }
+ static void e() { ss(CS + (false ? n() : 246) + (switch (k & 3) { case 0 -> 1; default -> { n(); yield 0; } })); }
+ static void f() { ss(CS + (false ? n() : 'c') + s); }
+ static void g() { ss(s + (false ? n() : 5L) + (O instanceof String q ? q : "x")); }
+ static void h() { ss(s + (true ? "a" : s) + (switch (k) { default -> { n(); yield 0; } })); }
+ static void i() { ss(CS + (int) (CL >>> 2L) + (switch (k) { default -> { n(); yield 0; } })); }
+ static void j() { ss(CS + (K ? 246 : n()) + (switch (k) { default -> { try { n(); } finally { k++; } yield 0; } })); }
+ static final boolean K = true;
+ static void m() { switch (switch (O) { case Integer i when O instanceof String t -> 1; default -> { ss(CS + (false ? (int) (CL >>> 2L) : 246) + k); yield 2; } }) { case 1: } }
+ static void o() { switch (switch (O) { case Integer i when O instanceof String t -> 1; default -> { ss(CS + (false ? (int) (CL >>> 2L) : 246) + (switch (k & 3) { default -> { n(); yield 0; } case 1 -> 2; })); yield 2; } }) { case 1: } }
+ static void p(Object o) { System.out.println(o); }
+ public static void main(String[] a) { s = "s"; p(CS + (false ? n() : 'c') + k); p((true ? 'c' : n()) + s); p(s + (true ? 5 : (long) n()) + s); p(s + (true ? 5 : (double) n()) + s); p(s + (true ? 'x' : (Object) s)); }
+}"#;
+    common::compare_program("concat-kept-constant", source);
+    common::compare_instructions("concat-kept-constant-code", source, &["demo.Main"]);
+}

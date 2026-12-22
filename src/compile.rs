@@ -11227,6 +11227,17 @@ impl<'a, 'p> Context<'a, 'p> {
         self.droppable_arm(other).then_some(arm)
     }
 
+    /// The constant value of what Lower leaves of `expr`.
+    fn kept_constant(&self, expr: &Expr) -> Result<Option<crate::constant::Constant>> {
+        match self.constant(expr)? {
+            None if let Some(arm) = self.kept_arm(expr) => {
+                let Some(value) = self.kept_constant(arm)? else { return Ok(None) };
+                Ok(self.probe_value_type(expr).and_then(|ty| value.cast(&ty)))
+            }
+            constant => Ok(constant),
+        }
+    }
+
     /// The position of what Lower leaves of `expr` if it replaces it.
     fn lowered_site(&self, expr: &Expr) -> Option<usize> {
         let arm = self.kept_arm(expr)?;

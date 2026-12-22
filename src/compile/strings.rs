@@ -596,7 +596,7 @@ impl Context<'_, '_> {
                 {
                     Some("null".into())
                 }
-                _ => match self.constant(first)? {
+                _ => match self.kept_constant(first)? {
                     Some(Constant::Text(text)) => Some(text),
                     // javac's `IndyConstants` puts any constant operand of a concatenation in
                     // the recipe.
@@ -925,8 +925,8 @@ impl Context<'_, '_> {
             }
             // javac's `IndyConstants` puts any argument with a constant value in the recipe.
             if self.classes.concat_mode == ConcatMode::IndyWithConstants
-                && !stacked
-                && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
+                && (!stacked || matches!(expr, Expr::Conditional(..)))
+                && let Some(text) = self.kept_constant(expr)?.and_then(|c| c.java_text())
             {
                 let checkpoint = self.pool.checkpoint();
                 let outer = std::mem::take(&mut self.code);
