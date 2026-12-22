@@ -750,12 +750,7 @@ impl SelectedCall<'_, '_> {
             let (kind, name) = if method.name == "<init>" {
                 (
                     "constructor",
-                    classes
-                        .symbol_name(&method.owner.name)
-                        .rsplit('.')
-                        .next()
-                        .unwrap()
-                        .to_owned(),
+                    crate::diagnostics::names::simple(&classes.symbol_name(&method.owner.name)).to_owned(),
                 )
             } else {
                 ("method", method.name.clone())

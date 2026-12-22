@@ -32,7 +32,7 @@ impl References {
                 missing = outer;
             }
         }
-        let mut display = classes.qualified_name(owner);
+        let mut display = classes.display_name(owner, true);
         for name in names.iter().rev() {
             display.push('.');
             display.push_str(name);

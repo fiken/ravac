@@ -916,7 +916,7 @@ impl WarningKind {
             Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
                 // javac's rich formatter prints a class symbol by its simple name.
-                let name = if simplify { name.name.rsplit('.').next()? } else { &name.name };
+                let name = if simplify { crate::diagnostics::names::simple(&name.name) } else { &name.name };
                 return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),

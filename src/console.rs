@@ -198,6 +198,7 @@ fn print(args: fmt::Arguments<'_>) {
         let text = args.to_string();
         let text = crate::diagnostics::notes::strip(&text);
         let text = crate::diagnostics::plain::class_names(&text);
+        debug_assert!(!text.lines().next().is_some_and(|line| line.contains(['\u{2}', '\u{3}'])), "{text:?}");
         if text.starts_with("- compiler.") {
             let layout = crate::diagnostics::layout::Layout::javac();
             return print_line(format_args!("{}", layout.format(None, &crate::diagnostics::plain::render(&text))));

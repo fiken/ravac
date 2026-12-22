@@ -1053,3 +1053,18 @@ class H2 {
     static class S extends Missing { void m() { super.foo(); super.run(); } }
 }"#);
 }
+
+#[test]
+fn class_names_in_failed_builds_have_no_marks() {
+    for (file, source) in [
+        ("Marked.java", "import sun.misc.Unsafe; class Marked { Unsafe u; int f() { return \"\"; } }"),
+        ("Quoted.java", "class Quoted { String s = \"\u{1}\u{2}\u{1}\"; int f() { return \"\u{1}x\"; } }"),
+        ("Inner.java", r#"class Inner {
+    static class In { In(int... x) {} class Mem { Mem(int i) {} } }
+    record R(int a) { R(String s) { System.out.println(); } }
+}"#),
+    ] {
+        let errors = plain_errors_like_javac("javac-format-marks", file, source);
+        assert!(file == "Quoted.java" || !errors.contains(['\u{1}', '\u{2}', '\u{3}']), "{errors:?}");
+    }
+}

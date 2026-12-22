@@ -102,7 +102,7 @@ pub(crate) fn class_names(raw: &str) -> std::borrow::Cow<'_, str> {
     let simple = |qualified: &str| qualified.rsplit('.').next().unwrap_or_default().to_owned();
     let mut classes: crate::hash::HashMap<String, Option<&str>> = Default::default();
     for part in raw.split('\u{1}').skip(1) {
-        let qualified = part.split('\u{2}').next().unwrap_or_default();
+        let Some((qualified, _)) = part.split_once('\u{2}') else { continue };
         let known = classes.entry(simple(qualified)).or_insert(Some(qualified));
         if *known != Some(qualified) {
             *known = None;
@@ -111,8 +111,13 @@ pub(crate) fn class_names(raw: &str) -> std::borrow::Cow<'_, str> {
     let mut parts = raw.split('\u{1}');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        let (qualified, rest) = part.split_once('\u{2}').unwrap_or((part, ""));
-        let (short, rest) = rest.split_once('\u{3}').unwrap_or((qualified, rest));
+        let marked = part.split_once('\u{2}').and_then(|(q, rest)| Some((q, rest.split_once('\u{3}')?)));
+        let Some((qualified, (short, rest))) = marked else {
+            // A quoted source line can have the character itself.
+            out.push('\u{1}');
+            out.push_str(part);
+            continue;
+        };
         let unique = classes[&simple(qualified)].is_some();
         out.push_str(if unique { short } else { qualified });
         out.push_str(rest);

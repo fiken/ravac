@@ -3297,7 +3297,7 @@ impl<'a> Context<'a, '_> {
             return Some("compiler.err.non-static.cant.be.ref: kindname.variable, this".into());
         }
         let qualified = self.classes.symbol_name(&owner.name);
-        let name = qualified.rsplit('.').next().unwrap_or(&qualified);
+        let name = crate::diagnostics::names::simple(&qualified);
         let args = crate::diagnostics::print_types(self.classes, params);
         let outer = crate::diagnostics::print_types(self.classes, &[Type::Object(outer.into())]);
         Some(format!(
