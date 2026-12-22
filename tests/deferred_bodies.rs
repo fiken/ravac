@@ -909,3 +909,31 @@ fn classfile_warnings_follow_the_eager_load_order() {
     assert_eq!((build.code, build.stderr.as_str()), (Some(0), ""));
     assert!(!stats.contains("restarted"), "{stats}");
 }
+
+/// Before Java 9, a loaded class makes its parent packages exist. Annotations that only the
+/// class file checks load must not hide the error for the import.
+#[test]
+fn annotations_loaded_for_classfile_warnings_create_no_packages() {
+    let workspace = Workspace::new("deferred_legacy_packages");
+    write_all(&workspace, &[
+        ("lib/x/y/Ann.java", "package x.y; public @interface Ann { int value(); }"),
+        ("lib/k/K.java", "package k; @x.y.Ann(1) public class K { }"),
+        ("A.java", "class A { k.K f; }"),
+        ("B.java", "class B { int f() { return 1; } }"),
+        ("Z.java", "import x.*; class Z { }"),
+    ]);
+    let compiled = jdk("javac").current_dir(&workspace.0)
+        .args(["--release", "8", "-Xlint:-options", "-d", "bin", "lib/x/y/Ann.java", "lib/k/K.java"])
+        .status().unwrap();
+    assert!(compiled.success());
+    for release in ["8", "9", "21"] {
+        for (mut compiler, jobs) in [(jdk("javac"), "1"), (ravac(), "1"), (ravac(), "3")] {
+            let out = compiler.current_dir(&workspace.0).env("RAVAC_JOBS", jobs)
+                .args(["--release", release, "-Xlint:classfile", "-Xlint:-options"])
+                .args(["-cp", "bin", "-d", "out", "A.java", "B.java", "Z.java"]).output().unwrap();
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{compiler:?}\n{stderr}");
+            assert!(stderr.starts_with("Z.java:1: error: package x does not exist\n"), "{compiler:?}\n{stderr}");
+        }
+    }
+}

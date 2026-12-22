@@ -127,7 +127,8 @@ impl<'s> Parsed<'s> {
         if first > 0 && crate::options::env().jobs_stats {
             eprintln!("ravac-jobs: parsing new implicit sources from file {first}");
         }
-        let keeps_load_order = defer && lint.keeps_load_order();
+        // Before Java 9, loading a class makes its parent packages exist for the import checks.
+        let keeps_load_order = defer && release >= 9 && lint.keeps_load_order();
         let mut checked_annotations = 0;
         for (i, source) in sources.into_iter().enumerate() {
             // Restart now rather than after parsing the rest.
