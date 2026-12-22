@@ -3444,3 +3444,18 @@ fn a_finalizer_starts_with_the_assignments_before_the_try() {
  public static void main(String[] x) { a(4L); b(5L, 1); b(6L, 2); } }"#,
     );
 }
+
+#[test]
+fn a_local_class_in_a_guard_throws_unreported_exceptions() {
+    common::compare_diagnostics(
+        "guard-local-class-exceptions",
+        &[(
+            "U.java",
+            r#"class U { static boolean g(Runnable r) { return true; } static void t() throws Exception { }
+ void a(Object o) { switch (o) { case String s when g(() -> { class Q { { t(); } void f() { t(); } } new Q().f(); }) -> { } default -> { } } }
+ void b() { class Q { void f() { t(); } } }
+}"#,
+        )],
+        &[],
+    );
+}

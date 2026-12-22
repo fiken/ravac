@@ -34,6 +34,7 @@ impl<'a> Context<'a, '_> {
         if self.probing_types {
             return Ok(());
         }
+        local.in_guard.set(self.ignore_thrown);
         if local.bindings.get().is_none() {
             let (_, used) = free_variables(self.classes, class, &self.visible_variables()?, vec![])?;
             let mut bindings = Vec::new();

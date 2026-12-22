@@ -201,6 +201,8 @@ pub(super) struct RecordConstructor {
 
 #[derive(Default)]
 pub struct LocalClass {
+    /// Declared in a guard, like `Anonymous::in_guard`.
+    pub in_guard: std::cell::Cell<bool>,
     pub omitted: std::cell::Cell<bool>,
     pub name_conflict: Option<LocalNameConflict>,
     pub initializer: Option<LocalInitializer>,

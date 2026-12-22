@@ -453,6 +453,7 @@ impl<'a> Parser<'a> {
         sites.in_static_field = initializer_lambda.is_some_and(|init| init.written_static);
         class.member_name = None;
         class.local = Some(Box::new(LocalClass {
+            in_guard: Default::default(),
             omitted: Default::default(),
             name_conflict,
             initializer: initializer_lambda.map(|init| {

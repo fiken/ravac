@@ -1199,7 +1199,8 @@ impl<'a, 'p> Context<'a, 'p> {
             generic_overload: false,
             loose_applicability: false,
             thrown: None,
-            ignore_thrown: class.anonymous.as_ref().is_some_and(|a| a.in_guard.get()),
+            ignore_thrown: class.anonymous.as_ref().is_some_and(|a| a.in_guard.get())
+                || class.local.as_ref().is_some_and(|l| l.in_guard.get()),
             uncaught: None,
             inferred_returns: None,
             return_scopes: None,
