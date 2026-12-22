@@ -3461,3 +3461,15 @@ static void d() { x: { if (K || b) break x; i++; int k = i; } int k = i; while (
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("dead-locals", source, &["demo.T"]);
 }
+
+#[test]
+fn kept_constant_arms_convert_with_their_consumer() {
+    let source = r#"package demo;
+class T { static final long CL = -9L; static long l; static double d; static float f; static int i;
+static void a() { d = (true ? 1 : CL >>> 3L) + d; }
+static void b() { d = d * (true ? 1L : l); f = (true ? 5 : l) * f; }
+static void c() { d = (false ? l : 2) + d; l = (true ? 1 : l) + 2; }
+static void d() { d = (true ? i : l) + d; d = (true ? 1 : l); d = -(true ? 3 : l) + d; } }
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("kept-constant-arm", source, &["demo.T"]);
+}

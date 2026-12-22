@@ -1329,6 +1329,9 @@ impl Code {
                 },
         )
     }
+    pub fn ends_with_constant(&self) -> bool {
+        !self.dead && self.frames.is_empty() && self.constant_before(self.bytes.len()).is_some()
+    }
     /// Removes the constant the code ends with, unless a branch lands after its start.
     pub fn take_constant_push(&mut self) -> Option<crate::constant::Constant> {
         let (start, value) = self.constant_push.take()?;

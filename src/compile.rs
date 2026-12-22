@@ -3615,12 +3615,20 @@ impl<'a, 'p> Context<'a, 'p> {
         if narrows(&left) && self.constant(yes)?.is_none() {
             self.within_code(&mut left_code, |s| s.narrow_integer(&ty));
         }
+        // Lower leaves a constant arm as a literal, which the consumer converts at once.
+        let literal = lowered == Some(true)
+            && ty.numeric()
+            && left_code.ends_with_constant();
         self.code.append_expression(left_code)?;
-        let end = self.code.jump(0xa7, -ty.width());
-        self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-        self.code.append_expression(right_code)?;
-        self.code
-            .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
+        if literal {
+            self.code.keep_class_references(&right_code);
+        } else {
+            let end = self.code.jump(0xa7, -ty.width());
+            self.land_with_bindings(otherwise.jumps, &false_bindings)?;
+            self.code.append_expression(right_code)?;
+            self.code
+                .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
+        }
         wrap_errors(self);
         if left_failed && untargeted {
             self.failed_value_site = offsets.map(|o| o.question);
