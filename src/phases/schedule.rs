@@ -190,7 +190,7 @@ pub(crate) fn publish_modules(
     phases.mandatory = mandatory;
     for module in &mut modules {
         for text in module.warnings.drain(..module.leading) {
-            phases.report(Message { text: text.into(), error: false, pos: 0 }, &module.path);
+            phases.report(Message { text: text.into(), error: false, pos: 0 });
         }
     }
     phases.check_werror();
@@ -199,7 +199,7 @@ pub(crate) fn publish_modules(
         let failed = !module.errors.is_empty();
         for (messages, error) in [(module.errors, true), (module.warnings, false)] {
             for text in messages {
-                phases.report(Message { text: text.into(), error, pos: 0 }, &module.path);
+                phases.report(Message { text: text.into(), error, pos: 0 });
             }
         }
         phases.check_werror();
@@ -222,7 +222,7 @@ pub(crate) fn publish_modules(
             if phases.units[i].phase < Phase::Lower || !stop.allows(Phase::Generate, phases.errors != 0) {
                 omitted.insert(recorded[i].output.clone());
             } else if let Some(error) = generate(&recorded[i].output, omitted) {
-                phases.report(Message { text: error.into(), error: true, pos: 0 }, Path::new(""));
+                phases.report(Message { text: error.into(), error: true, pos: 0 });
             }
         }
     }
@@ -355,7 +355,7 @@ impl<'a> Schedule<'a> {
                     queues.after_analysis.push(msg);
                 }
             } else {
-                self.phases.report(msg, Path::new(""));
+                self.phases.report(msg);
             }
         }
     }
@@ -381,7 +381,7 @@ impl<'a> Schedule<'a> {
                     _ => unreachable!(),
                 }
             } else {
-                self.phases.report(message, Path::new(""));
+                self.phases.report(message);
             }
         }
     }
@@ -429,7 +429,7 @@ impl<'a> Schedule<'a> {
     pub fn entered(&mut self, entries: Vec<Located>, error: bool) {
         let check = !error && !entries.is_empty();
         for (_, pos, text) in entries {
-            self.phases.report(Message { text, error, pos }, Path::new(""));
+            self.phases.report(Message { text, error, pos });
         }
         if check {
             self.phases.check_werror();
@@ -557,7 +557,7 @@ impl<'a> Schedule<'a> {
                             }
                             if let Some(error) = write_header(unit.file, class)? {
                                 let (_, pos, text) = error;
-                                phases.report(Message { text, error: true, pos }, Path::new(""));
+                                phases.report(Message { text, error: true, pos });
                                 continue 'generate;
                             }
                         }
@@ -610,15 +610,14 @@ impl<'a> Phases<'a> {
     }
 
     fn report_all(&mut self, i: usize, queue: impl Fn(&mut Queues) -> &mut Vec<Message>) {
-        let path = self.units[i].path;
         for message in std::mem::take(queue(&mut self.units[i].queues)) {
-            self.report(message, path);
+            self.report(message);
         }
     }
 
-    fn report(&mut self, message: Message, path: &Path) {
-        if let Some(k) = message.text.mandatory
-            && !self.mandatory.report(k, path, self.warnings < self.warning_limit)
+    fn report(&mut self, message: Message) {
+        if let Some((k, path)) = &message.text.mandatory
+            && !self.mandatory.report(*k, path, self.warnings < self.warning_limit)
         {
             return;
         }
@@ -668,9 +667,8 @@ impl<'a> Phases<'a> {
         if phase != Phase::Flow && diagnostics.iter().any(|d| !d.error) {
             diagnostics.sort_by_key(|d| (d.pos, d.text.attribution_key()));
         }
-        let path = unit.path;
         for message in std::mem::take(diagnostics) {
-            self.report(message, path);
+            self.report(message);
         }
         if phase == Phase::Flow {
             self.report_all(i, |queues| &mut queues.after_analysis);
@@ -686,7 +684,7 @@ impl<'a> Phases<'a> {
         {
             let text = crate::diagnostics::keys::Message::from(text.to_owned())
                 .with_raw(&crate::lint::warnings_error(true));
-            self.report(Message { text, error: true, pos: 0 }, Path::new(""));
+            self.report(Message { text, error: true, pos: 0 });
         }
     }
 

@@ -1101,3 +1101,19 @@ fn annotation_member_errors_follow_those_of_earlier_classes() {
         files_like_javac("javac-format-annotation-members", sources, &[]);
     }
 }
+
+#[test]
+fn notes_name_the_file_of_the_warning() {
+    let sources = [
+        ("A.java", "class A extends B { void a(java.util.List l) { l.add(1); } int x() { return 1; } }"),
+        ("B.java", "class B { void b(java.util.List l, int i) { l.add(1); l.add(2); switch (i) { case 1: i++; case 2: i++; } } }"),
+    ];
+    let failing = [("A.java", "class A extends B { void a() { int u; u++; } }"), sources[1]];
+    for warnings in ["1", "2", "3", "100"] {
+        for sources in [&sources, &failing] {
+            for lint in ["-Xlint:unchecked,fallthrough", "-Xlint:rawtypes,unchecked", "-Xlint:rawtypes"] {
+                files_like_javac("javac-format-note-files", sources, &[lint, "-Xmaxwarns", warnings]);
+            }
+        }
+    }
+}

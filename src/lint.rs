@@ -1860,7 +1860,7 @@ impl Lint {
                                 key,
                                 source_feature: None,
                                 bad_class: None,
-                                mandatory: mandatory.map(|(k, _)| k),
+                                mandatory: mandatory.map(|(k, _)| (k, paths[i].as_path().into())),
                                 inferred: false,
                                 attribution_order: if sequence != usize::MAX {
                                     Some((sequence, pos))

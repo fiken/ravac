@@ -82,7 +82,7 @@ pub(crate) struct Message {
     /// The class that cannot be loaded. javac reports it once.
     pub bad_class: Option<Box<str>>,
     /// The `Mandatory` category of a warning.
-    pub mandatory: Option<usize>,
+    pub mandatory: Option<(usize, Box<std::path::Path>)>,
     /// The text names the fresh variables of an inference, which raw text does not tell apart.
     pub inferred: bool,
 }
