@@ -2857,3 +2857,22 @@ class Main { static final boolean F=false,T=true,K=true; static Object O; static
         &["demo.Main"],
     );
 }
+
+#[test]
+fn dropped_conditions_define_no_bindings() {
+    compare_lines(
+        "line-numbers-dropped-bindings",
+        r#"package demo;
+class Main { static final boolean K=true; static Object O; static int c; static boolean tick(){return c++>4;}
+ static void a(boolean b){ for (int j=0; j<3&&!(b||null!=null); j++) { if (!((!K?O instanceof String q:!K))) continue; c++; } }
+ static void b(boolean b){ while (tick()) { if (!((!K?O instanceof String q:!K))) continue; c++; } }
+ static void d(boolean b){ L: { if (!((!K?O instanceof String q:!K))) break L; c++; } c=4; }
+ static void e(boolean b){ for (int j=0; j<3; j++) { if (K||O instanceof String q) continue; c++; } }
+ static void f(boolean b){ for (int j=0; j<3; j++) { if (K?b:O instanceof String q) continue; c++; } }
+ static void g(boolean b){ for (int j=0; j<3; j++) { if (!K&&O instanceof String q) c++; else continue; c++; } }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

@@ -1002,6 +1002,9 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// The bindings of a condition's patterns that are defined in its last code.
     fn last_keys(&self, test: &Expr) -> Result<Vec<usize>> {
+        if let Some(arm) = self.kept_arm(test) {
+            return self.last_keys(arm);
+        }
         let after = |test: &Expr, outcome, last: &Expr| {
             let mut keys = Self::outcome_keys(test, outcome);
             keys.extend(self.last_keys(last)?);

@@ -1016,11 +1016,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
+        let tested = Some(condition).filter(|_| lowered.is_none());
         let arm = self.code.entry();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
-        let yes_keys = self.branch_keys(arm, Some(condition), true);
+        let yes_keys = self.branch_keys(arm, tested, true);
         // With `-Xjcov`, `genStat` reads the position before an empty `else`.
         let coverage = self.classes.debug.coverage;
         let otherwise_part = !no.is_empty() || has_else && coverage;
@@ -1047,7 +1048,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let arm = self.code.entry();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
-        let branch = self.branch_keys(arm, Some(condition), false).or(yes_keys);
+        let branch = self.branch_keys(arm, tested, false).or(yes_keys);
         // Lower leaves an empty statement of an `if` it drops.
         if !has_else && lowered == Some(false) {
             self.code.set_pending_line(line);
@@ -1089,7 +1090,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // Gen gets no code that could change what is defined.
             self.close_bindings(introduced.len(), scope);
         } else {
-            self.note_open_bindings(reached, Some(condition), branch, &introduced, scope)?;
+            self.note_open_bindings(reached, tested, branch, &introduced, scope)?;
         }
         Ok(yes_continues || no_continues)
     }
