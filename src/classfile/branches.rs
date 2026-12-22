@@ -373,6 +373,7 @@ impl Code {
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
         if self.assertion_init_end > 0 {
             self.blanks.removed.push(0..self.assertion_init_end);
+            self.assertion_stack = 0;
             self.compact()?;
         }
         Ok(())
@@ -402,6 +403,27 @@ impl Code {
     /// Marks a `goto` over blank code, which goes even where javac fixed its target.
     pub fn blank_jump(&mut self, jump: usize) {
         self.blanks.jumps.push(jump);
+    }
+
+    /// Marks the `goto` that ends the code before `adopter`, if `adopter` only takes over the
+    /// jumps pending there.
+    pub(super) fn blank_adopted(&mut self, mut adopter: usize) {
+        while !self.fixed.contains(&adopter) {
+            let ends = |s: &Self, jump: usize| {
+                s.bytes[jump] == 0xa7
+                    && (jump + 3 == adopter
+                        || jump + 6 == adopter
+                            && s.bytes[jump + 3] == 0xa7
+                            && s.frames.contains_key(&(jump + 3))
+                            && !s.fixed.contains(&(jump + 3)))
+            };
+            let Some(jump) = self.branches_to(adopter).into_iter().find(|&jump| ends(self, jump))
+            else {
+                return;
+            };
+            self.blank_jump(jump);
+            adopter = jump;
+        }
     }
 
     /// Marks a case entry whose pattern bindings start at `first_slot`.
@@ -705,8 +727,10 @@ impl Code {
         self.handlers.retain_mut(|h| {
             h.start = offsets[h.start];
             h.end = offsets[h.end];
+            // A range can hold a single `goto`.
+            let entered = active_handlers[handler_indices.len()] || live[h.entry];
             h.entry = offsets[h.entry];
-            let keep = active_handlers[handler_indices.len()] && h.start < h.end;
+            let keep = entered && h.start < h.end;
             handler_indices.push(keep.then_some(next_handler));
             next_handler += u16::from(keep);
             keep

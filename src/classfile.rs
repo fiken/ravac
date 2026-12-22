@@ -480,7 +480,9 @@ pub const NO_JUMP: usize = usize::MAX / 2;
 #[derive(Default)]
 pub struct Code {
     /// End of the synthetic assertion prologue at the start of <clinit>.
-    pub assertion_init_end: usize,
+    assertion_init_end: usize,
+    /// The stack that this initialization needs.
+    assertion_stack: i32,
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
     /// The erased type of an intersection-typed read that ends at this position, where it
@@ -1586,6 +1588,10 @@ impl Code {
     pub fn empty_stack(&self) -> bool {
         self.depth == 0
     }
+    pub fn end_assertion_init(&mut self) {
+        self.assertion_init_end = self.position();
+        self.assertion_stack = std::mem::take(&mut self.max_stack);
+    }
     /// javac's `Code.curCP`, which resolves pending jumps here.
     pub fn resolve_pending(&mut self) {
         if self.skipped > 0 {
@@ -1637,6 +1643,7 @@ impl Code {
             })
         {
             self.blank_jump(jump);
+            self.blank_adopted(jump);
         }
         self.settle_line();
         self.adopting = None;
@@ -1766,7 +1773,7 @@ impl Code {
         pool.note_bootstrap_uses(&self.bytes);
         let mut out = vec![];
         let store_stack = self.outer_this_store.map_or(0, |store| store.stack);
-        count(&mut out, self.max_stack.max(store_stack) as usize)?;
+        count(&mut out, self.max_stack.max(store_stack).max(self.assertion_stack) as usize)?;
         count(&mut out, self.max_locals)?;
         u4(&mut out, self.bytes.len() as u32);
         let debug = self.debug.encode(self.bytes.len(), pool, coverage)?;

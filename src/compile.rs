@@ -3173,7 +3173,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(scope) = offsets.and_then(|o| self.start_binding_conditional(o.question)) {
             let ty = self.conditional_value(condition, yes, no, offsets, context);
-            self.truncate_locals(scope);
+            self.end_bindings(condition, scope);
             return ty;
         }
         // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
@@ -8791,7 +8791,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
         if let Some(scope) = self.start_binding_root(expr) {
             let ty = self.computed_expr(expr);
-            self.truncate_locals(scope);
+            let last = match expr {
+                Expr::Conditional(condition, ..) => condition,
+                _ => expr,
+            };
+            self.end_bindings(last, scope);
             return ty;
         }
         let value = if expr.operation_site().is_some() {
@@ -8803,6 +8807,15 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.unfolded_expr(expr);
         };
         self.folded_numeric_expr(expr, value)
+    }
+
+    /// Ends the scope of the bindings that javac declares in a `LetExpr`. Its `endScopes` reads
+    /// the position if the last code of the value, where `test` is false, has them assigned.
+    fn end_bindings(&mut self, test: &Expr, scope: usize) {
+        if !test.bindings(false).is_empty() || test.tests_record(false) {
+            self.code.resolve_pending();
+        }
+        self.truncate_locals(scope);
     }
 
     // Keep the temporary Code buffers off the recursive path for nonconstants.
@@ -10872,7 +10885,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let taken = false;
         if let Some(scope) = self.start_binding_root(expr) {
             let ty = self.boolean_value(expr);
-            self.truncate_locals(scope);
+            self.end_bindings(expr, scope);
             return ty;
         }
         let branch = self.condition_jumps(expr, taken)?;

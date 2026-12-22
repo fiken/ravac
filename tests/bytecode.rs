@@ -3169,3 +3169,72 @@ static void b8(){ switch(arr.length) { case 1: for (String s:l) { if (s.equals("
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("for-each-breaks", source, &["demo.Q1"]);
 }
+
+#[test]
+fn positions_read_at_scope_ends_keep_the_gotos_before_them() {
+    let source = r#"package demo;
+import java.util.*;
+class R1 { static boolean a,b,c; static final boolean K=true; static void u(){} static int i; static Map<Object,Object> t; static Object o;
+static boolean m1(){ try { for (Object e:t.entrySet()) { Object v=e; if (v==null) { if (!(t.get(v)==null && t.containsKey(v))) return false; } else { if (!v.equals(t)) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m2(){ try { while (a) { if (b) { if (c) return false; } else { if (!c) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m3(){ try { while (a) { if (b) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m4(){ try { u(); if (c) return false; } catch (ClassCastException x) { return false; } return true; }
+static boolean m5(){ try { while (a) { if (b) { if (c) return false; } else { if (!c) return false; } } u(); } catch (ClassCastException x) { return false; } return true; }
+static class S1 { static final int Q; static { Q=1; assert true; } }
+static class S2 { static { assert 1<2; } }
+static class S3 { static { assert (1<2) && (3>1) && K; } }
+static class S4 { static { u(); assert K; u(); } }
+static boolean j1(boolean x){ return a || !(o instanceof String t && t.length()>1); }
+static boolean j2(boolean x){ return switch(i) { case 1 -> a || !(o instanceof String t && t.length()>1); default -> false; }; }
+static boolean j3(boolean x){ if (x) return switch(i) { case 1 -> a || !(o instanceof String t && t.length()>1); default -> { yield false; } }; return a; }
+static void g1(){ if (i<1 && i>2 && i<3) { if (i<4) { u(); if (K) u(); else a=b; } } u(); }
+}
+class R2 { static boolean a,b,c; static final boolean K=true; static void u(){} static int i,j; static Map<Object,Object> t; static Object o; static String[] arr;
+static boolean m1(){ try { for (Object e:t.entrySet()) { Object v=e; if (v==null) { if (c) return false; } else { if (a) return false; } } } catch (ClassCastException x) { return false; } return true; }
+static boolean m2(){ try { for (Object e:t.entrySet()) { if (a) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m3(){ try { for (Object e:t.entrySet()) { if (a) return false; u(); } } catch (ClassCastException x) { return false; } return true; }
+static boolean m4(){ try { for (String e:arr) { if (a) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m5(){ try { while (a) { Object v=t; if (b) return false; } } catch (ClassCastException x) { return false; } return true; }
+static boolean m6(){ try { for (Object e:t.entrySet()) { if (a) return false; } u(); } catch (ClassCastException x) { return false; } return true; }
+static void g2(){ while (a) { if (b && c) { if (i<3) { u(); } else { break; } } else { break; } } u(); }
+static void g3(){ while (a) { if (b) { u(); } else { break; } } u(); }
+static void g4(){ while (a) { if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+static void g5(){ while (a) { final int ch=i; if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+static void g6(){ while (a) { final int ch=i; if (b) { u(); } else { break; } } u(); }
+}
+class R3 { static boolean a,b,c; static void u(){} static int i;
+static void g5(){ while (a) { final int ch=i; if (b) { if (c) { u(); } else { break; } } else { break; } } u(); }
+}
+class R3b { static boolean a,b,c; static void u(){} static int i;
+static void g6(){ while (a) { final int ch=i; if (b) { if (c) { if (i<2) u(); else break; } else { break; } } else { break; } } u(); }
+static void g7(){ while (a) { int ch=i; if (b) { if (c) { u(); } else { break; } } else { u(); break; } } u(); }
+static void g8(){ while (a) { int ch=i; if (b) { if (c) { u(); } else { u(); break; } } else { break; } } u(); }
+static void g9(){ while (a) { int ch=i; if (b) { if (c) { u(); } } else { break; } } u(); }
+static void h1(){ while (a) { int ch=i; if (b) { if (c) { u(); } else break; } u(); } u(); }
+}
+class R4 { static boolean a,b,c; static void u(){} static int i; static Object o; record P(Object x,Object y){}
+static boolean j1(){ return switch(i) { case 1 -> a || !(o instanceof String t); default -> false; }; }
+static boolean j2(){ return switch(i) { case 1 -> !(o instanceof String t) || a; default -> false; }; }
+static boolean j3(){ return switch(i) { case 1 -> !(o instanceof String t) || t.length()>1; default -> false; }; }
+static boolean j4(){ return switch(i) { case 1 -> (o instanceof String t) && t.length()>1; default -> false; }; }
+static int j5(){ return switch(i) { case 1 -> !(o instanceof String t) ? 1 : t.length(); default -> 2; }; }
+static int j6(){ return switch(i) { case 1 -> (o instanceof String t) ? t.length() : 1; default -> 2; }; }
+static boolean j7(){ return switch(i) { case 1 -> !(o instanceof P(String t,var z)) || t.length()>1; default -> false; }; }
+static boolean j8(){ return switch(i) { case 1 -> (o instanceof P(String t,var z)) && t.length()>1; default -> false; }; }
+static boolean j9(){ return switch(i) { case 1 -> !(o instanceof String t); default -> false; }; }
+static boolean k1(){ return a ? (b ? !(o instanceof String t && t.length()>1) : c) : b; }
+static boolean k2(){ return a ? (o instanceof String t && t.length()>1) : b; }
+static void k3(){ while(a) { try { continue; } catch (RuntimeException e) { u(); } } }
+static void k4(){ while(a) { try { if (b) continue; u(); } catch (RuntimeException e) { u(); } } }
+static void k5(){ while(a) { try { if (b) return; continue; } catch (RuntimeException e) { u(); } } }
+static void k6(){ while(a) { try { u(); if (b) return; continue; } finally { u(); } } }
+static void k7(){ try { while(a) { u(); if (b) return; else if (c) return; } } finally { u(); } }
+static int k8(){ try { while(a) { u(); if (b) return 1; else return 2; } } finally { u(); } return 3; }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions(
+        "scope-end-positions",
+        source,
+        &["demo.R1", "demo.R2", "demo.R3", "demo.R4", "demo.R1$S1", "demo.R1$S2", "demo.R1$S3", "demo.R1$S4", "demo.R3b"],
+    );
+}

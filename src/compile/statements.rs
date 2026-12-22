@@ -85,7 +85,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xb2, flag, 1);
                 let next = self.jump_if(0x99, -1);
                 self.code.land(next, self.frame_locals())?;
-                self.code.assertion_init_end = self.code.position();
+                self.code.end_assertion_init();
             }
             Stmt::ForEach(local, iterable, body, site) => {
                 let first = self.final_write_sites.len();
@@ -107,7 +107,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let falls = self.init_static(*index, expr)?;
                 let field = &self.class.fields[*index];
                 if field.hidden_synthetic() && field.name == ASSERTIONS_DISABLED {
-                    self.code.assertion_init_end = self.code.position();
+                    self.code.end_assertion_init();
                 }
                 return Ok(falls);
             }
