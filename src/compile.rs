@@ -2050,7 +2050,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (None, None) => None,
         }
     }
-    /// Whether a later local cleared the assignment of a pattern variable, once.
+    /// Whether a later local has cleared the pattern variable `name`. Counts as assigned after.
     fn cleared_by_declaration(&mut self, name: &str) -> bool {
         let cleared = self.cleared_bindings.iter().position(|(binding, local)| {
             binding == name
@@ -9361,6 +9361,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.mark_reassigned(name)?;
                     }
                     self.finals.unassigned.remove(name);
+                    self.cleared_by_declaration(name);
                     if keep {
                         self.code
                             .op(if ty.width() == 2 { 0x5c } else { 0x59 }, ty.width());
@@ -11675,6 +11676,7 @@ fn cleared_bindings(parts: &[Statement], rest: &[Statement]) -> Vec<(String, Str
     if introduced.is_empty() {
         return vec![];
     }
+    // Collects the pattern variables. True at a switch, whose arms may declare more.
     let patterns = |expr: &Expr, found: &std::cell::RefCell<Vec<(usize, String)>>| {
         expr.any_operand(&|e| {
             if let Expr::Matches(_, pattern, _) = e {
@@ -11683,8 +11685,8 @@ fn cleared_bindings(parts: &[Statement], rest: &[Statement]) -> Vec<(String, Str
                 let locals = locals.into_iter().map(|l| (l.name_offset, l.name.clone()));
                 found.borrow_mut().extend(locals);
             }
-            false
-        });
+            matches!(e, Expr::Switch(_))
+        })
     };
     // Appends the variables of consecutive declarations. False where another statement follows.
     let declared = |statement: &Statement, names: &mut Vec<String>| {
@@ -11698,18 +11700,15 @@ fn cleared_bindings(parts: &[Statement], rest: &[Statement]) -> Vec<(String, Str
             };
             names.push(local.name.clone());
             let nested = std::cell::RefCell::new(vec![]);
-            if let Some(init) = init {
-                patterns(&init.expr, &nested);
-            }
-            nested.into_inner().is_empty()
+            !init.as_ref().is_some_and(|init| patterns(&init.expr, &nested))
+                && nested.into_inner().is_empty()
         })
     };
     let mut addresses = vec![];
-    if !init.iter().all(|s| !matches!(s.kind, Stmt::Local(..) | Stmt::Locals(_)) || declared(s, &mut addresses)) {
+    let tested = std::cell::RefCell::new(vec![]);
+    if !init.iter().all(|s| declared(s, &mut addresses)) || patterns(test, &tested) {
         return vec![];
     }
-    let tested = std::cell::RefCell::new(vec![]);
-    patterns(test, &tested);
     let mut tested = tested.into_inner();
     tested.sort();
     addresses.extend(tested.into_iter().map(|(_, name)| name));

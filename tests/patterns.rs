@@ -3119,3 +3119,32 @@ class N02 { static void m(Object o) { int n=0; for (; !(o instanceof Long l); n+
         common::compare_diagnostics("cleared-pattern-variable", &[source], &[]);
     }
 }
+
+#[test]
+fn a_cleared_pattern_variable_is_assigned_again_by_a_write() {
+    common::compare_program(
+        "rewritten-pattern-variable",
+        r#"package demo; class Main { static long a(Object o) { for (; !(o instanceof Long l);) { } int q; l = 5L; System.out.println(l); q = 2; return l + q; }
+ static long b(Object o) { for (; !(o instanceof Long l);) { } int q; if (o != null) { l = 7L; System.out.println(l); } else l = 8L; System.out.println(l); q = 1; return q + l; }
+ static int c(Object o) { for (; !(o instanceof Long l);) { } int q; for (int i = 0; i < 2; i++) { l = 1L * i; System.out.println(l); } q = 1; return q; }
+ static long d(Object o) { for (; !(o instanceof Long l);) { } int q; q = 1; l++; l += 2; return l + q; }
+ static long e(Object o) { for (; !(o instanceof Long l);) { } long q = (l = 5L) + l; return l + q; }
+ static long f(Object o) { for (; !((switch (o instanceof Integer i ? 1 : 2) { default -> o instanceof String s || true; }) && o instanceof Long l);) { } int a = 1; int b; long r = l; b = 2; return r + a + b; }
+ static long g(Object o) { for (; !(o instanceof Long l);) { } int a = switch (1) { default -> { if (o instanceof Long m) yield 1; yield 2; } }; int b; long r = l; b = 2; return r + a + b; }
+ static long h(Object o) { boolean x; for (x = o instanceof Integer i; !(o instanceof Long l); ) { } int a = 1; int b; b = 2; return l + a + b; }
+ static long i(Object o) { for (; !(o instanceof Long l);) { } int q; try { l = 3L; System.out.println(l); } finally { q = 1; } return l + q; }
+ public static void main(String[] x) { Object o = 4L; System.out.println(a(o) + b(o) + c(o) + d(o) + e(o) + f(o) + g(o) + h(o) + i(o)); } }"#,
+    );
+    common::compare_diagnostics(
+        "updated-cleared-pattern-variable",
+        &[(
+            "Z2.java",
+            r#"class Z2 { static void a(Object o) { for (; !(o instanceof Long l);) { } int q; l++; System.out.println(l); q = 1; }
+ static void b(Object o) { for (; !(o instanceof Long l);) { } int q; l += 2; System.out.println(l); q = 1; }
+ static void c(Object o) { for (; !(o instanceof Long l);) { } int q; l = l + 1; System.out.println(l); q = 1; }
+ static void d(Object o) { for (; !(o instanceof Long l);) { } int q; long r = l++; q = 1; }
+ static void e(Object o) { for (int i = 0; !(o instanceof Long l); i++) { } long a = l = 5L; int b; System.out.println(l); b = 1; } }"#,
+        )],
+        &[],
+    );
+}
