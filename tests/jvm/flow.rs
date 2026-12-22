@@ -1047,6 +1047,8 @@ class Main {
         if (!((b && false) ? c > 3 : c > 4)) c += 5;
         if (!(switch (c) { case 1 -> true; default -> true; } ? c > 9 : c > 20)) c += 7;
         if (!((b ? true : true) ? c > 30 : c > 4)) c += 9;
+        if (!((true ? true : c < 3) ? c > 40 || c < 9 : b)) c += 11;
+        if (true ? null != null : b) c += 13;
     }
     public static void main(String[] args) { f(true); f(false); System.out.println(c); }
 }"#;

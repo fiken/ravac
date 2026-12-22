@@ -10649,6 +10649,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 },
             );
         }
+        if let Expr::Conditional(condition, yes, no, _) = condition
+            && !matches!(**yes, Expr::Null)
+            && !matches!(**no, Expr::Null)
+        {
+            return match Self::fold_boolean_with(condition, true, constant, literal)? {
+                Some(value) => {
+                    let arm = if value { yes } else { no };
+                    Self::fold_boolean_with(arm, fold_null, constant, literal)
+                }
+                None => Ok(None),
+            };
+        }
         if !fold_null {
             return Ok(None);
         }
