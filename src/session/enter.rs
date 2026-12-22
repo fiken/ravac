@@ -552,7 +552,7 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     false,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
                     |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 let mut annotation_errors = diagnostics.len() - before;
@@ -596,7 +596,7 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     true,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
                     |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 annotation_errors += diagnostics.len() - before;
@@ -689,7 +689,7 @@ impl<'u> Entered<'u> {
                     draw_diagnostics,
                     body,
                     &mut annotated,
-                    |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
+                    |file, offset, constant| warnings[file].annotation_constant(offset, constant),
                     |file, offset, msg| diagnostics.push(located!(file, offset, msg)),
                 )?;
                 if body && body_issues.is_empty() && diagnostics.len() > start {

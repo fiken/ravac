@@ -642,6 +642,52 @@ pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
     order
 }
 
+/// When javac completes the first class of each file. An import completes its class in the same
+/// batch, after the importing class but before the file's other classes.
+pub struct ImportOrder {
+    position: Vec<usize>,
+    batch: Vec<usize>,
+}
+
+impl ImportOrder {
+    pub fn new(checks: &[super::SourceChecks], units: &[super::Class], origins: &[usize]) -> Self {
+        let file_of: HashMap<&str, usize> =
+            units.iter().zip(origins).map(|(unit, &file)| (unit.name.as_str(), file)).collect();
+        let mut imports = vec![vec![]; checks.len()];
+        for (unit, &file) in units.iter().zip(origins) {
+            if imports[file].is_empty() {
+                let named = unit.imports.completed_classes(&checks[file].imports);
+                imports[file] =
+                    named.into_iter().filter_map(|name| file_of.get(name).copied()).collect();
+            }
+        }
+        let mut order = Self {
+            position: vec![usize::MAX; checks.len()],
+            batch: vec![usize::MAX; checks.len()],
+        };
+        let mut next = 0;
+        for (batch, first) in file_completion_order(checks).into_iter().enumerate() {
+            let mut stack = vec![first];
+            while let Some(file) = stack.pop() {
+                if order.batch[file] == usize::MAX {
+                    order.batch[file] = batch;
+                    order.position[file] = next;
+                    next += 1;
+                    stack.extend(imports[file].iter().rev());
+                }
+            }
+        }
+        order
+    }
+
+    /// Whether the annotations in `declaration` precede those of a class in `usage`, which is
+    /// the file's first class or not.
+    pub fn precedes(&self, declaration: usize, usage: usize, first: bool) -> bool {
+        self.position[declaration] < self.position[usage]
+            || !first && self.batch[declaration] <= self.batch[usage]
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Discovery {
     Header,

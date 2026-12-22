@@ -305,12 +305,22 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     /// The current annotation occurs in a method body, so unknown names may be local variables.
     body: bool,
     static_field: bool,
+    /// The current annotation belongs to the file's first class.
+    pub(super) first_class: bool,
     parameters: Option<std::rc::Rc<[String]>>,
     pub(super) local_declaration: Option<usize>,
     /// The variable a body annotation declares, which is in scope in its values.
     pub(super) declared: Option<&'c str>,
+    /// Whether javac has already attributed the `@Deprecated` of a source field.
+    deprecations_known: &'u dyn Fn(&Class, usize, bool) -> bool,
     emit: &'e mut dyn FnMut(usize, String),
-    warn_preview: &'e mut dyn FnMut(usize, String),
+    warn: &'e mut dyn FnMut(usize, ConstantUse),
+}
+
+/// A use of a constant in an annotation value to warn about.
+pub enum ConstantUse {
+    Preview(String),
+    Deprecated(crate::lint::api::Deprecation),
 }
 
 impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
@@ -320,8 +330,9 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         classes: &'c Classes<'c>,
         host: Option<&'c Class>,
         raw: bool,
+        deprecations_known: &'u dyn Fn(&Class, usize, bool) -> bool,
         emit: &'e mut dyn FnMut(usize, String),
-        warn_preview: &'e mut dyn FnMut(usize, String),
+        warn: &'e mut dyn FnMut(usize, ConstantUse),
     ) -> Self {
         Self {
             uses,
@@ -331,11 +342,13 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             raw,
             body: false,
             static_field: false,
+            first_class: false,
             parameters: None,
             local_declaration: None,
             declared: None,
+            deprecations_known,
             emit,
-            warn_preview,
+            warn,
         }
     }
 
@@ -645,6 +658,21 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                         failure = Some((offset, Problem::ForwardReference));
                         return;
                     }
+                    if field.deprecated
+                        && let Some(offset) = member.member_offset()
+                        && let Some(context) =
+                            scope.and_then(|s| self.classes.find(s).ok().flatten()).or(self.host)
+                        && field
+                            .annotations
+                            .iter()
+                            .find(|a| a.is_deprecated())
+                            .and_then(|a| a.offset)
+                            .is_none_or(|at| self.body || (self.deprecations_known)(owner, at, self.first_class))
+                        && let Some(usage) =
+                            crate::lint::api::field_use(self.classes, context, owner, field)
+                    {
+                        (self.warn)(offset, ConstantUse::Deprecated(usage));
+                    }
                     if let Some(offset) = member.member_offset()
                         && let Some(reflective) = crate::lint::preview::reflective(
                             self.classes,
@@ -653,7 +681,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                         )
                     {
                         if reflective {
-                            (self.warn_preview)(offset, field.name.clone());
+                            (self.warn)(offset, ConstantUse::Preview(field.name.clone()));
                         } else {
                             (self.emit)(
                                 offset,

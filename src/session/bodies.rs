@@ -313,7 +313,12 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 draw_diagnostics,
                 false,
                 &mut annotated,
-                |_, _, _| reported.set(true),
+                |file, offset, constant| match constant {
+                    annotation::ConstantUse::Deprecated(_) => {
+                        warnings[file].annotation_constant(offset, constant);
+                    }
+                    annotation::ConstantUse::Preview(_) => reported.set(true),
+                },
                 |_, _, _| reported.set(true),
             )?;
             let validation = annotation::check(

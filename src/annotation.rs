@@ -6,7 +6,7 @@ mod targets;
 mod values;
 pub use repeatable::check_containers;
 pub use targets::declaration_sites;
-pub use values::{DefaultSite, ValueSite};
+pub use values::{ConstantUse, DefaultSite, ValueSite};
 pub(crate) use values::{DeferredValue, Problem as ValueError};
 
 #[derive(Clone)]
@@ -188,7 +188,7 @@ pub fn attribute(
     raw: bool,
     body: bool,
     reported: &mut [HashSet<usize>],
-    mut warn_preview: impl FnMut(usize, usize, String),
+    mut warn: impl FnMut(usize, usize, ConstantUse),
     mut report: impl FnMut(usize, usize, String),
 ) -> crate::syntax::Result<Vec<(usize, usize, usize)>> {
     let hosts = hosts(checks, units, origins);
@@ -213,7 +213,27 @@ pub fn attribute(
     // A local's modifiers are attributed after its type, see `local_variable_issues`.
     let anchor = std::cell::Cell::new(None);
     let mut anchored = vec![];
+    // The file's `@Deprecated` annotations attributed so far.
+    let deprecations = std::cell::RefCell::new(HashSet::default());
+    let files = std::cell::OnceCell::new();
+    let known = |usage: usize, owner: &crate::syntax::Class, at: usize, first: bool| {
+        type Files<'a> = (HashMap<&'a str, usize>, crate::syntax::missing::ImportOrder);
+        let (files, order): &Files<'_> = files.get_or_init(|| {
+            let files = units.iter().zip(origins).map(|(u, &file)| (u.name.as_str(), file));
+            let order = crate::syntax::missing::ImportOrder::new(checks, units, origins);
+            (files.collect(), order)
+        });
+        let host = classes.nest_host(owner).map_or(owner.name.as_str(), |c| c.name.as_str());
+        files.get(host).is_none_or(|&file| match file == usage {
+            true => deprecations.borrow().contains(&at),
+            false => {
+                order.precedes(file, usage, first)
+                    || !first && checks[usage].signature_refs.iter().any(|(.., name)| name == host)
+            }
+        })
+    };
     for file in order {
+        deprecations.borrow_mut().clear();
         let checks = &checks[file];
         let seen = &mut reported[file];
         let mut emit = |offset, message| {
@@ -225,15 +245,17 @@ pub fn attribute(
             }
         };
         let uses = &checks.annotations;
-        let mut preview = |offset, symbol| warn_preview(file, offset, symbol);
+        let mut warn = |offset, constant| warn(file, offset, constant);
+        let known = |owner: &crate::syntax::Class, at, first| known(file, owner, at, first);
         let mut attribution = values::Attribution::new(
             uses,
             &checks.enter_issues,
             classes,
             hosts[file],
             raw,
+            &known,
             &mut emit,
-            &mut preview,
+            &mut warn,
         );
         if body {
             let locals: HashMap<_, _> = checks
@@ -320,9 +342,17 @@ pub fn attribute(
             }))
             .collect();
         queue.sort_by_key(|(key, _)| *key);
+        let first = checks.class_bodies.iter().map(|(class, ..)| *class).min();
         for (_, item) in queue {
+            let class = item.as_ref().map_or_else(|d| d.class, |&index| uses[index].class);
+            attribution.first_class = Some(class) == first;
             match item {
-                Ok(index) => attribution.annotation(index, None)?,
+                Ok(index) => {
+                    attribution.annotation(index, None)?;
+                    if &*uses[index].name == "java/lang/Deprecated" {
+                        deprecations.borrow_mut().insert(uses[index].offset);
+                    }
+                }
                 Err(default) => attribution.default(default)?,
             }
         }

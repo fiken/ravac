@@ -516,11 +516,13 @@ impl SourceWarnings {
             })
     }
 
-    pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
-        self.events.push(Warning {
-            offset,
-            kind: WarningKind::ReflectivePreview(symbol, false),
-        });
+    pub fn annotation_constant(&mut self, offset: usize, constant: crate::annotation::ConstantUse) {
+        use crate::annotation::ConstantUse;
+        let kind = match constant {
+            ConstantUse::Preview(symbol) => WarningKind::ReflectivePreview(symbol, false),
+            ConstantUse::Deprecated(usage) => WarningKind::Deprecated(usage),
+        };
+        self.events.push(Warning { offset, kind });
     }
 
     pub fn new(rawtypes: bool, serial: bool, compiler_level: u8, check_identity: bool) -> Self {

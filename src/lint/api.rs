@@ -689,20 +689,30 @@ pub fn field(
     super::preview::historical_api(classes, &field.annotations, &owner.name, offset, || {
         field.name.clone()
     });
-    if field.deprecated
-        && let Some(offset) = offset
-        && !same_nest(classes, caller, owner)
+    if let Some(offset) = offset
+        && let Some(usage) = field_use(classes, caller, owner, field)
     {
         classes.warnings.borrow_mut().push(Warning {
             offset,
-            kind: WarningKind::Deprecated(Deprecation::new(
-                Symbol::Field(owner.name.clone(), field.name.clone()),
-                &field.annotations,
-                owner,
-                classes,
-            )),
+            kind: WarningKind::Deprecated(usage),
         });
     }
+}
+
+pub(crate) fn field_use(
+    classes: &Classes<'_>,
+    caller: &Class,
+    owner: &Class,
+    field: &Field,
+) -> Option<Deprecation> {
+    (field.deprecated && !same_nest(classes, caller, owner)).then(|| {
+        Deprecation::new(
+            Symbol::Field(owner.name.clone(), field.name.clone()),
+            &field.annotations,
+            owner,
+            classes,
+        )
+    })
 }
 
 fn same_nest(classes: &Classes<'_>, caller: &Class, owner: &Class) -> bool {

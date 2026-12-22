@@ -1713,3 +1713,17 @@ class NZ extends NX implements N { public void old() {} }
         compare_diagnostics("deprecated-override", &[source], flags);
     }
 }
+
+#[test]
+fn deprecated_constants_in_annotations_are_reported_once_known() {
+    let e = ("p/E.java", "package p; public enum E { @Deprecated(forRemoval=true) OLD, @Deprecated DEP, NEW }");
+    let s = ("p/S.java", "package p; public @interface S { E[] value() default {}; }");
+    let a = ("A.java", r#"import static p.E.OLD; import p.*;
+class A { @S(OLD) void m() {} @S({E.NEW, E.DEP}) int f; }
+class B { @S(OLD) void m() {} @S(E.DEP) int f; }
+@S(OLD) class C { @S(OLD) void m() {} }"#);
+    let g = ("G.java", "import p.*; class G { @S(E.OLD) void m() {} class I { @S(E.OLD) int g; } }");
+    for sources in [[a, e, s], [e, s, a], [g, e, s], [e, g, s]] {
+        compare_diagnostics("deprecated-annotation-constant", &sources, &["-Xlint:all"]);
+    }
+}

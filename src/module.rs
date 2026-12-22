@@ -393,7 +393,11 @@ impl<'a> Compilation<'a> {
                     raw,
                     false,
                     &mut seen,
-                    |_, pos, symbol| preview_warnings.push((pos, symbol)),
+                    |_, pos, constant| {
+                        if let crate::annotation::ConstantUse::Preview(symbol) = constant {
+                            preview_warnings.push((pos, symbol));
+                        }
+                    },
                     &mut emit,
                 )?;
                 crate::annotation::check(checks, hosts, &[0], classes, raw, &mut seen, emit)?;
