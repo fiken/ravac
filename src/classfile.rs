@@ -1663,20 +1663,21 @@ impl Code {
             {
                 self.blank_jump(jump);
             }
-        } else if self.landing.0 == end
-            && self.fixed.last() != Some(&end)
-            && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
-            && !self.elide_goto(jump)
-            && self.blanks.reaches(jump)
-        {
-            // Only blank code separates the goto from here, so it goes in the final pass.
-            self.blank_jump(jump);
-        } else if self.landing.0 == end
-            && self.fixed.last() != Some(&end)
-            && let Some(jump) = self.exit_before_adopter()
-        {
-            self.blank_jump(jump);
-            self.blank_adopted(jump);
+        } else if self.landing.0 == end && self.fixed.last() != Some(&end) {
+            let last = self.landing.1.iter().copied().find(|&jump| jump + 3 == end);
+            if last.is_some_and(|jump| self.elide_goto(jump)) {
+                // The jumps now land where it was.
+            } else if let Some(exit) = self.exit_before_adopters() {
+                for jump in (exit..end).step_by(3) {
+                    if self.reaches_end(jump) {
+                        self.blank_jump(jump);
+                    }
+                }
+                self.blank_adopted(exit);
+            } else if let Some(jump) = last.filter(|&jump| self.blanks.reaches(jump)) {
+                // Only blank code separates the goto from here, so it goes in the final pass.
+                self.blank_jump(jump);
+            }
         }
         self.settle_line();
         self.adopting = None;
@@ -1688,20 +1689,22 @@ impl Code {
             self.resolved.append(&mut self.landing.1);
         }
     }
-    /// The `goto` to here that ends the code before a `goto` that only takes over the jumps
-    /// pending there. javac's `branch(goto_)` emits nothing for the latter after dead code, so the
-    /// former is the last instruction.
-    pub fn exit_before_adopter(&self) -> Option<usize> {
+    /// The `goto` to here that ends the code before others that only take over the jumps pending
+    /// there. javac's `branch(goto_)` emits nothing for those after dead code, so the former is
+    /// the last instruction.
+    pub fn exit_before_adopters(&self) -> Option<usize> {
         let end = self.position();
-        let jump = end.checked_sub(6)?;
-        (self.landing.0 == end
-            && self.landing.1.contains(&jump)
+        let mut jump = end.checked_sub(3)?;
+        while self.frames.contains_key(&jump)
+            && !self.fixed.contains(&jump)
             && self.bytes[jump] == 0xa7
-            && self.bytes[jump + 3] == 0xa7
-            && self.previous_landing.0 == jump + 3
-            && !self.previous_landing.1.is_empty()
-            && !self.fixed.contains(&(jump + 3)))
-        .then_some(jump)
+            && let Some(before) = jump.checked_sub(3)
+            && self.bytes[before] == 0xa7
+            && self.reaches_end(before)
+        {
+            jump = before;
+        }
+        (jump + 3 < end).then_some(jump)
     }
     /// Whether this is thrown away although javac's Lower keeps it.
     pub fn drops_lowered(&self) -> bool {

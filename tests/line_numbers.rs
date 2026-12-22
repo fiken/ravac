@@ -3634,3 +3634,32 @@ class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn gotos_that_only_take_over_jumps_leave_none_before_them() {
+    compare_lines(
+        "line-numbers-adopting-gotos",
+        r#"package demo;
+class Main { static boolean c(int i){return i>0;} static void f(int i){}
+ static void a(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (!(o instanceof String v)) { if (k > 1) f(3); } else break; break; } } }
+ static void b(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; break; } } }
+ static void c(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; } } }
+ static void d(Object o,int k){ switch (k) { case 1 -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else break; break; } } f(9); }
+ static void e(Object o,int k){ switch (k) { case 1: f(2); default: { if (c(1)) { if (k > 1) f(3); } else break; break; } } f(9); }
+ static void g(Object o,int k){ while (c(k)) { if (c(1)) { if (k > 1) f(3); } else break; break; } f(9); }
+ static void h(Object o,int k){ L: { if (c(1)) { if (k > 1) f(3); } else break L; break L; } f(9); }
+ static void i(Object o,int k){ switch (o) { case Integer i -> f(2); default -> { if (c(1)) { if (k > 1) f(3); } else { if (c(2)) { if (c(4)) f(4); } else break; break;} break; } } }
+ static void n(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { f(8); } else break; default: f(5); } }
+ static void n2(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { f(8); } else break; default: } }
+ static void n3(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); } default: } }
+ static void n4(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); } else { if (c(3)) f(5); } default: } }
+ static void n5(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); else break; } else break; default: } }
+ static void n6(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (c(1)) { if (c(2)) f(8); else break; } else break; default: f(4); } }
+ static void n7(Object o,int k){ switch (k) { case 3: f(2); break; case 4: if (c(1)) { if (c(2)) f(8); else break; } else break; default: f(4); } }
+ static void p(Object o){ switch (o) { case Integer i: f(2); break; case Long l: if (!(o instanceof Number v)) { try { f(1); } catch (Error x) { } } else break; default: } }
+ public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

@@ -416,17 +416,22 @@ impl Code {
         self.blanks.jumps.push(jump);
     }
 
-    /// Marks the `goto` that ends the code before `adopter`, if `adopter` only takes over the
-    /// jumps pending there.
-    pub(super) fn blank_adopted(&mut self, mut adopter: usize) {
-        while !self.fixed.contains(&adopter) {
+    /// Marks the `goto` that ends the code before `adopter`, if `adopter` and those between only
+    /// take over the jumps pending there.
+    pub fn blank_adopted(&mut self, mut adopter: usize) {
+        while adopter
+            .checked_sub(3)
+            .is_some_and(|before| self.bytes.get(before) == Some(&0xa7))
+            && !self.fixed.contains(&adopter)
+        {
+            let adopts = |s: &Self, at: usize| {
+                s.bytes[at] == 0xa7 && s.frames.contains_key(&at) && !s.fixed.contains(&at)
+            };
             let ends = |s: &Self, jump: usize| {
                 s.bytes[jump] == 0xa7
-                    && (jump + 3 == adopter
-                        || jump + 6 == adopter
-                            && s.bytes[jump + 3] == 0xa7
-                            && s.frames.contains_key(&(jump + 3))
-                            && !s.fixed.contains(&(jump + 3)))
+                    && jump < adopter
+                    && (adopter - jump) % 3 == 0
+                    && (jump + 3..adopter).step_by(3).all(|at| adopts(s, at))
             };
             let Some(jump) = self.branches_to(adopter).into_iter().find(|&jump| ends(self, jump))
             else {
@@ -435,6 +440,18 @@ impl Code {
             self.blank_jump(jump);
             adopter = jump;
         }
+    }
+
+    /// Whether the `goto` at `jump` leads to the current position over others.
+    pub(super) fn reaches_end(&self, mut jump: usize) -> bool {
+        while !(self.landing.0 == self.position() && self.landing.1.contains(&jump)) {
+            let target = destination(&self.bytes, jump);
+            if target <= jump || target + 3 > self.position() || self.bytes[target] != 0xa7 {
+                return false;
+            }
+            jump = target;
+        }
+        true
     }
 
     /// Marks a case entry whose pattern bindings start at `first_slot`.
