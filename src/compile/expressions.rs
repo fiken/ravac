@@ -96,7 +96,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
-            Expr::InvalidWrite(target, rhs, site) => self.invalid_write(target, rhs, site),
+            Expr::InvalidWrite(target, rhs, write) => self.invalid_write(target, rhs, write),
             Expr::Erroneous(offset, operands, _) => {
                 self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
@@ -521,7 +521,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         target: &Expr,
         rhs: &Option<Box<Expr>>,
-        site: &OperatorSite,
+        InvalidWrite { op, site }: &InvalidWrite,
     ) -> Result<Type> {
         if !self.probing_types {
             let ty = self.expr(target)?;
@@ -533,13 +533,38 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 self.case_error(site.left, error)?;
             }
-            if let Some(r) = rhs {
+            // `this` keeps its type, unlike a value that is not a variable.
+            if let Some(op) = op.filter(|_| matches!(target, Expr::This(_) | Expr::EnclosingThis(..))) {
+                self.operand_of_this(op, ty, rhs.as_deref(), site)?;
+            } else if let Some(r) = rhs {
                 self.check_erroneous_initializer(r)?;
             }
         }
         self.failed_value_site = Some(site.operator);
         self.code.default_value(&Type::Null);
         Ok(Type::Error(None))
+    }
+
+    fn operand_of_this(&mut self, op: &'static str, this: Type, rhs: Option<&Expr>, site: &OperatorSite) -> Result<()> {
+        let mut operands = vec![this];
+        if let Some(rhs) = rhs {
+            if matches!(rhs, Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)) {
+                return self.check_erroneous_initializer(rhs);
+            }
+            let ty = self.expr(rhs)?;
+            if self.failed_value(rhs) || ty.is_error() {
+                self.discard(&ty);
+                return Ok(());
+            }
+            if op == "+" && ty.class_name().as_deref() == Some("java/lang/String") {
+                self.convert_at(&ty, &operands[0], Some(site.right), None)?;
+                self.discard(&operands[0]);
+                return Ok(());
+            }
+            self.discard(&ty);
+            operands.push(ty);
+        }
+        self.case_error(site.operator, BodyError::Operator(op, operands))
     }
 
     fn standalone_functional(&mut self, expr: &Expr) -> Result<Type> {

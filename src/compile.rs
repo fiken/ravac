@@ -7,7 +7,7 @@ mod calls;
 mod class;
 pub use calls::MethodOwners as SharedLookups;
 use class::*;
-pub use class::{ClassOutput, compile, compile_shared};
+pub use class::{ClassOutput, compile, compile_shared, unreachable_initializers};
 mod clashes;
 pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
@@ -379,7 +379,7 @@ fn value_site(expr: &Expr) -> Option<usize> {
         Expr::Increment(.., offset)
         | Expr::Erroneous(offset, _, _)
         | Expr::Misplaced(_, offset) => Some(*offset),
-        Expr::InvalidWrite(.., site) => Some(site.operator),
+        Expr::InvalidWrite(.., write) => Some(write.site.operator),
         Expr::Assign(_, _, offset) => Some(*offset),
         Expr::Lambda(lambda) => Some(lambda.offset),
         Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
@@ -1319,7 +1319,10 @@ impl<'a, 'p> Context<'a, 'p> {
         if declared_slots > 255 {
             return Err("too many method parameters".into());
         }
-        if method.flags & (ABSTRACT | NATIVE) != 0 {
+        if method.flags & (ABSTRACT | NATIVE) != 0
+            && (self.diagnostics.is_none()
+                || method.source_span.as_deref().is_none_or(|span| span.body == span.end))
+        {
             return Ok(None);
         }
         let parameter_scope = self.locals.len();
@@ -1655,12 +1658,14 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 (args, qualifier)
             };
-            // javac attributes the rest of the body after a failed `super(...)`.
+            // javac attributes the rest of the body after a failed constructor call.
+            let mut failed = false;
             macro_rules! abandoned {
                 ($call:lifetime) => {{
-                    if self.diagnostics.is_none() || this_call {
+                    if self.diagnostics.is_none() {
                         return Ok(None);
                     }
+                    failed = true;
                     self.code.op(0x2a, 1);
                     break $call (String::from("()V"), 0);
                 }};
@@ -1906,9 +1911,10 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                         })?
                     else {
-                        if self.diagnostics.is_none() || this_call {
+                        if self.diagnostics.is_none() {
                             return Ok(None);
                         }
+                        failed = true;
                         break 'call (String::from("()V"), below.len() as i32 - 1);
                     };
                     if last_arg.is_some() {
@@ -1956,7 +1962,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.truncate_locals(scope);
             self.before_super = false;
-            if owner_name == self.class.name {
+            if owner_name == self.class.name && !failed {
                 delegates.push((
                     self.class.binary_descriptor(method),
                     desc.clone(),
@@ -1984,7 +1990,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.finals.record(&f.name);
                 }
             }
-        } else if self.class.has_instance_initializers() {
+        }
+        // Without another constructor, only the errors of the initializers count.
+        let sole = || {
+            let mut constructors = self.class.methods.iter().filter(|m| m.name == "<init>");
+            self.diagnostics.is_some()
+                && constructors.clone().next().is_some_and(|first| std::ptr::eq(first, method))
+                && constructors.all(|m| m.body.iter().any(|s| matches!(s.kind, Stmt::This(_))))
+        };
+        if self.class.has_instance_initializers() && (!delegating || sole()) {
             self.code.record_accessors = Some(Vec::new());
             let start = self.code.annotation_counts();
             // Reserved slots keep their names: frames record unassigned bindings as `top`.
@@ -11130,7 +11144,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 let left = self.condition_operand(a);
                 if left.as_ref().is_some_and(|t| !operators::boolean(t)) {
                     let left = self.expr(a)?;
+                    // A switch in the right operand needs an empty stack.
+                    self.discard(&left);
                     let right = self.expr(b)?;
+                    if left != Type::Void {
+                        self.code.default_value(&left);
+                    }
                     self.reject_logical(op, *site, (&left, &left), &right)?;
                     (vec![self.rejected_condition_jump(when_true)], true)
                 } else {

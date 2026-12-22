@@ -576,7 +576,7 @@ fn source_annotation_defaults_match_javac_through_reflection() {
                 .output()
                 .unwrap();
             assert!(!err.status.success());
-            assert!(String::from_utf8_lossy(&err.stderr).contains("requires 'value'"));
+            assert!(String::from_utf8_lossy(&err.stderr).contains("missing a default value for the element 'value'"));
         }
     }
     assert_eq!(outputs[0], outputs[1]);

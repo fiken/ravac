@@ -1547,19 +1547,8 @@ impl<'a> Parser<'a> {
             }
             let mut body = if parameter_semicolon.is_some() {
                 vec![]
-            } else if flags & NATIVE != 0 {
-                if self.peek() == "{" {
-                    self.block()?;
-                } else {
-                    self.need(";")?;
-                }
-                vec![]
-            } else if flags & ABSTRACT != 0 {
-                if self.peek() == "{" {
-                    self.block()?;
-                } else {
-                    self.need(";")?;
-                }
+            } else if flags & (NATIVE | ABSTRACT) != 0 && self.peek() != "{" {
+                self.need(";")?;
                 vec![]
             } else if missing_body || self.take(";") {
                 vec![]

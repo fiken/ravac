@@ -74,7 +74,7 @@ impl Visit<'_> {
             } else if message.error {
                 errors.push(message);
             } else {
-                warnings.push((self.key(class, at), message));
+                warnings.push((self.key(class, at, analyzer), message));
             }
         }
         nested.sort_by_key(|(key, ..)| *key);
@@ -116,7 +116,7 @@ impl Visit<'_> {
     fn nested(&self, owner: &Class, class: &Class, analyzer: usize) -> Key {
         let Some(sites) = class.hierarchy_sites.as_ref() else { return (0, 0, 0) };
         if class.member_name.is_none() {
-            return self.key(owner, sites.declaration);
+            return self.key(owner, sites.declaration, analyzer);
         }
         let round = match (self.level, analyzer) {
             (..22, _) if sites.declared_static => 1,
@@ -130,7 +130,7 @@ impl Visit<'_> {
     /// javac reports the exceptions that nothing catches at the end of the member.
     fn error_key(&self, class: &Class, error: &Message, analyzer: usize) -> Key {
         let offset = offset(error);
-        let key = self.key(class, offset);
+        let key = self.key(class, offset, analyzer);
         if analyzer != 3 || !error.text.text.contains("compiler.err.unreported.exception") {
             return key;
         }
@@ -146,9 +146,12 @@ impl Visit<'_> {
 
     /// Visits static initializers, then instance initializers and then methods. Since JDK 22,
     /// the first constructor that calls `super` runs the instance initializers. An error at the
-    /// name of a field says that it is not assigned after them.
-    fn key(&self, class: &Class, offset: usize) -> Key {
+    /// name of a field says that it is not assigned after them, or that it is unreachable.
+    fn key(&self, class: &Class, offset: usize, analyzer: usize) -> Key {
         if let Some(field) = class.fields.iter().find(|f| f.offset == Some(offset)) {
+            if analyzer == 1 {
+                return (if field.flags & STATIC != 0 { 1 } else { 2 }, offset, offset);
+            }
             return if field.flags & STATIC != 0 { (1, usize::MAX, offset) } else { (3, 0, offset) };
         }
         let spans = || class.methods.iter().filter_map(|m| Some((m, m.source_span.as_deref()?)));

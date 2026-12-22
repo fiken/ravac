@@ -930,3 +930,30 @@ class J3 extends J2<String> { } class J4<T> extends J2<T> { static class U exten
         compare_diagnostics("attributed-superclass", &[("T.java", source)], &[]);
     }
 }
+
+#[test]
+fn attribution_goes_on_after_rejected_code() {
+    for source in [
+        r#"abstract class T { abstract int a() { int i = "x"; return zork; }
+  native void n() { String s = 1; Runnable r = () -> { int z = ""; }; } static native int s(int a) { int a = 1; return this.hashCode(); } }"#,
+        r#"class T { int f = ""; T() { this(""); int z = ""; } T(int i) { this(); } { String s = 1; } }"#,
+        r#"class T { void m() { this += 1; this++; --this; this += "x"; this += zork; this = null; } }"#,
+        "class T { void m() { super += 1; } }",
+        r#"class T { void n() { class L { } class S { static void f() { new L() { int y = ""; }; new L(); } } } }"#,
+        "class T { void m(boolean b) { boolean z = (b ? 1 : 2) || (switch (1) { default -> 5; }); if (switch (1) { default -> 5; }) ; } }",
+    ] {
+        compare_diagnostics("rejected-code", &[("T.java", source)], &[]);
+    }
+}
+
+#[test]
+fn an_initializer_after_an_endless_one_is_unreachable() {
+    for source in [
+        "class T { static { while (true); } { throw new RuntimeException(); } }",
+        "class T { static { while (true); } int i = 1; { while (true); } int j = 2; T() { } }",
+        "class T { static { while (true); } static int k; int j; void m() { } }",
+        "class T { static { while (true); } static class N { } static int z; int h = 3; }",
+    ] {
+        compare_diagnostics("unreachable-initializer", &[("T.java", source)], &[]);
+    }
+}

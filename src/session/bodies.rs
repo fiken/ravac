@@ -603,6 +603,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 draw_diagnostics.then_some(&mut mismatches),
                 &lookups,
             );
+            compile::unreachable_initializers(class, &classes, &mut mismatches);
             mismatches.retain(|error| match &error.kind {
                 diagnostics::BodyError::HiddenImport => false,
                 diagnostics::BodyError::BadClass(name) => !classes.hidden_import(name),

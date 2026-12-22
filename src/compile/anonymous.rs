@@ -392,6 +392,19 @@ impl<'a> Context<'a, '_> {
                 BodyError::LocalInStatic(parent.local.as_ref().unwrap().name.clone()),
             )?;
         }
+        // Before javac 24, both `new` and the anonymous class's `super()` look for the instance.
+        if qualifier.is_none()
+            && self.classes.compiler_level < 24
+            && self.diagnostics.is_some()
+            && let Some(outer) = parent.outer_instance()
+            && self.lexically_encloses(outer)?
+            && self
+                .type_probe(&mut Pool::default())
+                .load_enclosing_instance(parent)
+                .is_err()
+        {
+            self.non_static_variable("this", Some(args.offset))?;
+        }
         if self.reject_nongeneric_diamond(
             parent,
             args,
