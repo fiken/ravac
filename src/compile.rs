@@ -12307,7 +12307,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let covered = self.coverage_start();
         let start = self.code.position();
         for local in &mut self.scoped_locals {
-            if local.blank_default.is_some()
+            if self.ungenerated.is_empty()
+                && local.blank_default.is_some()
                 && self.finals.unassigned.contains(&local.declaration.name)
             {
                 local.unassigned_at = start;

@@ -2899,3 +2899,21 @@ class Main { static final boolean K=true; static Object O; static int c;
         &["demo.Main"],
     );
 }
+
+#[test]
+fn dead_statements_leave_blank_locals_alone() {
+    compare_lines(
+        "line-numbers-blank-local",
+        r#"package demo;
+class Main { static int n; static boolean c(int i){return i>n;} static void u(int i){}
+ static void f(int a) { if (c(85)) { int v3; if (null == null && (n > 4 || true)) { } else { u(4); } } else u(a); u(a); }
+ static void f1(int a) { if (c(85)) { int v3; if (n > 4 || true) { } else { u(4); } } else u(a); u(a); }
+ static void f3(int a) { if (c(85)) { int v3=1; if (null == null && (n > 4 || true)) { } } else u(a); u(a); }
+ static void f5(int a, long b) { if (c(85)) { int v3; if (null == null && (n > 4 || true)) { } else { u(4); u((int) b); } } else u(a); u(a); }
+ static void f6(int a) { while (c(85)) { int v3, v4; if (n > 4 || true) { } else { a = 4; u(4); } } u(a); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
