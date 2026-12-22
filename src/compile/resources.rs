@@ -565,6 +565,7 @@ impl Context<'_, '_> {
             self.code.catch_all(segment, gap[0], handler);
             segment = gap[1];
         }
+        self.code.enter_catch_all(segment);
         let reserved = self.locals.len();
         // Each segment placeholder contributes one slot. Count the existing slots only once.
         let first_slot = self.local_slots();
@@ -604,6 +605,7 @@ impl Context<'_, '_> {
             self.code.op(0xbf, -1);
         }
         self.code.try_site = catch_all.site;
+        self.code.leave_catch_all();
         self.code
             .catch_all(catch_all.segment, gap, catch_all.handler);
         for slot in catch_all.first_slot..catch_all.exception {

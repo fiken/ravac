@@ -3568,3 +3568,44 @@ class Main { static boolean c(int i){return i>3;} static void f(int i){}
         &["demo.Main"],
     );
 }
+
+#[test]
+fn pattern_bindings_after_many_jumps_compile_fast() {
+    use common::{Workspace, ravac};
+    const N: usize = 700;
+    let list = |one: &dyn Fn(usize) -> String| (0..N).map(one).collect::<String>();
+    let end = "}".repeat(N);
+    let exits = list(&|i| format!("if (!(o instanceof String v{i})) return;\n"));
+    let nested = list(&|i| format!("if (o instanceof String v{i}) {{\n"));
+    let loops = list(&|i| format!("while (!(o instanceof String v{i})) {{ f({i}); }}\n"));
+    let after = list(&|i| format!("if (k > {i}) f({i});\n"));
+    let source = format!(
+        "class Main {{
+            static void f(int i) {{}}
+            static void exits(Object o) {{ {exits} }}
+            static void nested(Object o) {{ {nested} f(1); {end} }}
+            static void loops(Object o) {{ {loops} }}
+            static void after(Object o, int k) {{ if (!(o instanceof String s)) {{ f(1); return; }} {after} }}
+        }}"
+    );
+    let workspace = Workspace::new("line-numbers-many-bindings");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut compiler = ravac()
+        .current_dir(&workspace.0)
+        .args(["-d", "ours", "Main.java"])
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = compiler.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed().as_secs() >= 15 {
+            compiler.kill().unwrap();
+            compiler.wait().unwrap();
+            panic!("the live ranges of {N} pattern bindings take too long");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success());
+}

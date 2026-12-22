@@ -555,15 +555,14 @@ impl<'a, 'p> Context<'a, 'p> {
     fn declare_hoisted(&mut self, first: usize, site: Option<usize>) {
         self.hoisted_slot(first);
         if self.code.jumps_pending() || self.code.goto_adopted() {
-            let open = |s: &Self, i: &usize| {
-                s.hoisted(*i) && s.code.range_open(s.slot_at(*i)) == Some(true)
-            };
-            let opened: Vec<_> = (0..self.locals.len()).filter(|i| open(self, i)).collect();
+            let mut opened = self.code.open_slots();
             let line = self.code.pending_line();
             self.code.set_pending_line(None);
             self.code.resolve_pending();
             self.code.set_pending_line(line);
-            if !opened.iter().all(|i| open(self, i)) {
+            let open = self.code.open_slots();
+            opened.retain(|slot| !open.contains(slot));
+            if self.hoists_any(0, &opened) {
                 self.source_line(site);
                 self.code.resolve_pending();
             }
@@ -1012,8 +1011,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// Whether a hoisted variable from `scope` on has an open range.
     pub(super) fn placeholder_open(&self, scope: usize) -> bool {
-        (scope..self.locals.len())
-            .any(|i| self.hoisted(i) && self.code.range_open(self.slot_at(i)) == Some(true))
+        self.hoists_any(scope, &self.code.open_slots())
+    }
+
+    /// Whether a hoisted variable from `scope` on has one of `slots`.
+    fn hoists_any(&self, scope: usize, slots: &[usize]) -> bool {
+        !slots.is_empty()
+            && (scope..self.locals.len())
+                .any(|i| self.hoisted(i) && slots.contains(&self.slot_at(i)))
     }
 
     /// Whether the local at `index` is a hoisted variable whose scope has not ended.
