@@ -2715,3 +2715,28 @@ class Main { static final boolean T = true; int fld; boolean bb; Main nx; static
         &["demo.Main"],
     );
 }
+
+#[test]
+fn a_fixed_position_stays_fixed_over_dead_code() {
+    compare_lines(
+        "line-numbers-fixed-dead",
+        r#"package demo;
+class Main { static boolean c(int i){return i>4;} static int f(int i){return i;}
+ static void b2(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { if (c(4)) { int l = k; break; } else break L; } while (c(7)); } f(1); }
+ static void b3(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { if (c(4)) { int l = k; break; } else break L; } while (true); } f(1); }
+ static void b4(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { for (;;) { if (c(4)) { int l = k; break; } else break L; } } f(1); }
+ static void b5(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { for (;c(3);) { if (c(4)) { int l = k; break; } else break L; } } f(1); }
+ static void b6(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { if (c(4)) { int l = k; break; } else return; } while (c(7)); } f(1); }
+ static void b7(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { int l = k; break; } while (c(7)); } f(1); }
+ static void b8(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { do { { int l = k; break; } } while (c(7)); } f(1); }
+ static void b9(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { M: { int l = k; break M; } } f(1); }
+ static void a(Object o,int k){ L: for (int i = 0; i < 3; i++, k++) { M: if (c(4)) { int l = k; break M; } else break L; } f(1); }
+ static void a1(Object o,int k){ L: while (c(1)) { M: if (c(4)) { int l = k; break M; } else break L; } f(1); }
+ static void a2(Object o,int k){ L: while (c(1)) { M: if (c(4)) { int l = k; break M; } else break L; f(6); } f(1); }
+ static void a3(Object o,int k){ L: { M: if (c(4)) { int l = k; break M; } else break L; f(6); } f(1); }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}

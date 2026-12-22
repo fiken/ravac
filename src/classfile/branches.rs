@@ -664,7 +664,8 @@ impl Code {
                         t > op.pc
                             && offsets[t] == size
                             && (blank
-                                || !fixed.contains(&t) && !elided_at.as_ref().is_some_and(kept))
+                                || fixed.range(op.pc + 1..=t).next().is_none()
+                                    && !elided_at.as_ref().is_some_and(kept))
                     })
                 {
                     if !blank {
