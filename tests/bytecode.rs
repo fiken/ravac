@@ -2886,3 +2886,14 @@ class Jf { int n; long el; byte b; String s; static long st; Jf o; Jf m(){return
 class Main { public static void main(String[] a) { Jf x = new Jf(); x.n = 3; x.n += -x.n; System.out.println(x.n); } }"#;
     common::compare_instructions("unary-operand-updates", source, &["demo.Jf", "demo.Jf$I"]);
 }
+
+#[test]
+fn unsigned_long_shifts_by_a_long_are_no_constants() {
+    let source = r#"package demo;
+class Shifts {
+    long a() { final long n = 3; final long mask = -1L >>> (64 - n); return mask; }
+    long b() { return 8L >>> 1L; } long c() { return 8L >>> 1; } int d() { return 8 >>> 1L; } long e() { return 8L >> 1L; }
+}
+class Main { public static void main(String[] a) { System.out.println(new Shifts().a()); } }"#;
+    common::compare_instructions("long-shift-distance", source, &["demo.Shifts"]);
+}
