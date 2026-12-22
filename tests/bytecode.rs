@@ -3469,7 +3469,8 @@ class T { static final long CL = -9L; static long l; static double d; static flo
 static void a() { d = (true ? 1 : CL >>> 3L) + d; }
 static void b() { d = d * (true ? 1L : l); f = (true ? 5 : l) * f; }
 static void c() { d = (false ? l : 2) + d; l = (true ? 1 : l) + 2; }
-static void d() { d = (true ? i : l) + d; d = (true ? 1 : l); d = -(true ? 3 : l) + d; } }
+static void d() { d = (true ? i : l) + d; d = (true ? 1 : l); d = -(true ? 3 : l) + d; }
+static void e() { d = (long) (true ? 1L : l); d = (float) (true ? CL : f) + d; } }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("kept-constant-arm", source, &["demo.T"]);
 }
