@@ -498,6 +498,8 @@ pub struct Code {
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
+    /// Slots of hoisted variables, and where the scope of each starts.
+    hoisted: Vec<(usize, usize)>,
     /// Branches landed at `landing.0` since the code last advanced.
     landing: (usize, Vec<usize>),
     /// The landing before `landing`, which a removed `goto` exposes again.
@@ -1684,6 +1686,10 @@ impl Code {
     /// Whether this is thrown away although javac's Lower keeps it.
     pub fn drops_lowered(&self) -> bool {
         self.skipped > 0 && self.pruned == 0
+    }
+    /// Whether a `goto` emitted here takes the place of the one that was pending.
+    pub fn goto_adopted(&self) -> bool {
+        self.adopting == Some(self.position())
     }
     pub fn jumps_pending(&self) -> bool {
         self.landing.0 == self.position() && !self.landing.1.is_empty()

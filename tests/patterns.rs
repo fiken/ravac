@@ -3545,21 +3545,6 @@ static void c{i}() {{ do {{ i++; if (a) break; }} while ({test}); }}\n"
 }
 
 #[test]
-fn variables_of_a_for_statement_end_before_the_bindings_it_leaves() {
-    common::compare_program(
-        "for-variables-binding-slots",
-        r#"package demo; class Main { static int n; static boolean c() { return n++ > 3; } static void u(long i) { System.out.println(i); }
- static void a(Object o) { for (long v = 0, w = 1; !(o instanceof Long x);) { n++; } long z = 1; if (c()) u(z); u(x); }
- static void b(Object o) { for (long v, w = 1; !(o instanceof Long x);) { n++; } long z = 1; if (c()) u(z); u(x); }
- static void d(Object o) { int q = 2; for (long v = 5; !(o instanceof Long x && c());) { u(v); } for (int k = 0; k < 2; k++) u(x); u(q); }
- static void e(Object o) { while (c() && n > 1) { for (long v, w = 1; !(o instanceof Long x);) { return; } } }
- static void f(Object o) { switch (n) { case 2: for (long v, w = 1; !(o instanceof Long x);) u(1); default: if (false) switch (n) { case 2 -> { } } } }
- static void g(Object o) { switch (n) { case 1: u(1); case 2: n++; for (long v, w = 1; !(o instanceof Long x);) { { int y; } } return; } for (long v, w = 1; !(o instanceof Long x);) { } }
- public static void main(String[] x) { a(1L); b(2L); d(3L); e(4L); f(5L); n = 1; g(6L); } }"#,
-    );
-}
-
-#[test]
 fn declared_bindings_keep_the_goto_before_a_dropped_condition() {
     let source = r#"package demo;
 class N1 { static final boolean K = true, F = false; static boolean a, b; static Object O; static void u() {} static boolean s(boolean q) { return q; }
@@ -3648,4 +3633,19 @@ class K4 { static boolean c() { return true; } static void f() {} static int bx;
 }
 class Main { public static void main(String[] x) { K4.bx = 1; K4.i("s"); K4.v("s"); K4.w("s"); K4.b("s"); } }"#;
     common::compare_instructions("nested-switch-bindings", source, &["demo.K4"]);
+}
+
+#[test]
+fn variables_of_a_for_statement_end_before_the_bindings_it_leaves() {
+    common::compare_program(
+        "for-variables-binding-slots",
+        r#"package demo; class Main { static int n; static boolean c() { return n++ > 3; } static void u(long i) { System.out.println(i); }
+ static void a(Object o) { for (long v = 0, w = 1; !(o instanceof Long x);) { n++; } long z = 1; if (c()) u(z); u(x); }
+ static void b(Object o) { for (long v, w = 1; !(o instanceof Long x);) { n++; } long z = 1; if (c()) u(z); u(x); }
+ static void d(Object o) { int q = 2; for (long v = 5; !(o instanceof Long x && c());) { u(v); } for (int k = 0; k < 2; k++) u(x); u(q); }
+ static void e(Object o) { while (c() && n > 1) { for (long v, w = 1; !(o instanceof Long x);) { return; } } }
+ static void f(Object o) { switch (n) { case 2: for (long v, w = 1; !(o instanceof Long x);) u(1); default: if (false) switch (n) { case 2 -> { } } } }
+ static void g(Object o) { switch (n) { case 1: u(1); case 2: n++; for (long v, w = 1; !(o instanceof Long x);) { { int y; } } return; } for (long v, w = 1; !(o instanceof Long x);) { } }
+ public static void main(String[] x) { a(1L); b(2L); d(3L); e(4L); f(5L); n = 1; g(6L); } }"#,
+    );
 }

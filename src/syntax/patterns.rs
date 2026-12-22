@@ -308,6 +308,9 @@ impl Parser<'_> {
         modifiers: PatternModifiers,
         nested: bool,
     ) -> Result<Pattern> {
+        if let Some(sites) = &mut self.checks.coverage_sites {
+            sites.patterns.push(self.words[self.pos].0);
+        }
         let PatternModifiers {
             mut annotations,
             flags,

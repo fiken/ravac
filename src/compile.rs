@@ -2,6 +2,7 @@ mod addresses;
 mod analyzers;
 mod anonymous;
 mod local_classes;
+mod liveness;
 use crate::diagnostics::{CaptureKind, CaptureSites};
 use crate::messages::{diag, frag, msg};
 mod calls;
@@ -740,8 +741,6 @@ struct Ungenerated {
     exits: Vec<usize>,
     yields: Vec<[usize; 2]>,
     scoped_locals: usize,
-    /// The open and closed bindings.
-    bindings: [(usize, Vec<usize>); 2],
     locals: usize,
 }
 
@@ -1081,11 +1080,6 @@ struct Context<'a, 'p> {
     /// The arm that the last jump of a conditional belongs to.
     coverage_arm: Option<(u32, u32)>,
     coverage_cache: coverage::CoverageCache,
-    /// Position and indices in `locals` of bindings that hold after a statement whose last code
-    /// left them undefined. javac opens their ranges again with the next instruction.
-    closed_bindings: (usize, Vec<usize>),
-    /// Position, and name offsets of the hoisted bindings defined in the last code before it.
-    open_bindings: (usize, Vec<usize>),
     /// The slots of the synthetic locals of the records matched in the current statement.
     wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
@@ -1095,14 +1089,16 @@ struct Context<'a, 'p> {
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
-    /// Conditional expressions wrapped in a LetExpr for pattern bindings.
-    binding_conditionals: Vec<usize>,
+    /// The positions of expressions that javac wraps in a `LetExpr` for pattern bindings.
+    let_sites: HashSet<usize>,
     /// Expressions not compiled yet whose bindings javac declares right before them.
     binding_roots: Vec<(*const Expr, Option<usize>, usize)>,
     /// Where `TransPatterns` left the last pattern switch.
     switch_site: Option<usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
     hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
+    /// Bindings that were declared before the statement whose context they belong to.
+    early_bindings: HashSet<usize>,
     /// The slot the next `push_local` aliases.
     pending_alias: Option<usize>,
     /// Keys javac's `processCases` replaces with another case's binding.
@@ -1142,6 +1138,8 @@ struct Context<'a, 'p> {
     discarded_catch: bool,
     /// The code around parts that javac generates nothing for.
     ungenerated: Vec<Ungenerated>,
+    /// The labels of the statement that is about to be compiled.
+    statement_labels: Vec<String>,
     /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
     /// Constructor call (argument position) whose type an analyzer probe requested.
@@ -1297,16 +1295,15 @@ impl<'a, 'p> Context<'a, 'p> {
             coverage_selector: None,
             coverage_arm: None,
             coverage_cache: Default::default(),
-            closed_bindings: Default::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
-            open_bindings: Default::default(),
-            binding_conditionals: vec![],
+            let_sites: Default::default(),
             binding_roots: vec![],
             switch_site: None,
             hoist_roots: HashMap::default(),
             pending_alias: None,
             hoist_aliases: HashMap::default(),
+            early_bindings: Default::default(),
             merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,
@@ -1324,6 +1321,7 @@ impl<'a, 'p> Context<'a, 'p> {
             early_lambda: false,
             discarded_catch: false,
             ungenerated: vec![],
+            statement_labels: vec![],
             guard_locals: None,
             observe: None,
             observed: None,
@@ -2420,6 +2418,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.locals.truncate(scope);
         self.revive_locals(scope);
         self.forget_aliases_from(scope);
+        self.close_hoisted_scopes();
+    }
+    fn close_hoisted_scopes(&mut self) {
+        if self.code.has_scopes() {
+            self.code.close_scopes(self.local_slots());
+        }
     }
     fn revive_locals(&mut self, scope: usize) {
         if self.dead_locals >= scope {
@@ -3292,7 +3296,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(scope) = offsets.and_then(|o| self.start_binding_conditional(o.question)) {
             let ty = self.conditional_value(condition, yes, no, offsets, context);
-            self.end_bindings(condition, scope);
+            self.end_bindings(scope);
             return ty;
         }
         // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
@@ -3340,7 +3344,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.pool.emitting
                 && !self.probing_types
                 && offsets.is_none_or(|s| {
-                    !self.binding_conditionals.contains(&s.question)
+                    !self.let_sites.contains(&s.question)
                         && if unreached.is_some() {
                             self.probe_value_type(yes) == self.probe_value_type(no)
                         } else {
@@ -3661,7 +3665,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(pt) =
             pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
             && !offsets.is_some_and(|s| {
-                s.grouped && lowered.is_none() || self.binding_conditionals.contains(&s.question)
+                s.grouped && lowered.is_none() || self.let_sites.contains(&s.question)
             })
         {
             let cast = lowered.map(|_| &ty);
@@ -8976,11 +8980,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
         if let Some(scope) = self.start_binding_root(expr) {
             let ty = self.computed_expr(expr);
-            let last = match expr {
-                Expr::Conditional(condition, ..) => condition,
-                _ => expr,
-            };
-            self.end_bindings(last, scope);
+            self.end_bindings(scope);
             return ty;
         }
         let value = if expr.operation_site().is_some() {
@@ -8995,11 +8995,11 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Ends the scope of the bindings that javac declares in a `LetExpr`. Its `endScopes` reads
-    /// the position if the last code of the value, where `test` is false, has them assigned.
-    fn end_bindings(&mut self, test: &Expr, scope: usize) {
+    /// the position if one has an open range.
+    fn end_bindings(&mut self, scope: usize) {
         // Gen loads the value of a `LetExpr`, so it folds no conversion of a constant.
         self.code.forget_constant_push();
-        if !test.bindings(false).is_empty() || test.tests_record(false) {
+        if self.placeholder_open(scope) {
             self.code.resolve_pending();
         }
         self.truncate_locals(scope);
@@ -10031,28 +10031,11 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_block(scope)?;
         Ok(falls_through)
     }
-    /// The statements of a block in javac's tree, which declares their hoisted bindings. The
-    /// bindings that code before it left open stay open if it has no code.
-    fn fenced_statements(
-        &mut self,
-        statements: &[Statement],
-        end: Option<Option<usize>>,
-    ) -> Result<bool> {
-        let outer = std::mem::take(&mut self.open_bindings);
-        let falls_through = self.statements(statements)?;
-        if let Some(end) = end {
-            self.source_line(end);
-        }
-        self.end_open_bindings(&[]);
-        if outer.0 == self.code.position() {
-            self.open_bindings = outer;
-        }
-        Ok(falls_through)
-    }
     /// Like `block`, for a block in javac's tree with its closing brace at `end`.
     fn block_to(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
-        let falls_through = self.fenced_statements(statements, Some(end))?;
+        let falls_through = self.statements(statements)?;
+        self.source_line(end);
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         Ok(falls_through)
@@ -10062,7 +10045,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn handler_block(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
-        let falls_through = self.fenced_statements(statements, Some(end))?;
+        let falls_through = self.statements(statements)?;
+        self.source_line(end);
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         self.finish_record_region(scope, falls_through)?;
@@ -10078,20 +10062,15 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// Whether javac's `endScopes` reads the position for a local from `scope` on whose live range
     /// a store opened, which keeps a preceding `goto`.
-    fn ends_open_range(&self, scope: usize) -> bool {
-        self.ends_open_ranges(scope, self.locals.len())
-    }
-    fn ends_open_ranges(&self, scope: usize, end: usize) -> bool {
-        let closed = (self.closed_bindings.0 == self.code.position())
-            .then(|| self.closed_bindings.1.clone());
+    fn ends_open_range(&self, scope: usize, end: usize) -> bool {
         let opened = self.dead_locals.min(end);
         (scope.min(opened)..opened).any(|i| {
-            if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
-                return false;
-            }
             // Declared around the scope.
             if self.alias_slot(i).is_some_and(|slot| slot < self.slots_before(scope)) {
                 return false;
+            }
+            if self.hoisted(i) {
+                return self.code.range_open(self.slot_at(i)) == Some(true);
             }
             let name = &self.locals[i].0;
             if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
@@ -10107,15 +10086,13 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.stores_since(local.start, local.slot)
                     }
                 }
-                _ => true,
+                Some(_) => true,
+                None => self.code.range_open(self.slot_at(i)).unwrap_or(true),
             }
         })
     }
     fn close_block(&mut self, scope: usize) -> Result<()> {
-        if self.ends_open_range(scope) {
-            if self.code.jumps_pending() {
-                self.open_bindings = Default::default();
-            }
+        if self.ends_open_range(scope, self.locals.len()) {
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
@@ -10124,6 +10101,7 @@ impl<'a, 'p> Context<'a, 'p> {
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
+        self.close_hoisted_scopes();
         self.revive_locals(scope);
         Ok(())
     }
@@ -10138,7 +10116,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.close_block(scope)?;
             return Ok(falls_through);
         }
-        if self.ends_open_ranges(scope, inner) {
+        if self.ends_open_range(scope, inner) {
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
@@ -10683,7 +10661,6 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_break_target(true)?;
         // javac's `endScopes` for the loop's synthetic locals reads the position.
         self.code.resolve_pending();
-        self.open_bindings = Default::default();
         Ok(())
     }
     fn for_each_iterable(
@@ -11152,7 +11129,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let taken = false;
         if let Some(scope) = self.start_binding_root(expr) {
             let ty = self.boolean_value(expr);
-            self.end_bindings(expr, scope);
+            self.end_bindings(scope);
             return ty;
         }
         let branch = self.condition_jumps(expr, taken)?;
@@ -11384,15 +11361,13 @@ impl<'a, 'p> Context<'a, 'p> {
             exits: self.exit_counts(),
             yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
             scoped_locals: self.scoped_locals.len(),
-            bindings: [self.open_bindings.clone(), self.closed_bindings.clone()],
             locals: self.locals.len(),
         });
     }
     fn end_ungenerated(&mut self) {
-        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, bindings, locals } =
+        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, locals } =
             self.ungenerated.pop().unwrap();
         self.code = outer;
-        [self.open_bindings, self.closed_bindings] = bindings;
         self.scoped_locals.truncate(scoped_locals);
         if locals < self.locals.len() {
             self.dead_locals = self.dead_locals.min(locals);

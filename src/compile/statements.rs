@@ -215,6 +215,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let disabled = self.jump_if(0x9a, -1);
         let covered = self.coverage_start();
         let success = self.condition_jumps(condition, true)?;
+        // Lower leaves only the test of the flag if the condition is false.
+        let covered = covered.filter(|_| self.folded_boolean(condition, None, false) != Ok(Some(false)));
         if let Some(covered) = covered {
             let range = self.assert_range(stmt.offset, condition);
             self.cover_assert(start, covered, range, condition, detail.is_some(), &success.jumps);
@@ -397,11 +399,13 @@ impl<'a, 'p> Context<'a, 'p> {
             loop_index: loop_label.then_some(self.loops.len()),
         });
         let scope = self.locals.len();
+        self.statement_labels.push(name.into());
         let falls = self.statements(body)?;
+        self.statement_labels.clear();
         let label = self.labels.pop().unwrap();
         // `addBindings2Scope`: the body's bindings outlive the label unless a `break` leaves it.
         if label.exit.reachable_break {
-            self.close_block(scope)?;
+            self.truncate_locals(scope);
         }
         self.finish_jumps(label.exit, falls)
     }
@@ -723,16 +727,11 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn do_while(&mut self, body: &[Statement], condition: &Expr, site: usize) -> Result<bool> {
         let scope = self.locals.len();
-        let reached = self.code.alive();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
-        let start = self.code.entry();
         let reaches_test = self.loop_body_in(body, None)?;
-        let branch = self.branch_keys(start, None, true);
-        let tested = reaches_test && self.code.alive();
         let mut falls = reaches_test;
-        let mut folded = false;
         let constant =
             if reaches_test || (self.lambda_site.is_some() && self.initializer_static.is_some()) {
                 self.loop_constant(condition)?
@@ -753,8 +752,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(crate::constant::Constant::Bool(false)) => {}
                 _ => {
                     let alive = self.code.alive();
-                    folded = self.folded_boolean(condition, None, false)?.is_some();
-                    self.lower_conditional = folded;
+                    self.lower_conditional =
+                        self.folded_boolean(condition, None, false)?.is_some();
                     self.condition_start = Some(site);
                     self.coverage_role = CoverageRole::STATEMENT;
                     let edges =
@@ -805,12 +804,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
-        let (test, branch) = if tested && constant.is_none() {
-            (Some(condition).filter(|_| !folded), None)
-        } else {
-            (None, branch)
-        };
-        self.note_open_bindings(reached, test, branch, &[], scope)?;
         Ok(falls)
     }
 
@@ -822,7 +815,6 @@ impl<'a, 'p> Context<'a, 'p> {
         site: LoopSite,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let reached = self.code.alive();
         let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
@@ -837,6 +829,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     if matches!(other, Some(crate::constant::Constant::Bool(false))) {
                         self.unreachable_statement(Some(site.body))?;
                     }
+                    self.lower_conditional = self.classes.debug.coverage
+                        && self.folded_boolean(test, None, false)?.is_some();
                     self.condition_start = Some(site.condition);
                     self.coverage_role = CoverageRole::STATEMENT;
                     Some(self.condition_jumps(test, false)?)
@@ -845,13 +839,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
-        let start = self.code.entry();
-        // With `-Xjcov`, `genStat` reads the position before the body.
-        if self.classes.debug.coverage && self.code.alive() {
+        // With `-Xjcov`, `genStat` reads the position before the body, also if it is dead.
+        if self.classes.debug.coverage {
             self.code.resolve_pending();
         }
         let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates, site))?;
-        let branch = self.branch_keys(start, condition.as_ref(), true);
         if repeats {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
@@ -861,14 +853,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.truncate_locals(scope);
         let falls = end.is_some();
-        let mut introduced = vec![];
         if let Some(exit) = end {
             // Bindings of a false condition stay visible if no `break` exits the loop.
             if let Some(test) = condition
                 && !self.loop_breaks()
             {
-                introduced = test.recovered_bindings(false);
-                self.push_outcome_bindings(&introduced, false);
+                self.push_outcome_bindings(&test.recovered_bindings(false), false);
             }
             self.land_all(exit.jumps)?;
             self.finals = exit.taken;
@@ -877,7 +867,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
-        self.note_open_bindings(reached, condition.as_ref(), branch, &introduced, scope)?;
         Ok(falls)
     }
 
@@ -888,7 +877,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let falls = self.block(body)?;
         // Only the end of a block drops the line.
-        if !matches!(body, [Statement { kind: Stmt::Empty | Stmt::If(..), .. }]) {
+        let mut last = body;
+        while let [Statement { kind: Stmt::Labeled(_, _, inner), .. }] = last {
+            last = inner;
+        }
+        let without_code = |stmt: &Stmt| matches!(stmt, Stmt::Empty | Stmt::If(..) | Stmt::DoWhile(..));
+        if !matches!(last, [Statement { kind, .. }] if without_code(kind)) {
             self.code.set_pending_line(None);
         }
         Ok(falls)
@@ -903,7 +897,6 @@ impl<'a, 'p> Context<'a, 'p> {
         has_else: bool,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let reached = self.code.alive();
         let false_bindings = condition.recovered_bindings(false);
         // javac's Lower keeps only the branch a constant condition takes, unless the other
         // declares a class.
@@ -936,12 +929,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, false)?;
         let lowered = lowered.filter(|_| self.code.position() == start);
         let before = otherwise.taken;
-        let tested = Some(condition).filter(|_| lowered.is_none());
-        let arm = self.code.entry();
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.branch_body(yes))
         })?;
-        let yes_keys = self.branch_keys(arm, tested, true);
         // With `-Xjcov`, `genStat` reads the position before an empty `else`.
         let coverage = self.classes.debug.coverage;
         let otherwise_part = !no.is_empty() || has_else && coverage;
@@ -951,13 +941,14 @@ impl<'a, 'p> Context<'a, 'p> {
         // Without `else`, javac elides the `goto`, unless jumps are wide.
         let wide_end = (self.code.wide() && yes_continues && lowered.is_none())
             .then(|| self.code.jump(0xa7, 0));
+        let end = wide_end.or_else(|| {
+            (yes_continues && otherwise_part && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
+        });
+        // The bindings live until after the `goto`.
         self.code.close_locals(scope);
         let bindings = self.hide_bindings(scope);
         let mut yes_finals = std::mem::replace(&mut self.finals, before);
         let yes_writes = self.take_dead_writes();
-        let end = wide_end.or_else(|| {
-            (yes_continues && otherwise_part && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
-        });
         // Where the `then` branch falls through, it joins without the bindings.
         if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);
@@ -966,24 +957,19 @@ impl<'a, 'p> Context<'a, 'p> {
         if coverage && otherwise_part && lowered.is_none() {
             self.code.resolve_pending();
         }
-        let arm = self.code.entry();
         let no_continues =
             self.pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.branch_body(no)))?;
         self.dead_writes.extend(yes_writes);
-        let branch = self.branch_keys(arm, tested, false).or(yes_keys);
         // Lower leaves an empty statement of an `if` it drops.
         if !has_else && lowered == Some(false) {
             self.code.set_pending_line(line);
         }
         self.code.close_locals(scope);
         self.hide_bindings(scope);
-        let mut introduced = vec![];
         if yes_continues && !no_continues {
-            introduced = condition.recovered_bindings(true);
             self.restore_bindings(scope, bindings);
         } else if !yes_continues && no_continues {
             self.push_outcome_bindings(&false_bindings, false);
-            introduced = false_bindings;
         }
         // An abrupt exit from a lambda only marks its own locals dead.
         if self.lambda_site.is_some()
@@ -1007,12 +993,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(end) = end {
             self.land(end)?;
-        }
-        if lowered.is_some() && self.code.position() == start {
-            // Gen gets no code that could change what is defined.
-            self.close_bindings(introduced.len(), scope);
-        } else {
-            self.note_open_bindings(reached, tested, branch, &introduced, scope)?;
         }
         Ok(yes_continues || no_continues)
     }

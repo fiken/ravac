@@ -2154,7 +2154,7 @@ impl Context<'_, '_> {
         (0..switch.groups.len()).rev().find(|&i| {
             let group = &switch.groups[i];
             let entered = |previous: &SwitchGroup| {
-                !previous.arrow && merged_cases::completes_normally(&previous.body) == Some(true)
+                !previous.arrow && self.completes_normally(&previous.body)
             };
             let record = |label: &CaseLabel| {
                 matches!(label, CaseLabel::Pattern(Pattern::Record(r), _) if !r.components.is_empty())
@@ -2182,7 +2182,7 @@ impl Context<'_, '_> {
     /// The last position that `TransPatterns` visits before it merges cases.
     fn merge_site(&self, switch: &Switch) -> usize {
         let last = switch.groups.last().filter(|group| {
-            group.arrow || merged_cases::completes_normally(&group.body) == Some(true)
+            group.arrow || self.completes_normally(&group.body)
         });
         let record = |label: &CaseLabel| match label {
             CaseLabel::Pattern(Pattern::Record(record), _) => Some(record.span.start),
@@ -3665,11 +3665,7 @@ impl Context<'_, '_> {
                 };
                 falls = self.scoped(start, |s| {
                     let scope = s.locals.len();
-                    let falls = if group.block {
-                        s.fenced_statements(&group.body, None)?
-                    } else {
-                        s.statements(&group.body)?
-                    };
+                    let falls = s.statements(&group.body)?;
                     s.close_block(scope)?;
                     Ok(falls)
                 })?;
@@ -3846,7 +3842,9 @@ impl Context<'_, '_> {
                 BodyError::MethodDeclaration(format!("compiler.err.{key}")),
             )?;
         }
-        let open_range = !indy && dispatch.unmatched.is_none() && self.ends_open_range(last_case);
+        let open_range = !indy
+            && dispatch.unmatched.is_none()
+            && self.ends_open_range(last_case, self.locals.len());
         self.close_scoped_locals(cases)?;
         self.truncate_locals(cases);
         if let Some(edge) = dispatch.unmatched {
