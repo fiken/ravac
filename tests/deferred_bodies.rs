@@ -305,7 +305,7 @@ fn missing_type_in_deferred_body_reports_like_eager_parsing() {
         build.stderr
     );
     assert!(deferred_count(&stats) > 10, "{stats}");
-    assert!(stats.contains("restarted"), "{stats}");
+    assert_eq!(stats.matches("ravac-jobs: returned").count(), 2, "{stats}");
 }
 
 #[test]
@@ -1001,6 +1001,60 @@ fn class_file_warnings_of_failed_builds_match_javac() {
             let expected = run((jdk("javac"), "1"));
             for jobs in ["1", "3"] {
                 assert_eq!(run((ravac(), jobs)), expected, "{options:?} {raw:?} {jobs}");
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_forked_builds_print_javac_text_in_javac_order() {
+    let clean = |i: usize| match i % 4 {
+        0 => format!("class C{i} {{ java.util.List raw; void f(int i) {{ switch (i) {{ case 1: i++; case 2: i++; }} }} }}"),
+        1 => format!("class C{i} extends C{} {{ void g(java.util.List l) {{ l.add(1); }} sun.misc.Unsafe u; }}", i + 2),
+        2 => format!("class C{i} {{ int f() {{ return 1; }} static class In {{ int g() {{ return 2; }} }} }}"),
+        _ => format!("class C{i} {{ void f() {{ new Thread().stop(); }} <T> void g(java.util.List<T> a) {{ g((java.util.List) a); }} }}"),
+    };
+    let flow = "class Bad { void f() { int u; u++; } int g() { } void h() { throw new Exception(); } }";
+    for (first, bad, replays) in [
+        (None, "class Bad { int f() { return \"\"; } }", true),
+        (None, flow, false),
+        (None, "class Bad { static class E extends Exception {} void f() { throw new E(); } }", true),
+        (None, "class Bad { <X extends Exception> void f(X x) { throw x; } }", true),
+        (None, "class Bad { int f() { return 1 } }", true),
+        (None, "class Bad { void f() { Missing m; } }", true),
+        (None, "import nope.Missing; class Bad { Missing m; int f() { return \"\"; } }", true),
+        (Some("class C0 { int f() { return \"\"; } }"), flow, true),
+        (Some("class C0 { int f() { } }"), flow, false),
+        (Some("class C0 extends Bad { void a() { int u; u++; } void b() { throw new Exception(); } }"),
+            "class Bad { void f() { final int k = 1; k = 2; } }", true),
+        (None, "class Bad extends C1 { void x() { int u; u++; } }", false),
+    ] {
+        let workspace = Workspace::new("deferred_failure");
+        let mut files = vec!["Bad.java".to_owned()];
+        fs::write(workspace.0.join("Bad.java"), bad).unwrap();
+        for i in 0..12 {
+            let source = first.filter(|_| i == 0).map_or_else(|| clean(i), str::to_owned);
+            fs::write(workspace.0.join(format!("C{i}.java")), source).unwrap();
+            files.insert(files.len() - i % 3 % files.len(), format!("C{i}.java"));
+        }
+        for options in [&["-nowarn"][..], &[], &["-Xlint:all"], &["-Xlint:all", "-Werror"]] {
+            let run = |mut compiler: Command| {
+                let out = compiler.current_dir(&workspace.0).args(options)
+                    .args(["-d", "out"]).args(&files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let expected = run(jdk("javac"));
+            for (jobs, defer) in [("1", "0"), ("3", "0"), ("3", "1")] {
+                let mut compiler = ravac();
+                compiler.env("RAVAC_JOBS", jobs).env("RAVAC_DEFER", defer);
+                assert_eq!(run(compiler), expected, "{bad} {options:?} {jobs} {defer}");
+            }
+            let mut compiler = ravac();
+            compiler.envs([("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "1"), ("RAVAC_JOBS_STATS", "1")]);
+            let rounds = run(compiler).1.matches("ravac-jobs: returned").count();
+            assert!(rounds <= 2, "{bad} {options:?}: {rounds} rounds");
+            if !options.contains(&"-Xlint:all") {
+                assert_eq!(rounds, 1 + usize::from(replays), "{bad} {options:?}");
             }
         }
     }

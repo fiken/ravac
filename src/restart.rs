@@ -25,6 +25,9 @@ pub enum Reason {
     Regenerate,
     /// Class lookup found source files to compile with the others.
     Sources,
+    /// The replay of a failed round needed a body that it had left out.
+    /// The next round compiles every file.
+    Settled,
     /// No further implicit sources were found in the partial body pass.
     /// Run all bodies before reporting diagnostics or publishing output.
     CompleteBodies,
@@ -59,6 +62,9 @@ pub fn finish(result: crate::syntax::Result<Outcome>) -> crate::syntax::Result<O
         )) = result
         {
             return result;
+        }
+        if matches!(result, Ok(Outcome::Done(code)) if code == ExitCode::FAILURE) {
+            return Ok(Outcome::Restart(Reason::OrderedOutput));
         }
         return Ok(Outcome::Restart(Reason::Deferred));
     }

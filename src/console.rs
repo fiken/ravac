@@ -133,6 +133,13 @@ pub fn take_held() -> Vec<String> {
     held
 }
 
+/// The number of different errors with a position in the output held last.
+pub fn held_errors() -> usize {
+    let levels = HELD.lock().unwrap();
+    let headlines = levels.last().into_iter().flatten().filter_map(|text| text.lines().next());
+    headlines.filter(|line| line.contains(": error: ")).collect::<std::collections::HashSet<_>>().len()
+}
+
 /// Prints output that `take_held` returned.
 pub fn put_back(held: Vec<String>) {
     PRINTED.fetch_add(held.len(), Ordering::Relaxed);

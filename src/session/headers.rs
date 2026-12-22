@@ -100,6 +100,8 @@ impl<'s> Headers<'s> {
             && parallel::defers(inputs.len().min(emit_count))
             && defer_allowed
             && options::env().defer;
+        let settled = session.settled.borrow();
+        let settled = if defer { &[][..] } else { &settled[..] };
         let imported = std::sync::Mutex::new(HashSet::default());
         let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
             let mut source = syntax::Source::for_round(
@@ -113,7 +115,7 @@ impl<'s> Headers<'s> {
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
             source.implicit_str = implicit_str;
             source.preview = preview;
-            source.defer_bodies = defer;
+            source.defer_bodies = defer || settled.get(i).is_some_and(Option::is_some);
             source.eager_constructors = this_escape;
             if !duplicates.is_empty() {
                 let spans: Vec<_> = duplicates

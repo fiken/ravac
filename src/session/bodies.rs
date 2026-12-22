@@ -34,6 +34,8 @@ pub struct Bodies<'c, 'd> {
     pub after_parse_werror: Vec<String>,
     pub schedule: Option<phases::Schedule<'c>>,
     pub scheduled_flow: Vec<Located>,
+    /// The flow errors of a round without a schedule, at their own positions.
+    pub first_flow: Vec<Located>,
     pub resolution_notes: Vec<(usize, Located)>,
     pub flow_ends: HashSet<(usize, usize)>,
     pub escape_hosts: HashSet<&'c str>,
@@ -170,6 +172,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         let mut flow_errors = vec![];
         let mut capture_errors = vec![];
         let mut scheduled_flow = vec![];
+        let mut first_flow = vec![];
         let mut resolution_notes = Vec::new();
         let mut flow_ends = HashSet::default();
         let mut escape_hosts = HashSet::default();
@@ -299,6 +302,11 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         if defer && matches!(split, parallel::Split::Serial)
             && (early.is_none() || classes.this_escape.is_some())
         {
+            if !diagnostics.is_empty() || !errors.is_empty() || !pending.is_empty()
+                || !member_errors.is_empty() || !header_errors.is_empty()
+            {
+                return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
+            }
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
         }
         if late_annotations && (split.is_parent() || early.is_some()) {
@@ -460,6 +468,10 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 }
             };
         }
+        let settles = split.is_parent() && !session.ordered_output && !session.in_batch();
+        if settles {
+            *session.settled.borrow_mut() = vec![None; files];
+        }
         let mut bodies_filled = vec![false; if defer { files } else { 0 }];
         let mut slowest = crate::options::env()
             .jobs_stats
@@ -504,8 +516,32 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             {
                 continue;
             }
+            if schedule.is_some()
+                && let Some((bytes, escapes)) = session.settled.borrow_mut().get_mut(file).and_then(Option::as_mut)
+            {
+                let raw_order = &mut warnings[file].raw_order;
+                let events = lint::events::decode(&std::mem::take(bytes), raw_order)
+                    .ok_or("invalid worker message")?;
+                warnings[file].events.extend(events);
+                if let Some(calls) = &classes.this_escape {
+                    calls.borrow_mut().replay(&std::mem::take(escapes)).ok_or("invalid worker message")?;
+                    // The schedule decides which of them javac still prints.
+                    if class.anonymous.is_none() && !classes.local_hosts.contains_key(class.name.as_str()) {
+                        escape_hosts.insert(class.name.as_str());
+                    }
+                }
+                continue;
+            }
             if split.skips(file) {
-                if let Some(bytes) = split.take_carried(file) {
+                let carried = split.take_carried(file);
+                if settles {
+                    let settled = &mut session.settled.borrow_mut()[file];
+                    let settled = settled.get_or_insert_default();
+                    if let Some(bytes) = &carried {
+                        settled.0.clone_from(bytes);
+                    }
+                }
+                if let Some(bytes) = carried {
                     let raw_order = &mut warnings[file].raw_order;
                     let events = lint::events::decode(&bytes, raw_order)
                         .ok_or("invalid worker message")?;
@@ -513,6 +549,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 }
                 if let Some(calls) = &classes.this_escape {
                     if let Some(bytes) = split.take_escape(file) {
+                        if settles && let Some(settled) = &mut session.settled.borrow_mut()[file] {
+                            settled.1.clone_from(&bytes);
+                        }
                         calls
                             .borrow_mut()
                             .replay(&bytes)
@@ -562,7 +601,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     }
                     None => {
                         split.abort();
-                        return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
+                        return Ok(ControlFlow::Break(reparse.restart()));
                     }
                 }
             }
@@ -1082,6 +1121,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                     scheduled_flow.append(&mut capture_errors);
                 } else if flow_allowed {
+                    if !split.is_child() {
+                        first_flow.extend(flow_errors.iter().cloned());
+                    }
                     capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                     // Flow follows attribution of the entire top-level class, including lint warnings.
                     if let Some(site) = &class.hierarchy_sites {
@@ -1171,7 +1213,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         reparse.fill_bodies(file, &classes, group, &bodies, &warnings[file])?;
                     if filled.is_none() {
                         split.abort();
-                        return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
+                        return Ok(ControlFlow::Break(reparse.restart()));
                     }
                 }
                 if let Ok(Some(output)) = compile::compile(class, &classes, None) {
@@ -1247,6 +1289,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             after_parse_werror,
             schedule,
             scheduled_flow,
+            first_flow,
             resolution_notes,
             flow_ends,
             escape_hosts,
@@ -1274,9 +1317,16 @@ pub struct Reparse<'a> {
     pub rawtypes: bool,
     pub serial: bool,
     pub draw_diagnostics: bool,
+    /// A body has an error, so the build fails.
+    pub rejected: std::cell::Cell<bool>,
 }
 
 impl Reparse<'_> {
+    /// How to compile again after `fill_bodies` returned `None`.
+    fn restart(&self) -> Outcome {
+        Outcome::Restart(if self.rejected.get() { Reason::OrderedOutput } else { Reason::Deferred })
+    }
+
     /// Parses deferred bodies in the file and fills them in `group`. Returns warnings about types
     /// in the bodies, or `None` if the parent needed to see another result.
     fn fill_bodies(
@@ -1292,6 +1342,7 @@ impl Reparse<'_> {
         };
         // Access checks for type names. Anything else is an error for the parent to report.
         syntax::missing::resolve_access(&mut checks.enter_issues, classes)?;
+        self.rejected.set(!checks.enter_issues.is_empty());
         let Some(info) = group.first().and_then(|c| c.source.as_ref()) else {
             return Ok(None);
         };
@@ -1393,17 +1444,17 @@ impl Reparse<'_> {
             self.compiler_release,
             classes.lint_identity,
         );
-        let Some(parsed) = source.parse_bodies(
-            &lookup,
-            self.qualified_parents,
-            bodies,
-            &mut checks,
-            self.draw_diagnostics,
-            &mut warnings,
-        ) else {
-            return None;
-        };
-        Some((parsed, checks, warnings))
+        let parsed = source
+            .parse_bodies(
+                &lookup,
+                self.qualified_parents,
+                bodies,
+                &mut checks,
+                self.draw_diagnostics,
+                &mut warnings,
+            )
+            .inspect_err(|&failed| self.rejected.set(failed));
+        Some((parsed.ok()?, checks, warnings))
     }
 }
 

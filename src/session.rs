@@ -247,6 +247,7 @@ pub fn compile(
         rawtypes: lint.enabled(crate::lint::Category::Rawtypes, false),
         serial: lint.enabled(crate::lint::Category::Serial, false),
         draw_diagnostics,
+        rejected: Default::default(),
     };
     let bodies = match bodies::Bodies::compile(
         session, &units, &origins, &classes, state, &reparse, &locate, lint, defer,
@@ -380,6 +381,13 @@ pub struct Session<'a> {
     /// Compile with a phase schedule from the start: an earlier round found errors that must
     /// leave the class files and headers before them, or implicit sources to follow.
     pub replay: bool,
+    /// The lint events and `this-escape` records of each file a child compiled without errors in the
+    /// first round. The round that prints plain text does not compile these files again.
+    pub settled: &'a std::cell::RefCell<Vec<Option<(Vec<u8>, Vec<u8>)>>>,
+    /// The flow errors of the round. javac omits them after an error in an earlier class.
+    pub flow_errors: &'a Cell<usize>,
+    /// The round printed its diagnostics as a replay would.
+    pub certain: &'a Cell<bool>,
 }
 
 impl<'a> Session<'a> {

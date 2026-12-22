@@ -131,7 +131,10 @@ impl Visit<'_> {
     fn error_key(&self, class: &Class, error: &Message, analyzer: usize) -> Key {
         let offset = offset(error);
         let key = self.key(class, offset, analyzer);
-        if analyzer != 3 || !error.text.text.contains("compiler.err.unreported.exception") {
+        let text = &error.text.text;
+        let unreported = text.contains("compiler.err.unreported.exception")
+            || crate::diagnostics::plain::error_argument(text, "unreported.exception.need.to.catch.or.throw").is_some();
+        if analyzer != 3 || !unreported {
             return key;
         }
         let spans = class.methods.iter().filter_map(|m| m.source_span.as_deref());

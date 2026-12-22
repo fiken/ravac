@@ -829,8 +829,9 @@ impl<'a> Source<'a> {
 }
 
 impl Source<'_> {
-    /// Parses the bodies skipped by `parse` in the same order, using `Source::for_bodies`. Returns
-    /// `None` if a body produces more than statements, such as an error, a class or an `assert`.
+    /// Parses the bodies skipped by `parse` in the same order, using `Source::for_bodies`. Fails
+    /// if a body produces more than statements, such as a class or an `assert`, with whether it is
+    /// an error.
     pub fn parse_bodies(
         &self,
         lookup: &Lookup<'_>,
@@ -839,7 +840,7 @@ impl Source<'_> {
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
-    ) -> Option<Vec<Vec<Statement>>> {
+    ) -> std::result::Result<Vec<Vec<Statement>>, bool> {
         let mut parser = self.parser(lookup, &|_, _, _| Err("class in deferred body".into()));
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
@@ -866,25 +867,26 @@ impl Source<'_> {
             if self.words.get(parser.pos).map(|w| w.0) != Some(body.offset)
                 || self.words.get(end - 1).map(|w| w.0 + 1) != Some(body.end)
             {
-                return None;
+                return Err(false);
             }
-            let statements = parser.member_block().ok()?;
+            let statements = parser.member_block().map_err(|_| true)?;
             if parser.pos != end {
-                return None;
+                return Err(true);
             }
             start = end;
             parsed.push(statements);
         }
         *checks = std::mem::take(&mut parser.checks);
         *warnings = std::mem::take(&mut parser.warnings);
-        let clean = parser.header_errors.is_empty()
-            && parser.declaration_errors.is_empty()
-            && parser.syntax_error.is_none()
-            && parser.syntax_error_end.is_none()
+        let failed = !parser.header_errors.is_empty()
+            || !parser.declaration_errors.is_empty()
+            || parser.syntax_error.is_some()
+            || parser.syntax_error_end.is_some();
+        let clean = !failed
             && parser.generated.is_empty()
             && (warnings.rawtypes || parser.raw_validations.is_empty())
             && !parser.has_assertion;
-        clean.then_some(parsed)
+        if clean { Ok(parsed) } else { Err(failed) }
     }
 }
 

@@ -19,6 +19,7 @@ pub(crate) fn compressed(now: bool) -> bool {
 pub(crate) fn clear_inferred() {
     COMPRESSED.store(false, std::sync::atomic::Ordering::Relaxed);
     *INFERRED.lock().unwrap() = None;
+    LACKING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether a where clause of `text` has a variable that no class or method declares.
@@ -33,6 +34,41 @@ pub(crate) fn names_fresh_variable(text: &str) -> bool {
             })
         })
     })
+}
+
+static LACKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a failed inference had no kept text.
+pub(crate) fn lacks_inferred() -> bool {
+    LACKING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the first round's text of a flow error is what a replay prints. `class` tells whether
+/// a name is that of a class and not of a type variable.
+pub(crate) fn certain(text: &str, class: &dyn Fn(&str) -> bool) -> bool {
+    const KEYS: [&str; 7] = [
+        "var.might.not.have.been.initialized",
+        "var.might.already.be.assigned",
+        "var.might.be.assigned.in.loop",
+        "missing.ret.stmt",
+        "unreachable.stmt",
+        "initializer.must.be.able.to.complete.normally",
+        "unreported.exception.need.to.catch.or.throw",
+    ];
+    // The rich formatter prints other types than top-level classes its own way.
+    KEYS.iter().any(|key| error_argument(text, key).is_some_and(|name| !key.starts_with("unreported") || class(name)))
+        && !text.contains("\n  where ")
+}
+
+/// The argument of the plain error `key`, which is empty for one without arguments, or `None` for
+/// another error.
+pub(crate) fn error_argument<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+    let (_, message) = text.lines().next()?.split_once(": error: ")?;
+    let template = messages::message(&format!("compiler.err.{key}"), &[&"\0"]);
+    match template.split_once('\0') {
+        Some((prefix, suffix)) => message.strip_prefix(prefix)?.strip_suffix(suffix),
+        None => (message == template).then_some(""),
+    }
 }
 
 /// The number of kept texts.
@@ -53,7 +89,11 @@ pub(crate) fn inferred(path: &std::path::Path, offset: usize, raw: &str) -> Opti
     {
         return None;
     }
-    INFERRED.lock().unwrap().as_ref()?.get(&(path.to_owned(), offset)).cloned()
+    let kept = INFERRED.lock().unwrap().as_ref().and_then(|kept| kept.get(&(path.to_owned(), offset)).cloned());
+    if kept.is_none() && raw.contains("(compiler.misc.infer") {
+        LACKING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    kept
 }
 
 /// The plain text of `raw`, a diagnostic such as `compiler.err.key: arg, (compiler.misc.key: arg)`

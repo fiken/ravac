@@ -70,11 +70,12 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             grouped_names,
             deferred_bodies,
             after_parse_werror,
-            schedule,
-            scheduled_flow,
+            mut schedule,
+            mut scheduled_flow,
+            mut first_flow,
             resolution_notes,
             flow_ends,
-            escape_hosts,
+            mut escape_hosts,
             mut erasure_errors,
             mut lower_errors,
             outputs:
@@ -90,6 +91,47 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);
         if binary.discovering() {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
+        }
+        // With only flow errors, whose text is certain, a schedule orders them like a replay does.
+        let class = |name: &str| {
+            name.chars().all(char::is_alphanumeric)
+                && (units.iter().any(|c| c.enclosing.is_none() && c.name.rsplit('/').next() == Some(name))
+                    || ["java/lang", "java/io", "java/util", "java/util/concurrent", "java/net", "java/sql"]
+                        .iter()
+                        .any(|package| classes.find(&format!("{package}/{name}")).is_ok_and(|c| c.is_some())))
+        };
+        let merges = schedule.is_none()
+            && !first_flow.is_empty()
+            && first_flow.len() == diagnostics.len()
+            && errors.is_empty()
+            && header_errors.is_empty()
+            && erasure_errors.is_empty()
+            && resolution_notes.is_empty()
+            && !lint.werror
+            && !draw_diagnostics
+            && !session.signatures_only
+            && !session.ordered_output
+            && !session.in_batch()
+            && module.is_none()
+            // The code of a class can be compiled in another order than javac analyzes it.
+            && (1..=3).all(|analyzer| {
+                let keys = first_flow.iter().map(|(file, _, m)| (*file, m.attribution_key()));
+                keys.filter(|(_, key)| key.0 == analyzer).is_sorted()
+            })
+            && first_flow.iter().all(|(.., message)| diagnostics::plain::certain(&message.text, &class));
+        session.flow_errors.set(diagnostics.iter().filter(|(file, pos, _)| flow_ends.contains(&(*file, *pos))).count());
+        if merges {
+            diagnostics.clear();
+            scheduled_flow.append(&mut first_flow);
+            schedule = Some(phases::Schedule::new(
+                Default::default(), binary.stop, units, origins, inputs, emit_count, lint, draw_diagnostics,
+            ));
+            session.certain.set(true);
+            escape_hosts.extend(units.iter().zip(origins).filter_map(|(class, &file)| {
+                let host = file < emit_count && class.anonymous.is_none()
+                    && !classes.local_hosts.contains_key(class.name.as_str());
+                host.then_some(class.name.as_str())
+            }));
         }
         // javac detects synthetic field conflicts in Lower, which runs only without earlier errors.
         if binary.stop.allows(Phase::Lower, false)
@@ -407,9 +449,9 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 super::native_headers::Headers::default()
             };
             let (errors_seen, warnings_seen, mandatory) = schedule.publish(
-                (!late).then(|| std::mem::take(&mut compiled)),
+                (!late && !merges).then(|| std::mem::take(&mut compiled)),
                 &classes,
-                (session.ordered_output || !session.ordered_messages && !late).then_some(dest),
+                (session.ordered_output || !session.ordered_messages && !late && !merges).then_some(dest),
                 module_errors,
                 source_output.as_ref(),
                 session.header_dir.map(|_| |file, class: &Class| {

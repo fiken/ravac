@@ -121,6 +121,8 @@ impl<'s> Parsed<'s> {
             deferred_bodies.resize_with(sources.len(), Vec::new);
             file_units.resize(sources.len(), 0..0);
             restart::defer();
+        } else {
+            deferred_bodies.resize_with(sources.len(), Vec::new);
         }
         console::phase("hierarchy");
         let parse_start = std::time::Instant::now();

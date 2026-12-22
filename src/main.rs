@@ -1211,6 +1211,12 @@ fn compile_inputs(
     let mut restarted = false;
     let mut replay = false;
     let mut first_failure = None;
+    let settled = std::cell::RefCell::<Vec<Option<(Vec<u8>, Vec<u8>)>>>::default();
+    let certain = std::cell::Cell::new(false);
+    let flow_errors = std::cell::Cell::new(0);
+    // The first round stopped at an error before the bodies, so it has no text to fall back to.
+    let mut unconfirmed = false;
+    let mut confirm = false;
     if !draw_diagnostics {
         console::set_rich(false);
         diagnostics::plain::clear_inferred();
@@ -1233,7 +1239,13 @@ fn compile_inputs(
         let resolved = qualified_parents.len();
         let printed = console::printed();
         let rich = console::rich();
-        if !draw_diagnostics && !rich {
+        if !rich {
+            settled.borrow_mut().clear();
+        }
+        certain.set(false);
+        flow_errors.set(0);
+        let held = !draw_diagnostics && (!rich || unconfirmed || first_failure.is_some());
+        if held {
             console::hold();
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1261,11 +1273,17 @@ fn compile_inputs(
                 module: module.as_ref(),
                 defer_allowed,
                 replay,
+                settled: &settled,
+                certain: &certain,
+                flow_errors: &flow_errors,
                 ordered_messages,
             };
             session::compile(&session, &mut lint, &mut qualified_parents)
         }))
         .unwrap_or_else(|payload| {
+            if payload.is::<syntax::UnfilledBody>() && console::rich() {
+                return Ok(Outcome::Restart(Reason::Settled));
+            }
             if !payload.is::<syntax::UnfilledBody>() || !restart::deferring() {
                 std::panic::resume_unwind(payload);
             }
@@ -1281,12 +1299,18 @@ fn compile_inputs(
                 Err(_) => true,
             };
             // The first round names the fresh variables of its inference failures itself.
-            if !failed || lint.error_count > 0 && lint.error_count == diagnostics::plain::inferred_count() {
+            if !failed || certain.get() || lint.error_count > 0 && lint.error_count == diagnostics::plain::inferred_count() {
                 console::release(true);
             } else {
+                let mut located = console::held_errors();
+                // Another error can stop the replay before the flow analysis of these classes.
+                if lint.error_count > flow_errors.get() {
+                    located = located.saturating_sub(flow_errors.get());
+                }
                 let held = console::take_held();
+                unconfirmed = !confirm && matches!(result, Ok(Outcome::Restart(_)));
                 if !matches!(result, Ok(Outcome::Restart(_))) {
-                    first_failure = Some((held, result, lint.error_count, lint.warning_count));
+                    first_failure = Some((held, result, (lint.error_count, located), lint.warning_count));
                 }
                 console::set_rich(true);
                 if let Some(headers) = header_names {
@@ -1302,15 +1326,39 @@ fn compile_inputs(
                 replay = true;
                 continue;
             }
-        } else if rich
-            && matches!(result, Ok(Outcome::Done(ExitCode::SUCCESS)))
-            && !libraries.discovering()
-            && let Some((held, first, errors, warnings)) = first_failure.take()
-        {
-            // Never lose an error that only the first round found.
-            console::put_back(held);
-            (lint.error_count, lint.warning_count) = (errors, warnings);
-            result = first;
+        } else if rich {
+            let clean = matches!(result, Ok(Outcome::Done(ExitCode::SUCCESS)));
+            let lost = matches!(result, Ok(Outcome::Done(_)) | Err(_)) && !libraries.discovering()
+                && (clean || first_failure.as_ref().is_some_and(|&(_, _, (_, located), _)| console::held_errors() < located));
+            if matches!(result, Ok(Outcome::Restart(Reason::Settled))) || lost && !settled.borrow().is_empty() {
+                console::release(false);
+                settled.borrow_mut().clear();
+                continue;
+            }
+            if unconfirmed && (lost || diagnostics::plain::lacks_inferred()) {
+                console::release(false);
+                console::set_rich(false);
+                diagnostics::plain::clear_inferred();
+                if keeps_load_order || versions.source < 9 {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                }
+                (unconfirmed, confirm) = (false, true);
+                (ordered_messages, replay) = (false, false);
+                continue;
+            }
+            if lost && let Some((first_held, first, (errors, _), warnings)) = first_failure.take() {
+                // Never lose an error that only the first round found.
+                if options::env().jobs_stats {
+                    eprintln!("ravac-jobs: kept the first round, {} errors became {}", errors, lint.error_count);
+                }
+                console::release(false);
+                console::put_back(first_held);
+                (lint.error_count, lint.warning_count) = (errors, warnings);
+                result = first;
+            } else if held {
+                console::release(true);
+            }
         }
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
@@ -1327,7 +1375,7 @@ fn compile_inputs(
                 }
                 continue;
             }
-            Ok(Outcome::Restart(Reason::CompleteBodies)) => continue,
+            Ok(Outcome::Restart(Reason::CompleteBodies | Reason::Settled)) => continue,
             Ok(Outcome::Restart(Reason::OrderedOutput)) => {
                 debug_assert!(!ordered_messages);
                 ordered_messages = true;
@@ -1556,7 +1604,7 @@ fn main() -> ExitCode {
 fn compile_and_exit() -> ExitCode {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() {
+        if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() && !console::rich() {
             report(info);
         }
     }));
