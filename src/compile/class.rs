@@ -461,7 +461,8 @@ pub fn unreachable_initializers(class: &Class, classes: &Classes<'_>, errors: &m
     if classes.compiler_level < 22 {
         // A member class counts as an initializer too.
         let members = class.nested.iter().filter_map(|name| classes.find(name).ok().flatten());
-        let sites = members.filter(|c| c.member_name.is_some()).filter_map(|c| c.hierarchy_sites.as_ref());
+        let own = |c: &&Class| c.member_name.is_some() && c.enclosing.as_ref() == Some(&class.name);
+        let sites = members.filter(own).filter_map(|c| c.hierarchy_sites.as_ref());
         visits.extend(sites.map(|s| (!s.declared_static, s.declaration, 0)));
     }
     visits.sort_unstable();

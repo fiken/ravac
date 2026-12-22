@@ -966,6 +966,7 @@ fn initializers_report_their_end_after_the_classes_in_them() {
   class I { { new Object() { { throw new RuntimeException(); } }; throw new RuntimeException(); } } }"#,
         r#"class T { static { new Object() { { throw new RuntimeException(); } }; throw new RuntimeException(); } static int q = 1;
   { Runnable r = () -> { return; int k; }; throw new RuntimeException(); } { new Object() { { throw new RuntimeException(); } }; } }"#,
+        r#"class T { { class L { class I { } void z() { new I(); } } new L(); throw new RuntimeException(); } class M { class N { } } }"#,
         r#"class T { static void t() throws Exception { } static { t(); new Object() { { t(); } void z() { t(); } }; }
   { t(); new Object() { { t(); } void z() { t(); } }; Runnable r = () -> t(); } void m() { t(); new Object() { void z() { t(); } }; t(); } }"#,
     ] {
