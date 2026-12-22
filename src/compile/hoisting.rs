@@ -335,6 +335,20 @@ impl<'a, 'p> Context<'a, 'p> {
         self.slots_before(index)
     }
 
+    /// `slot_at` for every local.
+    fn slots(&self) -> Vec<usize> {
+        let mut next = 0;
+        (0..self.locals.len())
+            .map(|index| {
+                let slot = self.alias_slot(index).unwrap_or(next);
+                if !self.slot_aliases.contains_key(&index) {
+                    next += self.local_width(index);
+                }
+                slot
+            })
+            .collect()
+    }
+
     /// The first slot after the locals before `index`.
     pub(super) fn slots_before(&self, index: usize) -> usize {
         (0..index)
@@ -558,7 +572,11 @@ impl<'a, 'p> Context<'a, 'p> {
             let open = |s: &Self, i: &usize| {
                 s.hoisted(*i) && s.code.range_open(s.slot_at(*i)) == Some(true)
             };
-            let opened: Vec<_> = (0..self.locals.len()).filter(|i| open(self, i)).collect();
+            let joining = self.code.joining_slots();
+            let slots = self.slots();
+            let opened: Vec<_> = (0..self.locals.len())
+                .filter(|&i| self.hoisted(i) && joining.contains(&slots[i]) && open(self, &i))
+                .collect();
             let line = self.code.pending_line();
             self.code.set_pending_line(None);
             self.code.resolve_pending();

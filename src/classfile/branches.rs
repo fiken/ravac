@@ -431,13 +431,7 @@ impl Code {
             let folded = self.folded.iter().find(|(_, jump, _)| *jump == pc).map(|f| f.2);
             let target = match op {
                 _ if folded == Some(false) => None,
-                0x99..=0xa7 | 0xc6..=0xc7 => Some(
-                    self.distant_jumps
-                        .iter()
-                        .find(|&&(from, _)| from == pc)
-                        .map_or_else(|| destination(&self.bytes, pc), |&(_, to)| to),
-                ),
-                0xc8 => Some(pc.wrapping_add_signed(word(&self.bytes, pc + 1) as isize)),
+                0x99..=0xa7 | 0xc6..=0xc8 => Some(self.jump_target(pc)),
                 _ => None,
             };
             if let Some(target) = target.filter(|&to| to > pc) {
@@ -459,6 +453,51 @@ impl Code {
             Some(&[done @ Some(_), _]) => join(state, done),
             _ => Some(last),
         }
+    }
+
+    /// The hoisted slots whose live range pending jumps can change: those stored or declared since
+    /// the last position that no jump or handler passes.
+    pub fn joining_slots(&self) -> Vec<usize> {
+        let end = self.position();
+        let mut tries: Vec<_> = self.handlers.iter().collect();
+        tries.sort_by_key(|h| std::cmp::Reverse(h.start));
+        let (mut quiet, mut reach, mut pc) = (0, 0, 0);
+        let mut stored = vec![];
+        while pc < end {
+            if reach < pc {
+                quiet = pc;
+                stored.clear();
+            }
+            while let Some(handler) = tries.pop_if(|h| h.start <= pc) {
+                reach = reach.max(handler.entry);
+            }
+            stored.extend(self.stored_slot(pc));
+            let next = pc + instruction_length(&self.bytes, pc, self.origin);
+            let op = self.bytes[pc];
+            match op {
+                0x99..=0xa7 | 0xc6..=0xc8 => reach = reach.max(self.jump_target(pc)),
+                0xaa | 0xab => {
+                    let base = pc + 1 + switch_padding(self.origin + pc);
+                    for at in offset_positions(op, base, next) {
+                        reach = reach.max(pc.wrapping_add_signed(word(&self.bytes, at) as isize));
+                    }
+                }
+                _ => {}
+            }
+            pc = next;
+        }
+        let joins = |&(slot, start): &(usize, usize)| {
+            (start >= quiet || stored.contains(&slot)).then_some(slot)
+        };
+        self.hoisted.iter().filter_map(joins).collect()
+    }
+
+    fn jump_target(&self, pc: usize) -> usize {
+        if self.bytes[pc] == 0xc8 {
+            return pc.wrapping_add_signed(word(&self.bytes, pc + 1) as isize);
+        }
+        let distant = self.distant_jumps.iter().find(|&&(from, _)| from == pc);
+        distant.map_or_else(|| destination(&self.bytes, pc), |&(_, to)| to)
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
