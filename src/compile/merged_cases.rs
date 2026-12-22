@@ -269,6 +269,13 @@ pub(super) fn completes_normally(statements: &[Statement]) -> Option<bool> {
             (false, false) if !no.is_empty() => Some(false),
             _ => Some(true),
         },
+        Stmt::Labeled(_, _, body) => completes_normally(body).filter(|&falls| falls),
+        Stmt::For(body) => completes_normally(body),
+        // A condition with a call or a pattern is not constant.
+        Stmt::Loop(Some(test), ..) => test
+            .any_operand(&|e| matches!(e, Expr::Matches(..) | Expr::Call(..)))
+            .then_some(true),
+        Stmt::ForEach(..) => Some(true),
         _ => None,
     }
 }

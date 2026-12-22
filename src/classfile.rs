@@ -6,7 +6,7 @@ mod bridge;
 mod debug;
 mod lambda_bodies;
 pub(crate) mod synthetic;
-pub(crate) use debug::DebugOptions;
+pub(crate) use debug::{CoverageRange, DebugOptions};
 mod annotations;
 mod module;
 mod pool;
@@ -463,6 +463,8 @@ struct OuterStore {
     end: usize,
     stack: i32,
     pool_start: usize,
+    /// The line of the last instruction without the store, if that changes it.
+    other_return: Option<Option<u16>>,
 }
 
 /// javac's `Gen` cannot describe a call because the class of a parameter is missing.
@@ -627,7 +629,14 @@ impl Code {
             end: self.position(),
             stack: std::mem::replace(&mut self.max_stack, previous_stack),
             pool_start: pool.items.len(),
+            other_return: None,
         });
+    }
+    /// Sets the line of the final return if the store of `this$N` is removed.
+    pub fn return_without_outer_this(&mut self, line: Option<u16>) {
+        if let Some(store) = &mut self.outer_this_store {
+            store.other_return = Some(line);
+        }
     }
     fn fill_outer_store(&mut self, field: u16) {
         if let Some(store) = self.outer_this_store {
@@ -780,6 +789,9 @@ impl Code {
         }
         if let Some((at, max)) = expression.last_op {
             self.last_op = Some((base + at, max_stack.max(depth + max)));
+        }
+        if expression.adopting.is_some_and(|at| at > 0 && at == expression.bytes.len()) {
+            self.adopting = Some(base + expression.bytes.len());
         }
         self.bytes.extend(expression.bytes);
         if expression.cast_end != 0 && expression.cast_end + base == self.bytes.len() {

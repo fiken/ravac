@@ -3500,7 +3500,7 @@ impl<'a> Context<'a, '_> {
             );
             code.push(ArgumentCode {
                 code: self.code.take(),
-                start: arg.start(self.argument_position(index)),
+                start: self.argument_start(arg, index),
                 read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
@@ -3973,7 +3973,7 @@ impl<'a> Context<'a, '_> {
             actual.push(targets[0].clone());
             code.push(ArgumentCode {
                 code: self.code.take(),
-                start: arg.start(self.argument_position(index)),
+                start: self.argument_start(arg, index),
                 read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
@@ -4017,7 +4017,7 @@ impl<'a> Context<'a, '_> {
             actual.push(Type::Error(None));
             code.push(ArgumentCode {
                 code: self.code.take(),
-                start: arg.start(self.argument_position(index)),
+                start: self.argument_start(arg, index),
                 read: self.read_start(arg),
                 erased_read: self.take_erased_read(arg),
             });
@@ -7687,6 +7687,11 @@ impl<'a> Context<'a, '_> {
             self.code.release(self.code.held_count() - held);
         }
         Ok(())
+    }
+
+    fn argument_start(&self, arg: &Expr, index: usize) -> Option<usize> {
+        let at = self.argument_position(index);
+        self.operand_start(arg, at, true).or_else(|| arg.start(at))
     }
 
     /// The array allocated for the varargs of `method` when its parameter has another erasure.

@@ -54,16 +54,33 @@ impl DebugOptions {
     }
 }
 
+/// Source positions for `CharacterRangeTable`.
+#[derive(Clone, Copy)]
+pub struct CoverageRange {
+    pub start: u32,
+    pub end: u32,
+    /// The start without the captured arguments, if Lower places them after the whole nest.
+    pub own: Option<u32>,
+}
+
+impl From<(u32, u32)> for CoverageRange {
+    fn from((start, end): (u32, u32)) -> Self {
+        Self { start, end, own: None }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
-    coverage: Vec<(usize, usize, u32, u32, u16)>,
+    coverage: Vec<(usize, usize, CoverageRange, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
     /// First position that needed no entry because it repeats the line of the only one.
     repeated: Option<usize>,
     /// javac's `pendingStatPos`: the line that the next instruction starts.
     pub(super) pending: Option<u16>,
+    /// How many lines began before the first instruction, up to two.
+    starts: u8,
 }
 
 #[derive(Clone)]
@@ -127,19 +144,49 @@ impl Code {
         Ok(())
     }
 
-    pub fn cover(&mut self, start: usize, source: Option<(u32, u32)>, flags: u16) {
-        if let Some((lo, hi)) = source
-            && start < self.position()
+    pub fn cover(&mut self, start: usize, end: usize, source: Option<CoverageRange>, flags: u16) {
+        if let Some(range) = source
+            && start < end
+            && self.skipped == 0
         {
-            self.debug
-                .coverage
-                .push((start, self.position(), lo, hi, flags));
+            self.debug.coverage.push((start, end, range, flags));
+        }
+    }
+
+    pub(crate) fn has_captures(&self) -> bool {
+        self.debug.coverage.iter().any(|(_, _, range, _)| range.own.is_some())
+    }
+
+    /// Lower's TreeMaker, which positions captured arguments, ended at `position`.
+    pub(super) fn place_captures(&mut self, position: u32) {
+        for (_, _, range, _) in &mut self.debug.coverage {
+            if let Some(own) = range.own {
+                range.start = own.min(position);
+            }
+        }
+    }
+
+    /// Removes the entry just added for code since `start`.
+    pub fn uncover(&mut self, start: usize) {
+        self.debug.coverage.pop_if(|entry| entry.0 >= start);
+    }
+
+    /// Marks the entry just added for the code since `start` as a flow target.
+    pub fn cover_target(&mut self, start: usize) {
+        let end = self.position();
+        if let Some(entry) = self.debug.coverage.last_mut()
+            && (entry.0, entry.1) == (start, end)
+        {
+            entry.3 |= 0x10;
         }
     }
 
     /// javac's `Code.statBegin`. Statements it skips as dead leave no line.
     pub fn mark_line(&mut self, line: Option<u16>) {
         if line.is_some() && self.skipped == 0 {
+            if self.bytes.is_empty() {
+                self.debug.starts = (self.debug.starts + 1).min(2);
+            }
             self.debug.pending = line;
         }
     }
@@ -168,8 +215,9 @@ impl Code {
         self.adopting = None;
     }
 
+    /// Moves the start of the first statement, unless its first expression began a line itself.
     pub fn set_first_line(&mut self, line: Option<u16>) {
-        if let Some(line) = line {
+        if let Some(line) = line.filter(|_| self.debug.starts < 2) {
             self.debug.set_first_line(line);
         }
     }
@@ -180,6 +228,35 @@ impl Code {
 
     pub fn set_pending_line(&mut self, line: Option<u16>) {
         self.debug.pending = line;
+    }
+
+    /// Gives the code since `pc`, which started with `pending`, another line to start with.
+    pub fn begin_line_at(&mut self, pc: usize, pending: Option<u16>, line: Option<u16>) {
+        let Some(line) = line.filter(|_| !self.dead) else {
+            return;
+        };
+        let lines = &mut self.debug.lines;
+        let mut i = lines.partition_point(|&(at, _)| at < pc);
+        if let Some(&(at, own)) = lines.get(i)
+            && at == pc
+        {
+            if pending != Some(own) {
+                return;
+            }
+            lines.remove(i);
+        }
+        if i == 0 || lines[i - 1].1 != line {
+            lines.insert(i, (pc, line));
+            i += 1;
+        }
+        if lines.get(i).is_some_and(|next| next.1 == line) {
+            lines.remove(i);
+        }
+    }
+
+    pub fn drop_lines(&mut self) {
+        self.debug.lines.clear();
+        self.debug.pending = None;
     }
 
     pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
@@ -235,12 +312,31 @@ impl Code {
 }
 
 impl DebugTables {
+    /// Gives the last instruction, at `pc`, another line.
+    pub(super) fn set_last_line(&mut self, pc: usize, line: Option<u16>) {
+        self.lines.pop_if(|last| last.0 == pc);
+        if let Some(line) = line
+            && self.lines.last().is_none_or(|last| last.1 != line)
+        {
+            self.lines.push((pc, line));
+        }
+    }
+
     pub(super) fn has_local_ranges(&self) -> bool {
         !self.locals.is_empty()
     }
 
     pub(super) fn has_line_after(&self, pc: usize) -> bool {
         self.lines.iter().any(|&(at, _)| at > pc)
+    }
+
+    /// Leaves the line that starts at `pc`, where the code ends, to the next instruction.
+    pub(super) fn reopen_line(&mut self, pc: usize) {
+        if self.pending.is_none()
+            && let Some((_, line)) = self.lines.pop_if(|&mut (at, _)| at == pc)
+        {
+            self.pending = Some(line);
+        }
     }
 
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
@@ -292,11 +388,14 @@ impl DebugTables {
     }
 
     pub(super) fn append(&mut self, other: Self, base: usize) {
+        if base == 0 && other.lines.first().is_some_and(|line| line.0 == 0) {
+            self.starts = 2;
+        }
         self.coverage.extend(
             other
                 .coverage
                 .into_iter()
-                .map(|(start, end, lo, hi, flags)| (start + base, end + base, lo, hi, flags)),
+                .map(|(start, end, range, flags)| (start + base, end + base, range, flags)),
         );
         for (pc, line) in other.lines {
             self.add_line(base + pc, line);
@@ -338,11 +437,11 @@ impl DebugTables {
                 .retain(|&(start, end, ..)| start < end && end <= len);
             let mut table = Vec::new();
             count(&mut table, self.coverage.len())?;
-            for (start, end, lo, hi, flags) in self.coverage {
+            for (start, end, range, flags) in self.coverage {
                 count(&mut table, start)?;
                 count(&mut table, end - 1)?;
-                super::u4(&mut table, lo);
-                super::u4(&mut table, hi);
+                super::u4(&mut table, range.start);
+                super::u4(&mut table, range.end);
                 u2(&mut table, flags);
             }
             attribute(&mut out, pool.utf("CharacterRangeTable"), table)?;

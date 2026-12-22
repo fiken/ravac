@@ -82,6 +82,23 @@ pub(crate) struct CoverageSite {
     pub flags: u16,
 }
 
+/// The source ranges for `CharacterRangeTable`.
+#[derive(Default)]
+pub(crate) struct CoverageSites {
+    pub statements: crate::hash::HashMap<usize, CoverageSite>,
+    /// Where the blocks start, by their closing brace.
+    pub blocks: crate::hash::HashMap<usize, usize>,
+    /// Expressions by their preferred position, or by their start if they have none.
+    pub expressions: crate::hash::HashMap<usize, (usize, usize)>,
+    /// The parentheses of a statement around its condition or selector, and an `assert`, by its
+    /// start, up to its semicolon.
+    pub controls: crate::hash::HashMap<usize, (usize, usize)>,
+    /// The last dot of a qualified type, by its start, and the number of names in it.
+    pub qualified_types: crate::hash::HashMap<usize, (usize, usize)>,
+    /// The outermost parentheses around those expressions.
+    pub groups: crate::hash::HashMap<usize, (usize, usize)>,
+}
+
 pub(crate) fn source_id(path: &std::path::Path) -> i128 {
     path.metadata()
         .and_then(|m| m.modified())
@@ -95,7 +112,7 @@ pub(crate) fn source_id(path: &std::path::Path) -> i128 {
 
 pub(crate) struct Coverage {
     positions: Vec<u32>,
-    pub sites: crate::hash::HashMap<usize, CoverageSite>,
+    pub sites: CoverageSites,
     pub source_id: i128,
 }
 
@@ -104,6 +121,17 @@ impl Coverage {
         let start = *self.positions.get(start)?;
         let end = *self.positions.get(end)?;
         (start != 0 && end != 0).then_some((start, end))
+    }
+
+    pub fn block(&self, end: usize) -> Option<(u32, u32)> {
+        self.range(*self.sites.blocks.get(&end)?, end + 1)
+    }
+
+    /// The range of the expression at `key`, with its parentheses if `grouped`.
+    pub fn expression(&self, key: usize, grouped: bool) -> Option<(u32, u32)> {
+        let group = self.sites.groups.get(&key).filter(|_| grouped);
+        let &(start, end) = group.or_else(|| self.sites.expressions.get(&key))?;
+        self.range(start, end)
     }
 }
 
@@ -188,7 +216,7 @@ impl Translated {
 
     pub fn coverage(
         &self,
-        sites: crate::hash::HashMap<usize, CoverageSite>,
+        sites: CoverageSites,
         path: &std::path::Path,
     ) -> Coverage {
         let (raw, escapes) = self

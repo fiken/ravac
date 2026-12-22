@@ -370,6 +370,22 @@ impl Code {
         true
     }
 
+    /// The position, and whether javac fixed it already.
+    pub fn entry(&self) -> (usize, bool) {
+        (self.position(), self.fixed.last() == Some(&self.position()))
+    }
+
+    /// Whether code since `start` changes the state that javac's `Code` had there. A lone `goto`
+    /// takes over the pending jumps instead of landing them, unless they were resolved.
+    pub fn enters_since(&self, (start, was_fixed): (usize, bool)) -> bool {
+        let code = &self.bytes[start.min(self.bytes.len())..];
+        let mut fixed = self.fixed.iter().rev().take_while(|&&at| at >= start);
+        if !was_fixed && fixed.any(|&at| at == start) {
+            return true;
+        }
+        !(code.is_empty() || code.len() == 3 && code[0] == 0xa7)
+    }
+
     pub(super) fn discard_assertion_init(&mut self) -> Result<()> {
         if self.assertion_init_end > 0 {
             self.blanks.removed.push(0..self.assertion_init_end);
@@ -444,6 +460,8 @@ impl Code {
         if !discarded {
             return None;
         }
+        // The next instruction gets the line that the code took.
+        self.debug.reopen_line(start);
         Some(if taken {
             vec![self.constant_goto()]
         } else {
@@ -648,7 +666,8 @@ impl Code {
                         t > op.pc
                             && offsets[t] == size
                             && (blank
-                                || !fixed.contains(&t) && !elided_at.as_ref().is_some_and(kept))
+                                || fixed.range(op.pc + 1..=t).next().is_none()
+                                    && !elided_at.as_ref().is_some_and(kept))
                     })
                 {
                     if !blank {
@@ -1235,11 +1254,18 @@ impl Code {
         }
         self.compact()?;
         let Some(super::OuterStore {
-            start, end, stack, ..
+            start,
+            end,
+            stack,
+            other_return,
+            ..
         }) = self.outer_this_store.take()
         else {
             return Ok(());
         };
+        if let Some(line) = other_return {
+            self.debug.set_last_line(self.bytes.len() - 1, line);
+        }
         if null_check {
             self.max_stack = self.max_stack.max(stack - 1);
             self.rewrite(&[(start, start + 1, &[]), (end - 3, end, &[0x57])])

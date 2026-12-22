@@ -6,8 +6,12 @@ impl<'a> Parser<'a> {
     pub(in crate::syntax) fn block(&mut self) -> Result<Vec<Statement>> {
         crate::check_stack();
         self.block_depth += 1;
+        let start = self.words[self.pos].0;
         let block = self.block_statements();
         self.block_depth -= 1;
+        if let Some(sites) = &mut self.checks.coverage_sites {
+            sites.blocks.insert(self.words[self.pos - 1].0, start);
+        }
         block
     }
     fn block_statements(&mut self) -> Result<Vec<Statement>> {
@@ -756,12 +760,75 @@ impl<'a> Parser<'a> {
         Ok(kind.at(offset))
     }
 
-    fn cover_statement(&mut self, start: usize, kind: &Stmt, flags: u16) {
+    /// Records parentheses from `start` that are on another line than `offset`, the position of
+    /// what they belong to.
+    pub(super) fn note_group(&mut self, start: usize, offset: usize) {
+        let between = start.min(offset)..start.max(offset);
+        if let Some(text) = self.source.text.as_bytes().get(between)
+            && text.iter().any(|b| matches!(b, b'\n' | b'\r'))
+        {
+            self.checks.grouped_reads.insert(offset, start);
+        }
+    }
+
+    /// Records the source range of an expression from `start`, or of the parentheses around it.
+    pub(super) fn cover_expression(&mut self, expr: &Expr, start: usize, at: usize) {
         if self.checks.coverage_sites.is_none() {
             return;
         }
         let end = self.previous_end();
+        let grouped = self.last_group == Some((start, self.pos));
         let sites = self.checks.coverage_sites.as_mut().unwrap();
+        let ranges = if grouped { &mut sites.groups } else { &mut sites.expressions };
+        ranges.insert(expr.coverage_key(at), (start, end));
+    }
+
+    /// Records the end of the parentheses that a statement requires around `expr`.
+    pub(in crate::syntax) fn cover_control(&mut self, expr: &Expr, at: usize, start: usize) {
+        let end = self.words[self.pos].0 + 1;
+        if let Some(sites) = &mut self.checks.coverage_sites {
+            sites.controls.insert(expr.coverage_key(at), (start, end));
+        }
+    }
+
+    /// Records where the names in a qualified type before `end` are.
+    pub(in crate::syntax) fn cover_type(&mut self, start: usize, end: usize) {
+        if self.checks.coverage_sites.is_none() {
+            return;
+        }
+        let first = self.words.partition_point(|word| word.0 < start);
+        let (mut depth, mut names, mut dot) = (0, 1, None);
+        for &(at, token) in self.words[first..].iter().take_while(|word| word.0 < end) {
+            match token {
+                "<" => depth += 1,
+                ">" | ">>" | ">>>" => depth -= token.len(),
+                "." if depth == 0 => {
+                    dot = Some(at);
+                    names += 1;
+                }
+                _ => {}
+            }
+        }
+        if let Some(dot) = dot {
+            let sites = self.checks.coverage_sites.as_mut().unwrap();
+            sites.qualified_types.insert(start, (dot, names));
+        }
+    }
+
+    /// Records a source range from `start` to here for `key`.
+    pub(in crate::syntax) fn cover_from(&mut self, key: usize, start: usize, flags: u16) {
+        let end = self.previous_end();
+        if let Some(sites) = &mut self.checks.coverage_sites {
+            sites.statements.insert(key, unicode::CoverageSite { start, end, flags });
+        }
+    }
+
+    pub(in crate::syntax) fn cover_statement(&mut self, start: usize, kind: &Stmt, flags: u16) {
+        if self.checks.coverage_sites.is_none() {
+            return;
+        }
+        let end = self.previous_end();
+        let sites = &mut self.checks.coverage_sites.as_mut().unwrap().statements;
         if let Stmt::Locals(locals) = kind {
             for local in locals {
                 if let Stmt::Local(local, _) = &local.kind
@@ -782,7 +849,7 @@ impl<'a> Parser<'a> {
             .checks
             .coverage_sites
             .as_mut()
-            .and_then(|s| s.get_mut(&start))
+            .and_then(|s| s.statements.get_mut(&start))
         {
             site.flags |= 0x10;
         }
@@ -826,12 +893,17 @@ impl<'a> Parser<'a> {
         }
         if self.take("assert") {
             self.has_assertion = true;
+            let start = self.words[self.pos - 1].0;
             let condition = self.condition()?;
             let detail = if self.take(":") {
                 Some(self.expr(0)?)
             } else {
                 None
             };
+            let end = self.previous_end();
+            if let Some(sites) = &mut self.checks.coverage_sites {
+                sites.controls.insert(start, (start, end));
+            }
             self.accept_semicolon()?;
             return Ok(Stmt::Assert(condition, detail));
         }
@@ -910,6 +982,7 @@ impl<'a> Parser<'a> {
             if has_resource {
                 loop {
                     let start = self.pos;
+                    let resource_start = self.words[start].0;
                     let mut local = self.local_declaration(true)?;
                     if let Some(decl) = &mut local
                         && self.peek() == "["
@@ -955,6 +1028,11 @@ impl<'a> Parser<'a> {
                         };
                         if let Some(decl) = local {
                             self.attach_doc_comments(docs, decl.name_offset);
+                            let end = if self.peek() == ";" { self.pos + 1 } else { self.pos };
+                            let pos = std::mem::replace(&mut self.pos, end);
+                            self.cover_type(decl.type_offset, decl.name_offset);
+                            self.cover_from(decl.name_offset, resource_start, 1);
+                            self.pos = pos;
                             self.warnings
                                 .scope(&decl.annotations, init_start..self.words[self.pos].0);
                             let offset = decl.name_offset;
@@ -1085,9 +1163,13 @@ impl<'a> Parser<'a> {
         }
         if matches!(self.peek(), "if" | "while") {
             let is_loop = self.peek() == "while";
+            let keyword = self.words[self.pos].0;
             self.pos += 1;
             let condition_offset = self.words[self.pos].0;
             self.need("(")?;
+            if !is_loop {
+                self.note_group(condition_offset, keyword);
+            }
             let condition = self.condition()?;
             let closed = self.take(")");
             if !closed {
@@ -1680,6 +1762,7 @@ impl<'a> Parser<'a> {
         start: usize,
     ) -> Result<Stmt> {
         let mut locals = Vec::with_capacity(1);
+        self.cover_type(base.type_offset, base.name_offset);
         if !for_loop {
             self.local_type_doc_comments(start, base.name_offset);
         }
@@ -1731,7 +1814,7 @@ impl<'a> Parser<'a> {
                         issue.anchor = Some(anchor);
                     }
                 }
-                let body = self.flow_arm()?;
+                let body = self.arm()?;
                 let last = self.words[self.pos - 1].0;
                 let body_end = match body.first() {
                     None => last,
@@ -1788,6 +1871,9 @@ impl<'a> Parser<'a> {
             }
             if local.ty.is_none() {
                 if locals.is_empty() && self.peek() != "," {
+                    if for_loop {
+                        self.cover_from(local.name_offset, start, 1);
+                    }
                     self.warnings
                         .scope(&local.annotations, begin..self.words[self.pos].0);
                     return Ok(Stmt::Local(local.into(), init));
@@ -1798,17 +1884,14 @@ impl<'a> Parser<'a> {
             }
             self.warnings
                 .scope(&local.annotations, begin..self.words[self.pos].0);
+            let end = self.previous_end();
             if let Some(sites) = self.checks.coverage_sites.as_mut() {
                 let (pos, token) = self.words[self.pos];
-                let start = local.name_offset;
-                sites.insert(
-                    start,
-                    unicode::CoverageSite {
-                        start,
-                        end: pos + token.len(),
-                        flags: 1,
-                    },
-                );
+                // The last declarator of a `for` ends without its semicolon.
+                let end = if for_loop && token != "," { end } else { pos + token.len() };
+                sites
+                    .statements
+                    .insert(local.name_offset, unicode::CoverageSite { start, end, flags: 1 });
             }
             locals.push(Stmt::Local(local.into(), init).into());
             if !self.take(",") {
@@ -1871,13 +1954,18 @@ impl<'a> Parser<'a> {
     }
     fn condition(&mut self) -> Result<Expr> {
         let mut at = 0;
-        Ok(self.expr_at(0, &mut at)?.as_condition(at))
+        let start = self.words[self.pos - 1].0;
+        let condition = self.expr_at(0, &mut at)?;
+        self.cover_control(&condition, at, start);
+        Ok(condition.as_condition(at))
     }
     fn statement_expressions(&mut self) -> Result<Vec<Statement>> {
         let mut exprs = vec![];
         loop {
             let pos = self.words[self.pos].0;
-            exprs.push(self.parse_statement_expression()?.at(pos));
+            let update = self.parse_statement_expression()?;
+            self.cover_statement(pos, &update, 1);
+            exprs.push(update.at(pos));
             if !self.take(",") {
                 return Ok(exprs);
             }

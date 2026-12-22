@@ -1492,12 +1492,24 @@ impl Context<'_, '_> {
             } else if text {
                 if switch.groups.is_empty() {
                     self.check_not_null(value_site(&switch.selector));
+                    self.coverage_selector = None;
                 } else {
-                    keys = self.string_positions(text_keys, switch.offset)?;
+                    let covered = self.coverage_selector.take();
+                    keys = self.string_positions(text_keys, switch, covered)?;
                 }
             }
             if switch.groups.is_empty() {
                 self.code.op(0x57, -1);
+            }
+            if let Some(start) = self.coverage_selector.take() {
+                let at = Some(switch.selector_offset);
+                let mut range = self.expression_range(&switch.selector, at, false, false);
+                if direct == Some(DirectSwitch::EnumMap) {
+                    range = self.moved_selector_range(switch);
+                } else if enum_selector.is_some() {
+                    range = self.ordinal_range(switch);
+                }
+                self.cover_since(start, self.code.position(), range, coverage::CONTROLLER);
             }
             let (edges, defaults) = if switch.groups.is_empty() {
                 (vec![], vec![])
@@ -1622,6 +1634,7 @@ impl Context<'_, '_> {
                 Some(branch) => branch,
                 None => {
                     self.operand_condition = operand;
+                    self.coverage_role = CoverageRole::RIGHT;
                     self.condition_jumps_at(expr, false, value.offset)?
                 }
             };
@@ -1633,7 +1646,11 @@ impl Context<'_, '_> {
             let enclosed = self.code.alive() && self.resources.len() > depth;
             // javac reloads the stashed operands before each exit, so the false path then also
             // needs its own exit.
-            let fall = self.condition_exit(index, depth, crossing, true, &stash)?;
+            let fall = if self.code.alive() || crossing || stash.is_empty() {
+                self.condition_exit(index, depth, crossing, true, &stash)?
+            } else {
+                None
+            };
             if branch.jumps.is_empty() {
                 return self.add_condition_exits(when_true, fall, vec![], &branch.taken, !crossing);
             }
@@ -1744,8 +1761,19 @@ impl Context<'_, '_> {
             && self.classes.compiler_level < 25
             && match declared {
                 Type::Intersection(bounds) => {
-                    // A targeted conditional or switch has the erasure of the target.
-                    let erased = targeted && matches!(expr, Expr::Conditional(..) | Expr::Switch(_));
+                    // A targeted conditional or switch has the erasure of the target, a standalone
+                    // conditional its own type.
+                    let erased = targeted
+                        && match expr {
+                            Expr::Conditional(_, yes, no, _) => {
+                                !infer::standalone_conditional(self, yes, no)
+                                    || matches!(
+                                        self.probe_value_type(expr),
+                                        Some(Type::Intersection(_))
+                                    )
+                            }
+                            _ => matches!(expr, Expr::Switch(_)),
+                        };
                     let converted = targeted && !erased && self.code.read_type().is_none();
                     let stack = if erased { declared.erased() } else { self.code.stack_type(&ty) };
                     let mut all = true;
@@ -2893,13 +2921,18 @@ impl Context<'_, '_> {
     fn string_positions(
         &mut self,
         labels: Vec<(String, usize, usize)>,
-        site: usize,
+        switch: &Switch,
+        covered: Option<coverage::CoverageStart>,
     ) -> Result<Vec<(i32, usize)>> {
         let string = Type::Object("java/lang/String".into());
         let scope = self.locals.len();
         let selector = self.declare(&format!("<switch-string:{scope}>"), &string)?;
         self.code.store(selector, &string)?;
-        self.source_line(Some(site));
+        if let Some(start) = covered {
+            let range = self.moved_selector_range(switch);
+            self.cover_since(start, self.code.position(), range, coverage::STATEMENT);
+        }
+        self.source_line(Some(switch.offset));
         let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
         self.code.op(0x02, 1);
         self.code.store(index, &Type::Int)?;
@@ -2930,6 +2963,7 @@ impl Context<'_, '_> {
                 let (_, edge) = edges[case].take().unwrap();
                 self.code.land_switch(&[edge], locals.clone());
                 let mut miss = None;
+                let mut mapped = vec![];
                 for (i, (text, position)) in texts.iter().rev().enumerate() {
                     if let Some(jump) = miss.take() {
                         self.land(jump)?;
@@ -2939,14 +2973,24 @@ impl Context<'_, '_> {
                     self.code.indexed(0xb6, equals, -1);
                     let jump = self.jump_if(0x99, -1);
                     if i + 1 == texts.len() {
-                        exits.push(jump);
+                        mapped.push(jump);
                     } else {
                         miss = Some(jump);
                     }
                     self.code.integer(*position as i32, self.pool);
                     self.code.store(index, &Type::Int)?;
-                    exits.push(self.code.jump(0xa7, 0));
+                    if covered.is_none() || i + 1 < texts.len() {
+                        mapped.push(self.code.jump(0xa7, 0));
+                    }
                 }
+                if covered.is_some() {
+                    // The `break` follows the `if`, whose end `genStat` reads.
+                    self.land_all(std::mem::take(&mut mapped))?;
+                    self.code.resolve_pending();
+                    mapped.push(self.code.jump(0xa7, 0));
+                    self.code.resolve_pending();
+                }
+                exits.extend(mapped);
             }
             defaults
         };
@@ -2958,6 +3002,10 @@ impl Context<'_, '_> {
         self.land_all(exits)?;
         if !defaults.is_empty() {
             self.code.land_switch(&defaults, locals);
+        }
+        if covered.is_some() {
+            let start = self.coverage_start();
+            self.coverage_positions.extend(start.map(|start| (switch.offset, start)));
         }
         if let Some((scope, ty)) = self.string_switch_result.take() {
             let stash = self.stash_operands()?;
@@ -3007,6 +3055,7 @@ impl Context<'_, '_> {
         let (map, held) = if context.is_some() && switch.has_try() {
             (None, Some(self.code.held_items().to_vec()))
         } else {
+            self.coverage_selector = self.coverage_start();
             (Some(self.prepare_enum_map(switch)?), None)
         };
         let scoped = self.scoped_locals.len();
@@ -3128,6 +3177,10 @@ impl Context<'_, '_> {
                 .filter(|ty| *ty != Type::Void),
             Some(_) => None,
         };
+        let covered = match map {
+            Some(_) => self.coverage_selector.take(),
+            None => self.coverage_start(),
+        };
         let map_on_stack = match map {
             Some(map) => map,
             None => self.prepare_enum_map(switch)?,
@@ -3227,6 +3280,7 @@ impl Context<'_, '_> {
             // TransPatterns tests a `null` selector as an `Object`.
             ty = Type::Object("java/lang/Object".into());
         }
+        self.coverage_selector = covered.filter(|_| direct.is_some());
         let merge_plan = if indy {
             Some(self.merge_plan(switch, &ty)?).filter(|plan| plan.merges())
         } else {
@@ -3462,6 +3516,7 @@ impl Context<'_, '_> {
         let mut exits = vec![];
         let mut joined = None;
         let mut falls = false;
+        let mut last_case = self.locals.len();
         let mut previous_nonempty = false;
         let mut mixed = false;
         let mut structure = vec![];
@@ -3518,6 +3573,7 @@ impl Context<'_, '_> {
                 unnamed_source,
             ));
             let mut previous = self.locals.len();
+            last_case = previous;
             let mut arm = arm;
             let bindings = if indy {
                 std::mem::take(&mut arm.bindings)
@@ -3593,17 +3649,29 @@ impl Context<'_, '_> {
                 }
             }
             let bound = self.locals.len();
+            let covered = self.coverage_start();
+            let list;
             if group.arrow {
                 let start = if group.block {
                     self.locals.len()
                 } else {
                     previous
                 };
-                falls = self.scoped(start, |s| s.block(&group.body))?;
+                falls = self.scoped(start, |s| {
+                    let scope = s.locals.len();
+                    let falls = if group.block {
+                        s.fenced_statements(&group.body, None)?
+                    } else {
+                        s.statements(&group.body)?
+                    };
+                    s.close_block(scope)?;
+                    Ok(falls)
+                })?;
                 if self.recovering {
                     // AssignAnalyzer appends a `break`.
                     self.take_dead_writes();
                 }
+                list = covered.and_then(|at| self.cover_case(at, group, falls && !expression));
                 if indy {
                     // Like javac, bindings keep their slots until the switch ends.
                     self.truncate_locals(bound);
@@ -3642,6 +3710,7 @@ impl Context<'_, '_> {
                     }
                     Ok(falls)
                 })?;
+                list = covered.and_then(|at| self.cover_case(at, group, false));
                 if copy && falls {
                     merge_state(&mut joined, &self.finals);
                     exits.push(self.code.jump(0xa7, 0));
@@ -3660,10 +3729,7 @@ impl Context<'_, '_> {
                         *name = format!("<case-slot:{}>", previous + i);
                     }
                 }
-                for stmt in group.body.iter().flat_map(|stmt| match &stmt.kind {
-                    Stmt::Locals(items) => items.as_slice(),
-                    _ => std::slice::from_ref(stmt),
-                }) {
+                for stmt in group.body.iter().flat_map(Statement::each) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
                         for name in self.reused_addresses.names(local.name_offset) {
@@ -3709,6 +3775,10 @@ impl Context<'_, '_> {
                 self.source_line(site);
                 exits.push(self.code.jump(0xa7, 0));
                 falls = false;
+            }
+            if let Some(start) = covered {
+                self.code.resolve_pending();
+                self.cover_since(start, self.code.position(), list, coverage::TARGET);
             }
             if let Some(schedule) = schedules.get(index)
                 && !schedule.after.is_empty()
@@ -3770,6 +3840,7 @@ impl Context<'_, '_> {
                 BodyError::MethodDeclaration(format!("compiler.err.{key}")),
             )?;
         }
+        let open_range = !indy && dispatch.unmatched.is_none() && self.ends_open_range(last_case);
         self.close_scoped_locals(cases)?;
         self.truncate_locals(cases);
         if let Some(edge) = dispatch.unmatched {
@@ -3973,7 +4044,7 @@ impl Context<'_, '_> {
             // Lower's string switch reads the position.
             let string_temps =
                 ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();
-            if indy || string_temps {
+            if indy || string_temps || open_range {
                 if string_temps && !indy {
                     self.source_line(Some(switch.end));
                 }

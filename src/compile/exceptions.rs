@@ -357,6 +357,7 @@ impl Context<'_, '_> {
         } else {
             self.code.resolve_pending();
         }
+        let covered = self.coverage_start();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
@@ -365,6 +366,7 @@ impl Context<'_, '_> {
         if !body.is_empty() {
             self.code.resolve_pending();
         }
+        self.cover_block(covered, Some(body_end), coverage::BLOCK);
         let gaps = self.pop_catches();
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
@@ -531,11 +533,13 @@ impl Context<'_, '_> {
             self.source_line(Some(catch.offset));
             self.code.store(slot, &caught)?;
             let start = self.code.position();
+            let covered = self.coverage_start();
             self.push_catches();
             let falls = self.block_to(&catch.body, Some(catch.body_end));
             self.pop_catches();
             let falls = falls?;
             dead_writes.extend(self.take_dead_writes());
+            self.cover_block(covered, Some(catch.body_end), coverage::BLOCK);
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
             if falls {
@@ -589,7 +593,9 @@ impl Context<'_, '_> {
             self.pool.discard_unused(checkpoint);
             self.code.set_pending_line(None);
             if !body.is_empty() {
+                // `endFinalizerGap` reads the position.
                 self.source_line(Some(tree_end));
+                self.code.resolve_pending();
             }
         }
         Ok((continues, exits))

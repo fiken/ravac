@@ -59,6 +59,7 @@ impl Context<'_, '_> {
         if let Some(ranges) = annotations {
             self.code.reposition_invocation(&ranges)?;
         }
+        self.cast_reads.extend(site.filter(|_| self.pool.emitting));
         self.checkcast(ty)
     }
 
@@ -140,6 +141,7 @@ impl Context<'_, '_> {
         if let Some(ranges) = &read.annotations {
             self.code.reposition_invocation(ranges)?;
         }
+        self.cast_reads.insert(read.offset);
         self.checkcast(&target)?;
         self.code.set_read_type(target.clone());
         Ok(target)

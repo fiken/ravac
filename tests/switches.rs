@@ -1946,6 +1946,8 @@ static void h5(boolean t){ Object x=switch(i){ case 1->t?t:S; default->S; }; }
 static void h6(boolean t){ java.io.Serializable x=switch(i){ case 1->t?t:S; default->S; }; }
 static void h7(boolean t){ Comparable<?> x=id(switch(i){ case 1->t?t:S; default->S; }); }
 static void h8(boolean t){ var x=id(switch(i){ case 1->t?t:(s==null?S:1); default->S; }); }
+static void h9(boolean t,Integer w){ var x=id(switch(i){ case 1->t?w:null; default->id("a"); }); }
+static void j1(boolean t,Integer w){ var x=id(switch(i){ case 1->t?w:1L; default->2.0; }); }
 }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("yielded-intersection-cast", source, &["demo.I18"]);

@@ -13,6 +13,8 @@ mod clashes;
 pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
 mod dead_writes;
+mod coverage;
+use coverage::CoverageRole;
 mod enums;
 mod erasure;
 mod exceptions;
@@ -360,7 +362,7 @@ impl Expr {
     }
 }
 
-fn value_site(expr: &Expr) -> Option<usize> {
+pub(crate) fn value_site(expr: &Expr) -> Option<usize> {
     match expr {
         Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
         Expr::Binary(.., site)
@@ -737,8 +739,9 @@ struct Ungenerated {
     cleanups: Vec<(usize, usize)>,
     exits: Vec<usize>,
     yields: Vec<[usize; 2]>,
-    /// Of each scoped local.
-    unassigned_at: Vec<usize>,
+    scoped_locals: usize,
+    /// The open and closed bindings.
+    bindings: [(usize, Vec<usize>); 2],
     locals: usize,
 }
 
@@ -896,6 +899,11 @@ struct Context<'a, 'p> {
     value_start: Option<usize>,
     /// The read behind the last conversion, if erasure cast it.
     converted_read: Option<usize>,
+    /// The reads erasure has cast in this method.
+    cast_reads: HashSet<usize>,
+    /// Where the code that loads an `abstractLval` address begins, and the operand that Lower
+    /// left its position at by converting it.
+    parts_start: (usize, Option<usize>),
     /// Where the parentheses of the condition compiled next start.
     condition_start: Option<usize>,
     /// A parameterized class path value can expose an unresolved type argument
@@ -1059,6 +1067,25 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// How the next condition is recorded in the `CharacterRangeTable`.
+    coverage_role: CoverageRole,
+    /// The lambdas so far that capture values.
+    coverage_captures: usize,
+    /// Where the switch on the position of a string's label starts.
+    coverage_positions: Vec<(usize, coverage::CoverageStart)>,
+    /// The role of the condition being compiled.
+    coverage_own: CoverageRole,
+    /// Whether a part of the condition just compiled took over its role.
+    coverage_moved: bool,
+    coverage_selector: Option<coverage::CoverageStart>,
+    /// The arm that the last jump of a conditional belongs to.
+    coverage_arm: Option<(u32, u32)>,
+    coverage_cache: coverage::CoverageCache,
+    /// Position and indices in `locals` of bindings that hold after a statement whose last code
+    /// left them undefined. javac opens their ranges again with the next instruction.
+    closed_bindings: (usize, Vec<usize>),
+    /// Position, and name offsets of the hoisted bindings defined in the last code before it.
+    open_bindings: (usize, Vec<usize>),
     /// The slots of the synthetic locals of the records matched in the current statement.
     wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
@@ -1068,8 +1095,6 @@ struct Context<'a, 'p> {
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
-    /// The end of the last statement whose bindings stay in scope, and the index of the first.
-    introduced: (usize, usize),
     /// Conditional expressions wrapped in a LetExpr for pattern bindings.
     binding_conditionals: Vec<usize>,
     /// Expressions not compiled yet whose bindings javac declares right before them.
@@ -1158,6 +1183,8 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             value_start: None,
             converted_read: None,
+            cast_reads: HashSet::default(),
+            parts_start: (0, None),
             condition_start: None,
             class_path_value: None,
             inaccessible_write: None,
@@ -1262,9 +1289,18 @@ impl<'a, 'p> Context<'a, 'p> {
             match_bindings: HashSet::default(),
             wide_records: vec![],
             declared_bindings: HashMap::default(),
+            coverage_role: CoverageRole::default(),
+            coverage_captures: 0,
+            coverage_positions: vec![],
+            coverage_own: CoverageRole::default(),
+            coverage_moved: false,
+            coverage_selector: None,
+            coverage_arm: None,
+            coverage_cache: Default::default(),
+            closed_bindings: Default::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
-            introduced: (0, 0),
+            open_bindings: Default::default(),
             binding_conditionals: vec![],
             binding_roots: vec![],
             switch_site: None,
@@ -1417,6 +1453,17 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.code.alive() {
                 self.code.op(0xb1, 0);
             }
+            if method.source_span.is_none()
+                && method.name == "<init>"
+                && self.classes.compiler_level >= 24
+                && !self.classes.null_check_outer_this
+                && self.class.has_instance_initializers()
+                && self.class.local_captures().next().is_none()
+            {
+                // Only once all classes have compiled is it known whether that block is there.
+                let line = self.line_at(self.assigned_end());
+                self.code.return_without_outer_this(line);
+            }
         }
         for (name, offset) in std::mem::take(&mut self.missing_return_fields) {
             self.assignment_error(AssignmentError::Uninitialized, &name, offset)?;
@@ -1429,7 +1476,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(span) = method.source_span.as_deref()
         {
             self.code
-                .cover(0, coverage.range(span.body, span.end + 1), 2);
+                .cover(0, self.code.position(), coverage.range(span.body, span.end + 1).map(Into::into), 2);
         }
         Ok(Some(self.code))
     }
@@ -1507,6 +1554,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.store_enclosing_instance();
             }
         }
+        let covered = self.coverage_start().filter(|_| invocation.is_some());
+        let call = &body[..usize::from(covered.is_some())];
         if invocation.is_some() {
             self.source_line(body[0].offset);
         }
@@ -1817,7 +1866,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 this.coerce_erased_read(base, &required)?;
                                 let actual = types::capture_conversion(this.classes, actual, base);
                                 this.convert_assignment_at(&actual, &required, base, Some(at))?;
-                                this.check_not_null(value_site(base));
+                                this.check_not_null(this.tree_site(base));
                                 return Ok(());
                             }
                             let context = CallContext::standalone(base);
@@ -1833,7 +1882,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 base,
                                 Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
                             ) {
-                                this.check_not_null(value_site(base));
+                                this.check_not_null(this.tree_site(base));
                             }
                             Ok(())
                         };
@@ -2017,6 +2066,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         self.code.initialized_this_at = self.code.position();
+        if let (Some(start), [call]) = (covered, call) {
+            self.cover_statement(start, call);
+        }
         if delegating {
             for f in &self.class.fields {
                 if self.tracks_final(f) {
@@ -2055,7 +2107,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !falls {
                         self.unreachable_statement(Some(block.offset))?;
                     }
+                    let covered = self.coverage_start();
                     falls = self.initializer(&block.body, block.offset, block.end)?;
+                    self.cover_block(covered, Some(block.end), 3);
                 }
                 let Some(field) = self.class.fields.get(index) else {
                     break;
@@ -2065,6 +2119,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.unreachable_statement(field.offset)?;
                     }
                     let before = self.analyzing().then(|| self.snapshot());
+                    let covered = self.coverage_start();
                     self.source_line(self.field_start(field).or(init.offset));
                     self.attribution_at(field.offset, |ctx| {
                         ctx.initialize_field_value(field, init)
@@ -2077,10 +2132,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         };
                         self.analyze(&stmt, &before);
                     }
-                    let index =
+                    let reference =
                         self.pool
                             .field(&self.class.name, &field.name, &field.ty.descriptor());
-                    self.code.indexed(0xb5, index, -field.ty.width() - 1);
+                    self.code.indexed(0xb5, reference, -field.ty.width() - 1);
+                    self.cover_field(covered, index);
                 }
             }
             *initializer_annotations = Some((start, self.code.annotation_counts()));
@@ -2120,32 +2176,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 return declaration;
             }
             // Lower's block with the captures around the super() call comes last.
-            let outer = self.class.outer_instance().is_some()
-                && (self.classes.null_check_outer_this
-                    || self.classes.emits_outer_this(self.class).unwrap_or(true));
-            if outer || self.class.local_captures().next().is_some() {
+            if self.class.outer_instance().is_some() || self.class.local_captures().next().is_some() {
                 return declaration;
             }
-            // Otherwise Gen's block, at the last field that it turned into an assignment.
-            let fields = &self.class.fields;
-            let instance = fields.iter().rposition(|f| f.initializer.is_some());
-            let assigned = self.class.methods.iter().find(|m| m.name == "<clinit>");
-            let assigned = assigned.and_then(|clinit| {
-                clinit.body.iter().rev().find_map(|stmt| match stmt.kind {
-                    Stmt::InitStatic(index, _)
-                        if !fields[index].hidden_synthetic()
-                            && fields[index].constant.get().is_none() =>
-                    {
-                        Some(index)
-                    }
-                    _ => None,
-                })
-            });
-            return if assigned > instance {
-                assigned.and_then(|index| fields[index].offset)
-            } else {
-                instance.and_then(|index| self.field_start(&fields[index]))
-            };
+            return self.assigned_end();
         }
         let field = self
             .class
@@ -2157,6 +2191,34 @@ impl<'a, 'p> Context<'a, 'p> {
             (Some(block), None) => Some(block.end),
             (_, Some(index)) => self.field_start(&self.class.fields[index]),
             (None, None) => None,
+        }
+    }
+    /// javac 24's position of Gen's block: the last field that it turned into an assignment.
+    fn assigned_end(&self) -> Option<usize> {
+        let fields = &self.class.fields;
+        let instance = fields.iter().rposition(|f| f.initializer.is_some());
+        let assigned = self.class.methods.iter().find(|m| m.name == "<clinit>");
+        let assigned = assigned.and_then(|clinit| {
+            clinit.body.iter().rev().find_map(|stmt| match stmt.kind {
+                Stmt::InitStatic(index, _)
+                    if !fields[index].hidden_synthetic()
+                        && fields[index].constant.get().is_none() =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+        });
+        if assigned > instance {
+            assigned.and_then(|index| fields[index].offset)
+        } else {
+            // Without one, the position is still where desugaring began, unless Lower or Gen
+            // moved it for another class in the same top level class.
+            let alone = || self.class.enclosing.is_none() && self.class.nested.is_empty();
+            match instance {
+                Some(index) => self.field_start(&fields[index]),
+                None => alone().then_some(0),
+            }
         }
     }
     /// Where the declaration of an instance field with an initializer starts.
@@ -2720,12 +2782,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.coerce_erased_read(expr, ty)?;
         self.convert_value(&actual, ty, expr, None)
     }
-    fn checked_index(&mut self, index: &Expr) -> Result<()> {
+    fn checked_index(&mut self, index: &Expr) -> Result<Type> {
         self.checking_operand(|s| {
             let actual = s.deferring_read(index, |s| s.target_expr(index, &Type::Int))?;
             s.coerce_erased_read(index, &Type::Int)?;
             s.start_value(&actual, Some(&Type::Int), index, None);
-            s.convert_at(&actual, &Type::Int, value_site(index), Some(index))
+            s.convert_at(&actual, &Type::Int, value_site(index), Some(index))?;
+            Ok(actual)
         })
     }
     /// Checks an operand against its own type, not the one an enclosing lambda or conditional
@@ -3292,12 +3355,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let reverse = false;
-        self.source_line(offsets.map(|o| o.condition));
+        let kept = lowered;
+        let line = self.code.pending_line();
+        if kept.is_some() {
+            self.code.set_pending_line(None);
+        } else {
+            let lowered = self.lowered_site(condition);
+            self.source_line(lowered.or(offsets.map(|o| o.condition)));
+        }
         self.lower_conditional = decided.is_some();
+        self.coverage_role = if kept.is_none() { CoverageRole::LEFT } else { Default::default() };
         let alive = self.code.alive();
         let otherwise = self.checking_operand(|s| {
             s.condition_jumps_at(condition, reverse, offsets.map(|o| o.start))
         })?;
+        if kept.is_some() {
+            self.code.set_pending_line(line);
+        }
         let landed = !otherwise.jumps.is_empty();
         // javac generates no code for an arm that the condition's jumps never reach.
         let skipped = unreached.or_else(|| match (alive, self.code.alive()) {
@@ -3317,11 +3391,15 @@ impl<'a, 'p> Context<'a, 'p> {
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
         let split = self.false_outcome(condition).is_some();
+        let mut captures = [self.coverage_captures; 2];
         let (mut yes_false, mut no_false) = (None, None);
         let errors = self.diagnostic_count();
         let (left, mut left_code) = self.arm_code(attach_yes, skipped == Some(true), 0, |s| {
             s.code.pruned += u32::from(pruned == Some(true));
-            s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].position()));
+            if kept.is_none() {
+                let site = offsets.map(|o| o.arms[usize::from(reverse)].position());
+                s.source_line(s.lowered_site(yes).or(site));
+            }
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
                 s.deferring_read(yes, |s| {
@@ -3342,6 +3420,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let lambdas = self.pool.lambda_mark();
         let mut left = left?;
+        captures[1] = self.coverage_captures;
         let missing = self.missing_class_path_argument(yes, &left, false)?;
         let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
         let left_errors = self.diagnostic_count() > errors;
@@ -3356,7 +3435,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if landed {
                 s.code.set_alive(alive);
             }
-            s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].position()));
+            if kept.is_none() {
+                let site = offsets.map(|o| o.arms[usize::from(!reverse)].position());
+                s.source_line(s.lowered_site(no).or(site));
+            }
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
                 s.deferring_read(no, |s| {
@@ -3457,11 +3539,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         if left == Type::Void || right == Type::Void {
-            self.code.append_expression(left_code)?;
+            self.append_arm(left_code, kept == Some(false), None)?;
             self.discard(&left);
             let end = self.code.jump(0xa7, 0);
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-            self.code.append_expression(right_code)?;
+            self.append_arm(right_code, kept == Some(true), None)?;
             self.discard(&right);
             self.land(end)?;
             self.finals.merge(yes_state);
@@ -3564,6 +3646,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.within_code(code, |s| s.checkcast(&erased))?;
             }
         }
+        let arm_range = |index: bool, arm| {
+            let at = offsets.map(|o| o.arms[usize::from(index)].value);
+            self.expression_range(arm, at, true, pt.unwrap_or(&ty).reference())
+        };
+        let left_range = arm_range(reverse, yes).filter(|_| kept.is_none());
+        let right_range = arm_range(!reverse, no).filter(|_| kept.is_none());
+        let left_range = left_range.map(|r| self.merge_captures(captures[1] - captures[0], r));
+        let right_range =
+            right_range.map(|r| self.merge_captures(self.coverage_captures - captures[1], r));
         // Gen normally widens each arm to the consumer's type. Parentheses
         // and a LetExpr keep the conditional at its own precision first, so
         // a long or int must round to float before widening to double.
@@ -3585,10 +3676,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 s.coerce_arm(yes, &left, pt, cast)
             })?;
-            self.code.append_expression(left_code)?;
+            self.append_arm(left_code, kept == Some(false), left_range)?;
             let end = self.code.jump(0xa7, -pt.width());
+            if skipped == Some(false) && end != NO_JUMP {
+                // Nothing follows the arm.
+                self.code.blank_jump(end);
+            }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-            self.code.append_expression(right_code)?;
+            self.append_arm(right_code, kept == Some(true), right_range)?;
             self.code.land_value(end, pt, self.frame_locals())?;
             wrap_errors(self);
             if argument {
@@ -3664,20 +3759,22 @@ impl<'a, 'p> Context<'a, 'p> {
             self.within_code(&mut left_code, |s| s.narrow_integer(&ty));
         }
         // Lower leaves a constant arm as a literal, which the consumer converts at once.
-        let literal = lowered == Some(true)
-            && ty.numeric()
-            && left_code.ends_with_constant();
-        self.code.append_expression(left_code)?;
+        let literal = kept == Some(true) && ty.numeric() && left_code.ends_with_constant();
+        self.append_arm(left_code, kept == Some(false), left_range)?;
         if literal {
             self.code.keep_class_references(&right_code);
         } else {
             let end = self.code.jump(0xa7, -ty.width());
+            if skipped == Some(false) && end != NO_JUMP {
+                // Nothing follows the arm.
+                self.code.blank_jump(end);
+            }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
-            self.code.append_expression(right_code)?;
+            self.append_arm(right_code, kept == Some(true), right_range)?;
             self.code
                 .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         }
-        if lowered.is_none() {
+        if kept.is_none() {
             // Gen loads the arm it takes before it converts the conditional.
             self.code.forget_constant_push();
         }
@@ -3686,6 +3783,21 @@ impl<'a, 'p> Context<'a, 'p> {
             self.failed_value_site = offsets.map(|o| o.question);
         }
         Ok(ty)
+    }
+    /// Appends a conditional's arm. Lower leaves nothing of a `dropped` one, not even a position.
+    fn append_arm(
+        &mut self,
+        mut arm: Code,
+        dropped: bool,
+        range: Option<classfile::CoverageRange>,
+    ) -> Result<()> {
+        if dropped {
+            arm.drop_lines();
+        } else if range.is_some() {
+            arm.resolve_pending();
+            arm.cover(0, arm.position(), range, coverage::TARGET);
+        }
+        self.code.append_expression(arm)
     }
     /// Converts a conditional arm already on the stack to the conditional's type.
     fn convert_arm(
@@ -5063,7 +5175,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(c) = capture {
             self.capture_access(c, offset, false, true);
             if c.erroneous {
-                self.emit_field(index, field, false);
+                self.emit_field(index, field, false, offset);
                 self.failed_value_site = offset;
                 return Ok(Type::Error(None));
             }
@@ -5092,7 +5204,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.pool.lambda_constant(pos, &field.ty, value);
             }
             // javac's `Gen.visitSelect` null-checks a constant field's selector, even `this`.
-            if field.flags & STATIC == 0 && receiver.is_some() {
+            if field.flags & STATIC == 0
+                && let Some(receiver) = receiver
+            {
+                self.source_line(self.tree_site(receiver));
                 let check = self.pool.method(
                     "java/util/Objects",
                     "requireNonNull",
@@ -5106,7 +5221,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.emit_literal(value);
         } else {
-            self.emit_field(index, field, false);
+            self.emit_field(index, field, false, offset);
         }
         let result = ty.read_type();
         if result.descriptor() != field.ty.descriptor() {
@@ -7790,7 +7905,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(code) => code,
             None => {
                 // A switch qualifier runs first, like other operands that need an empty stack.
-                self.check_not_null(value_site(base).or(Some(*base_site)));
+                self.check_not_null(self.tree_site(base).or(Some(*base_site)));
                 let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
                 self.code.store(slot, &receiver)?;
                 let (loaded, code) = self.nested_code(|s| s.code.load(slot, &receiver));
@@ -7821,7 +7936,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 })?;
             }
             self.within_code(&mut base_code, |s| {
-                s.check_not_null(value_site(base).or(Some(*base_site)))
+                s.check_not_null(s.tree_site(base).or(Some(*base_site)))
             });
             if anonymous.is_some()
                 && matches!(receiver, Type::Capture(_))
@@ -8882,6 +8997,8 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Ends the scope of the bindings that javac declares in a `LetExpr`. Its `endScopes` reads
     /// the position if the last code of the value, where `test` is false, has them assigned.
     fn end_bindings(&mut self, test: &Expr, scope: usize) {
+        // Gen loads the value of a `LetExpr`, so it folds no conversion of a constant.
+        self.code.forget_constant_push();
         if !test.bindings(false).is_empty() || test.tests_record(false) {
             self.code.resolve_pending();
         }
@@ -9428,6 +9545,7 @@ impl<'a, 'p> Context<'a, 'p> {
         parts: Option<&mut Vec<updates::LvalPart>>,
     ) -> Result<Option<(Type, Type)>> {
         let start = self.code.position();
+        let line = self.code.pending_line();
         let array = self.expr(base)?;
         let stack = self.code.stack_type(&array);
         let element = match &array {
@@ -9457,9 +9575,22 @@ impl<'a, 'p> Context<'a, 'p> {
             && types::unboxed(element).is_some()
             && let Some(array_part) = self.abstract_rval(base, start, &array)?
         {
+            let whole = self.tree_start(base);
+            if matches!(array_part, updates::LvalPart::Temp(..)) {
+                self.code.begin_line_at(start, line, self.line_at(whole));
+            }
             let start = self.code.position();
-            self.checked_index(index)?;
+            if !self.kept_rval(index) {
+                self.source_line(whole);
+            }
+            let line = self.code.pending_line();
+            let actual = self.checked_index(index)?;
+            let converted = (actual != Type::Int && !self.kept_rval(index))
+                .then(|| self.tree_start(index))
+                .flatten();
+            self.code.begin_line_at(start, line, self.line_at(converted));
             if let Some(index_part) = self.abstract_rval(index, start, &Type::Int)? {
+                self.parts_start = (self.code.position(), converted);
                 array_part.load(self)?;
                 index_part.load(self)?;
                 parts.extend([array_part, index_part]);
@@ -9724,7 +9855,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.code.op(op, field.ty.width());
         }
-        self.emit_field(index, field, true);
+        self.emit_field(index, field, true, offset);
         if bridged && !keep {
             self.discard(&field.ty);
         }
@@ -9900,11 +10031,28 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_block(scope)?;
         Ok(falls_through)
     }
+    /// The statements of a block in javac's tree, which declares their hoisted bindings. The
+    /// bindings that code before it left open stay open if it has no code.
+    fn fenced_statements(
+        &mut self,
+        statements: &[Statement],
+        end: Option<Option<usize>>,
+    ) -> Result<bool> {
+        let outer = std::mem::take(&mut self.open_bindings);
+        let falls_through = self.statements(statements)?;
+        if let Some(end) = end {
+            self.source_line(end);
+        }
+        self.end_open_bindings(&[]);
+        if outer.0 == self.code.position() {
+            self.open_bindings = outer;
+        }
+        Ok(falls_through)
+    }
     /// Like `block`, for a block in javac's tree with its closing brace at `end`.
     fn block_to(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
-        let falls_through = self.statements(statements)?;
-        self.source_line(end);
+        let falls_through = self.fenced_statements(statements, Some(end))?;
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         Ok(falls_through)
@@ -9914,8 +10062,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn handler_block(&mut self, statements: &[Statement], end: Option<usize>) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
-        let falls_through = self.statements(statements)?;
-        self.source_line(end);
+        let falls_through = self.fenced_statements(statements, Some(end))?;
         self.close_block(scope)?;
         self.code.set_pending_line(None);
         self.finish_record_region(scope, falls_through)?;
@@ -9929,22 +10076,25 @@ impl<'a, 'p> Context<'a, 'p> {
         self.binding_scope = outer;
         result
     }
-    fn close_block(&mut self, scope: usize) -> Result<()> {
-        // javac's `endScopes` reads the position for a local whose live range a store opened,
-        // which keeps a preceding `goto`.
-        let opened = self.dead_locals.min(self.locals.len());
-        let reads_position = (scope.min(opened)..opened).any(|i| {
-            let name = &self.locals[i].0;
-            if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
+    /// Whether javac's `endScopes` reads the position for a local from `scope` on whose live range
+    /// a store opened, which keeps a preceding `goto`.
+    fn ends_open_range(&self, scope: usize) -> bool {
+        self.ends_open_ranges(scope, self.locals.len())
+    }
+    fn ends_open_ranges(&self, scope: usize, end: usize) -> bool {
+        let closed = (self.closed_bindings.0 == self.code.position())
+            .then(|| self.closed_bindings.1.clone());
+        let opened = self.dead_locals.min(end);
+        (scope.min(opened)..opened).any(|i| {
+            if closed.as_ref().is_some_and(|closed| closed.contains(&i)) {
                 return false;
             }
-            // The code before the jumps to here does not assign a binding of the last statement.
-            if self.slot_aliases.contains_key(&i)
-                && i >= self.introduced.1
-                && self.introduced.0 == self.code.position()
-                && self.code.jumps_pending()
-                && self.code.exit_before_adopter().is_none()
-            {
+            // Declared around the scope.
+            if self.alias_slot(i).is_some_and(|slot| slot < self.slots_before(scope)) {
+                return false;
+            }
+            let name = &self.locals[i].0;
+            if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
                 return false;
             }
             match self.scoped_locals.iter().rev().find(|l| l.depth == i + 1) {
@@ -9959,8 +10109,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 _ => true,
             }
-        });
-        if reads_position {
+        })
+    }
+    fn close_block(&mut self, scope: usize) -> Result<()> {
+        if self.ends_open_range(scope) {
+            if self.code.jumps_pending() {
+                self.open_bindings = Default::default();
+            }
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
@@ -9983,10 +10138,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.close_block(scope)?;
             return Ok(falls_through);
         }
+        if self.ends_open_ranges(scope, inner) {
+            self.code.resolve_pending();
+        }
+        self.close_scoped_locals(scope)?;
         self.code.close_local_range(scope, inner);
         for (name, _) in &mut self.locals[scope..inner] {
             self.finals.unassigned.remove(name);
-            *name = "<for>".into();
+            *name = format!("{}for>", hoisting::PLACEHOLDER);
         }
         Ok(falls_through)
     }
@@ -10413,6 +10572,7 @@ impl<'a, 'p> Context<'a, 'p> {
         body: &[Statement],
         site: ForEachSite,
     ) -> Result<()> {
+        let covered = self.coverage_start();
         self.source_line(Some(site.iterable));
         let scope = self.locals.len();
         let failed = self.failed_value_site;
@@ -10463,7 +10623,7 @@ impl<'a, 'p> Context<'a, 'p> {
             array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
         }
         let Type::Array(element, _) = &array else {
-            return self.for_each_iterable(&array, local, body, erroneous, iterable.offset, site);
+            return self.for_each_iterable(covered, iterable, &array, local, body, erroneous, site);
         };
         let ty = &self.foreach_variable_type(local, element);
         if !erroneous {
@@ -10473,6 +10633,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let stack = self.code.stack_type(&array);
         let array_slot = self.declare_validated(&format!("<array:{scope}>"), &stack)?;
         self.code.store(array_slot, &stack)?;
+        self.cover_iterable(covered, iterable);
         self.source_line(Some(site.iterable));
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
@@ -10522,17 +10683,20 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finish_break_target(true)?;
         // javac's `endScopes` for the loop's synthetic locals reads the position.
         self.code.resolve_pending();
+        self.open_bindings = Default::default();
         Ok(())
     }
     fn for_each_iterable(
         &mut self,
+        covered: Option<coverage::CoverageStart>,
+        iterable: &LocatedExpr,
         collection: &Type,
         local: &LocalDecl,
         body: &[Statement],
         erroneous: bool,
-        site: Option<usize>,
         lines: ForEachSite,
     ) -> Result<()> {
+        let site = iterable.offset;
         if self.classes.compiler_level >= 23
             && self.pool.emitting
             && !self.probing_types
@@ -10564,6 +10728,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.source_line(Some(lines.iterable));
         self.iterator_call(collection, erroneous)?;
         self.code.store(slot, &iterator)?;
+        self.cover_iterable(covered, iterable);
         let head = self.loop_head();
         self.source_line(Some(lines.iterable));
         self.code.load(slot, &iterator)?;
@@ -10862,6 +11027,8 @@ impl<'a, 'p> Context<'a, 'p> {
         if let PatternSite::Instanceof(site) = site {
             self.start_pattern_operand(value, site);
         }
+        let variable = matches!(value, Expr::Name(name, _) if self.slot(name).is_some());
+        let covered = if variable { None } else { self.coverage_start() };
         // TransPatterns declares the binding and a temporary before the tested expression.
         let reserved = (local.name != "_" && !matches!(value, Expr::Name(..)) && value.branches())
             .then(|| {
@@ -10938,6 +11105,11 @@ impl<'a, 'p> Context<'a, 'p> {
             let object = || Type::Object("java/lang/Object".into());
             let stored = self.type_test_source.clone().unwrap_or_else(object);
             self.code.store(temp, &stored)?;
+            if let Some(start) = covered {
+                self.code.resolve_pending();
+                let range = self.expression_range(value, Some(site.positions().value), true, true);
+                self.cover_since(start, self.code.position(), range, coverage::STATEMENT);
+            }
             reload(self)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
@@ -11012,7 +11184,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
     /// `start` is where `condition` starts with its parentheses.
     fn lowered_condition(
-        &mut self,
+        &self,
         condition: &Expr,
         start: Option<usize>,
     ) -> Result<Option<bool>> {
@@ -11022,7 +11194,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Lower.visitAssert checks the translated expression's constant type. Unlike
     /// an if, it does not apply Lower.expValue to null comparisons.
     fn folded_boolean(
-        &mut self,
+        &self,
         condition: &Expr,
         start: Option<usize>,
         fold_null: bool,
@@ -11039,6 +11211,29 @@ impl<'a, 'p> Context<'a, 'p> {
             &|e| self.lowered_literal(e),
             &|e| self.droppable_arm(e),
         )
+    }
+
+    /// What Lower leaves of a conditional, `&&` or `||` with a constant condition.
+    fn kept_arm<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        if let Expr::And(a, b, site) | Expr::Or(a, b, site) = expr {
+            let value = self.lowered_condition(a, Some(site.left)).ok()??;
+            return Some(if value == matches!(expr, Expr::And(..)) { b } else { a });
+        }
+        let Expr::Conditional(condition, yes, no, site) = expr else {
+            return None;
+        };
+        let value = self.lowered_condition(condition, Some(site.start)).ok()??;
+        let (arm, other) = if value { (yes, no) } else { (no, yes) };
+        self.droppable_arm(other).then_some(arm)
+    }
+
+    /// The position of what Lower leaves of `expr` if it replaces it.
+    fn lowered_site(&self, expr: &Expr) -> Option<usize> {
+        let arm = self.kept_arm(expr)?;
+        self.lowered_site(arm).or_else(|| self.tree_site(arm)).or_else(|| {
+            let Expr::Conditional(_, yes, _, sites) = expr else { return None };
+            Some(sites.arms[usize::from(!std::ptr::eq(arm, &**yes))].position())
+        })
     }
 
     /// Drops the classes of an arm that `Lower` drops.
@@ -11177,18 +11372,17 @@ impl<'a, 'p> Context<'a, 'p> {
             cleanups: self.resources.iter().map(|r| (r.gaps.len(), r.branches.len())).collect(),
             exits: self.exit_counts(),
             yields: self.yields.iter().map(|y| y.exit_counts()).collect(),
-            unassigned_at: self.scoped_locals.iter().map(|l| l.unassigned_at).collect(),
+            scoped_locals: self.scoped_locals.len(),
+            bindings: [self.open_bindings.clone(), self.closed_bindings.clone()],
             locals: self.locals.len(),
         });
     }
     fn end_ungenerated(&mut self) {
-        let Ungenerated { outer, cleanups, exits, yields, unassigned_at, locals } =
+        let Ungenerated { outer, cleanups, exits, yields, scoped_locals, bindings, locals } =
             self.ungenerated.pop().unwrap();
         self.code = outer;
-        self.scoped_locals.truncate(unassigned_at.len());
-        for (local, at) in self.scoped_locals.iter_mut().zip(unassigned_at) {
-            local.unassigned_at = at;
-        }
+        [self.open_bindings, self.closed_bindings] = bindings;
+        self.scoped_locals.truncate(scoped_locals);
         if locals < self.locals.len() {
             self.dead_locals = self.dead_locals.min(locals);
         }
@@ -11227,10 +11421,16 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
     ) -> Result<ConditionBranch> {
         let operand = std::mem::take(&mut self.operand_condition);
-        if self.binding_root(expr)
-            && let Some(branch) = self.declared_condition(expr, when_true)?
-        {
-            return Ok(branch);
+        let role = std::mem::take(&mut self.coverage_role);
+        if self.binding_root(expr) {
+            if role.flags != 0 {
+                self.code.resolve_pending();
+            }
+            let start = self.coverage_here();
+            if let Some(branch) = self.declared_condition(expr, when_true)? {
+                self.cover_condition(start, expr, offset, when_true, &branch.jumps, role);
+                return Ok(branch);
+            }
         }
         let statement = std::mem::take(&mut self.lower_condition);
         if (statement || std::mem::take(&mut self.lower_conditional))
@@ -11240,14 +11440,29 @@ impl<'a, 'p> Context<'a, 'p> {
             let (branch, _) =
                 self.nested_code(|s| s.condition_jumps_lowered(expr, when_true, offset, operand));
             let mut branch = branch?;
+            self.coverage_moved = false;
             self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             branch.jumps.clear();
             if !statement && value == when_true {
+                let start = self.coverage_here();
                 branch.jumps.push(self.code.constant_goto());
+                self.cover_lowered(start, expr, offset, when_true, &branch.jumps, role);
             }
             return Ok(branch);
         }
-        self.condition_jumps_lowered(expr, when_true, offset, operand)
+        if !self.classes.debug.coverage {
+            return self.condition_jumps_lowered(expr, when_true, offset, operand);
+        }
+        if role.flags != 0 {
+            self.code.resolve_pending();
+        }
+        let start = self.coverage_here();
+        self.coverage_own = role;
+        let branch = self.condition_jumps_lowered(expr, when_true, offset, operand)?;
+        if !std::mem::take(&mut self.coverage_moved) {
+            self.cover_condition(start, expr, offset, when_true, &branch.jumps, role);
+        }
+        Ok(branch)
     }
     /// Whether a conditional or switch without a target has type `Boolean`, so that Lower unboxes
     /// its result instead of each arm.
@@ -11351,7 +11566,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     let lowered = self.lowered_condition(a, Some(site.left))?;
                     self.lower_conditional = lowered == Some(!short_value);
                     self.operand_condition = true;
-                    let mut first = self.condition_jumps(a, short_value)?;
+                    let own = std::mem::take(&mut self.coverage_own);
+                    if lowered.is_none() {
+                        self.coverage_role = CoverageRole::LEFT;
+                    }
+                    let mut first = self.condition_jumps_at(a, short_value, Some(site.left))?;
                     let failed_left = self.failed_value(a);
                     let decided = !self.code.alive();
                     let decides = lowered == Some(short_value);
@@ -11377,10 +11596,17 @@ impl<'a, 'p> Context<'a, 'p> {
                             primitive_boolean: true,
                         }
                     } else {
+                        let role = match lowered {
+                            Some(_) => self.kept_role(own, expr, b, Some(site.right)),
+                            None => CoverageRole::RIGHT,
+                        };
                         self.condition_arm(decided || replaced, |s| {
                             s.code.pruned += u32::from(pruned);
                             s.operand_condition = true;
-                            let branch = s.scoped(scope, |s| s.condition_jumps(b, when_true));
+                            s.coverage_role = role;
+                            let branch = s.scoped(scope, |s| {
+                                s.condition_jumps_at(b, when_true, Some(site.right))
+                            });
                             s.code.pruned -= u32::from(pruned);
                             branch
                         })?
@@ -11413,6 +11639,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if clashed {
                         self.recover_bindings(expr, !when_true, scope, true);
                     }
+                    self.coverage_moved = lowered == Some(!short_value);
                     return Ok(second);
                 }
             }
@@ -11438,11 +11665,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 let lowered = kept.is_some()
                     || self.folded_boolean(condition, None, false)?.is_some();
                 self.lower_conditional = lowered;
+                let line = self.code.pending_line();
+                let own = std::mem::take(&mut self.coverage_own);
+                let marks = own.marks;
+                if kept.is_none() {
+                    self.coverage_role = CoverageRole::LEFT;
+                }
                 if let Some(value) = kept {
                     self.omit_dropped_arm(if value { no } else { yes });
                 }
                 let otherwise =
                     self.checking_operand(|s| s.condition_jumps(condition, reverse))?;
+                if kept.is_some() {
+                    self.code.set_pending_line(line);
+                }
                 // javac's genCond leaves the first arm on false and jumps on to the outcome,
                 // unless the condition always holds or always fails.
                 let crossed = when_true && !lowered && self.code.alive() && !otherwise.jumps.is_empty()
@@ -11456,6 +11692,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     let branch = s.scoped(scope, |s| {
                         let offset = offsets.arms[usize::from(reverse)].value;
                         s.operand_condition = standalone;
+                        s.coverage_role = match kept {
+                            Some(_) => s.kept_role(own, expr, yes, Some(offset)),
+                            None => CoverageRole { marks, ..CoverageRole::RIGHT },
+                        };
                         s.condition_jumps_at(yes, when_true && !crossed, Some(offset))
                     });
                     s.code.pruned -= pruned;
@@ -11488,11 +11728,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     let branch = s.scoped(scope, |s| {
                         let offset = offsets.arms[usize::from(!reverse)].value;
                         s.operand_condition = standalone;
+                        s.coverage_role = match kept {
+                            Some(_) => s.kept_role(own, expr, no, Some(offset)),
+                            None => CoverageRole::RIGHT,
+                        };
                         s.condition_jumps_at(no, when_true, Some(offset))
                     });
                     s.code.pruned -= pruned;
                     branch
                 })?;
+                if marks && kept.is_none() {
+                    let arm = offsets.arms[usize::from(!reverse)].value;
+                    self.coverage_arm = self.expression_range(no, Some(arm), true, false);
+                }
                 if kept == Some(true) {
                     self.drop_pruned_lambdas(lambdas);
                 }
@@ -11516,6 +11764,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     result.taken = self.finals.clone();
                     result.primitive_boolean |= yes_branch.primitive_boolean;
                 }
+                self.coverage_moved = kept.is_some();
                 return Ok(result);
             }
             Expr::Compare(a, op, b, site) => {
@@ -11694,7 +11943,9 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn finally_block(&mut self, cleanup: &[Statement], end: usize) -> Result<bool> {
+        let covered = self.coverage_start();
         let falls = self.block_to(cleanup, Some(end))?;
+        self.cover_block(covered, Some(end), coverage::BLOCK);
         if !falls && self.pool.emitting {
             self.classes
                 .warnings
@@ -12126,9 +12377,16 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Return { .. } => self.attribution_site,
             _ => stmt.offset,
         };
+        if self.classes.debug.coverage && matches!(&stmt.kind, Stmt::Try(body, ..) if body.is_empty())
+        {
+            // Lower leaves the empty block.
+            self.code.set_pending_line(None);
+        }
+        let covered = self.coverage_start();
         let start = self.code.position();
         for local in &mut self.scoped_locals {
-            if local.blank_default.is_some()
+            if self.ungenerated.is_empty()
+                && local.blank_default.is_some()
                 && self.finals.unassigned.contains(&local.declaration.name)
             {
                 local.unassigned_at = start;
@@ -12166,26 +12424,15 @@ impl<'a, 'p> Context<'a, 'p> {
             result = Ok(true);
         }
         self.note_missing_classes(reported);
-        if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
-            let offset = stmt.offset.or_else(|| match &stmt.kind {
-                Stmt::Local(local, _) => Some(local.name_offset),
-                _ => None,
-            });
-            if let Some(site) = offset.and_then(|p| coverage.sites.get(&p)) {
-                self.code
-                    .cover(start, coverage.range(site.start, site.end), site.flags);
-            }
+        if let Some(start) = covered {
+            self.cover_statement(start, stmt);
         }
         result
     }
 
     fn compile_statement(&mut self, stmt: &Statement) -> Result<bool> {
         let hoisted = self.hoist_statement(stmt);
-        let scope = self.locals.len();
         let result = self.compile_statement_inner(stmt);
-        if self.locals.len() > scope && self.slot_aliases.contains_key(&scope) {
-            self.introduced = (self.code.position(), scope);
-        }
         if let Some(start) = hoisted {
             self.pool.pattern_site = stmt.offset.unwrap_or_default();
             self.end_hoisted_statement(start);

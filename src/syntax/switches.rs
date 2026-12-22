@@ -9,7 +9,14 @@ impl Parser<'_> {
         }
         let selector_offset = self.words[self.pos].0;
         self.need("(")?;
-        let selector = Box::new(self.expr(0)?);
+        let mut at = 0;
+        let selector = Box::new(self.expr_at(0, &mut at)?);
+        self.cover_control(&selector, selector_offset, selector_offset);
+        if let Some(sites) = &mut self.checks.coverage_sites
+            && let Some(&range) = sites.expressions.get(&at)
+        {
+            sites.expressions.insert(selector_offset, range);
+        }
         self.need(")")?;
         self.need("{")?;
         Ok(Switch {
@@ -121,6 +128,7 @@ impl Parser<'_> {
                             .then_some(offset),
                     };
                     self.end_statement();
+                    self.cover_statement(offset, &stmt, 1);
                     body.push(stmt.at(offset));
                 } else {
                     // javac's `parseStatementAsBlock` permits only expression statements here.

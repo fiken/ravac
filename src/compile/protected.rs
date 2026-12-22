@@ -69,7 +69,17 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    pub(super) fn emit_field(&mut self, reference: FieldRef<'_>, field: &Field, write: bool) {
+    /// A read or write of `field`, by the access method called at `site` if there is one.
+    pub(super) fn emit_field(
+        &mut self,
+        reference: FieldRef<'_>,
+        field: &Field,
+        write: bool,
+        site: Option<usize>,
+    ) {
+        if matches!(reference, FieldRef::Bridged(..)) {
+            self.source_line(site);
+        }
         let instance = field.flags & STATIC == 0;
         let (opcode, index) = self.field_access_index(reference, field, write);
         let change = match (reference, write) {
