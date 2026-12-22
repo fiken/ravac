@@ -446,41 +446,41 @@ pub fn unreachable_initializers(class: &Class, classes: &Classes<'_>, errors: &m
         return;
     }
     let is_static = |flags: u16| flags & STATIC != 0;
-    let mut visits: Vec<(bool, usize)> = class
+    let mut visits: Vec<(bool, usize, usize)> = class
         .fields
         .iter()
-        .filter_map(|f| Some((!is_static(f.flags), f.offset?)))
-        .chain(class.initializer_blocks.iter().map(|b| (true, b.offset)))
+        .filter_map(|f| Some((!is_static(f.flags), f.offset?, 0)))
+        .chain(class.initializer_blocks.iter().map(|b| (true, b.offset, b.end)))
         .chain(class.methods.iter().filter(|m| m.name == "<clinit>").flat_map(|m| {
             m.body.iter().filter_map(|s| match s.kind {
-                Stmt::StaticBlock(offset, ..) => Some((false, offset)),
+                Stmt::StaticBlock(offset, end, _) => Some((false, offset, end)),
                 _ => None,
             })
         }))
         .collect();
     if classes.compiler_level < 22 {
-        // Also a static member class counts as a static initializer.
+        // A member class counts as an initializer too.
         let members = class.nested.iter().filter_map(|name| classes.find(name).ok().flatten());
         let sites = members.filter(|c| c.member_name.is_some()).filter_map(|c| c.hierarchy_sites.as_ref());
-        visits.extend(sites.filter(|s| s.declared_static).map(|s| (false, s.declaration)));
+        visits.extend(sites.map(|s| (!s.declared_static, s.declaration, 0)));
     }
     visits.sort_unstable();
-    let at = errors
+    let mut at = errors
         .iter()
         .position(|e| matches!(e.kind, BodyError::InitializerCompletion))
         .unwrap();
     let mut dead = HashSet::default();
     errors.retain(|e| {
-        let visited = visits.iter().any(|(_, offset)| *offset == e.offset);
+        let visited = visits.iter().any(|(_, offset, _)| *offset == e.offset);
         let completion = visited && matches!(e.kind, BodyError::InitializerCompletion);
         if completion {
             dead.insert(e.offset);
         }
         !completion && !(visited && matches!(e.kind, BodyError::UnreachableStatement))
     });
-    let mut found = vec![];
+    at = at.min(errors.len());
     let mut alive = true;
-    for (_, offset) in visits {
+    for (_, offset, end) in visits {
         let kind = if !alive {
             BodyError::UnreachableStatement
         } else if dead.contains(&offset) {
@@ -488,11 +488,18 @@ pub fn unreachable_initializers(class: &Class, classes: &Classes<'_>, errors: &m
         } else {
             continue;
         };
-        found.push(BodyDiagnostic { offset, kind });
         alive = !dead.contains(&offset);
+        let within = |e: &BodyDiagnostic| e.kind.flow_analyzer() == 1 && (offset..end).contains(&e.offset);
+        // An unreachable block is reported before the errors in it.
+        let place = match kind {
+            BodyError::UnreachableStatement => errors.iter().position(within),
+            _ => errors.iter().rposition(within).map(|last| last + 1),
+        };
+        at = place.unwrap_or(at).max(at);
+        let last = errors.iter().rposition(within).map_or(0, |last| last + 1);
+        errors.insert(at, BodyDiagnostic { offset, kind });
+        at = at.max(last) + 1;
     }
-    let at = at.min(errors.len());
-    errors.splice(at..at, found);
 }
 
 /// Like `compile`, with lookups shared across classes from the same `classes`.

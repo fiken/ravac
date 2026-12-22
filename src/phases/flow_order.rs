@@ -2,7 +2,7 @@
 
 use super::schedule::Message;
 use crate::hash::HashMap;
-use crate::syntax::{Class, STATIC};
+use crate::syntax::{Class, STATIC, Stmt};
 
 /// A visit within a class: the round of `visitClassDef`, the start of the member and the position.
 type Key = (u8, usize, usize);
@@ -66,7 +66,14 @@ impl Visit<'_> {
         let mut warnings = vec![];
         for message in messages {
             let at = offset(&message);
-            if let Some(child) = children.iter().find(|child| contains(child, at)) {
+            // An error at the name of a class says that its declaration is unreachable.
+            let declares = |child: &&&Class| {
+                message.error
+                    && analyzer == 1
+                    && child.hierarchy_sites.as_ref().is_some_and(|sites| sites.declaration == at)
+            };
+            let child = children.iter().find(|child| contains(child, at)).filter(|c| !declares(c));
+            if let Some(child) = child {
                 match nested.iter_mut().find(|(_, c, _)| std::ptr::eq(*c, *child)) {
                     Some((.., group)) => group.push(message),
                     None => nested.push((self.nested(class, child, analyzer), child, vec![message])),
@@ -127,24 +134,34 @@ impl Visit<'_> {
         (round, sites.start, sites.start)
     }
 
-    /// javac reports the exceptions that nothing catches at the end of the member.
+    /// javac reports the exceptions that nothing catches at the end of the member, and an
+    /// initializer that cannot complete at the end of its block.
     fn error_key(&self, class: &Class, error: &Message, analyzer: usize) -> Key {
         let offset = offset(error);
         let key = self.key(class, offset, analyzer);
         let text = &error.text.text;
-        let unreported = text.contains("compiler.err.unreported.exception")
-            || crate::diagnostics::plain::error_argument(text, "unreported.exception.need.to.catch.or.throw").is_some();
-        if analyzer != 3 || !unreported {
-            return key;
-        }
+        let is = |raw: &str, name: &str| {
+            text.contains(&format!("compiler.err.{raw}"))
+                || crate::diagnostics::plain::error_argument(text, name).is_some()
+        };
         let spans = class.methods.iter().filter_map(|m| m.source_span.as_deref());
         let blocks = class.initializer_blocks.iter().map(|b| (b.offset, b.end));
-        let end = spans
-            .map(|span| (span.start, span.end))
-            .chain(blocks)
-            .find(|(start, end)| (*start..=*end).contains(&offset));
-        // Initializers are ordered by position, so only the last part of the key moves.
-        end.map_or(key, |(_, end)| (key.0, key.1, key.2.max(end)))
+        let statics = class.methods.iter().filter(|m| m.name == "<clinit>").flat_map(|m| &m.body);
+        let statics = statics.filter_map(|s| match s.kind {
+            Stmt::StaticBlock(offset, end, _) => Some((offset, end)),
+            _ => None,
+        });
+        let within = |(start, end): &(usize, usize)| (*start..=*end).contains(&offset);
+        let mut blocks = blocks.chain(statics);
+        let end = if analyzer == 3 && is("unreported.exception", "unreported.exception.need.to.catch.or.throw") {
+            blocks.chain(spans.map(|span| (span.start, span.end))).find(within)
+        } else if analyzer == 1 && is("initializer.must", "initializer.must.be.able.to.complete.normally") {
+            blocks.find(within)
+        } else {
+            None
+        };
+        let start = |end| if key.1 == offset { end } else { key.1 };
+        end.map_or(key, |(_, end)| (key.0, start(end), key.2.max(end)))
     }
 
     /// Visits static initializers, then instance initializers and then methods. Since JDK 22,

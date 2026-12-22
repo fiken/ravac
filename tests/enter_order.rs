@@ -957,3 +957,18 @@ fn an_initializer_after_an_endless_one_is_unreachable() {
         compare_diagnostics("unreachable-initializer", &[("T.java", source)], &[]);
     }
 }
+
+#[test]
+fn initializers_report_their_end_after_the_classes_in_them() {
+    for source in [
+        r#"class T { { new Object() { { throw new RuntimeException(); } void z() { return; int k; } }; throw new RuntimeException(); }
+  { Runnable r = () -> { return; int k; }; throw new RuntimeException(); }
+  class I { { new Object() { { throw new RuntimeException(); } }; throw new RuntimeException(); } } }"#,
+        r#"class T { static { new Object() { { throw new RuntimeException(); } }; throw new RuntimeException(); } static int q = 1;
+  { Runnable r = () -> { return; int k; }; throw new RuntimeException(); } { new Object() { { throw new RuntimeException(); } }; } }"#,
+        r#"class T { static void t() throws Exception { } static { t(); new Object() { { t(); } void z() { t(); } }; }
+  { t(); new Object() { { t(); } void z() { t(); } }; Runnable r = () -> t(); } void m() { t(); new Object() { void z() { t(); } }; t(); } }"#,
+    ] {
+        compare_diagnostics("initializer-ends", &[("T.java", source)], &[]);
+    }
+}
