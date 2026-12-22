@@ -3324,3 +3324,26 @@ static void m7(){ i = 3; i += 1000; i += 1000; i += 70; i += 80; try { if (false
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("empty-try-catches", source, &["demo.T"]);
 }
+
+#[test]
+fn resources_in_dropped_code_pass_on_the_exceptions_of_their_body() {
+    let source = r#"package demo;
+import java.io.*;
+class T { static int i; static final boolean K = true;
+static void u() throws IOException { }
+static class R implements AutoCloseable { R() throws FileNotFoundException { } public void close() { } }
+static void m1(){ if (false) { try (StringReader r = new StringReader("x")) { r.read(); } catch (IOException e) { } } }
+static void m2(){ if (false) { try (R r = new R()) { u(); u(); int i = 0; } catch (FileNotFoundException e) { } catch (IOException e) { } } }
+static void m3(){ if (K || i > 1) return; try (StringReader r = new StringReader("x"); StringReader s = r) { u(); } catch (IOException e) { } finally { i++; } }
+static void m4(){ try (StringReader r = new StringReader("x")) { if (false) u(); } catch (IOException e) { } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dropped-resources", source, &["demo.T"]);
+    let invalid = r#"class T { static void u() throws java.io.IOException { }
+static class R implements AutoCloseable { public void close() { } }
+static void m1(){ if (false) { try (R r = new R()) { u(); } } }
+static void m2(){ try (R r = new R()) { if (false) u(); } }
+static void m3(){ if (false) { try (R r = new R()) { } catch (java.io.IOException e) { } } }
+}"#;
+    common::compare_diagnostics("dropped-resource-exceptions", &[("T.java", invalid)], &[]);
+}
