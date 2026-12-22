@@ -3631,6 +3631,10 @@ impl<'a, 'p> Context<'a, 'p> {
             })?;
             self.append_arm(left_code, kept == Some(false), left_range)?;
             let end = self.code.jump(0xa7, -pt.width());
+            if kept == Some(true) && end != NO_JUMP {
+                // Lower leaves only the arm.
+                self.code.blank_jump(end);
+            }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.append_arm(right_code, kept == Some(true), right_range)?;
             self.code.land_value(end, pt, self.frame_locals())?;
@@ -3709,6 +3713,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.append_arm(left_code, kept == Some(false), left_range)?;
         let end = self.code.jump(0xa7, -ty.width());
+        if kept == Some(true) && end != NO_JUMP {
+            // Lower leaves only the arm.
+            self.code.blank_jump(end);
+        }
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.append_arm(right_code, kept == Some(true), right_range)?;
         self.code

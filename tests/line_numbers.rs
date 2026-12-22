@@ -2876,3 +2876,26 @@ class Main { static final boolean K=true; static Object O; static int c; static 
         &["demo.Main"],
     );
 }
+
+#[test]
+fn kept_arms_need_no_jump_over_the_dropped_one() {
+    compare_lines(
+        "line-numbers-kept-arm",
+        r#"package demo;
+class Main { static final boolean K=true; static Object O; static int c;
+ static boolean a(boolean b){ boolean z=!(O instanceof String q)?K:(K?b:c>3); return z; }
+ static boolean a1(boolean b){ boolean z=!(O instanceof String q)?K:b; return z; }
+ static boolean a2(boolean b){ boolean z=!(O instanceof String q)?c>2:b; return z; }
+ static boolean a3(boolean b){ boolean z=O instanceof String q?K:b; return z; }
+ static boolean a4(boolean b){ return !(O instanceof String q)?K:b; }
+ static int a5(int b){ return !(O instanceof String q)?1:b; }
+ static int a6(int b){ return !(O instanceof String q)?1:2; }
+ static int a7(int b){ int z=c>1||!(O instanceof String q)?1:2; return z; }
+ static boolean a8(boolean b){ boolean z=!(O instanceof String q)?K:c>1; return z; }
+ static boolean a9(boolean b){ boolean z=!(O instanceof String q)?K:b&&c>1; return z; }
+    public static void main(String[] args) {}
+}
+"#,
+        &["demo.Main"],
+    );
+}
