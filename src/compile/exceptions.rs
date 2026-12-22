@@ -487,7 +487,10 @@ impl Context<'_, '_> {
             self.source_line(Some(catch.offset));
             self.code.store(slot, &caught)?;
             let start = self.code.position();
-            let falls = self.block_to(&catch.body, Some(catch.body_end))?;
+            self.push_catches();
+            let falls = self.block_to(&catch.body, Some(catch.body_end));
+            self.pop_catches();
+            let falls = falls?;
             // javac's endScopes for the parameter reads the position.
             self.code.resolve_pending();
             if falls {

@@ -2865,6 +2865,11 @@ class Ja { static boolean a,b,c; static int i; static void u(){} static Object o
  void a8(){ for(;a;i++){ try { if (!a || !b) continue; i++; } catch (RuntimeException e){ } } }
  void a9(){ for(;a;i++){ try { if (!a || !b) break; i++; } catch (RuntimeException e){ } } }
 }
+class Jc { static boolean a, b; static void u() {} static int i;
+ void a1() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); continue; } i++; } }
+ void a2() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); break; } } }
+ void a3() { while (a) { try { u(); } catch (RuntimeException e) { if (b) u(); return; } } }
+}
 class Main { public static void main(String[] a) {} }"#;
-    common::compare_instructions("continue-in-try", source, &["demo.Ja"]);
+    common::compare_instructions("continue-in-try", source, &["demo.Ja", "demo.Jc"]);
 }
