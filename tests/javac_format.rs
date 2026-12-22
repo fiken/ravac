@@ -1117,3 +1117,19 @@ fn notes_name_the_file_of_the_warning() {
         }
     }
 }
+
+#[test]
+fn captured_variables_that_change_match_javac() {
+    for source in [
+        "class K { void f() { int i = 0; i++; Runnable r = () -> System.out.println(i); } }",
+        "class K { void f() { int i = 0; Runnable r = () -> System.out.println(i + i); i++; int j = 0; j++;\n\
+         new Object() { int g() { return j; } }; int u; u++; } int m() {} }",
+        "class K { void f(java.util.List<Integer> l) { int s = 0; l.forEach(x -> s += x);\n\
+         l.stream().map(x -> l.stream().map(y -> { int q = s; return q + x; }).toList()).toList(); } }",
+        "class K { void f() { int u; Runnable r = () -> System.out.println(u); u = 1; u = 2; } }",
+        "class K { void f(int i) { i = 2; class L { int g() { return i; } } for (int k = 0; k < 3; k++)\n\
+         new Thread(() -> { Runnable r = () -> System.out.println(k + i); }).start(); } }",
+    ] {
+        files_like_javac("javac-format-captures", &[("K.java", source), ("W.java", "class W { sun.misc.Unsafe u; }")], &[]);
+    }
+}

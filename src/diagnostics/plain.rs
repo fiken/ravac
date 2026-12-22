@@ -55,8 +55,12 @@ pub(crate) fn certain(text: &str, class: &dyn Fn(&str) -> bool) -> bool {
         "initializer.must.be.able.to.complete.normally",
         "unreported.exception.need.to.catch.or.throw",
     ];
+    use crate::diagnostics::CaptureKind::{InnerClass, Lambda};
+    let captures = text.lines().next().and_then(|line| line.split_once(": error: ")).is_some_and(|(_, message)| {
+        [Lambda, InnerClass].iter().any(|kind| kind.message("", false) == message)
+    });
     // The rich formatter prints other types than top-level classes its own way.
-    KEYS.iter().any(|key| error_argument(text, key).is_some_and(|name| !key.starts_with("unreported") || class(name)))
+    captures || KEYS.iter().any(|key| error_argument(text, key).is_some_and(|name| !key.starts_with("unreported") || class(name)))
         && !text.contains("\n  where ")
 }
 

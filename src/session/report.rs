@@ -118,6 +118,11 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 let keys = first_flow.iter().map(|(file, _, m)| (*file, m.attribution_key()));
                 keys.filter(|(_, key)| key.0 == analyzer).is_sorted()
             })
+            // javac reports one error at a position.
+            && {
+                let mut positions = HashSet::default();
+                first_flow.iter().all(|(file, pos, _)| positions.insert((*file, *pos)))
+            }
             && first_flow.iter().all(|(.., message)| diagnostics::plain::certain(&message.text, &class));
         session.flow_errors.set(diagnostics.iter().filter(|(file, pos, _)| flow_ends.contains(&(*file, *pos))).count());
         if merges {
