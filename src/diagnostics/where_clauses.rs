@@ -85,10 +85,16 @@ impl<'a> Declaration<'a> {
         Some(Self(owner, self.0.declaring_method_in(owner)))
     }
 
+    fn declares(self, name: &str) -> bool {
+        self.signature()
+            .and_then(formals)
+            .is_some_and(|(vars, _)| vars.iter().any(|(v, _)| *v == name))
+    }
+
     fn parameter(self, classes: &'a Classes<'_>, name: &str) -> Option<(Self, Type)> {
         let outer = || self.enclosing(classes);
         if let Some(signature) = self.signature()
-            && formals(signature).is_some_and(|(vars, _)| vars.iter().any(|(v, _)| *v == name))
+            && self.declares(name)
         {
             let params =
                 scoped_parameters(signature, &|n| Some(outer()?.parameter(classes, n)?.1))?;
@@ -156,6 +162,8 @@ pub(crate) struct WhereClauses<'a> {
     variables: Vec<(String, Type, Origin<'a>)>,
     captures: Vec<CapturedType>,
     intersections: Vec<Type>,
+    /// Methods whose signature `variable` has visited.
+    signatures: Vec<Declaration<'a>>,
     /// Print class names in the plain format as javac's rich formatter does.
     pub(crate) simple_names: bool,
     pub(crate) names: Option<Box<super::names::SimpleNames>>,
@@ -274,9 +282,15 @@ impl<'a> WhereClauses<'a> {
     pub fn formals(&mut self, classes: &'a Classes<'_>, scope: Declaration<'a>) {
         if let Some((formals, _)) = scope.signature().and_then(crate::signature::formals) {
             for (name, _) in formals {
-                self.variable(classes, name, scope);
+                if !self.declared(name, scope) {
+                    self.variable(classes, name, scope);
+                }
             }
         }
+    }
+
+    fn declared(&self, name: &str, scope: Declaration<'_>) -> bool {
+        self.variables.iter().any(|(n, _, s)| n == name && s.declared(scope))
     }
 
     pub(crate) fn variable(
@@ -285,21 +299,21 @@ impl<'a> WhereClauses<'a> {
         name: &str,
         scope: Declaration<'a>,
     ) {
+        let declaring = std::iter::successors(Some(scope), |s| s.enclosing(classes)).find(|s| s.declares(name));
+        if declaring.is_none_or(|scope| self.declared(name, scope)) {
+            return;
+        }
         let Some((scope, Type::Variable(_, bound))) = scope.parameter(classes, name) else {
             return;
         };
-        if self
-            .variables
-            .iter()
-            .any(|(n, _, s)| n == name && s.declared(scope))
-        {
-            return;
-        }
         self.variables
             .push((name.into(), (*bound).clone(), Origin::Declared(scope)));
         if let Some(method) = scope.1 {
             self.formals(classes, scope);
-            self.signature(classes, method, scope);
+            if !self.signatures.iter().any(|s| s.same(scope)) {
+                self.signatures.push(scope);
+                self.signature(classes, method, scope);
+            }
         }
         self.visit_bounds(classes, &bound, &|_| scope);
     }

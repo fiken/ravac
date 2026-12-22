@@ -488,14 +488,17 @@ pub(super) fn record_warnings(
         } else {
             unchecked_order(classes, receiver, m, p, offset)
         };
+        // Only counted for the note, unless the category prints it.
+        let printed = if varargs { classes.overrides } else { classes.lint_unchecked };
+        let text = |raw| if printed { warning.message(classes, receiver, m, p, raw) } else { String::new() };
         classes.warnings.borrow_mut().push(crate::lint::Warning {
             offset,
             kind: crate::lint::WarningKind::Override {
                 order,
                 scope,
                 varargs,
-                diagnostic: warning.message(classes, receiver, m, p, true),
-                description: warning.message(classes, receiver, m, p, false),
+                diagnostic: text(true),
+                description: text(false),
             },
         });
     }

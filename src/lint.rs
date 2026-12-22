@@ -1782,15 +1782,11 @@ impl Lint {
                     } else {
                         path.as_os_str()
                     };
-                    let Some(message) = event.kind.message(classes, raw) else {
+                    // Two symbols can print alike by simple name. The raw text tells them apart.
+                    let Some(identity) = event.kind.message(classes, true) else {
                         continue;
                     };
                     let previous_round = matches!(&event.kind, WarningKind::Deprecated(usage) if usage.processing_order.is_some());
-                    // Two symbols can print alike by simple name. The raw text tells them apart.
-                    let identity = (!raw)
-                        .then(|| event.kind.message(classes, true))
-                        .flatten()
-                        .unwrap_or_else(|| message.clone());
                     if previous_round
                         || category == Category::ThisEscape
                         || seen.insert((
@@ -1808,18 +1804,15 @@ impl Lint {
                                         ..
                                     }
                                 ),
-                            identity,
+                            identity.clone(),
                         ))
                     {
                         let key = self
                             .expected
                             .active()
-                            .then(|| event.kind.message(classes, true))
+                            .then(|| crate::diagnostics::keys::Message::raw_key(&identity))
                             .flatten()
-                            .and_then(|msg| {
-                                crate::diagnostics::keys::Message::raw_key(&msg)
-                                    .map(Box::<str>::from)
-                            });
+                            .map(Box::<str>::from);
                         let visible = scheduled || self.warning_count < self.warning_limit.0;
                         if let Some((k, _)) = mandatory.filter(|_| !scheduled)
                             && !result.mandatory.report(k, &paths[i], visible)
@@ -1834,6 +1827,10 @@ impl Lint {
                         if !visible {
                             continue;
                         }
+                        let message = match raw {
+                            true => identity,
+                            false => event.kind.message(classes, false).unwrap_or(identity),
+                        };
                         let (file, anchor, sequence) = attribution.key(i, pos, flow);
                         if matches!(
                             event.kind,
