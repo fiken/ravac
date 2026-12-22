@@ -1734,3 +1734,16 @@ fn local_classes_in_constructor_arguments_need_an_enclosing_instance() {
         compare_diagnostics("local-class-in-arguments", &[source], &[]);
     }
 }
+
+#[test]
+fn a_call_with_a_missing_result_type_is_never_ambiguous() {
+    compare_diagnostics("missing-result-argument", &[("F.java", r#"class F {
+    static Zork one(int i) { return null; } Zork inst() { return null; }
+    static List<String> list() { return null; } static <T> T id(T t) { return t; }
+    void g(String s) {} void g(char[] s) {}
+    void f() {
+        System.out.println(one(1)); g(inst()); g(F.one(1)); System.out.println(list());
+        g(id(null)); g(null);
+    }
+}"#)], &[]);
+}

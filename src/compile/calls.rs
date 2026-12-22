@@ -2893,7 +2893,7 @@ impl<'a> Context<'a, '_> {
             Expr::Call(base, ..) => {
                 base.as_ref().is_some_and(|base| self.erroneous_argument(base))
                     || self.evidence(arg).is_some_and(|ty| {
-                        self.classes.erroneous_type(&ty).unwrap_or(false)
+                        erroneous_value(arg, &ty) || self.classes.erroneous_type(&ty).unwrap_or(false)
                     })
             }
             Expr::Index(base, ..) => self.erroneous_argument(base),
