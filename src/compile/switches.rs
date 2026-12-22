@@ -2074,7 +2074,10 @@ impl Context<'_, '_> {
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
         match self.positioned_switch(switch, Some(YieldContext::Condition(when_true, operand)))? {
-            SwitchOutcome::Condition(branch) => Ok(branch),
+            SwitchOutcome::Condition(branch) => {
+                self.code.emits_constant_goto();
+                Ok(branch)
+            }
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
                 jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
                 taken: self.finals.clone(),

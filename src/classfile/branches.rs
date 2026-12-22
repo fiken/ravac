@@ -445,7 +445,7 @@ impl Code {
             return None;
         }
         Some(if taken {
-            vec![self.jump(0xa7, 0)]
+            vec![self.constant_goto()]
         } else {
             vec![]
         })
@@ -506,6 +506,7 @@ impl Code {
     pub fn fold_condition(&mut self, start: usize, jump: usize, taken: bool) {
         if taken {
             self.dead = true;
+            self.constant_end = jump + 3;
         } else {
             self.dead_jumps.push(jump);
         }
@@ -1058,11 +1059,42 @@ impl Code {
         true
     }
 
+    /// A `goto` for a condition that is constant. javac emits it only once something needs the
+    /// condition's jumps.
+    pub fn constant_goto(&mut self) -> usize {
+        let start = self.position();
+        let jump = self.jump(0xa7, 0);
+        if self.elided != start {
+            self.constant_end = self.position();
+        }
+        jump
+    }
+
+    /// Forgets that the `goto` ending at `end` was elided if javac never emitted it.
+    pub fn forget_constant_goto(&mut self, end: usize) {
+        if self.constant_end == end && self.elided + 3 == end {
+            self.elided = super::NO_JUMP;
+        }
+    }
+
+    pub fn emits_constant_goto(&mut self) {
+        self.constant_end = super::NO_JUMP;
+    }
+
+    /// Whether javac emits one of `jumps`.
+    pub fn any_emitted(&self, jumps: &[usize]) -> bool {
+        jumps.iter().any(|jump| *jump != super::NO_JUMP && !self.dead_jumps.contains(jump))
+    }
+
     /// Emits a `goto` to here again that was removed last. javac keeps it if it resolves other
     /// jumps before it.
     pub fn restore_goto(&mut self) {
         let start = self.position();
-        if self.elided != start || self.landing.0 != start || self.wide {
+        if self.elided != start
+            || self.landing.0 != start
+            || self.wide
+            || !self.frames.contains_key(&start)
+        {
             return;
         }
         let mut landed = std::mem::take(&mut self.landing.1);

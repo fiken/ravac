@@ -722,7 +722,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let exit = std::mem::replace(&mut self.finals, edges.taken);
                     self.check_loop_backedge(&writes_before, &writes)?;
                     self.finals = exit;
-                    if alive && !edges.jumps.is_empty() {
+                    if alive && self.code.any_emitted(&edges.jumps) {
                         self.code.restore_goto();
                         self.code.fix_position();
                     }

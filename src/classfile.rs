@@ -506,6 +506,8 @@ pub struct Code {
     cast_end: usize,
     /// Where `elide_goto` last removed a `goto`.
     elided: usize,
+    /// The end of the last `goto` that stands for a constant condition.
+    constant_end: usize,
     /// Branches javac resolved before a later `goto` could adopt them.
     resolved: Vec<usize>,
     /// javac's `!Code.alive`: no path reaches the position, counting folded conditions.

@@ -11123,7 +11123,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             branch.jumps.clear();
             if !statement && value == when_true {
-                branch.jumps.push(self.code.jump(0xa7, 0));
+                branch.jumps.push(self.code.constant_goto());
             }
             return Ok(branch);
         }
@@ -11276,7 +11276,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.finish_scoped_locals(scoped_start)?;
                         self.truncate_locals(scope);
+                        let end = self.code.position();
                         self.land_all(first.jumps)?;
+                        if decided {
+                            self.code.forget_constant_goto(end);
+                        }
                         self.finals.merge(first.taken);
                     }
                     if clashed {
@@ -11339,9 +11343,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.push_outcome_bindings(&false_bindings, true);
                 let skipped = otherwise.jumps.iter().max().copied().filter(|_| never);
+                let test_end = self.code.position();
                 self.land_all(otherwise.jumps)?;
                 if let Some(jump) = skipped {
                     self.code.elide_goto(jump);
+                    self.code.forget_constant_goto(test_end);
                 }
                 let lambdas = self.pool.lambda_mark();
                 let mut result = self.condition_arm(always, |s| {

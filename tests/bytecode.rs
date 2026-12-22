@@ -3347,3 +3347,22 @@ static void m3(){ if (false) { try (R r = new R()) { } catch (java.io.IOExceptio
 }"#;
     common::compare_diagnostics("dropped-resource-exceptions", &[("T.java", invalid)], &[]);
 }
+
+#[test]
+fn a_do_loop_keeps_only_gotos_that_its_condition_emits() {
+    let source = r#"package demo;
+class T { static int i; static boolean a, b; static final boolean K = true, F = false; static Object O; static boolean c() { return b; }
+static void m1(int x){ do { i++; } while (x >= 1 || F && i > 1); }
+static void m2(int x){ do { x--; } while (!(x < 1 && (K || a))); }
+static void m3(int x){ do { x--; } while (a || (x >= 1 || F && a)); }
+static void m4(int x){ do { x--; } while (a ? b : F && a); }
+static void m5(int x){ do { x--; } while (((K && b) && (i > 1 ? c() : K)) || ((F ? false : false) && x > 1)); }
+static void m6(int x){ do { x--; } while (switch (x) { case 1 -> F; default -> false; }); }
+static void m7(int x){ do { x--; } while (x > 1 && (switch (x) { case 1 -> c(); default -> F; })); }
+static void m8(int x){ do { x--; } while (x > 1 || ((switch (x) { case 1 -> false; default -> F; }) ? a : false)); }
+static void m9(int x){ do { x--; } while (a || ((switch (x) { case 1 -> b; default -> F; }) || (F && b))); }
+static void n1(int x){ do { x--; } while ((b || F) ? c() : ((a || F) && !(K))); }
+}
+class Main { public static void main(String[] z) { T.m1(0); T.m2(0); T.m3(0); T.m4(0); } }"#;
+    common::compare_instructions("do-condition-gotos", source, &["demo.T"]);
+}
