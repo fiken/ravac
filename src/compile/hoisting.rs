@@ -546,8 +546,20 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.locals.len();
         let first = decls[0].key;
         self.register(decls);
-        self.hoisted_slot(first);
+        self.declare_hoisted(first);
         Some(start + kept)
+    }
+
+    /// Reserves the slots of a statement's bindings. javac's `addLocalVar` resolves pending jumps,
+    /// but starts no line.
+    fn declare_hoisted(&mut self, first: usize) {
+        self.hoisted_slot(first);
+        if self.code.jumps_pending() {
+            let line = self.code.pending_line();
+            self.code.set_pending_line(None);
+            self.code.resolve_pending();
+            self.code.set_pending_line(line);
+        }
     }
 
     /// javac's `tryPrepend` declares the preserved bindings of a switch's case statements in the
@@ -575,7 +587,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(first) = decls.first().map(|d| d.key) {
             self.early_bindings.extend(decls.iter().map(|d| d.key));
             self.register(decls);
-            self.hoisted_slot(first);
+            self.declare_hoisted(first);
         }
     }
 
