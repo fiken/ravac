@@ -3436,6 +3436,7 @@ impl Context<'_, '_> {
             }
             previous_nonempty = !group.body.is_empty();
             if falls {
+                self.finals.unassigned.clear();
                 self.finals.merge(direct.clone());
             } else {
                 self.finals = direct.clone();
@@ -3443,6 +3444,7 @@ impl Context<'_, '_> {
             for name in &arm.label_inits {
                 self.finals.unassigned.remove(name);
             }
+            self.assign_case_addresses(&group.labels);
             // Like javac's Attr, report mixed case forms once at the first mismatch.
             if !mixed && group.arrow != switch.groups[0].arrow {
                 mixed = true;
@@ -3605,6 +3607,8 @@ impl Context<'_, '_> {
                 }) {
                     if let Stmt::Local(local, init) = &stmt.kind {
                         direct.unassigned.insert(local.name.clone());
+                        let reused = self.reused_addresses.get(&local.name_offset);
+                        direct.unassigned.extend(reused.into_iter().flatten().cloned());
                         // A direct case entry bypasses the initializer. Carry the
                         // write only along the fall-through path, which may end
                         // before a later label. Final locals still forbid writes.

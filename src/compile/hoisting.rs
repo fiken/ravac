@@ -217,7 +217,7 @@ impl Scan<'_, '_, '_> {
     }
 }
 
-enum Child<'e> {
+pub(super) enum Child<'e> {
     E(&'e Expr),
     P(&'e Pattern),
     S(&'e Switch),
@@ -225,7 +225,7 @@ enum Child<'e> {
 }
 
 /// Subtrees javac's `TreeTranslator` visits in order, without lambda and class bodies.
-fn visit_children(expr: &Expr, mut visit: impl FnMut(Child<'_>)) {
+pub(super) fn visit_children(expr: &Expr, mut visit: impl FnMut(Child<'_>)) {
     use Child::{A, E, P, S};
     match expr {
         Expr::Switch(switch) => visit(S(switch)),

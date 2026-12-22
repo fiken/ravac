@@ -89,7 +89,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::ForEach(local, iterable, body, site) => {
                 let first = self.final_write_sites.len();
+                self.clear_address(local.name_offset);
                 self.for_each(local, iterable, stmt.offset, body, *site)?;
+                self.clear_address(local.name_offset);
                 self.end_loop_writes(first);
             }
             Stmt::Throw(expr) => return self.throw_statement(stmt, expr),
@@ -415,12 +417,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_local_annotations(local, init.as_ref())?;
         }
         self.check_unique_local(&local.name, Some(local.name_offset), false)?;
+        self.clear_address(local.name_offset);
         let ty = match (&local.ty, init) {
             (Some(ty), Some(expr)) => {
                 if local.name_in_initializer {
                     let slot = self.push_declared_local(local, ty, true);
                     self.finals.unassigned.insert(local.name.clone());
                     self.finals.local_writes.insert(local.name.clone());
+                    self.clear_address(local.name_offset);
                     // Gen declares the variable before its initializer, like a blank one.
                     self.store_declared_local(local, ty, false, slot, self.locals.len())?;
                     if erroneous {
@@ -523,6 +527,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.mark_reassigned(&local.name)?;
                 }
                 self.finals.unassigned.remove(&local.name);
+                self.share_state(&local.name);
                 self.code.blank_store(slot);
                 self.code.store(slot, &ty)?;
             } else {

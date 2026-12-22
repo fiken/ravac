@@ -3175,3 +3175,45 @@ fn bindings_outlive_a_labeled_statement_without_a_break() {
     let raw = compare_diagnostics("labeled-binding-break", &[("Main.java", &source)], &[]);
     assert!(raw.contains("cant.resolve"), "{raw}");
 }
+
+#[test]
+fn later_variables_reuse_the_address_of_a_pattern_variable_after_a_for_loop() {
+    common::compare_program(
+        "reused-binding-address",
+        r#"package demo; import java.util.function.*; class Main { static int n;
+ static class C implements AutoCloseable { public void close() { } }
+ static long a(Object o) { for (; !(o instanceof Long l);) { } int q; l = 3L; Supplier<Long> r = () -> l; q = 1; return r.get() + q; }
+ static long b(Object o, Object p) { for (; !(o instanceof Long l);) { } { int q; } for (; !(p instanceof Long m);) { } return l + m; }
+ static long c(Object o) { for (; !(o instanceof Long l);) { } try { n++; } finally { int q; } return l; }
+ static long d(Object o) { for (; !(o instanceof Long l);) { } { int q; } try (C c = new C()) { n++; } return l; }
+ static long e(Object o) { for (; !(o instanceof Long l);) { } { int q; } switch (n) { case 1: int z; default: l = 4L; } return l; }
+ static long f(Object o) { for (int i = 0; !(o instanceof Long l);) { } while (n < 3 && o instanceof Long k) { int q; l = 5L; n++; } return get(() -> l); }
+ static long get(Supplier<Long> s) { return s.get(); }
+ static long g(Object o, Object p) { for (; !(o instanceof Long l);) { } { int q; } switch (p) { case Long k -> { return l; } default -> { } } return 7; }
+ public static void main(String[] x) { Object o = 4L; System.out.println(a(o) + b(o, 5L) + c(o) + d(o) + e(o) + f(o) + g(o, "")); } }"#,
+    );
+    common::compare_diagnostics(
+        "reused-binding-addresses",
+        &[(
+            "U.java",
+            r#"import java.util.function.*;
+class U { int n;
+ static void p(long x) { } static void run(Runnable r) { } static void app(LongConsumer c) { }
+ void a(Object o) { for (; !(o instanceof Long l);) { } p(1); long q = l; }
+ void b(Object o) { for (; !(o instanceof Long l);) { } class X { } long q = l; }
+ void c(Object o) { for (; !(o instanceof Long l);) { } int q; run(() -> p(l)); }
+ void d(Object o) { for (; !(o instanceof Long l);) { return; } Runnable r = () -> p(l); }
+ void e(Object o) { for (; !(o instanceof Long l);) { } { int q; } p(l); }
+ void f(Object o) { for (; !(o instanceof Long l);) { } for (long x : new long[1]) { l = x; } p(l); }
+ void g(Object o) { for (; !(o instanceof Long l);) { } int q; try { l = 3L; } catch (RuntimeException e) { } p(l); }
+ void h(Object o) { for (; !(o instanceof Long l);) { } int q; switch (n) { case 4: l = 1L; case 5: p(l); } }
+ void i(Object o, Object k) { for (; !(o instanceof Long l);) { } for (; !(k instanceof Long m) && k != null;) { break; } long z = l; }
+ void j(Object o) { int i; for (i = 0; !(o instanceof Long l); i++) { } int q; int w; long z = l; }
+ void k(Object o, Object k) { for (; !(o instanceof Long l && k instanceof Long m);) { } app(x -> { int q; p(m); }); p(m); }
+ void m(Object o) { L: for (; !(o instanceof Long l);) { } int q; p(l); }
+ void n(Object o) { for (; !(o instanceof Long l);) { } switch (n) { case 1: int q; case 2: p(l); default: } p(l); }
+}"#,
+        )],
+        &[],
+    );
+}

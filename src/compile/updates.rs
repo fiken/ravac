@@ -216,7 +216,7 @@ impl<'a> Context<'a, '_> {
                         return Ok(None);
                     }
                     self.guard_reference(name, place.member_offset())?;
-                    if self.finals.unassigned.remove(name) || self.cleared_by_declaration(name) {
+                    if self.assume_assigned(name) {
                         self.assignment_error(
                             AssignmentError::Uninitialized,
                             name,

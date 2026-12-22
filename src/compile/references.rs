@@ -2238,6 +2238,13 @@ impl<'a> Context<'a, '_> {
                 inner.final_locals.insert(name.clone(), (0, kind));
             }
         }
+        inner.reused_addresses = self.reused_addresses.clone();
+        inner.shared_addresses.clone_from(&self.shared_addresses);
+        for offset in &lambda.parameter_offsets {
+            for name in inner.reused_addresses.get(offset).into_iter().flatten() {
+                inner.finals.unassigned.remove(name);
+            }
+        }
         for (name, ty) in &pruned {
             inner.declare_virtual_capture(name, ty)?;
         }

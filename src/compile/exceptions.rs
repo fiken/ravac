@@ -426,6 +426,7 @@ impl Context<'_, '_> {
                     .unwrap_or_else(|| Type::Object(frame_type.into())),
             };
             let slot = self.declare_validated_at(&catch.name, &ty, Some(catch.name_offset))?;
+            self.share_address(catch.name_offset, &catch.name);
             let mut caught = vec![];
             for alternative in valid() {
                 let name = &alternative.name;

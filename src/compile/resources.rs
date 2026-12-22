@@ -708,10 +708,10 @@ impl Context<'_, '_> {
         let writes = self.protected_writes.pop().unwrap();
         let empty = self.code.empty_since(start);
         let normal_state = self.finals.clone();
+        self.finals.unassigned.clear();
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
-        let cleanup_entry = self.finals.clone();
         let finalizer_writes = self.final_write_sites.len();
         let falls = if empty {
             // Like javac, a `try` without code leaves only its finalizer.
@@ -739,7 +739,7 @@ impl Context<'_, '_> {
             }
             for (target, edge, state) in cleanup.branches {
                 let mut after = self.finals.clone();
-                after.resume_after_cleanup(&state, &cleanup_entry);
+                after.resume_after_cleanup(&state);
                 self.route(target, edge, after);
             }
             for (name, offset) in cleanup.missing_return_fields {
@@ -759,8 +759,7 @@ impl Context<'_, '_> {
             self.code.resolve_pending();
         }
         if normal && falls {
-            self.finals
-                .resume_after_cleanup(&normal_state, &cleanup_entry);
+            self.finals.resume_after_cleanup(&normal_state);
         }
         Ok(normal && falls)
     }
@@ -904,6 +903,9 @@ impl Context<'_, '_> {
         self.declaring = declaring;
         check_type(&ty, self.classes)?;
         let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
+        if let Some(local) = local {
+            self.share_address(local.name_offset, name);
+        }
         self.code.store(slot, &ty)?;
         if erroneous {
             self.mark_erroneous_local(self.locals.len() - 1);
