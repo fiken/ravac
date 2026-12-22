@@ -961,7 +961,7 @@ impl Context<'_, '_> {
                     kind: crate::lint::WarningKind::UnusedResource(name.into(), site),
                 });
         }
-        if body.is_empty() {
+        if body.is_empty() || normal && self.code.empty_since(start) {
             // javac drops an empty `try`, leaving the close.
             self.resources.pop();
             self.source_line(Some(site.body_end));

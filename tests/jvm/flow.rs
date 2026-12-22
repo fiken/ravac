@@ -1052,3 +1052,23 @@ class Main {
 }"#;
     compare_instructions("settled-conditions", source, &["demo.Main"]);
 }
+
+#[test]
+fn a_resource_with_only_dropped_code_in_its_body_has_no_handler() {
+    let source = r#"package demo;
+class Main {
+    static int c;
+    static void f(AutoCloseable r) throws Exception {
+        try (AutoCloseable a = r) { if (false) c = 1; }
+        try (AutoCloseable a = r) { int y; }
+        try (AutoCloseable a = r) { assert true; }
+        done: { try (AutoCloseable a = r) { if (false) c = 1; break done; } }
+        c += 50;
+    }
+    static int g(AutoCloseable r) throws Exception { try (AutoCloseable a = r) { int y; return c; } }
+    public static void main(String[] args) throws Exception {
+        f(null); f(() -> c++); System.out.println(c + " " + g(() -> c++) + " " + c);
+    }
+}"#;
+    compare_instructions("dropped-resource-body", source, &["demo.Main"]);
+}
