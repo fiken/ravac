@@ -1967,3 +1967,18 @@ class Main { public static void main(String[] a) { } }"#;
     let classes = ["K4", "K4$2", "K5", "K5$2", "K6", "K6$2"].map(|c| format!("demo.{c}"));
     common::compare_instructions("dropped-enum-switches", source, &classes.each_ref().map(|c| &**c));
 }
+
+#[test]
+fn enum_maps_follow_the_order_in_which_lower_reaches_lambdas_and_their_classes() {
+    let source = r#"package demo;
+class T { static int i; static E e = E.K; static G g = G.K; static void run(Runnable r) { r.run(); }
+static void a() { run(() -> { class L { void z() { switch (e) { case L: i++; default: } } } new L().z(); });
+    run(() -> { new Object() { void z() { run(() -> { switch (e) { case O: i++; default: } }); switch (g) { case M: i++; default: } } }.z(); }); }
+interface If { static void d() { switch (e) { case N: i++; default: } } }
+static void b() { try { int k; } catch (RuntimeException x) { run(() -> { switch (g) { case O: i++; default: } }); switch (g) { case L: i++; default: } } } }
+class U { static int i; static void m(E e) { try { int k; } catch (RuntimeException x) { switch (e) { case O: i++; default: } } } }
+enum E { K, L, M, N, O } enum G { K, L, M, N, O }
+class Main { public static void main(String[] a) { } }"#;
+    let classes = ["T", "T$1L", "T$1", "T$2", "T$If", "U", "U$1"].map(|c| format!("demo.{c}"));
+    common::compare_instructions("lambda-enum-switches", source, &classes.each_ref().map(|c| &**c));
+}

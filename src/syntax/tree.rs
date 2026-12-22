@@ -60,7 +60,8 @@ pub struct Anonymous {
     pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
-    pub in_lambda: bool,
+    /// Offset of the innermost lambda in the enclosing class that declares the class.
+    pub lambda: Option<usize>,
     /// Whether the class was compiled where it is created, with its member classes.
     pub compiled: std::cell::Cell<bool>,
     /// The variables in scope where creating the class failed, for its member classes.
@@ -211,7 +212,8 @@ pub struct LocalClass {
     /// The declaration type when a bound names a type variable of the enclosing scope, which
     /// the signature alone cannot resolve.
     pub declaration: std::cell::OnceCell<Type>,
-    pub in_lambda: bool,
+    /// As for `Anonymous`.
+    pub lambda: Option<usize>,
 }
 
 impl LocalClass {
@@ -491,10 +493,14 @@ impl Class {
             })
     }
 
-    /// Whether a lambda in the enclosing class declares the class.
+    /// The lambda in the enclosing class that declares the class.
+    pub fn declaring_lambda(&self) -> Option<usize> {
+        let anonymous = self.anonymous.as_ref().and_then(|a| a.lambda);
+        anonymous.or_else(|| self.local.as_ref()?.lambda)
+    }
+
     pub fn in_lambda(&self) -> bool {
-        self.anonymous.as_ref().is_some_and(|a| a.in_lambda)
-            || self.local.as_ref().is_some_and(|l| l.in_lambda)
+        self.declaring_lambda().is_some()
     }
 
     /// Method declaring the class, excluding initializers referenced by `enclosing_method`.
@@ -2048,6 +2054,15 @@ impl Expr {
         let mut bindings = vec![];
         self.collect_bindings(outcome, false, &mut bindings);
         bindings
+    }
+
+    /// Whether the condition has pattern variables for one of its outcomes.
+    pub fn declares_bindings(&self) -> bool {
+        [true, false].into_iter().any(|outcome| {
+            let mut bindings = vec![];
+            self.collect_bindings(outcome, true, &mut bindings);
+            !bindings.is_empty() || self.tests_record(outcome)
+        })
     }
 
     /// Whether a record pattern matches for `outcome`, which TransPatterns binds to synthetic

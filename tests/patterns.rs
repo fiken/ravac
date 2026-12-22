@@ -3175,3 +3175,39 @@ fn bindings_outlive_a_labeled_statement_without_a_break() {
     let raw = compare_diagnostics("labeled-binding-break", &[("Main.java", &source)], &[]);
     assert!(raw.contains("cant.resolve"), "{raw}");
 }
+
+#[test]
+fn operands_with_bindings_stay_after_a_null_comparison_that_decides() {
+    common::compare_program(
+        "dropped-operand-bindings",
+        r#"package demo; class Main { static void u(int i) { System.out.println(i); } record R(String a) { }
+ static void a(Object o) { u(!(null != null && o instanceof String s && s.length() > 2) ? 3 : 4); }
+ static void b(Object o) { u((null == null || !(o instanceof String s) || s.length() > 2) ? 3 : 4); }
+ static void c(Object o) { boolean q = !(null != null && o instanceof R(var s) && s.length() > 2); u(q ? 3 : 4); }
+ static boolean g(java.util.function.BooleanSupplier s) { return s.getAsBoolean(); }
+ static void d(Object o, int n) { u(g(() -> null == null || !(o instanceof String s)) ? 3 : 4); u(g(() -> !(null != null && o instanceof String s) || new Object() { int q = n; }.q > 2) ? 3 : 4); }
+ public static void main(String[] x) { a("abc"); b("abc"); c("abc"); d("abc", 1); } }"#,
+    );
+    common::compare_diagnostics(
+        "dropped-operand-binding",
+        &[(
+            "U.java",
+            r#"class U { static void u(boolean b) { }
+ void a(Object o) { u(!(null != null && o instanceof final String s && (s = "") == "")); }
+ void b(Object o) { u(!(null != null && o instanceof String s || s == "")); }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn loops_keep_the_bindings_after_a_null_comparison_that_decides() {
+    common::compare_program(
+        "dropped-loop-bindings",
+        r#"package demo; class Main { static boolean b; static Object o = "x"; static void u(int i) { System.out.println(i); }
+ static void a() { while (null != null && o instanceof Integer p) { u(1); if (b) u(2); u(3); } }
+ static void c() { if (null == null || !(o instanceof Integer p)) { u(1); } else u(p); }
+ public static void main(String[] x) { a(); c(); } }"#,
+    );
+}

@@ -3269,10 +3269,10 @@ impl<'a, 'p> Context<'a, 'p> {
         // Gen passes the type on to a nested conditional without parentheses.
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
         let lowered = self
-            .lowered_condition(condition)?
+            .lowered_condition(condition, offsets.map(|o| o.start))?
             .filter(|&value| self.droppable_arm(if value { no } else { yes }));
         let decided = match lowered {
-            None => self.folded_boolean(condition, false)?,
+            None => self.folded_boolean(condition, None, false)?,
             decided => decided,
         };
         let unreached = decided.map(|value| !value);
@@ -11059,19 +11059,30 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Type::Boolean)
     }
     /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
-    fn lowered_condition(&self, condition: &Expr) -> Result<Option<bool>> {
-        self.folded_boolean(condition, true)
+    /// `start` is where `condition` starts with its parentheses.
+    fn lowered_condition(
+        &self,
+        condition: &Expr,
+        start: Option<usize>,
+    ) -> Result<Option<bool>> {
+        self.folded_boolean(condition, start, true)
     }
 
     /// Lower.visitAssert checks the translated expression's constant type. Unlike
     /// an if, it does not apply Lower.expValue to null comparisons.
-    fn folded_boolean(&self, condition: &Expr, fold_null: bool) -> Result<Option<bool>> {
+    fn folded_boolean(
+        &self,
+        condition: &Expr,
+        start: Option<usize>,
+        fold_null: bool,
+    ) -> Result<Option<bool>> {
         // A `LetExpr` has no constant type.
         if self.binding_root(condition.without_negations()) {
             return Ok(None);
         }
         Self::fold_boolean_with(
             condition,
+            start,
             fold_null,
             &|e| self.constant(e),
             &|e| self.lowered_literal(e),
@@ -11081,14 +11092,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// What Lower leaves of a conditional, `&&` or `||` with a constant condition.
     fn kept_arm<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
-        if let Expr::And(a, b, _) | Expr::Or(a, b, _) = expr {
-            let value = self.lowered_condition(a).ok()??;
+        if let Expr::And(a, b, site) | Expr::Or(a, b, site) = expr {
+            let value = self.lowered_condition(a, Some(site.left)).ok()??;
             return Some(if value == matches!(expr, Expr::And(..)) { b } else { a });
         }
-        let Expr::Conditional(condition, yes, no, _) = expr else {
+        let Expr::Conditional(condition, yes, no, site) = expr else {
             return None;
         };
-        let value = self.lowered_condition(condition).ok()??;
+        let value = self.lowered_condition(condition, Some(site.start)).ok()??;
         let (arm, other) = if value { (yes, no) } else { (no, yes) };
         self.droppable_arm(other).then_some(arm)
     }
@@ -11121,6 +11132,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn fold_boolean_with(
         condition: &Expr,
+        start: Option<usize>,
         fold_null: bool,
         constant: &impl Fn(&Expr) -> Result<Option<crate::constant::Constant>>,
         literal: &impl Fn(&Expr) -> Result<bool>,
@@ -11129,31 +11141,38 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(crate::constant::Constant::Bool(value)) = constant(condition)? {
             return Ok(Some(value));
         }
-        if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
+        if let Expr::And(a, b, site) | Expr::Or(a, b, site) = condition {
+            let (left, right) = (Some(site.left), Some(site.right));
             let and = matches!(condition, Expr::And(..));
-            return match Self::fold_boolean_with(a, true, constant, literal, droppable)? {
+            return match Self::fold_boolean_with(a, left, true, constant, literal, droppable)? {
                 Some(value) => {
-                    let kept = if value == and { b } else { a };
-                    Self::fold_boolean_with(kept, fold_null, constant, literal, droppable)
+                    let (kept, start) = if value == and { (b, right) } else { (a, left) };
+                    Self::fold_boolean_with(kept, start, fold_null, constant, literal, droppable)
                 }
                 None => Ok(None),
             };
         }
-        if let Expr::Unary(UnaryOp::Not, value, _) = condition {
-            let value = Self::fold_boolean_with(value, false, constant, literal, droppable)?;
+        if let Expr::Unary(UnaryOp::Not, value, site) = condition {
+            // The type Lower gives `!` stays inside its parentheses.
+            if start.is_some_and(|start| start != site.operator) {
+                return Ok(None);
+            }
+            let value = Self::fold_boolean_with(value, Some(site.right), false, constant, literal, droppable)?;
             return Ok(value.map(|value| !value));
         }
-        if let Expr::Conditional(condition, yes, no, _) = condition
+        if let Expr::Conditional(condition, yes, no, site) = condition
             && !matches!(**yes, Expr::Null)
             && !matches!(**no, Expr::Null)
         {
-            return match Self::fold_boolean_with(condition, true, constant, literal, droppable)? {
+            let start = Some(site.start);
+            return match Self::fold_boolean_with(condition, start, true, constant, literal, droppable)? {
                 Some(value) => {
                     let (arm, other) = if value { (yes, no) } else { (no, yes) };
                     if !droppable(other) {
                         return Ok(None);
                     }
-                    Self::fold_boolean_with(arm, fold_null, constant, literal, droppable)
+                    let start = Some(site.arms[usize::from(!value)].start);
+                    Self::fold_boolean_with(arm, start, fold_null, constant, literal, droppable)
                 }
                 None => Ok(None),
             };
@@ -11286,7 +11305,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let statement = std::mem::take(&mut self.lower_condition);
         if (statement || std::mem::take(&mut self.lower_conditional))
-            && let Some(value) = self.lowered_condition(expr)?
+            && let Some(value) = self.lowered_condition(expr, None)?
         {
             // javac's Lower drops the condition. In an `if`, it also drops the untaken branch.
             let (branch, _) =
@@ -11296,7 +11315,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_constant_classes(expr, true, strings::ConstantUse::Pruned)?;
             branch.jumps.clear();
             if !statement && value == when_true {
-                branch.jumps.push(self.code.jump(0xa7, 0));
+                branch.jumps.push(self.code.constant_goto());
             }
             return Ok(branch);
         }
@@ -11405,7 +11424,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let scoped_start = self.scoped_locals.len();
                     let short_value = matches!(expr, Expr::Or(..));
                     // Lower keeps only `b` after a constant, and only `a` if it decides.
-                    let lowered = self.lowered_condition(a)?;
+                    let lowered = self.lowered_condition(a, Some(site.left))?;
                     self.lower_conditional = lowered == Some(!short_value);
                     self.operand_condition = true;
                     let own = std::mem::take(&mut self.coverage_own);
@@ -11415,9 +11434,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     let mut first = self.condition_jumps_at(a, short_value, Some(site.left))?;
                     let failed_left = self.failed_value(a);
                     let decided = !self.code.alive();
-                    let pruned = lowered == Some(short_value);
-                    // Lower leaves `null != null` as it is, and Gen compiles it.
-                    let replaced = pruned && !decided && first.jumps.len() == 1;
+                    let decides = lowered == Some(short_value);
+                    // Lower leaves `null != null` as it is, and Gen compiles it. Its frames would
+                    // lack the bindings, so they keep their operands.
+                    let compared = decides && !decided && first.jumps.len() == 1;
+                    let replaced = compared && !a.declares_bindings() && !b.declares_bindings();
+                    let pruned = decides && (replaced || !compared);
                     if pruned && !self.probing_types && self.pool.emitting {
                         self.omit_dead_operand(b);
                     }
@@ -11472,7 +11494,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.finish_scoped_locals(scoped_start)?;
                         self.truncate_locals(scope);
+                        let end = self.code.position();
                         self.land_all(first.jumps)?;
+                        if decided {
+                            self.code.forget_constant_goto(end);
+                        }
                         self.finals.merge(first.taken);
                     }
                     if clashed {
@@ -11499,9 +11525,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 let false_bindings = condition.recovered_bindings(false);
                 // Gen folds a constant condition even if Lower keeps the conditional.
                 let kept = self
-                    .lowered_condition(condition)?
+                    .lowered_condition(condition, Some(offsets.start))?
                     .filter(|&value| self.droppable_arm(if value { no } else { yes }));
-                let lowered = kept.is_some() || self.folded_boolean(condition, false)?.is_some();
+                let lowered = kept.is_some()
+                    || self.folded_boolean(condition, None, false)?.is_some();
                 self.lower_conditional = lowered;
                 let line = self.code.pending_line();
                 let own = std::mem::take(&mut self.coverage_own);
@@ -11547,9 +11574,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.push_outcome_bindings(&false_bindings, true);
                 let skipped = otherwise.jumps.iter().max().copied().filter(|_| never);
+                let test_end = self.code.position();
                 self.land_all(otherwise.jumps)?;
                 if let Some(jump) = skipped {
                     self.code.elide_goto(jump);
+                    self.code.forget_constant_goto(test_end);
                 }
                 let lambdas = self.pool.lambda_mark();
                 let mut result = self.condition_arm(always, |s| {

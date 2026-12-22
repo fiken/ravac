@@ -967,7 +967,7 @@ impl<'a> Parser<'a> {
                 } else {
                     enclosing_member
                 },
-                in_lambda: self.lambda_names.len() > self.class_lambdas,
+                lambda: self.lambda_names[self.class_lambdas..].last().map(|l| l.offset),
                 new_annotations,
                 ..Default::default()
             })),

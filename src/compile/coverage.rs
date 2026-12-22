@@ -114,7 +114,7 @@ impl Context<'_, '_> {
         self.code.resolve_pending();
         // Lower leaves the branch that a constant condition takes.
         if let Stmt::If(condition, yes, no, _) = &stmt.kind
-            && let Ok(Some(value)) = self.lowered_condition(condition)
+            && let Ok(Some(value)) = self.lowered_condition(condition, Some(usize::MAX))
             && (self.classes.compiler_level <= 21
                 || analyzers::declares_no_class(if value { no } else { yes }))
         {
@@ -435,16 +435,16 @@ impl Context<'_, '_> {
     }
 
     /// `lowered_condition` for the left operand of `&&` or `||`.
-    fn lowered_operand(&self, expr: &Expr) -> Option<bool> {
+    fn lowered_operand(&self, expr: &Expr, start: Option<usize>) -> Option<bool> {
         let (Expr::And(a, b, site) | Expr::Or(a, b, site)) = expr else {
-            return self.lowered_condition(expr).ok()?;
+            return self.lowered_condition(expr, start).ok()?;
         };
         let key = (std::ptr::from_ref(expr).addr(), site.operator);
         if let Some(value) = self.coverage_cache.lowered.borrow().get(&key) {
             return *value;
         }
-        let value = match self.lowered_operand(a) {
-            Some(value) if value == matches!(expr, Expr::And(..)) => self.lowered_operand(b),
+        let value = match self.lowered_operand(a, Some(site.left)) {
+            Some(value) if value == matches!(expr, Expr::And(..)) => self.lowered_operand(b, Some(site.right)),
             decided => decided,
         };
         self.coverage_cache.lowered.borrow_mut().insert(key, value);
@@ -491,7 +491,7 @@ impl Context<'_, '_> {
                 Some((own(false)?.0, end))
             }
             Expr::And(a, b, site) | Expr::Or(a, b, site)
-                if self.lowered_operand(a) == Some(matches!(expr, Expr::And(..))) =>
+                if self.lowered_operand(a, Some(site.left)) == Some(matches!(expr, Expr::And(..))) =>
             {
                 self.merged_range(b, Some(site.right), true)
             }
@@ -602,8 +602,8 @@ impl Context<'_, '_> {
         let end = self.code.position();
         let mut jump = jumps.iter().copied().find(|jump| jump + 3 == end);
         // The jump of the left operand is the last if the right one always holds.
-        if let Expr::And(_, last, _) | Expr::Or(_, last, _) = expr
-            && matches!(self.lowered_condition(last), Ok(Some(value)) if value != when_true)
+        if let Expr::And(_, last, site) | Expr::Or(_, last, site) = expr
+            && matches!(self.lowered_condition(last, Some(site.right)), Ok(Some(value)) if value != when_true)
         {
             jump = None;
         }

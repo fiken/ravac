@@ -3325,3 +3325,110 @@ static void n8(){ boolean v=((a||b)?false:false)&&c(); }
 class Main { public static void main(String[] a) { } }"#;
     common::compare_instructions("condition-value-gotos", source, &["demo.L1"]);
 }
+
+#[test]
+fn several_catches_of_a_try_without_code_generate_nothing() {
+    let source = r#"package demo;
+class T { static int i; static boolean b; static final boolean K = true;
+static void m1(){ try { } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } }
+static void m2(){ i = 3; try { ; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } finally { i = 4; } }
+static void m3(){ try { int k; } catch (IllegalStateException e) { i++; } catch (IllegalArgumentException e) { i += 2; } catch (RuntimeException e) { i--; } i++; }
+static void m4(){ for (int j = 0; j < 3; j++) try { int k; } catch (IllegalStateException e) { continue; } catch (IllegalArgumentException e) { break; } catch (RuntimeException e) { return; } i++; }
+static void m5(){ if (false) { try { i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } finally { i++; } i++; } }
+static void m6(){ i = 3; i += 1000; i += 1000; i += 70; i += 80; if (K || b) return; try { i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } i++; }
+static void m7(){ i = 3; i += 1000; i += 1000; i += 70; i += 80; try { if (false) i++; } catch (IllegalStateException e) { i++; } catch (RuntimeException e) { i--; } i++; }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("empty-try-catches", source, &["demo.T"]);
+}
+
+#[test]
+fn resources_in_dropped_code_pass_on_the_exceptions_of_their_body() {
+    let source = r#"package demo;
+import java.io.*;
+class T { static int i; static final boolean K = true;
+static void u() throws IOException { }
+static class R implements AutoCloseable { R() throws FileNotFoundException { } public void close() { } }
+static void m1(){ if (false) { try (StringReader r = new StringReader("x")) { r.read(); } catch (IOException e) { } } }
+static void m2(){ if (false) { try (R r = new R()) { u(); u(); int i = 0; } catch (FileNotFoundException e) { } catch (IOException e) { } } }
+static void m3(){ if (K || i > 1) return; try (StringReader r = new StringReader("x"); StringReader s = r) { u(); } catch (IOException e) { } finally { i++; } }
+static void m4(){ try (StringReader r = new StringReader("x")) { if (false) u(); } catch (IOException e) { } }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("dropped-resources", source, &["demo.T"]);
+    let invalid = r#"class T { static void u() throws java.io.IOException { }
+static class R implements AutoCloseable { public void close() { } }
+static void m1(){ if (false) { try (R r = new R()) { u(); } } }
+static void m2(){ try (R r = new R()) { if (false) u(); } }
+static void m3(){ if (false) { try (R r = new R()) { } catch (java.io.IOException e) { } } }
+}"#;
+    common::compare_diagnostics("dropped-resource-exceptions", &[("T.java", invalid)], &[]);
+}
+
+#[test]
+fn a_do_loop_keeps_only_gotos_that_its_condition_emits() {
+    let source = r#"package demo;
+class T { static int i; static boolean a, b; static final boolean K = true, F = false; static Object O; static boolean c() { return b; }
+static void m1(int x){ do { i++; } while (x >= 1 || F && i > 1); }
+static void m2(int x){ do { x--; } while (!(x < 1 && (K || a))); }
+static void m3(int x){ do { x--; } while (a || (x >= 1 || F && a)); }
+static void m4(int x){ do { x--; } while (a ? b : F && a); }
+static void m5(int x){ do { x--; } while (((K && b) && (i > 1 ? c() : K)) || ((F ? false : false) && x > 1)); }
+static void m6(int x){ do { x--; } while (switch (x) { case 1 -> F; default -> false; }); }
+static void m7(int x){ do { x--; } while (x > 1 && (switch (x) { case 1 -> c(); default -> F; })); }
+static void m8(int x){ do { x--; } while (x > 1 || ((switch (x) { case 1 -> false; default -> F; }) ? a : false)); }
+static void m9(int x){ do { x--; } while (a || ((switch (x) { case 1 -> b; default -> F; }) || (F && b))); }
+static void n1(int x){ do { x--; } while ((b || F) ? c() : ((a || F) && !(K))); }
+}
+class Main { public static void main(String[] z) { T.m1(0); T.m2(0); T.m3(0); T.m4(0); } }"#;
+    common::compare_instructions("do-condition-gotos", source, &["demo.T"]);
+}
+
+#[test]
+fn assertions_that_only_gen_drops_keep_the_assertion_flag() {
+    let source = r#"package demo;
+class T { static boolean a;
+static void m(){ try { int k; } catch (RuntimeException e) { assert a; } } }
+class U { static boolean a; static final boolean K = true;
+static void m(){ if (K || a) return; assert a; } }
+interface V { static void m(){ try { ; } catch (RuntimeException e) { assert m == null; } } Object m = null; }
+class W { static boolean a;
+static void m(){ try { int k; } catch (RuntimeException e) { if (false) { assert a; } } } }
+class Main { public static void main(String[] z) { } }"#;
+    let classes = ["demo.T", "demo.U", "demo.V", "demo.V$1", "demo.W"];
+    common::compare_instructions("dropped-assertions", source, &classes);
+}
+
+#[test]
+fn lower_drops_the_catches_of_an_empty_body() {
+    let source = r#"package demo;
+class T { static boolean a;
+static void m(){ try { } catch (RuntimeException e) { assert a; } } }
+class U { static boolean a;
+static void m(){ try { } catch (RuntimeException e) { new Object() {}; Runnable r = () -> { class L { } new L() { }; }; } finally { a = true; } } }
+class Main { public static void main(String[] z) {
+    for (String name : new String[] { "demo.U$1", "demo.U$1L", "demo.U$2" }) {
+        try { System.out.println(Class.forName(name)); } catch (ClassNotFoundException e) { System.out.println("no " + name); }
+    }
+} }"#;
+    common::compare_instructions("dropped-catches", source, &["demo.T", "demo.U"]);
+}
+
+#[test]
+fn parentheses_hide_the_constant_of_a_negated_operand() {
+    let source = r#"package demo;
+import java.util.function.BooleanSupplier;
+class T { static boolean a, b; static final boolean K = true, F = false; static int i;
+static boolean sup(BooleanSupplier s) { return s.getAsBoolean(); }
+static void m1(){ if ((!(K || b)) && a) { sup(() -> K); } }
+static void m2(){ if (!(K || b) && a) { sup(() -> F); } }
+static void m3(){ boolean q = (!(true || b)) && sup(() -> a); }
+static void m4(){ if ((!(K ? F : a)) || a) { } else { sup(() -> b); } }
+static void m5(){ i = (!(K || b)) ? sup(() -> !a) ? 1 : 2 : 3; }
+static void m6(){ i = !(K || b) ? sup(() -> !b) ? 1 : 2 : 3; }
+static void m7(){ boolean q = !(!(K || b)) || sup(() -> a && b); }
+static void m8(){ boolean q = (K && !(K || b)) && sup(() -> a || b); }
+}
+class Main { public static void main(String[] a) { } }"#;
+    common::compare_instructions("grouped-negations", source, &["demo.T"]);
+}

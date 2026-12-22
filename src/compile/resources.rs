@@ -1049,6 +1049,9 @@ impl Context<'_, '_> {
             {
                 self.escape(event.at_close(local.map(|decl| decl.name.as_str()), offset))?;
             }
+            for event in body_exceptions {
+                self.escape(event)?;
+            }
             self.annotate_resource(local, scope_start, slot)?;
             self.truncate_locals(scope);
             self.code.resolve_pending();

@@ -124,6 +124,7 @@ pub(super) fn fit<T>(list: &mut Vec<T>) {
 
 #[derive(Default)]
 pub(super) struct LambdaNames {
+    offset: usize,
     names: indexmap::IndexMap<String, usize>,
     calls: indexmap::IndexSet<(String, usize)>,
 }
