@@ -85,8 +85,11 @@ pub fn available() -> usize {
 const MIN_FILES: usize = 32;
 /// Small builds use one child per this many files.
 const FILES_PER_JOB: usize = 8;
-/// Additional children offer little benefit beyond this limit.
+/// Additional children offer little benefit beyond this limit, except in large builds.
 const MAX_AUTO_JOBS: usize = 14;
+const MAX_LARGE_JOBS: usize = 20;
+/// Files per child that make up for forking more than `MAX_AUTO_JOBS`.
+const LARGE_FILES_PER_JOB: usize = 80;
 
 /// Child count from `RAVAC_JOBS`. Unset or 0 selects automatically, 1 disables forking and N ≥ 2
 /// forces N children.
@@ -97,7 +100,10 @@ pub fn jobs(files: usize) -> usize {
     match crate::options::env().jobs {
         Some(n) if n > 0 => n.min(64),
         _ if files < MIN_FILES => 1,
-        _ => available().min(MAX_AUTO_JOBS).min(files / FILES_PER_JOB),
+        _ => {
+            let limit = (files / LARGE_FILES_PER_JOB).clamp(MAX_AUTO_JOBS, MAX_LARGE_JOBS);
+            available().min(limit).min(files / FILES_PER_JOB)
+        }
     }
 }
 
