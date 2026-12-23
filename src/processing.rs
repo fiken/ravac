@@ -114,6 +114,41 @@ impl<'a> Processing<'a> {
         }
     }
 
+    /// Whether `--processor-path` alone asks for processing and holds no processor. The host
+    /// would then start a JVM to find that out. It still handles paths with anything unusual.
+    pub fn finds_nothing(&self, target: u8) -> bool {
+        let mut processor_path = None;
+        let mut options = self.options.iter();
+        while let Some(option) = options.next() {
+            let Some(option) = option.to_str() else {
+                return false;
+            };
+            match option {
+                "-processorpath" | "--processor-path" => processor_path = options.next().map(|v| v.as_os_str()),
+                "-processor" => return false,
+                "-s" if !options.next().is_some_and(|dir| Path::new(dir).is_dir()) => return false,
+                _ => {
+                    if let Some(value) = option.strip_prefix("--processor-path=") {
+                        processor_path = Some(value.as_ref());
+                    }
+                }
+            }
+        }
+        let Some(processor_path) = processor_path else {
+            return false;
+        };
+        if self.only() || self.processor_module_path || !self.plugins.is_empty()
+            || provider_path_available(self.vm)
+        {
+            return false;
+        }
+        let paths: Vec<_> = std::env::split_paths(processor_path)
+            .map(|path| if path.as_os_str().is_empty() { PathBuf::from(".") } else { path })
+            .collect();
+        paths.iter().all(|path| path.exists())
+            && crate::classpath::ClassPath::new(paths, target).lacks_processor()
+    }
+
     /// Like javac, -Xprint prints elements instead of generating class files.
     pub fn only(&self) -> bool {
         self.print || self.mode == Some("-proc:only")
@@ -192,6 +227,9 @@ impl<'a> Processing<'a> {
         let patch = format!("jdk.compiler={}", classes.display());
         let mut command = Command::new(java);
         command
+            // Most hosts exit within a second, before optimized code pays for its compilation.
+            // `-J` options come later and override this.
+            .arg("-XX:TieredStopAtLevel=1")
             .args(self.vm)
             // Launching with -m would otherwise hide default roots from class-path
             // processors, including jdk.unsupported used by JMH.

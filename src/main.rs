@@ -659,7 +659,9 @@ fn compile_inputs(
         .then(|| inputs.clone());
     let mut generated_classes = None;
     if !single_module && patch_job.is_none()
-        && (class_names_error.is_none() && processing.enabled() || discover && found())
+        && (class_names_error.is_none() && processing.enabled()
+            && !(class_operands.is_empty() && processing.finds_nothing(versions.target))
+            || discover && found())
     {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;

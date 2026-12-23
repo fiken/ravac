@@ -1970,3 +1970,50 @@ class Main {{
     assert_eq!(execute(&w.0.join("out")).stdout, b"1128\n");
     assert!(String::from_utf8_lossy(&output.stderr).matches("ravac-jobs: tokenize").count() < 6);
 }
+
+/// A processor path without processors must not change anything, though ravac then starts no JVM.
+#[test]
+fn processor_path_without_processors_compiles_like_javac() {
+    let w = Workspace::new("empty-processor-path");
+    fs::write(
+        w.0.join("Main.java"),
+        "import java.util.*; class Main { @Deprecated int f; List<String> m(List raw) { return raw; } }",
+    )
+    .unwrap();
+    fs::create_dir(w.0.join("empty")).unwrap();
+    fs::create_dir(w.0.join("generated")).unwrap();
+    fs::write(w.0.join("broken.jar"), "not a zip").unwrap();
+    for (i, flags) in [
+        &["-processorpath", "empty"][..],
+        &["-processorpath", "empty:"],
+        &["--processor-path=empty", "-proc:full", "-Akey=value"],
+        &["-processorpath", "empty", "-s", "generated"],
+        &["-processorpath", "empty", "-s", "missing"],
+        &["-processorpath", "broken.jar"],
+        &["-processorpath", "empty", "-processor", "Missing"],
+        &["-processorpath", "empty", "-proc:only"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let run = |mut compiler: Command, tool: &str| {
+            let dest = w.0.join(format!("{tool}-{i}"));
+            fs::create_dir(&dest).unwrap();
+            let output = compiler
+                .current_dir(&w.0)
+                .args(["-Xlint:all", "-d"])
+                .arg(&dest)
+                .args(*flags)
+                .arg("Main.java")
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stderr).unwrap(),
+                dest.join("Main.class").exists(),
+            )
+        };
+        let ours = run(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac");
+        assert_eq!(ours, run(jdk("javac"), "javac"), "{flags:?}");
+    }
+}
