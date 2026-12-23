@@ -132,7 +132,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                     || lint.listener_messages.needs_schedule(lint.werror)
                     || classes.this_escape.is_some() && lint.werror
                         && (!session.ordered_output || binary.sibling_output))
-                    .then(Default::default)
+                    .then(|| session.warning_policy.unwrap_or_default())
             })
             // A signature pass has no public outputs. It must continue
             // through report to encode the batch-private signatures.

@@ -36,6 +36,12 @@ impl Policy {
         }
     }
 
+    /// Without errors or trace output, a build in the default order differs from this policy only
+    /// in the order of its warnings.
+    pub fn orders_only_warnings(self) -> bool {
+        !self.verbose && self.order != Order::ByFile
+    }
+
     pub fn generates_in_batches(self) -> bool {
         self.order != Order::Simple
     }

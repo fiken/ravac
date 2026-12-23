@@ -1041,6 +1041,13 @@ fn compile_inputs(
         versions.latest >= 25 && null_check_outer_this.unwrap_or(versions.target >= 25);
     libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
     libraries.policy = policy.or_else(|| stop.stops_at_warn().then(Default::default));
+    // -Werror stops in the middle of the phase order.
+    let mut warning_policy = policy.filter(|policy| {
+        policy.orders_only_warnings() && !stop.stops_at_warn()
+            && stop.allows(phases::Phase::Generate, false) && !lint.werror && !draw_diagnostics
+            && recorded.is_none() && module.is_none() && header_dir.is_none() && !current_descriptor
+            && !signatures_only && !parse_only
+    });
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
     libraries.verbose_resolution = verbose_resolution;
@@ -1224,6 +1231,12 @@ fn compile_inputs(
         diagnostics::plain::clear_inferred();
     }
     loop {
+        if warning_policy.is_some() {
+            // Only a build that forks gains from it.
+            let forks = parallel::jobs(inputs.len().min(emit_count)) > 1;
+            warning_policy = warning_policy.filter(|_| forks);
+            libraries.policy = policy.filter(|_| !forks);
+        }
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
         lint.error_count = 0;
@@ -1274,6 +1287,7 @@ fn compile_inputs(
                 duplicates: &[],
                 module: module.as_ref(),
                 defer_allowed,
+                warning_policy,
                 replay,
                 settled: &settled,
                 certain: &certain,
@@ -1293,6 +1307,31 @@ fn compile_inputs(
         });
         console::phase("returned");
         let mut result = restart::finish(result);
+        if warning_policy.is_some()
+            && !matches!(
+                result,
+                Ok(Outcome::Done(ExitCode::SUCCESS)
+                    | Outcome::Restart(Reason::Deferred | Reason::QualifiedParents
+                        | Reason::Regenerate | Reason::CompleteBodies | Reason::Sources))
+            )
+        {
+            warning_policy = None;
+            libraries.policy = policy;
+            // A round that found sources restarts with them below.
+            if !libraries.discovering() {
+                console::release(false);
+                settled.borrow_mut().clear();
+                diagnostics::plain::clear_inferred();
+                if keeps_load_order || versions.source < 9 {
+                    libraries.forget_classes();
+                    qualified_parents.clear();
+                }
+                if options::env().jobs_stats {
+                    eprintln!("ravac-jobs: restarted with the compile policy");
+                }
+                continue;
+            }
+        }
         if !draw_diagnostics && !rich {
             // The raw messages are complete and in order. Make them again to print as plain text.
             let failed = match &result {

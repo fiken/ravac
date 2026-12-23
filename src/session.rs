@@ -378,6 +378,9 @@ pub struct Session<'a> {
     pub duplicates: &'a [class_names::Duplicate],
     pub module: Option<&'a module::Compilation<'a>>,
     pub defer_allowed: bool,
+    /// The round compiles in the default order, and only its warnings follow this policy.
+    /// `main` discards a round that does not succeed and compiles with the policy from the start.
+    pub warning_policy: Option<crate::phases::Policy>,
     /// Compile with a phase schedule from the start: an earlier round found errors that must
     /// leave the class files and headers before them, or implicit sources to follow.
     pub replay: bool,

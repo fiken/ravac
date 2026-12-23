@@ -1064,3 +1064,93 @@ fn failed_forked_builds_print_javac_text_in_javac_order() {
         }
     }
 }
+
+/// An explicit policy compiles in parallel and orders its warnings afterwards. Any error falls
+/// back to compiling with the policy from the start.
+#[test]
+fn compile_policy_keeps_javac_order_in_parallel_builds() {
+    let w = Workspace::new("parallel-policy");
+    let files: Vec<_> = (0..40).map(|i| format!("C{i}.java")).collect();
+    let write = |broken: &str| {
+        for (i, file) in files.iter().enumerate() {
+            // Extends a later class, so that attribution leaves the argument order.
+            let parent = if i % 5 == 0 && i < 35 { format!(" extends C{}", i + 3) } else { String::new() };
+            let body = if i == 21 { broken } else { "" };
+            fs::write(
+                w.0.join(file),
+                format!(
+                    "import java.util.*; class C{i}{parent} {{
+    int flow{i}(int n) {{ switch (n) {{ case 0: n++; case 1: return n; default: return 2; }} }}
+    List<String> attr{i}(List raw) {{ return raw; }}
+    Object boxed{i}() {{ return new Integer({i}); }}
+    {body}
+}}
+class Extra{i} {{ int m(int n) {{ switch (n) {{ case 0: n++; default: return n; }} }} }}"
+                ),
+            )
+            .unwrap();
+        }
+    };
+    let mut run = 0;
+    for (kind, broken) in [
+        ("clean", ""),
+        ("attr", "int bad() { return \"\"; }"),
+        ("flow", "int bad() { }"),
+    ] {
+        write(broken);
+        for policy in ["simple", "bytodo", "byfile"] {
+            for flags in [
+                &["-Xlint:all"][..],
+                &["-Xlint:all", "--should-stop=ifError=FLOW"],
+                &["-Xlint:all", "-Xmaxwarns", "7"],
+                &["-Xlint:all", "-Werror"],
+                &[],
+            ] {
+                run += 1;
+                let compile = |mut compiler: std::process::Command, tool: &str| {
+                    let dir = w.0.join(format!("{run}-{tool}"));
+                    let output = compiler
+                        .current_dir(&w.0)
+                        .env("RAVAC_JOBS", if tool == "serial" { "1" } else { "4" })
+                        .arg(format!("-XDcompilePolicy={policy}"))
+                        .args(flags)
+                        .arg("-d")
+                        .arg(&dir)
+                        .args(&files)
+                        .output()
+                        .unwrap();
+                    let mut classes: Vec<_> = fs::read_dir(&dir)
+                        .into_iter()
+                        .flatten()
+                        .map(|entry| entry.unwrap().path())
+                        .map(|path| (path.file_name().unwrap().to_owned(), fs::read(&path).unwrap()))
+                        .collect();
+                    classes.sort();
+                    (output.status.code(), String::from_utf8(output.stderr).unwrap(), classes)
+                };
+                let names = |classes: &[(std::ffi::OsString, Vec<u8>)]| {
+                    classes.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
+                };
+                let context = format!("{kind} {policy} {flags:?}");
+                let ours = compile(ravac(), "parallel");
+                let reference = compile(jdk("javac"), "javac");
+                assert_eq!((ours.0, &ours.1), (reference.0, &reference.1), "{context}");
+                assert_eq!(names(&ours.2), names(&reference.2), "{context}");
+                assert!(ours == compile(ravac(), "serial"), "{context}");
+            }
+        }
+    }
+
+    write("");
+    let mut stats = ravac();
+    let output = stats
+        .current_dir(&w.0)
+        .env("RAVAC_JOBS", "4")
+        .env("RAVAC_JOBS_STATS", "1")
+        .args(["-XDcompilePolicy=simple", "-d", "stats"])
+        .args(&files)
+        .output()
+        .unwrap();
+    let stats = String::from_utf8(output.stderr).unwrap();
+    assert!(stats.contains("clean 40/40 files"), "{stats}");
+}

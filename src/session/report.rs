@@ -101,6 +101,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                         .any(|package| classes.find(&format!("{package}/{name}")).is_ok_and(|c| c.is_some())))
         };
         let merges = schedule.is_none()
+            && session.warning_policy.is_none()
             && !first_flow.is_empty()
             && first_flow.len() == diagnostics.len()
             && errors.is_empty()
@@ -206,7 +207,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
                 schedule.mark_preview_classes(&classes);
             } else {
                 phases::Schedule::new(
-                    Default::default(),
+                    session.warning_policy.unwrap_or_default(),
                     binary.stop,
                     &units,
                     &origins,
@@ -240,12 +241,16 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         let has_paren_errors = diagnostics.len() != before_parens;
         // A batch prints the warnings of a clean module in order with those of the others.
         let late = !session.signatures_only && schedule.is_none()
-            && (session.in_batch()
+            && (session.in_batch() || session.warning_policy.is_some()
                 || !lint.werror && warnings.iter().any(|s| s.events.iter().any(lint::Warning::needs_schedule)))
             && diagnostics.is_empty() && errors.is_empty() && erasure_errors.is_empty()
             && resolution_notes.is_empty();
+        if session.warning_policy.is_some() && schedule.is_none() && !late {
+            // Only a clean round can order its diagnostics afterwards.
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::OrderedOutput)));
+        }
         let schedule = schedule.or_else(|| late.then(|| phases::Schedule::new(
-            Default::default(), binary.stop, units, origins, inputs, emit_count, lint, draw_diagnostics,
+            session.warning_policy.unwrap_or_default(), binary.stop, units, origins, inputs, emit_count, lint, draw_diagnostics,
         )));
         let module_errors = module_report.map_or(0, module::Report::error_count);
         let before = lint.warning_count;
