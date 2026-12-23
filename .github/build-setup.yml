@@ -1,0 +1,14 @@
+# Steps that dist adds to release.yml before it builds (`github-build-setup`).
+# Run `dist generate` after a change.
+- name: Install JDK for profile training
+  uses: actions/setup-java@v5
+  with:
+    distribution: temurin
+    java-version: "25"
+- name: Install llvm-profdata
+  run: rustup component add llvm-tools
+- name: Train profile-guided optimization
+  shell: bash
+  run: |
+    bench/pgo.sh --dist
+    echo "RUSTFLAGS=-Cprofile-use=$PWD/target/pgo/ravac.profdata" >> "$GITHUB_ENV"

@@ -127,6 +127,18 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
             echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           fi
+      - name: "Install JDK for profile training"
+        uses: "actions/setup-java@v5"
+        with:
+          "distribution": "temurin"
+          "java-version": "25"
+      - name: "Install llvm-profdata"
+        run: "rustup component add llvm-tools"
+      - name: "Train profile-guided optimization"
+        run: |
+          bench/pgo.sh --dist
+          echo "RUSTFLAGS=-Cprofile-use=$PWD/target/pgo/ravac.profdata" >> "$GITHUB_ENV"
+        shell: "bash"
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest

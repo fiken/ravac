@@ -21,3 +21,5 @@ install-updater = false
 tap = "fiken/homebrew-tap"
 # Publish jobs to run in CI
 publish-jobs = ["homebrew"]
+# Steps before the build, relative to .github/workflows: train PGO
+github-build-setup = "../build-setup.yml"

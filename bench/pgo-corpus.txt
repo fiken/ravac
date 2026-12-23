@@ -1,0 +1,13 @@
+b15732a13e40df7f07c30f2cb8572874798e8dde581f1398943d2ad3765bafaa  org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0-sources.jar
+75f1bef9447cce189743f7d52f63a669bd796ae19ca863e1f22db1d5b6b504a6  org/apache/commons/commons-collections4/4.5.0/commons-collections4-4.5.0-sources.jar
+e2ff85a3c360d56c51a7021614a194f3fbaf224054642ac535016f118322934d  org/apache/commons/commons-math3/3.6.1/commons-math3-3.6.1-sources.jar
+9d3c6aad893daac9d4812eb9fa4c3f7956a9f2e472eb7df2fea0e467fed7e766  com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre-sources.jar
+103f2f1efefc0be14cd03f309248e76836fedcae6beefb928d742718f0d8ba4a  com/fasterxml/jackson/core/jackson-databind/2.19.0/jackson-databind-2.19.0-sources.jar
+c0d73c4332dd22f9f4a39dc21c6274e90934c71f0b3a62a352dcf8eed8a51084  io/vavr/vavr/0.10.6/vavr-0.10.6-sources.jar
+cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb  com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar
+1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab  org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar
+77440e270b0bc9a249903c5a076c36a722c4886ca4f42675f2903a1c53ed61a5  com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.jar
+88241573467ddca44ffd4d74aa04c2bbfd11bf7c17e0c342c94c9de7a70a7c64  com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.jar
+f9faf0cef3afd8b03a98330aa4116cf333808e3d91a4943089a799ee05675b28  io/vavr/vavr-match/0.10.6/vavr-match-0.10.6.jar
+da8e859bac94874528116a25f20c68560e4287acbf27628711b8a4f96b028430  com/fasterxml/jackson/core/jackson-core/2.19.0/jackson-core-2.19.0.jar
+ead60e9cac0e42b57092b9e2d087ff43536e9477d4486ba393037a8cc156cda7  com/fasterxml/jackson/core/jackson-annotations/2.19.0/jackson-annotations-2.19.0.jar

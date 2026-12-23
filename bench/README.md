@@ -183,10 +183,12 @@ python3 bench/verify_commons.py ../efm-asic
 ### Profile-guided optimization
 
 ```sh
-bench/pgo.sh CHECKOUT [MODULE ...]
+bench/pgo.sh [CHECKOUT [MODULE ...]]
 ```
 
-This builds `target/pgo/release/ravac`, trained on the given Maven modules. Each module needs its sources in `src/main/java` and its classpath on one line in `target/compile-cp.txt`. The script needs `llvm-profdata`, which comes with Xcode.
+This builds `target/pgo/release/ravac`. Without arguments it trains on the open-source libraries in `bench/pgo-corpus.txt`, which it downloads from Maven Central and checks against their SHA-256. Otherwise it trains on the given Maven modules. Each module needs its sources in `src/main/java` and its classpath on one line in `target/compile-cp.txt`. The script needs a JDK in `JAVA_HOME` and `llvm-profdata`, which comes with Xcode and with `rustup component add llvm-tools`.
+
+The release workflow runs `bench/pgo.sh --dist` on each platform before dist builds. The steps are in `.github/build-setup.yml`; run `dist generate` after changing them.
 
 ### Differential tests
 
