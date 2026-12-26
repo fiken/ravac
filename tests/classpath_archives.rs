@@ -1316,3 +1316,67 @@ fn search_paths_precede_validation_and_class_names() {
         }
     }
 }
+
+/// Builds of 16 files or more look up imports in class directories ahead of time.
+#[cfg(unix)]
+#[test]
+fn imports_from_class_directories_match_javac() {
+    let w = Workspace::new("class-directories");
+    let library = |root: &str, sources: &[(&str, &str)]| {
+        let dir = w.0.join(format!("{root}-src"));
+        let mut javac = jdk("javac");
+        javac.current_dir(&w.0).args(["-d", root]);
+        for (path, text) in sources {
+            let file = dir.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            javac.arg(&file);
+        }
+        success(&mut javac);
+    };
+    library("one", &[
+        ("p/Shared.java", "package p; public class Shared { public static int one; public static class In { public class Deep {} } }"),
+        ("p/q/Low.java", "package p.q; public class Low { public static final int LOW = 1; }"),
+        ("linked/Real.java", "package linked; public class Real {}"),
+    ]);
+    library("two", &[
+        ("p/Shared.java", "package p; public class Shared { public static int two; }"),
+        ("p/Second.java", "package p; public class Second {}"),
+        ("p/Hidden.java", "package p; public class Hidden {}"),
+    ]);
+    // `linked` is a symbolic link, and a directory named like a class file hides nothing.
+    fs::rename(w.0.join("one/linked"), w.0.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", w.0.join("one/linked")).unwrap();
+    fs::create_dir(w.0.join("one/p/Hidden.class")).unwrap();
+    let mut files = vec![];
+    for i in 0..40 {
+        files.push(format!("C{i}.java"));
+        let body = match i % 4 {
+            0 => "import p.Shared; import p.Shared.In; import p.Shared.In.Deep; class C# { In in; Deep deep; int one = Shared.one; }",
+            1 => "import p.*; import static p.q.Low.LOW; class C# { Second second; Hidden hidden; int low = LOW; }",
+            2 => "import linked.Real; import p.q.Low; class C# extends Real { Low low; p.Hidden hidden; }",
+            _ => "import p.Second; import java.util.*; class C# { List<Second> all = new ArrayList<>(); Map.Entry<Second, C0> e; }",
+        };
+        fs::write(w.0.join(&files[i]), body.replace('#', &i.to_string())).unwrap();
+    }
+    let compare = |case: &str| {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            let out = w.0.join(format!("{case}-{out}"));
+            let output = compiler
+                .current_dir(&w.0)
+                .args(["-Xlint:all", "-cp", "one:two:missing", "-d"])
+                .arg(&out)
+                .args(&files)
+                .output()
+                .unwrap();
+            let classes = fs::read_dir(&out).into_iter().flatten().count();
+            (output.status.code(), String::from_utf8(output.stderr).unwrap(), classes)
+        };
+        let ours = run(ravac(), "ravac");
+        assert_eq!(ours, run(jdk("javac"), "javac"), "{case}");
+        ours.0
+    };
+    assert_eq!(compare("clean"), Some(0));
+    fs::write(w.0.join("C5.java"), "import p.Missing; import p.q.Shared; import p.shared; class C5 {}").unwrap();
+    assert_eq!(compare("missing"), Some(1));
+}

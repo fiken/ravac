@@ -215,6 +215,8 @@ struct Entry {
     archive: Option<Archive>,
     /// The files in each package of a directory. `None` if it cannot be listed.
     directories: HashMap<String, Option<HashSet<String>>>,
+    /// Listings read by `prefetch` that no lookup has needed yet.
+    listed: HashMap<String, HashSet<String>>,
     prefetched: HashMap<usize, Vec<u8>>,
     /// The equivalent for a directory, keyed by relative file name.
     prefetched_files: HashMap<String, Vec<u8>>,
@@ -321,6 +323,7 @@ impl Entry {
             module_path_name: None,
             archive: None,
             directories: HashMap::default(),
+            listed: HashMap::default(),
             prefetched: HashMap::default(),
             prefetched_files: HashMap::default(),
             decoded: Default::default(),
@@ -420,22 +423,13 @@ impl Entry {
                     .as_ref()
                     .is_none_or(|names| names.contains(name));
             let mut names = Some(HashSet::default());
+            let listed = self.listed.remove(package);
             if exists {
                 let path = self.path.join(package);
                 let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-                match fs::read_dir(&path) {
-                    Ok(files) => {
-                        let names = names.as_mut().unwrap();
-                        for file in files {
-                            let file = file.map_err(failed)?;
-                            if let Ok(name) = file.file_name().into_string()
-                                && !((name.ends_with(".class") || name.ends_with(".java"))
-                                    && is_directory(&file))
-                            {
-                                names.insert(name);
-                            }
-                        }
-                    }
+                match listed.map_or_else(|| fs::read_dir(&path).map(Err), |names| Ok(Ok(names))) {
+                    Ok(Ok(listed)) => names = Some(listed),
+                    Ok(Err(files)) => names = Some(file_names(files).map_err(failed)?),
                     Err(e) if e.kind() == ErrorKind::PermissionDenied => names = None,
                     Err(e) if file_problem(&e) => {}
                     Err(e) => return Err(failed(e)),
@@ -465,6 +459,20 @@ impl Entry {
         };
         Ok(self.archive()?.index(member).is_some())
     }
+}
+
+/// The names in a directory, without directories named like class or source files.
+fn file_names(files: fs::ReadDir) -> std::io::Result<HashSet<String>> {
+    let mut names = HashSet::default();
+    for file in files {
+        let file = file?;
+        if let Ok(name) = file.file_name().into_string()
+            && !((name.ends_with(".class") || name.ends_with(".java")) && is_directory(&file))
+        {
+            names.insert(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Asks the file system only about symbolic links.
@@ -1407,15 +1415,22 @@ impl Libraries {
             Member(usize),
             File(Loaded),
         }
-        let mut directories = 0;
+        /// A package in one directory of the class path.
+        enum Listing {
+            Missing,
+            Files(HashSet<String>),
+            /// Only opening a file tells whether it exists.
+            Unreadable,
+        }
+        let mut directories = vec![];
         let places: Vec<_> = entries
             .iter()
             .map(|entry| match (&entry.archive, &entry.kind) {
                 (Some(archive), EntryKind::Jar(_)) => Place::Archive(archive, ""),
                 (Some(archive), EntryKind::Jmod) => Place::Archive(archive, "classes/"),
                 (None, EntryKind::Directory) => {
-                    directories += 1;
-                    Place::Directory(&entry.path, directories - 1)
+                    directories.push(&*entry.path);
+                    Place::Directory(&entry.path, directories.len() - 1)
                 }
                 _ => Place::Other,
             })
@@ -1455,11 +1470,33 @@ impl Libraries {
         };
         let workers = crate::parallel::available();
         // Additional threads opening files in the same directory tree queue in the kernel.
-        let finders = if directories > 0 {
-            workers.min(6)
-        } else {
+        let finders = if directories.is_empty() {
             workers
+        } else {
+            workers.min(6)
         };
+        // List each package once. Most names below are guesses that no file matches.
+        let mut packages = HashSet::default();
+        if !directories.is_empty() {
+            for name in imports {
+                for (split, _) in name.rmatch_indices('/') {
+                    if !packages.insert(&name[..split]) {
+                        break;
+                    }
+                }
+            }
+        }
+        let list = |package: &str| {
+            let list = |root: &&Path| match fs::read_dir(root.join(package)).and_then(file_names) {
+                Ok(names) => Listing::Files(names),
+                Err(e) if e.kind() == ErrorKind::NotFound => Listing::Missing,
+                Err(_) => Listing::Unreadable,
+            };
+            directories.iter().map(list).collect::<Vec<_>>()
+        };
+        let buckets = spread_over(packages.into_iter().collect(), |_| 1, finders);
+        let listings = in_parallel(buckets, |package| (package, list(package)));
+        let listings: HashMap<&str, Vec<Listing>> = listings.into_iter().collect();
         let names = imports
             .chunks(imports.len().div_ceil(finders).max(64))
             .map(|chunk| vec![chunk])
@@ -1469,21 +1506,15 @@ impl Libraries {
             let mut seen = HashSet::default();
             let mut binary = String::new();
             let mut member = String::new();
-            // Directories containing each package.
-            let mut holders: HashMap<&str, Vec<bool>> = HashMap::default();
             for name in names {
                 let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
                 let last = name.rfind('/').unwrap_or(0);
                 for split in ends {
                     let package = &name[..split];
-                    let holders = holders.entry(package).or_insert_with(|| {
-                        let held = places.iter().filter_map(|place| match place {
-                            Place::Directory(path, _) => Some(path.join(package).is_dir()),
-                            _ => None,
-                        });
-                        held.collect()
-                    });
-                    if !index.packages.contains_key(package) && !holders.contains(&true) {
+                    let holders = listings.get(package).map_or(&[][..], |l| l);
+                    if !index.packages.contains_key(package)
+                        && holders.iter().all(|l| matches!(l, Listing::Missing))
+                    {
                         continue;
                     }
                     for end in [name.len(), last] {
@@ -1515,10 +1546,14 @@ impl Libraries {
                                 }
                                 // `Entry::contains_class` determines whether the file belongs in
                                 // the search.
-                                Place::Directory(_, slot) if !holders[slot] => {}
-                                Place::Directory(path, _) => {
+                                Place::Directory(path, slot) => {
                                     member.push_str(&binary);
                                     member.push_str(".class");
+                                    match &holders[slot] {
+                                        Listing::Missing => continue,
+                                        Listing::Files(names) if !names.contains(&member[split + 1..]) => continue,
+                                        _ => {}
+                                    }
                                     match fs::read(path.join(&member)) {
                                         Ok(bytes) => {
                                             let file = Found::File(load(bytes, &binary));
@@ -1573,6 +1608,23 @@ impl Libraries {
                 (i, loaded)
             },
         );
+        let slots: Vec<_> = (0..entries.len())
+            .filter(|&i| matches!(entries[i].kind, EntryKind::Directory))
+            .filter(|&i| entries[i].archive.is_none())
+            .collect();
+        for (package, listings) in listings {
+            for (&i, listing) in slots.iter().zip(listings) {
+                let names = match listing {
+                    Listing::Files(names) => names,
+                    Listing::Missing => HashSet::default(),
+                    Listing::Unreadable => continue,
+                };
+                let entry = &mut entries[i];
+                if !entry.directories.contains_key(package) {
+                    entry.listed.insert(package.to_owned(), names);
+                }
+            }
+        }
         for (i, loaded, name) in files {
             let entry = &mut entries[i];
             match loaded {
@@ -4995,6 +5047,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                 },
                 archive: None,
                 directories: HashMap::default(),
+                listed: HashMap::default(),
                 prefetched: HashMap::default(),
                 prefetched_files: HashMap::default(),
                 decoded: Default::default(),
