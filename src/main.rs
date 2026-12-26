@@ -1621,10 +1621,30 @@ fn check_stack() {
     }
 }
 
+/// Linux doubles a process's file table as descriptors fill it. With several threads, each time
+/// waits for an RCU grace period, which takes over 10 ms and stops all threads opening JARs. Grow
+/// it while there is only one thread.
+#[cfg(target_os = "linux")]
+fn widen_file_table() {
+    const FILES: libc::c_int = 1023;
+    // SAFETY: plain system calls. The duplicate is closed again, and failure changes nothing.
+    unsafe {
+        for file in 0..3 {
+            let copy = libc::fcntl(file, libc::F_DUPFD_CLOEXEC, FILES);
+            if copy >= 0 {
+                libc::close(copy);
+                break;
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     console::phase("start");
     #[cfg(unix)]
     raise_file_limit();
+    #[cfg(target_os = "linux")]
+    widen_file_table();
     let compiler = thread::Builder::new().name("main".into()).stack_size(STACK);
     match compiler.spawn(|| {
         let mark = 0u8;
