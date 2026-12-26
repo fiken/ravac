@@ -219,7 +219,7 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
             }
         };
         console::phase("checks");
-        let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
+        let mut sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
         // During serial module builds, one implicit source can pull in another
         // from a method body. Follow these requests before retrying every body.
         // Only use file indices when implicit sources are appended, and skip
@@ -245,21 +245,32 @@ impl<'c, 'd: 'c> Bodies<'c, 'd> {
         if keeps_load_order && classes.load_order_matters() {
             return Ok(ControlFlow::Break(Outcome::Restart(Reason::Deferred)));
         }
-        let group_ends = group_ends(&units, &sequence, &classes);
+        let mut group_ends = group_ends(&units, &sequence, &classes);
         let jobs = parallel::jobs(files);
         // Build before fork so children share the tables.
         let mut prepared = (parallel && jobs > 1)
             .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
-        let mut ends = vec![usize::MAX; if parallel { files } else { 0 }];
-        for (position, &i) in sequence.iter().enumerate() {
-            if let Some(end) = ends.get_mut(origins[i]) {
-                *end = position;
+        let last_positions = |sequence: &[usize]| {
+            let mut ends = vec![usize::MAX; if parallel { files } else { 0 }];
+            for (position, &i) in sequence.iter().enumerate() {
+                if let Some(end) = ends.get_mut(origins[i]) {
+                    *end = position;
+                }
+            }
+            ends
+        };
+        let mut split = parallel::Split::Serial;
+        if prepared.is_some() {
+            let sizes: Vec<_> = session.texts.iter().map(|text| text.text.len()).collect();
+            let order = large_files_first(&sequence, origins, &sizes, jobs);
+            let reordered: Vec<_> = order.iter().map(|&position| sequence[position]).collect();
+            split = parallel::start(jobs, files, last_positions(&reordered));
+            if split.is_child() {
+                sequence = reordered;
+                group_ends = order.iter().map(|&position| group_ends[position]).collect();
             }
         }
-        let mut split = match jobs {
-            jobs if prepared.is_some() => parallel::start(jobs, files, ends.clone()),
-            _ => parallel::Split::Serial,
-        };
+        let ends = last_positions(&sequence);
         if split.is_child()
             && let Some(calls) = &classes.this_escape
         {
@@ -1551,6 +1562,18 @@ fn group_ends(units: &[Class], sequence: &[usize], classes: &Classes) -> Vec<Opt
         ends[end] = Some(i);
     }
     ends
+}
+
+/// The positions of `sequence` in the order the children compile. In plain order, a child could
+/// start on a large file when the others are almost done. The classes of a file stay in order.
+fn large_files_first(sequence: &[usize], origins: &[usize], sizes: &[usize], jobs: usize) -> Vec<usize> {
+    let large = sizes.iter().sum::<usize>() / jobs / 16;
+    let mut order: Vec<_> = (0..sequence.len()).collect();
+    order.sort_by_key(|&position| {
+        let size = sizes.get(origins[sequence[position]]).map_or(0, |&size| size);
+        std::cmp::Reverse(if size > large { size } else { 0 })
+    });
+    order
 }
 
 /// Compile classes nested inside anonymous or local classes immediately after the class whose
